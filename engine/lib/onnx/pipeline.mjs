@@ -39,14 +39,14 @@ export async function separateStems({ manifest, device, left, right, log = null,
 
 // Beat This over mono audio at the beat stage's rate (22.05 kHz).
 export async function detectTiming({
-  manifest, device, mono, smooth, log = null, onDevice = null, onSmoothingStart = null, onSmoothingError = null,
+  manifest, device, mono, smooth, log = null, onDevice = null, onSmoothingStart = null, onSmoothingError = null, onProgress = null,
 }) {
   const orch = beatOrchestration(manifest);
   const sessions = await loadBeatSessions(manifest, device);
   const executionProvider = sessions.device || device;
   if (onDevice) onDevice(executionProvider);
   const detected = await detectBeats(mono, manifest, sessions, orch, {
-    log, smooth, onSmoothingStart, onSmoothingError,
+    log, smooth, onSmoothingStart, onSmoothingError, onProgress,
   });
   const activeBeatTimes = smooth ? detected.beatTimes : detected.rawBeatTimes;
   const timingMode = smooth ? "smoothed" : "raw";

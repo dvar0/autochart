@@ -919,6 +919,13 @@ async function onnxDetectBeats(job, jobPath, opts = {}) {
     }),
     onSmoothingStart: () => opts.lifecycle?.enter("smoothing"),
     onSmoothingError: (error) => opts.lifecycle?.fail(error, "smoothing"),
+    onProgress: ({ index, total }) => emit({
+      type: "stage",
+      stage: "timing",
+      status: "running",
+      progress: total ? index / total : 0,
+      audioSeconds: mono.length / orch.sampleRate,
+    }),
   });
 
   const payload = {

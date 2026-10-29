@@ -15,7 +15,7 @@ import {
   writeEditableChart,
 } from "./edit/chartEditor.js";
 import { isUnsupportedGenerationTarget } from "./generationGate.js";
-import { mergeScoreEvent } from "./liveScore.js";
+import { mergeScoreEvent, startScore } from "./liveScore.js";
 import { canRetryUsingCpu } from "./hardwareRecovery.js";
 import {
   beginExclusiveMediaTransaction,
@@ -779,6 +779,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
           if (event.downloading && Number(event.downloadBytes) > 0) {
             next.download = { loaded: Number(event.downloadedBytes) || 0, total: Number(event.downloadBytes) };
           }
+          if (run.score) next.score = mergeScoreEvent(run.score, event);
           // Time the separation so a slow device can be offered Lite. Once
           // it's slow it stays slow for the run, so the offer doesn't flicker.
           if (event.stage === "demucs" && event.status === "running" && !event.downloading) {
@@ -1674,6 +1675,8 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         stages: {},
         logs: [],
         live: null,
+        // Models that draw the live score start it with the run.
+        score: selectedGenerator?.capabilities?.liveScore ? startScore() : null,
         runtimeFallback: null,
         hardwareMode: hardwareMode === "cpu" ? "cpu" : "auto",
         willSeparate: readsStems(selectedGenerator) && !separationIsCached(runDemucsSeparation, selectedGenerator),

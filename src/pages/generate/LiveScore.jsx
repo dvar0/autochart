@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useRef } from "react";
 import { FRET_COLORS, OPEN_NOTE_COLOR } from "../../data/notePalette.js";
 import { sectionKind } from "./edit/editRegions.js";
+import { progressAt } from "./liveScore.js";
 
 // The live score of a beat-diffusion run (liveScore.js): the whole song as
 // rows of bars, read like a page, drawn in the piano roll's style (lanes
-// green to orange from the top). Beats the model hasn't settled are dimmed;
-// each pass's proposals show faintly in them, and committed notes pop in
-// wherever they land. While the song is planned, sections, solos and star
-// power grow behind a caret; a revision's bars get the Fill-in sweep.
-// Everything moves at the real speed of the run; animations only ease what
-// already happened. Draws at most 30 times a second and stops when idle.
+// green to orange from the top). Until the beat is found the rows are cut by
+// time: the waveform lights up as the stems are separated, and a caret
+// follows the beat finder; then the rows settle into bars. Beats the model
+// hasn't settled are dimmed; each pass's proposals show faintly in them, and
+// committed notes pop in wherever they land. While the song is planned,
+// sections, solos and star power grow behind a caret; a revision's bars get
+// the Fill-in sweep. Everything moves at the real speed of the run;
+// animations only ease what already happened. Draws at most 30 times a
+// second and stops when idle.
 
 const SP_COLOR = "#36c5f0";
 const SOLO_COLOR = "#9a6bff";
@@ -18,6 +22,8 @@ const FRAME_MS = 1000 / 30;
 const POP_MS = 260;
 const FADE_MS = 220;
 const GHOST_FADE_MS = 160;
+const GRID_FADE_MS = 450;
+const PREP_BEAT_S = 0.5;
 const SECTION_H = 15;
 const ROW_GAP = 9;
 const GUTTER = 46;
@@ -87,6 +93,16 @@ function beatWave(buffer, beatTimes, nBeats, offset) {
   const peak = sorted[Math.floor(sorted.length * 0.98)] || 1;
   for (let i = 0; i < out.length; i += 1) out[i] = Math.min(1, out[i] / peak) ** 0.75;
   return { bins: BINS, data: out };
+}
+
+// Before the beat is found the rows are cut by time: even half-second steps
+// in groups of four, so they come out about as long as the bars will be.
+function prepGrid(duration) {
+  const nBeats = Math.max(1, Math.ceil(duration / PREP_BEAT_S));
+  const beatTimes = Array.from({ length: nBeats + 1 }, (_, i) => i * PREP_BEAT_S);
+  const bars = [];
+  for (let s = 0; s < nBeats; s += 4) bars.push([s, Math.min(nBeats, s + 4)]);
+  return { nBeats, beatTimes, bars, real: false };
 }
 
 // Rows of K bars, K picked so lanes and beats both get as much room as the
@@ -226,9 +242,37 @@ function glowSprite(cache, L, dpr) {
   return sprite;
 }
 
+function drawWave(ctx, L, row, wave, fill) {
+  const { laneH } = L;
+  const x0 = beatX(L, row, row.start);
+  const x1 = beatX(L, row, row.end);
+  const mid = row.laneY + laneH * 2.5;
+  const amp = laneH * 2.3;
+  const step = L.ppb / wave.bins;
+  ctx.fillStyle = fill;
+  ctx.beginPath();
+  ctx.moveTo(x0, mid);
+  for (let b = row.start; b < row.end; b += 1) {
+    for (let k = 0; k < wave.bins; k += 1) ctx.lineTo(beatX(L, row, b) + (k + 0.5) * step, mid - wave.data[b * wave.bins + k] * amp);
+  }
+  ctx.lineTo(x1, mid);
+  for (let b = row.end - 1; b >= row.start; b -= 1) {
+    for (let k = wave.bins - 1; k >= 0; k -= 1) ctx.lineTo(beatX(L, row, b) + (k + 0.5) * step, mid + wave.data[b * wave.bins + k] * amp);
+  }
+  ctx.closePath();
+  ctx.fill();
+}
+
+// The waveform as it looks once the stems are separated (as it stays), on its
+// own layer.
+function drawLitWave(ctx, L, theme, wave) {
+  if (!wave) return;
+  for (const row of L.rows) drawWave(ctx, L, row, wave, alpha(theme.textDim, theme.dark ? 0.16 : 0.13));
+}
+
 // Lanes, grid, waveform and row labels: everything that doesn't change while
-// the run goes.
-function drawBase(ctx, L, score, theme, wave) {
+// the run goes. A time grid (before the beat is found) has no beat lines.
+function drawBase(ctx, L, grid, theme, wave) {
   const { W, H, laneH } = L;
   const bg = ctx.createLinearGradient(0, 0, 0, H);
   bg.addColorStop(0, theme.top);
@@ -236,7 +280,7 @@ function drawBase(ctx, L, score, theme, wave) {
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, W, H);
   const barStart = new Uint8Array(L.n + 1);
-  for (const [s] of score.bars) barStart[s] = 1;
+  for (const [s] of grid.bars) barStart[s] = 1;
   for (const row of L.rows) {
     const x0 = beatX(L, row, row.start);
     const x1 = beatX(L, row, row.end);
@@ -254,21 +298,8 @@ function drawBase(ctx, L, score, theme, wave) {
       ctx.fillRect(x0, y, w, laneH);
     }
     if (wave) {
-      const mid = row.laneY + laneH * 2.5;
-      const amp = laneH * 2.3;
-      const step = L.ppb / wave.bins;
-      ctx.fillStyle = alpha(theme.textDim, theme.dark ? 0.16 : 0.13);
-      ctx.beginPath();
-      ctx.moveTo(x0, mid);
-      for (let b = row.start; b < row.end; b += 1) {
-        for (let k = 0; k < wave.bins; k += 1) ctx.lineTo(beatX(L, row, b) + (k + 0.5) * step, mid - wave.data[b * wave.bins + k] * amp);
-      }
-      ctx.lineTo(x1, mid);
-      for (let b = row.end - 1; b >= row.start; b -= 1) {
-        for (let k = wave.bins - 1; k >= 0; k -= 1) ctx.lineTo(beatX(L, row, b) + (k + 0.5) * step, mid + wave.data[b * wave.bins + k] * amp);
-      }
-      ctx.closePath();
-      ctx.fill();
+      const strength = grid.real ? (theme.dark ? 0.16 : 0.13) : (theme.dark ? 0.06 : 0.05);
+      drawWave(ctx, L, row, wave, alpha(theme.textDim, strength));
     }
     ctx.strokeStyle = alpha(theme.borderSoft, theme.dark ? 0.6 : 0.75);
     ctx.lineWidth = 1;
@@ -279,6 +310,13 @@ function drawBase(ctx, L, score, theme, wave) {
       ctx.lineTo(x1, y);
     }
     ctx.stroke();
+    // time and, once the beat is known, the bar number in the gutter
+    ctx.textAlign = "right";
+    ctx.textBaseline = "top";
+    ctx.fillStyle = theme.textDim;
+    ctx.font = `600 10.5px ${theme.font}`;
+    ctx.fillText(fmtTime(grid.beatTimes[row.start]), GUTTER - 8, row.laneY);
+    if (!grid.real) continue;
     if (L.ppb >= 6) {
       ctx.strokeStyle = theme.dark ? "rgba(255,255,255,0.075)" : "rgba(74,69,133,0.065)";
       ctx.beginPath();
@@ -300,12 +338,6 @@ function drawBase(ctx, L, score, theme, wave) {
       ctx.lineTo(x, row.stripY);
     }
     ctx.stroke();
-    // time and bar number in the gutter
-    ctx.textAlign = "right";
-    ctx.textBaseline = "top";
-    ctx.fillStyle = theme.textDim;
-    ctx.font = `600 10.5px ${theme.font}`;
-    ctx.fillText(fmtTime(score.beatTimes[row.start]), GUTTER - 8, row.laneY);
     if (laneH * 5 >= 26) {
       ctx.fillStyle = alpha(theme.textFaint, 0.8);
       ctx.font = `500 9.5px ${theme.font}`;
@@ -408,15 +440,13 @@ function drawFrame(ctx, L, score, theme, base, sprites, t, dpr) {
     });
   }
 
-  // beats not settled yet are dimmed, with a slow sheen while the model works
-  const dimAlpha = 0.5;
-  const hiddenRuns = [];
+  // beats not settled yet are slightly dimmed
+  const dimAlpha = 0.3;
   const fillLanes = (row, x0, x1) => ctx.fillRect(x0, row.laneY, x1 - x0, laneH * 5);
   for (let b = 0; b < score.nBeats;) {
     if (score.notes[b] == null) {
       let e = b + 1;
       while (e < score.nBeats && score.notes[e] == null) e += 1;
-      hiddenRuns.push([b, e]);
       ctx.fillStyle = alpha(theme.top, dimAlpha);
       eachSegment(L, b, e, fillLanes);
       b = e;
@@ -430,26 +460,9 @@ function drawFrame(ctx, L, score, theme, base, sprites, t, dpr) {
       b += 1;
     }
   }
-  if (phase !== "done") {
-    for (const [a, b] of hiddenRuns) {
-      eachSegment(L, a, b, (row, x0, x1) => {
-        const rowW = beatX(L, row, row.end) - beatX(L, row, row.start);
-        const sweep = beatX(L, row, row.start) + (((t / 2400) + row.index * 0.17) % 1) * rowW;
-        const lo = Math.max(x0, sweep - 70);
-        const hi = Math.min(x1, sweep + 70);
-        if (hi <= lo) return;
-        const grad = ctx.createLinearGradient(sweep - 70, 0, sweep + 70, 0);
-        grad.addColorStop(0, alpha(theme.purpleBri, 0));
-        grad.addColorStop(0.5, alpha(theme.purpleBri, theme.dark ? 0.09 : 0.08));
-        grad.addColorStop(1, alpha(theme.purpleBri, 0));
-        ctx.fillStyle = grad;
-        ctx.fillRect(lo, row.laneY, hi - lo, laneH * 5);
-      });
-    }
-  }
   // every bar being checked: one pass of light across the rows
-  if (phase === "check") {
-    const p = ((t - score.phaseAt) / 900) % 1;
+  if (phase === "check" && t - score.phaseAt < 900) {
+    const p = (t - score.phaseAt) / 900;
     for (const row of L.rows) {
       const x0 = beatX(L, row, row.start);
       const x1 = beatX(L, row, row.end);
@@ -566,25 +579,52 @@ function drawFrame(ctx, L, score, theme, base, sprites, t, dpr) {
   }
 
   // the writer's caret while the song is planned
-  if (layingOut && phase === "layout" && caret < score.nBeats) {
-    const row = L.rows[L.rowOf[Math.min(score.nBeats - 1, Math.floor(caret))]];
-    const x = beatX(L, row, caret);
-    const glow = ctx.createLinearGradient(x - 24, 0, x, 0);
-    glow.addColorStop(0, alpha(theme.purpleBri, 0));
-    glow.addColorStop(1, alpha(theme.purpleBri, theme.dark ? 0.22 : 0.16));
-    ctx.fillStyle = glow;
-    ctx.fillRect(Math.max(beatX(L, row, row.start), x - 24), row.y, Math.min(24, x - beatX(L, row, row.start)), row.stripY + L.stripH - row.y);
-    ctx.fillStyle = theme.purpleBri;
-    ctx.fillRect(x - 1, row.y, 2, row.stripY + L.stripH - row.y);
-    ctx.beginPath();
-    ctx.roundRect(x - 4, row.y, 8, SECTION_H - 3, 4);
-    ctx.fill();
+  if (layingOut && phase === "layout" && caret < score.nBeats) drawCaret(ctx, L, caret, theme);
+}
+
+// A caret at a song position: the layout writer, the separation, the beat finder.
+function drawCaret(ctx, L, pos, theme) {
+  const row = L.rows[L.rowOf[Math.max(0, Math.min(L.n - 1, Math.floor(pos)))]];
+  const x = beatX(L, row, Math.min(pos, row.end));
+  const left = beatX(L, row, row.start);
+  const glow = ctx.createLinearGradient(x - 24, 0, x, 0);
+  glow.addColorStop(0, alpha(theme.purpleBri, 0));
+  glow.addColorStop(1, alpha(theme.purpleBri, theme.dark ? 0.22 : 0.16));
+  ctx.fillStyle = glow;
+  ctx.fillRect(Math.max(left, x - 24), row.y, Math.min(24, x - left), row.stripY + L.stripH - row.y);
+  ctx.fillStyle = theme.purpleBri;
+  ctx.fillRect(x - 1, row.y, 2, row.stripY + L.stripH - row.y);
+  ctx.beginPath();
+  ctx.roundRect(x - 4, row.y, 8, SECTION_H - 3, 4);
+  ctx.fill();
+}
+
+// Before the beat is found: the waveform lights up as far as the separation
+// has got, and a caret follows whichever stage is working through the song.
+function drawPrepFrame(ctx, L, score, base, lit, t, dpr, theme) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.drawImage(base, 0, 0);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const split = progressAt(score.split, t) * L.n;
+  if (lit && split > 0) {
+    eachSegment(L, 0, split, (row, x0, x1) => {
+      const h = L.laneH * 5;
+      ctx.drawImage(lit, x0 * dpr, row.laneY * dpr, (x1 - x0) * dpr, h * dpr, x0, row.laneY, x1 - x0, h);
+    });
+  }
+  if (score.prep === "split" && score.split && split < L.n) drawCaret(ctx, L, split, theme);
+  if (score.prep === "beat" && score.beat) {
+    const found = progressAt(score.beat, t) * L.n;
+    if (found < L.n) drawCaret(ctx, L, found, theme);
   }
 }
+
+const easing = (progress, t) => Boolean(progress) && t - progress.at < progress.dur;
 
 // Whether a frame drawn now would differ from the last one.
 function animating(score, t) {
   if (!score) return false;
+  if (score.phase === "prep") return easing(score.split, t) || easing(score.beat, t);
   if (score.phase !== "done") return true;
   return t - score.updatedAt < POP_MS + FADE_MS;
 }
@@ -594,12 +634,21 @@ export default function LiveScore({ score, audioBuffer = null, audioOffset = 0 }
   const canvasRef = useRef(null);
   const scoreRef = useRef(score);
   scoreRef.current = score;
+  // Before the beat is found, rows of time over the song's length (half
+  // seconds, so a rebuild only comes with a real change).
+  const prepSeconds = score?.nBeats
+    ? 0
+    : Math.round(2 * (score?.duration || (audioBuffer ? Math.max(0, audioBuffer.duration - audioOffset) : 0))) / 2;
+  const grid = useMemo(() => {
+    if (score?.nBeats) return { nBeats: score.nBeats, beatTimes: score.beatTimes, bars: score.bars, real: true };
+    return prepSeconds > 0 ? prepGrid(prepSeconds) : null;
+  }, [score?.nBeats, score?.beatTimes, score?.bars, prepSeconds]);
   const wave = useMemo(
-    () => beatWave(audioBuffer, score?.beatTimes, score?.nBeats, audioOffset),
-    [audioBuffer, score?.beatTimes, score?.nBeats, audioOffset]
+    () => beatWave(audioBuffer, grid?.beatTimes, grid?.nBeats, audioOffset),
+    [audioBuffer, grid, audioOffset]
   );
-  const waveRef = useRef(wave);
-  waveRef.current = wave;
+  const viewRef = useRef({ grid, wave });
+  viewRef.current = { grid, wave };
   const stateRef = useRef({ dirty: true });
   stateRef.current.dirty = true;
 
@@ -611,15 +660,20 @@ export default function LiveScore({ score, audioBuffer = null, audioOffset = 0 }
     let frame = 0;
     let last = -Infinity;
     let base = null;
+    let lit = null;
     let baseKey = "";
     let layout = null;
     let theme = null;
     let sprites = null;
+    // the time rows fade into bars when the beat is found
+    let fade = null;
     const tick = (t) => {
       frame = requestAnimationFrame(tick);
       const current = scoreRef.current;
-      if (!current || !current.nBeats) return;
-      if (!st.dirty && !animating(current, t)) return;
+      const { grid: g, wave: w } = viewRef.current;
+      if (!current || !g) return;
+      const fading = fade && t - fade.at < GRID_FADE_MS;
+      if (!st.dirty && !fading && !animating(current, t)) return;
       if (t - last < FRAME_MS - 2) return;
       last = t;
       st.dirty = false;
@@ -629,10 +683,17 @@ export default function LiveScore({ score, audioBuffer = null, audioOffset = 0 }
       const dpr = window.devicePixelRatio || 1;
       const app = canvas.closest(".ac-app");
       const key = `${W}|${H}|${dpr}|${app?.dataset.theme || ""}`;
-      if (key !== baseKey || !base || base.__wave !== waveRef.current || base.__beats !== current.beatTimes) {
+      if (key !== baseKey || !base || base.__wave !== w || base.__grid !== g) {
+        if (base && !base.__grid.real && g.real && key === baseKey) {
+          const from = document.createElement("canvas");
+          from.width = canvas.width;
+          from.height = canvas.height;
+          from.getContext("2d").drawImage(canvas, 0, 0);
+          fade = { from, at: t };
+        }
         baseKey = key;
         theme = themeOf(canvas);
-        layout = layoutScore(current, W, H);
+        layout = layoutScore(g, W, H);
         canvas.width = Math.floor(W * dpr);
         canvas.height = Math.floor(H * dpr);
         canvas.style.width = `${W}px`;
@@ -640,15 +701,36 @@ export default function LiveScore({ score, audioBuffer = null, audioOffset = 0 }
         base = document.createElement("canvas");
         base.width = canvas.width;
         base.height = canvas.height;
-        base.__wave = waveRef.current;
-        base.__beats = current.beatTimes;
+        base.__wave = w;
+        base.__grid = g;
         const bctx = base.getContext("2d");
         bctx.scale(dpr, dpr);
-        drawBase(bctx, layout, current, theme, waveRef.current);
+        drawBase(bctx, layout, g, theme, w);
+        lit = null;
+        if (!g.real && w) {
+          lit = document.createElement("canvas");
+          lit.width = canvas.width;
+          lit.height = canvas.height;
+          const lctx = lit.getContext("2d");
+          lctx.scale(dpr, dpr);
+          drawLitWave(lctx, layout, theme, w);
+        }
         sprites = { heads: new Map(), glow: null };
         sprites.glow = glowSprite(new Map(), layout, dpr);
       }
-      drawFrame(canvas.getContext("2d"), layout, current, theme, base, sprites, t, dpr);
+      const ctx = canvas.getContext("2d");
+      if (g.real) drawFrame(ctx, layout, current, theme, base, sprites, t, dpr);
+      else drawPrepFrame(ctx, layout, current, base, lit, t, dpr, theme);
+      if (fade) {
+        const p = (t - fade.at) / GRID_FADE_MS;
+        if (p >= 1) fade = null;
+        else {
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.globalAlpha = 1 - easeOut(p);
+          ctx.drawImage(fade.from, 0, 0);
+          ctx.globalAlpha = 1;
+        }
+      }
     };
     frame = requestAnimationFrame(tick);
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => { st.dirty = true; });

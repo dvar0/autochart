@@ -210,7 +210,8 @@
         "usesStemCache": true,
         "descriptorKnobs": ["speed", "chords", "hopos", "taps", "movement"],
         "structureMarkers": ["solos", "sections"],
-        "starPower": true
+        "starPower": true,
+        "liveScore": true
       },
       "separation": {
         "model": "htdemucs_6s",

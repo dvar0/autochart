@@ -92,7 +92,7 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
   const hasSelectedTrack = Boolean(project.track);
   const setLiveStageFocused = project.setLiveStageFocused;
   // Beat-diffusion models show the whole song as a live score instead of
-  // the chase cam, from the moment the beat grid is known.
+  // the chase cam, from the start of the run.
   const score = isLive && !download ? project.genRun?.score || null : null;
 
   // Interactive playback mode: the explicit "Play" click both switches the
@@ -192,7 +192,7 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
   return (
     <div className={isLive ? "live-gen-stage" : "single-chart-shell"}>
       <div className={isLive ? "live-stage-board" : "single-chart-shell"}>
-        {score?.nBeats && !livePlaying ? (
+        {score && !livePlaying ? (
           <>
             <LiveScore score={score} audioBuffer={liveAudioBuffer} audioOffset={liveCompareOffset(project, liveAudioLead)} />
             {phase === "notes" && (
@@ -287,10 +287,10 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
             <small>
               {download
                 ? `Downloading ${modelLabel(project.genRun?.generatorId)} · ${megabytesOf(download.loaded)} of ${megabytesOf(download.total)} MB`
-                : separating
-                  ? "Separating stems"
-                  : score?.nBeats
-                    ? scoreStatus(score)
+                : score
+                  ? scoreStatus(score)
+                  : separating
+                    ? "Separating stems"
                     : [statusLabel(project), beatLabel(live)].filter(Boolean).join(" · ")}
             </small>
           </div>

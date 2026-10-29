@@ -562,6 +562,7 @@ async function detectBeats(signalMono22050, manifest, sessions, orch, {
   onSmoothingStart = null,
   onSmoothingEnd = null,
   onSmoothingError = null,
+  onProgress = null,
 } = {}) {
   const resolved = orch || beatOrchestration(manifest);
   if (!signalMono22050 || signalMono22050.length === 0) {
@@ -602,6 +603,7 @@ async function detectBeats(signalMono22050, manifest, sessions, orch, {
     const downbeatLogits = await out.downbeat_logits.getData(true);
     predChunks.push({ beat: Float32Array.from(beatLogits), downbeat: Float32Array.from(downbeatLogits) });
     if (log) log(`beat: core chunk ${i + 1}/${chunks.length}`);
+    if (onProgress) onProgress({ index: i + 1, total: chunks.length });
   }
 
   // 4) aggregate_prediction (keep_first = reverse order, earlier overwrites later on overlap).
