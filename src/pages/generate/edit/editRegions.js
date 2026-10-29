@@ -179,7 +179,7 @@ const SECTION_KINDS = [
   { kind: "outro", match: /outro|end|ending/i, color: FRET_COLORS[1] },
 ];
 
-function sectionKind(name) {
+export function sectionKind(name) {
   return SECTION_KINDS.find((entry) => entry.match.test(name)) || { kind: "other", color: "#8a93b8" };
 }
 

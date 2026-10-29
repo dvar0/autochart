@@ -15,6 +15,7 @@ import {
   writeEditableChart,
 } from "./edit/chartEditor.js";
 import { isUnsupportedGenerationTarget } from "./generationGate.js";
+import { mergeScoreEvent } from "./liveScore.js";
 import { canRetryUsingCpu } from "./hardwareRecovery.js";
 import {
   beginExclusiveMediaTransaction,
@@ -795,6 +796,9 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
               }
             : run
         );
+      } else if (event.type === "beat_diffusion") {
+        // Beat-diffusion models stream every step for the live score.
+        setGenRun((run) => (forActiveRun(run) ? { ...run, score: mergeScoreEvent(run.score, event) } : run));
       } else if (event.type === "analysis_audio") {
         // The engine cached the run's analysis audio (padded when the run uses
         // lead-in silence). The live board plays this instead of the unpadded

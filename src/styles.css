@@ -3230,6 +3230,13 @@ video.bg-layer {
 .live-stage-highway .highway-empty {
   display: none;
 }
+/* The live score of a beat-diffusion run fills the board and paints its own
+   background, in the piano roll's colors. */
+.live-score {
+  position: absolute;
+  inset: 0;
+}
+.live-score canvas { display: block; }
 /* Play affordance for the live board. Bottom-left, matching where every
    other play control in the app lives; kept low-emphasis (no big orange CTA). */
 .live-play-affordance {

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import HighwayPreview from "../../highway/HighwayPreview.jsx";
 import useSpaceToPlay from "../../hooks/useSpaceToPlay.js";
 import LiveNoteStrip from "./LiveNoteStrip.jsx";
+import LiveScore from "./LiveScore.jsx";
+import { scoreStatus } from "./liveScore.js";
 import { StageSignal } from "./StageAnimations.jsx";
 import { describeRunStage, megabytesOf, runDownload, runProgressPercent, runIsStreaming, runIsSeparating } from "./GenerationProgress.jsx";
 import { BETA_MODELS, MODEL_FAMILIES } from "../../data/modelFamilies.js";
@@ -89,6 +91,9 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
   const download = phase === "downloading" ? runDownload(project.genRun) : null;
   const hasSelectedTrack = Boolean(project.track);
   const setLiveStageFocused = project.setLiveStageFocused;
+  // Beat-diffusion models show the whole song as a live score instead of
+  // the chase cam, from the moment the beat grid is known.
+  const score = isLive && !download ? project.genRun?.score || null : null;
 
   // Interactive playback mode: the explicit "Play" click both switches the
   // board out of chase-cam AND starts audio from the top (the click IS the
@@ -187,7 +192,31 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
   return (
     <div className={isLive ? "live-gen-stage" : "single-chart-shell"}>
       <div className={isLive ? "live-stage-board" : "single-chart-shell"}>
-        {!isLive || phase === "notes" ? (
+        {score?.nBeats && !livePlaying ? (
+          <>
+            <LiveScore score={score} audioBuffer={liveAudioBuffer} audioOffset={liveCompareOffset(project, liveAudioLead)} />
+            {phase === "notes" && (
+              <button
+                type="button"
+                className="live-play-affordance"
+                onClick={enterInteractive}
+                title="Play the notes written so far on the highway"
+              >
+                <I.play /> Play
+              </button>
+            )}
+            {hasSelectedTrack && (
+              <button
+                type="button"
+                className="live-play-affordance live-chart-affordance"
+                onClick={dismissToChart}
+                title="Back to the selected chart"
+              >
+                ✕ Chart
+              </button>
+            )}
+          </>
+        ) : !isLive || phase === "notes" ? (
           <>
             <HighwayPreview
               ref={highwayRef}
@@ -225,7 +254,7 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
                 type="button"
                 className="live-play-affordance live-back-affordance"
                 onClick={exitInteractive}
-                title="Back to live follow mode"
+                title={score ? "Back to the live score" : "Back to live follow mode"}
               >
                 ● Live
               </button>
@@ -260,7 +289,9 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
                 ? `Downloading ${modelLabel(project.genRun?.generatorId)} · ${megabytesOf(download.loaded)} of ${megabytesOf(download.total)} MB`
                 : separating
                   ? "Separating stems"
-                  : [statusLabel(project), beatLabel(live)].filter(Boolean).join(" · ")}
+                  : score?.nBeats
+                    ? scoreStatus(score)
+                    : [statusLabel(project), beatLabel(live)].filter(Boolean).join(" · ")}
             </small>
           </div>
           {!separating && !download && <span className="live-stage-notes">{live?.noteCount || 0} notes</span>}
