@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { FRET_COLORS, OPEN_NOTE_COLOR } from "../../data/notePalette.js";
 import { sectionKind } from "./edit/editRegions.js";
 import { progressAt } from "./liveScore.js";
@@ -27,6 +27,8 @@ const PREP_BEAT_S = 0.5;
 const SECTION_H = 15;
 const ROW_GAP = 9;
 const GUTTER = 46;
+// room above the rows for the board's buttons
+const TOP_INSET = 44;
 
 function hexToRgb(color) {
   const hex = String(color || "").trim();
@@ -59,34 +61,69 @@ function sectionTitle(type) {
 
 const easeOut = (x) => 1 - (1 - x) ** 3;
 
-// The song's loudness per beat (6 bins a beat), 0..1, for the faint waveform
-// behind the lanes. `offset` moves beat times into the buffer's timeline.
-function beatWave(buffer, beatTimes, nBeats, offset) {
-  if (!buffer || !beatTimes?.length || !nBeats) return null;
-  const BINS = 6;
-  const rate = buffer.sampleRate;
+const ENV_RATE = 100;
+
+// The song's loudness every 10 ms.
+function envelopeOf(buffer) {
   const channels = [];
   for (let c = 0; c < Math.min(2, buffer.numberOfChannels); c += 1) channels.push(buffer.getChannelData(c));
   const length = channels[0]?.length || 0;
+  const hop = buffer.sampleRate / ENV_RATE;
+  const rms = new Float32Array(Math.ceil(length / hop));
+  for (let f = 0; f < rms.length; f += 1) {
+    const s0 = Math.floor(f * hop);
+    const s1 = Math.min(length, Math.floor((f + 1) * hop));
+    const stride = Math.max(1, Math.floor((s1 - s0) / 48));
+    let sum = 0;
+    let count = 0;
+    for (let i = s0; i < s1; i += stride) {
+      let v = 0;
+      for (const data of channels) v += data[i];
+      v /= channels.length;
+      sum += v * v;
+      count += 1;
+    }
+    rms[f] = Math.sqrt(sum / Math.max(1, count));
+  }
+  return { rate: ENV_RATE, rms, duration: buffer.duration };
+}
+
+// The board gets the song as encoded file bytes (the highway decodes its own
+// copy); decode each file once, as the stem waveforms do, and keep only its
+// loudness.
+const envelopes = new WeakMap();
+function songEnvelope(data) {
+  if (!data || typeof data !== "object") return Promise.resolve(null);
+  if (typeof data.getChannelData === "function") return Promise.resolve(envelopeOf(data));
+  if (envelopes.has(data)) return envelopes.get(data);
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass || typeof data.slice !== "function") return Promise.resolve(null);
+  const ctx = new AudioContextClass();
+  const promise = ctx.decodeAudioData(data.slice(0))
+    .then(envelopeOf)
+    .catch(() => null)
+    .finally(() => ctx.close?.().catch?.(() => {}));
+  envelopes.set(data, promise);
+  return promise;
+}
+
+// The song's loudness per beat (6 bins a beat), 0..1, for the faint waveform
+// behind the lanes. `offset` moves beat times into the audio's timeline.
+function beatWave(env, beatTimes, nBeats, offset) {
+  if (!env || !beatTimes?.length || !nBeats) return null;
+  const BINS = 6;
+  const { rate, rms } = env;
   const out = new Float32Array(nBeats * BINS);
   for (let b = 0; b < nBeats; b += 1) {
     const t0 = beatTimes[b] + offset;
     const t1 = (beatTimes[b + 1] ?? beatTimes[b] + 0.5) + offset;
     for (let k = 0; k < BINS; k += 1) {
-      const s0 = Math.max(0, Math.floor((t0 + ((t1 - t0) * k) / BINS) * rate));
-      const s1 = Math.min(length, Math.floor((t0 + ((t1 - t0) * (k + 1)) / BINS) * rate));
-      if (s1 <= s0) continue;
-      const stride = Math.max(1, Math.floor((s1 - s0) / 160));
+      const f0 = Math.max(0, Math.floor((t0 + ((t1 - t0) * k) / BINS) * rate));
+      const f1 = Math.min(rms.length, Math.max(f0 + 1, Math.floor((t0 + ((t1 - t0) * (k + 1)) / BINS) * rate)));
+      if (f1 <= f0) continue;
       let sum = 0;
-      let count = 0;
-      for (let i = s0; i < s1; i += stride) {
-        let v = 0;
-        for (const data of channels) v += data[i];
-        v /= channels.length;
-        sum += v * v;
-        count += 1;
-      }
-      out[b * BINS + k] = Math.sqrt(sum / Math.max(1, count));
+      for (let f = f0; f < f1; f += 1) sum += rms[f] * rms[f];
+      out[b * BINS + k] = Math.sqrt(sum / (f1 - f0));
     }
   }
   const sorted = Array.from(out).sort((a, b) => a - b);
@@ -110,7 +147,7 @@ function prepGrid(duration) {
 function layoutScore(score, W, H) {
   const bars = score.bars;
   const n = score.nBeats;
-  const padT = 10;
+  const padT = TOP_INSET;
   const padB = 12;
   const padR = 14;
   let best = null;
@@ -272,13 +309,17 @@ function drawLitWave(ctx, L, theme, wave) {
 
 // Lanes, grid, waveform and row labels: everything that doesn't change while
 // the run goes. A time grid (before the beat is found) has no beat lines.
-function drawBase(ctx, L, grid, theme, wave) {
-  const { W, H, laneH } = L;
+function drawBackground(ctx, W, H, theme) {
   const bg = ctx.createLinearGradient(0, 0, 0, H);
   bg.addColorStop(0, theme.top);
   bg.addColorStop(1, theme.surface2);
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, W, H);
+}
+
+function drawBase(ctx, L, grid, theme, wave) {
+  const { W, H, laneH } = L;
+  drawBackground(ctx, W, H, theme);
   const barStart = new Uint8Array(L.n + 1);
   for (const [s] of grid.bars) barStart[s] = 1;
   for (const row of L.rows) {
@@ -634,18 +675,26 @@ export default function LiveScore({ score, audioBuffer = null, audioOffset = 0 }
   const canvasRef = useRef(null);
   const scoreRef = useRef(score);
   scoreRef.current = score;
+  // The song's loudness and the offset that goes with that audio: the board
+  // keeps the last one while a new file decodes.
+  const [audio, setAudio] = useState(null);
+  useEffect(() => {
+    let live = true;
+    songEnvelope(audioBuffer).then((env) => { if (live && env) setAudio({ env, offset: audioOffset }); });
+    return () => { live = false; };
+  }, [audioBuffer, audioOffset]);
   // Before the beat is found, rows of time over the song's length (half
   // seconds, so a rebuild only comes with a real change).
   const prepSeconds = score?.nBeats
     ? 0
-    : Math.round(2 * (score?.duration || (audioBuffer ? Math.max(0, audioBuffer.duration - audioOffset) : 0))) / 2;
+    : Math.round(2 * (score?.duration || (audio ? Math.max(0, audio.env.duration - audio.offset) : 0))) / 2;
   const grid = useMemo(() => {
     if (score?.nBeats) return { nBeats: score.nBeats, beatTimes: score.beatTimes, bars: score.bars, real: true };
     return prepSeconds > 0 ? prepGrid(prepSeconds) : null;
   }, [score?.nBeats, score?.beatTimes, score?.bars, prepSeconds]);
   const wave = useMemo(
-    () => beatWave(audioBuffer, grid?.beatTimes, grid?.nBeats, audioOffset),
-    [audioBuffer, grid, audioOffset]
+    () => beatWave(audio?.env, grid?.beatTimes, grid?.nBeats, audio?.offset || 0),
+    [audio, grid]
   );
   const viewRef = useRef({ grid, wave });
   viewRef.current = { grid, wave };
@@ -671,7 +720,7 @@ export default function LiveScore({ score, audioBuffer = null, audioOffset = 0 }
       frame = requestAnimationFrame(tick);
       const current = scoreRef.current;
       const { grid: g, wave: w } = viewRef.current;
-      if (!current || !g) return;
+      if (!current) return;
       const fading = fade && t - fade.at < GRID_FADE_MS;
       if (!st.dirty && !fading && !animating(current, t)) return;
       if (t - last < FRAME_MS - 2) return;
@@ -683,6 +732,18 @@ export default function LiveScore({ score, audioBuffer = null, audioOffset = 0 }
       const dpr = window.devicePixelRatio || 1;
       const app = canvas.closest(".ac-app");
       const key = `${W}|${H}|${dpr}|${app?.dataset.theme || ""}`;
+      if (!g) {
+        // the song's length isn't known yet: just the board
+        canvas.width = Math.floor(W * dpr);
+        canvas.height = Math.floor(H * dpr);
+        canvas.style.width = `${W}px`;
+        canvas.style.height = `${H}px`;
+        const ctx = canvas.getContext("2d");
+        ctx.scale(dpr, dpr);
+        drawBackground(ctx, W, H, themeOf(canvas));
+        base = null;
+        return;
+      }
       if (key !== baseKey || !base || base.__wave !== w || base.__grid !== g) {
         if (base && !base.__grid.real && g.real && key === baseKey) {
           const from = document.createElement("canvas");

@@ -198,7 +198,7 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
             {phase === "notes" && (
               <button
                 type="button"
-                className="live-play-affordance"
+                className="live-play-affordance live-score-play"
                 onClick={enterInteractive}
                 title="Play the notes written so far on the highway"
               >

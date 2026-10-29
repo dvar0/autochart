@@ -3281,6 +3281,13 @@ video.bg-layer {
   opacity: 0.78;
 }
 .live-play-affordance.live-chart-affordance:hover { opacity: 1; }
+/* On the live score, Play sits where "Live" comes back, above the rows. */
+.live-play-affordance.live-score-play {
+  left: auto;
+  bottom: auto;
+  right: 10px;
+  top: 10px;
+}
 .live-stage-status {
   flex: none;
   display: flex;
