@@ -6,10 +6,8 @@
 
 const ort = require("onnxruntime-node");
 const os = require("os");
-const fs = require("fs");
 const path = require("path");
 const { execFile } = require("child_process");
-const { Worker } = require("worker_threads");
 const { graphPath, loadNpz } = require("./modelsManifest.cjs");
 const { installHost } = require("./runtime.mjs");
 
@@ -188,47 +186,8 @@ async function resolveDevice(requested, probeGraphPath, opts = {}) {
 
 const sessionCache = new Map();
 
-function cacheKey(onnxPath, resolvedDevice, preferredOutputLocation, cpuGraph = null, gpuGraph = null) {
-  const graph = resolvedDevice === "cpu" ? cpuGraph : resolvedDevice === "webgpu" ? gpuGraph : null;
-  const variant = graph ? `|${graph.name}` : "";
-  return `${onnxPath}|${resolvedDevice}|${JSON.stringify(preferredOutputLocation || {})}${variant}`;
-}
-
-// options.cpuGraph { name, rewrite(bytes) -> bytes | null }: a CPU session
-// loads the rewritten graph, or the file itself when there is none or it
-// fails to load.
-async function createCpuSession(onnxPath, sessionOptions, options) {
-  const rewritten = options.cpuGraph ? options.cpuGraph.rewrite(await fs.promises.readFile(onnxPath)) : null;
-  if (rewritten) {
-    try {
-      return await ort.InferenceSession.create(rewritten, sessionOptions);
-    } catch (err) {
-      if (options.log) options.log(`[sessionLoader] ${path.basename(onnxPath)}: ${options.cpuGraph.name} graph failed to load (${String(err && err.message || err).split("\n")[0]}); using the graph as is`);
-    }
-  } else if (options.cpuGraph && options.log) {
-    options.log(`[sessionLoader] ${path.basename(onnxPath)}: no ${options.cpuGraph.name} rewrite; using the graph as is`);
-  }
-  return ort.InferenceSession.create(onnxPath, sessionOptions);
-}
-
-// options.gpuGraph { name, rewrite(bytes) -> bytes | null, preferredOutputLocation }:
-// the same for a WebGPU session, whose rewritten graph pins its own outputs.
-async function createWebgpuSession(onnxPath, sessionOptions, options) {
-  const gpuGraph = options.gpuGraph;
-  const rewritten = gpuGraph ? gpuGraph.rewrite(await fs.promises.readFile(onnxPath)) : null;
-  if (rewritten) {
-    try {
-      return await ort.InferenceSession.create(rewritten, {
-        ...sessionOptions,
-        preferredOutputLocation: gpuGraph.preferredOutputLocation || sessionOptions.preferredOutputLocation,
-      });
-    } catch (err) {
-      if (options.log) options.log(`[sessionLoader] ${path.basename(onnxPath)}: ${gpuGraph.name} graph failed to load (${String(err && err.message || err).split("\n")[0]}); using the graph as is`);
-    }
-  } else if (gpuGraph && options.log) {
-    options.log(`[sessionLoader] ${path.basename(onnxPath)}: no ${gpuGraph.name} rewrite; using the graph as is`);
-  }
-  return ort.InferenceSession.create(onnxPath, sessionOptions);
+function cacheKey(onnxPath, resolvedDevice, preferredOutputLocation) {
+  return `${onnxPath}|${resolvedDevice}|${JSON.stringify(preferredOutputLocation || {})}`;
 }
 function isAcceleratedDevice(device) {
   return device === "webgpu" || device === "cuda";
@@ -254,37 +213,29 @@ function latchRuntimeFallback(device, reason, log) {
 async function createSession(onnxPath, options = {}) {
   const requestedDevice = normalizeDevice(options.device);
   const resolvedDevice = await resolveDevice(requestedDevice, onnxPath, { log: options.log || null });
-  const key = cacheKey(onnxPath, resolvedDevice, options.preferredOutputLocation, options.cpuGraph, options.gpuGraph);
+  const key = cacheKey(onnxPath, resolvedDevice, options.preferredOutputLocation);
   const cached = sessionCache.get(key);
   if (cached) return cached;
 
   const sessionOptions = {
     executionProviders: [resolvedDevice],
     graphOptimizationLevel: options.graphOptimizationLevel || "all",
-    // Idle threads sleep instead of spinning. Spinning threads fight every
-    // other busy thread on the machine (and each other across sessions): with
-    // the CPU loaded, charting ran 2-4x slower. Results are the same.
-    extra: { session: { intra_op: { allow_spinning: "0" }, inter_op: { allow_spinning: "0" } } },
   };
   if (resolvedDevice === "webgpu" && options.preferredOutputLocation) {
     sessionOptions.preferredOutputLocation = options.preferredOutputLocation;
   }
   let session;
   try {
-    session = resolvedDevice === "cpu"
-      ? await createCpuSession(onnxPath, sessionOptions, options)
-      : resolvedDevice === "webgpu"
-        ? await createWebgpuSession(onnxPath, sessionOptions, options)
-        : await ort.InferenceSession.create(onnxPath, sessionOptions);
+    session = await ort.InferenceSession.create(onnxPath, sessionOptions);
   } catch (err) {
     if (isAcceleratedDevice(resolvedDevice)) {
       const reason = err && err.message ? String(err.message).split("\n")[0] : String(err);
       latchRuntimeFallback(resolvedDevice, reason, options.log || null);
-      const cpuKey = cacheKey(onnxPath, "cpu", options.preferredOutputLocation, options.cpuGraph);
+      const cpuKey = cacheKey(onnxPath, "cpu", options.preferredOutputLocation);
       const cachedCpu = sessionCache.get(cpuKey);
       if (cachedCpu) return cachedCpu;
       const cpuOptions = { ...sessionOptions, executionProviders: ["cpu"] };
-      session = await createCpuSession(onnxPath, cpuOptions, options);
+      session = await ort.InferenceSession.create(onnxPath, cpuOptions);
       sessionCache.set(cpuKey, session);
       try { session.__resolvedDevice = "cpu"; } catch { /* ignore */ }
       return session;
@@ -301,7 +252,7 @@ async function createSession(onnxPath, options = {}) {
     );
     return createSession(onnxPath, { ...options, device: "cpu" });
   }
-  const actualKey = cacheKey(onnxPath, actualDevice, options.preferredOutputLocation, options.cpuGraph, options.gpuGraph);
+  const actualKey = cacheKey(onnxPath, actualDevice, options.preferredOutputLocation);
   sessionCache.set(actualKey, session);
   try {
     session.__resolvedDevice = actualDevice;
@@ -316,30 +267,6 @@ async function runSession(session, inputs) {
   return session.run(inputs);
 }
 
-function hardwareThreads() {
-  try {
-    return (os.availableParallelism && os.availableParallelism()) || os.cpus().length || 1;
-  } catch {
-    return 1;
-  }
-}
-
-function startStftWorkers(count) {
-  const file = path.join(__dirname, "stftWorker.cjs");
-  return Array.from({ length: count }, () => {
-    const worker = new Worker(file);
-    return {
-      post: (message, transfer) => worker.postMessage(message, transfer),
-      listen(onMessage, onError) {
-        worker.on("message", onMessage);
-        worker.on("error", onError);
-        worker.on("exit", (code) => { if (code) onError(new Error(`exited with code ${code}`)); });
-      },
-      terminate: () => worker.terminate(),
-    };
-  });
-}
-
 function clearSessionCache() {
   sessionCache.clear();
   resetAutoDeviceResolution();
@@ -352,8 +279,6 @@ installHost({
   sessionDevice,
   graphSource: graphPath,
   loadTables: async (manifest, file) => loadNpz(path.join(manifest.folder, file)),
-  hardwareThreads,
-  startStftWorkers,
 });
 
 module.exports = {
@@ -370,5 +295,4 @@ module.exports = {
   resetAutoDeviceResolution,
   setRuntimeFallbackCallback,
   sessionDevice,
-  startStftWorkers,
 };

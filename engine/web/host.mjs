@@ -169,11 +169,7 @@ function providers(device) {
 
 async function createSession(source, options = {}) {
   const device = await resolveDevice(options.device);
-  // options.cpuGraph { name, rewrite(bytes) -> bytes | null }: a CPU session
-  // loads the rewritten graph, or the file itself when there is none or it
-  // fails to load.
-  const cpuGraph = device === "webgpu" ? null : options.cpuGraph || null;
-  const key = `${source}|${device}|${JSON.stringify(options.preferredOutputLocation || {})}${cpuGraph ? `|${cpuGraph.name}` : ""}`;
+  const key = `${source}|${device}|${JSON.stringify(options.preferredOutputLocation || {})}`;
   if (sessions.has(key)) return sessions.get(key);
   const sessionOptions = {
     executionProviders: providers(device),
@@ -187,17 +183,9 @@ async function createSession(source, options = {}) {
   const t0 = performance.now();
   const bytes = await fetchModelFile(source);
   if (log) log(`    read ${file} (${Math.round(bytes.length / 1e6)} MB) in ${((performance.now() - t0) / 1000).toFixed(1)}s`);
-  const rewritten = cpuGraph ? cpuGraph.rewrite(bytes) : null;
   let session;
   try {
-    if (rewritten) {
-      try {
-        session = await ort.InferenceSession.create(rewritten, sessionOptions);
-      } catch (err) {
-        if (log) log(`    ${file}: ${cpuGraph.name} graph failed to load (${String(err?.message || err).split("\n")[0]}); using the graph as is`);
-      }
-    }
-    if (!session) session = await ort.InferenceSession.create(bytes, sessionOptions);
+    session = await ort.InferenceSession.create(bytes, sessionOptions);
     session.__resolvedDevice = device;
   } catch (err) {
     if (device !== "webgpu") throw err;
@@ -231,27 +219,6 @@ export async function releaseSessions(match = null) {
   }
 }
 
-// STFT workers for Demucs (stftWorker.mjs). They pass plain buffers, so they
-// work without cross-origin isolation too.
-function startStftWorkers(count) {
-  if (typeof Worker !== "function") return null;
-  return Array.from({ length: count }, () => {
-    const worker = new Worker(new URL("./stftWorker.mjs", import.meta.url), { type: "module", name: "autochart-stft" });
-    return {
-      post: (message, transfer) => worker.postMessage(message, transfer),
-      listen(onMessage, onError) {
-        worker.onmessage = ({ data }) => onMessage(data);
-        worker.onerror = (event) => {
-          event.preventDefault?.();
-          onError(new Error(event.message || "worker error"));
-        };
-        worker.onmessageerror = () => onError(new Error("unreadable worker message"));
-      },
-      terminate: () => worker.terminate(),
-    };
-  });
-}
-
 export function setRuntimeFallbackCallback(fn) {
   fallbackCallback = typeof fn === "function" ? fn : null;
 }
@@ -269,8 +236,6 @@ export async function installWebHost({ wasmPaths = null, threads = null } = {}) 
     sessionDevice,
     graphSource,
     loadTables,
-    hardwareThreads: () => globalThis.navigator?.hardwareConcurrency || 1,
-    startStftWorkers,
   });
   trackDevices();
   rewriteShaders();

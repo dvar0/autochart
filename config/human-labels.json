@@ -1,6 +1,6 @@
 {
   "generators": {
-    "autochart.fretformer.v1-onnx": "Fretformer 1"
+    "autochart.fretformer.v1-onnx": "Fretformer"
   },
   "components": {
     "demucs": "Demucs audio separation",

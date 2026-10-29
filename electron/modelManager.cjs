@@ -278,33 +278,6 @@ function selectStandardPack(packs, catalog, settings = {}) {
   return runtimeSelection.selectPack(packs, catalog, settings, { platform: CURRENT_PLATFORM });
 }
 
-// Free bytes where a folder is, or will be once it's created. Null if unknown.
-async function freeBytesAt(folder) {
-  if (!folder) return null;
-  let current = path.resolve(String(folder));
-  for (;;) {
-    try {
-      const { bavail, bsize } = await fs.statfs(current);
-      return Number(bavail) * Number(bsize);
-    } catch {
-      const parent = path.dirname(current);
-      if (parent === current) return null;
-      current = parent;
-    }
-  }
-}
-
-// Bytes a pack takes on disk: models sharing a file each keep their own copy,
-// so this can be more than its download.
-function packInstallBytes(pack, catalog) {
-  const files = new Map();
-  for (const id of Array.isArray(pack?.components) ? pack.components : []) {
-    const component = (catalog?.components || []).find((item) => item.id === id);
-    for (const file of component?.files || []) files.set(file.path, Number(file.size) || 0);
-  }
-  return [...files.values()].reduce((sum, size) => sum + size, 0);
-}
-
 function worstStatus(statuses) {
   if (statuses.includes("corrupt")) return "corrupt";
   if (statuses.includes("unsupported")) return "unsupported";
@@ -377,16 +350,16 @@ async function scanComponent(
     }
     const inspected = await inspectFile(file, fileRoots, installedCatalogs);
     files.push(inspected);
-    // A clean source checkout already has a model descriptor, and licenses are
-    // shared between models, so another model's download installs them too.
-    // Those verified files alone are not a partial model installation. Model
-    // data and corrupt files still count for repair.
-    const supportFile = inspected.status === "ready" && (
+    // A clean source checkout already has a model descriptor and licenses.
+    // Those verified source files alone are not a partial model installation.
+    // Installed copies, model data, and corrupt files still count for repair.
+    const checkoutSupportFile = inspected.status === "ready" && (
       (path.basename(file.path) === "manifest.json" &&
         inspected.resolvedPath === path.resolve(developmentModelsRoot, file.path)) ||
-      file.source === "bundled-license"
+      (file.source === "bundled-license" && developmentAssetRoot &&
+        inspected.resolvedPath === path.resolve(developmentAssetRoot, file.path))
     );
-    if (inspected.status !== "missing" && !supportFile) hasInstallationFiles = true;
+    if (inspected.status !== "missing" && !checkoutSupportFile) hasInstallationFiles = true;
   }
 
   const artifactStatuses = files.map((file) => file.status);
@@ -577,12 +550,12 @@ function summarizeGeneratorStatus(requirements, inferredFiles) {
     if (failedComponent.status === "unsupported") {
       message = failedComponent.message || `${failedComponent.label} is not supported on this platform.`;
     } else if (failedComponent.status === "corrupt") {
-      message = `${failedComponent.label} has a damaged file. Repair it in Settings.`;
+      message = `The ${failedComponent.label} needs repair. Open Setup to scan or repair the chart generation package.`;
     } else {
-      message = `${failedComponent.label} isn't downloaded. Download it in Settings.`;
+      message = `The ${failedComponent.label} is not installed. Open Setup to scan or repair the chart generation package.`;
     }
   } else if (failedFile) {
-    message = "A model file is missing. Download the model again in Settings.";
+    message = `The model file ${failedFile.path} is not installed. Open Setup to scan or repair the chart generation package.`;
   }
   return {
     status,
@@ -848,7 +821,6 @@ async function scanModelSetup({
     const status = packComponents.length ? worstStatus(packComponents.map((component) => component.status)) : "missing";
     return {
       ...pack,
-      installBytes: packInstallBytes(pack, loadedCatalog),
       status,
       ready: status === "ready",
       components: packComponents.map((component) => ({
@@ -898,7 +870,6 @@ async function scanModelSetup({
     generatorReadiness,
     readyGeneratorIds,
     generationReady,
-    modelsFolderFreeBytes: await freeBytesAt(settings.modelsFolder),
   };
 }
 

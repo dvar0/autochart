@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, ipcMain, dialog, powerSaveBlocker, protocol, screen, shell } = require("electron");
+const { app, BrowserWindow, Menu, ipcMain, dialog, protocol, screen, shell } = require("electron");
 const { installWindowFit } = require("./windowFit.cjs");
 const fs = require("fs/promises");
 const fsSync = require("fs");
@@ -301,13 +301,6 @@ function sameResolvedPath(left, right) {
 
 
 
-// The renderer sends the picker's title and button in the app's language;
-// anything else falls back to the English.
-function dialogLabels(labels, title, buttonLabel) {
-  const pick = (value, fallback) => (typeof value === "string" && value.trim() && value.length <= 200 ? value : fallback);
-  return { title: pick(labels?.title, title), buttonLabel: pick(labels?.buttonLabel, buttonLabel) };
-}
-
 async function chooseSettingsFolder(key, title, buttonLabel) {
   const defaults = resolveDefaultSettings();
   const current = await readAppSettings();
@@ -483,7 +476,7 @@ async function installDownloadedUpdate() {
   if (mode === "replace") {
     const appImage = process.env.APPIMAGE;
     await appUpdatesModule.replaceAppImage(file, appImage);
-    appUpdatesModule.relaunchAppImage(appImage, process.argv.slice(1));
+    app.relaunch({ execPath: appImage, args: process.argv.slice(1) });
     app.exit(0);
     return { ok: true };
   }
@@ -555,24 +548,24 @@ function registerIpcHandlers() {
     return settingsForRenderer(settings);
   });
 
-  ipcMain.handle("settings:chooseProjectsFolder", async (_event, labels) => {
-    const text = dialogLabels(labels, "Choose Autochart projects folder", "Use this folder");
-    return chooseSettingsFolder("projectsFolder", text.title, text.buttonLabel);
+  ipcMain.handle("settings:chooseProjectsFolder", async () => {
+    return chooseSettingsFolder("projectsFolder", "Choose Autochart projects folder", "Use this folder");
   });
 
-  ipcMain.handle("settings:chooseModelsFolder", async (_event, labels) => {
-    const text = dialogLabels(labels, "Choose chart generation files folder", "Use this folder");
-    return chooseSettingsFolder("modelsFolder", text.title, text.buttonLabel);
+  ipcMain.handle("settings:chooseModelsFolder", async () => {
+    return chooseSettingsFolder("modelsFolder", "Choose chart generation files folder", "Use this folder");
   });
 
-  ipcMain.handle("settings:chooseCacheFolder", async (_event, labels) => {
-    const text = dialogLabels(labels, "Choose a parent folder for Autochart cache storage", "Use this folder");
-    return chooseSettingsFolder("cacheFolder", text.title, text.buttonLabel);
+  ipcMain.handle("settings:chooseCacheFolder", async () => {
+    return chooseSettingsFolder(
+      "cacheFolder",
+      "Choose a parent folder for Autochart cache storage",
+      "Use this folder"
+    );
   });
 
-  ipcMain.handle("settings:chooseCloneHeroLibraryFolder", async (_event, labels) => {
-    const text = dialogLabels(labels, "Choose Clone Hero songs folder", "Use this folder");
-    return chooseSettingsFolder("cloneHeroLibraryFolder", text.title, text.buttonLabel);
+  ipcMain.handle("settings:chooseCloneHeroLibraryFolder", async () => {
+    return chooseSettingsFolder("cloneHeroLibraryFolder", "Choose Clone Hero songs folder", "Use this folder");
   });
 
   ipcMain.handle("settings:clearCloneHeroLibraryFolder", async () => {
@@ -639,7 +632,7 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle("modelSetup:scan", async (_event, options = {}) => {
-    // "Check files" re-verifies every file instead of trusting cached digests.
+    // "Scan Again" re-verifies every file instead of trusting cached digests.
     if (options?.fresh) modelManager.clearDigestCache();
     return scanModelSetup();
   });
@@ -784,7 +777,7 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle("library:exportSong", async (_event, payload) => {
-    const { songId, versionId, albumArt, labels } = normalizeExportPayload(payload);
+    const { songId, versionId, albumArt } = normalizeExportPayload(payload);
     if (!songId) throw new Error("No project selected to export.");
     const win = BrowserWindow.getFocusedWindow();
     const context = await libraryContext();
@@ -792,7 +785,8 @@ function registerIpcHandlers() {
     const defaultName = safeFolderName(song.meta?.title);
 
     const result = await dialog.showOpenDialog(win ?? undefined, {
-      ...dialogLabels(labels, "Choose folder for Clone Hero export", "Export here"),
+      title: "Choose folder for Clone Hero export",
+      buttonLabel: "Export here",
       properties: ["openDirectory", "createDirectory"],
       defaultPath: path.join(app.getPath("documents"), defaultName),
     });
@@ -810,31 +804,6 @@ function registerIpcHandlers() {
       format: out.format,
       message: `Exported to ${out.path}`,
     };
-  });
-
-  // Export all picks once. The renderer holds a grant, never a path.
-  let exportGrant = null;
-  ipcMain.handle("library:chooseExportFolder", async (event, labels) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    const result = await dialog.showOpenDialog(win ?? undefined, {
-      ...dialogLabels(labels, "Choose folder for Clone Hero export", "Export here"),
-      properties: ["openDirectory", "createDirectory"],
-      defaultPath: app.getPath("documents"),
-    });
-    if (result.canceled || !result.filePaths[0]) return { canceled: true };
-    const folder = await fs.realpath(path.resolve(result.filePaths[0]));
-    exportGrant = { id: require("crypto").randomUUID(), sender: event.sender, folder, taken: new Set() };
-    return { canceled: false, grant: exportGrant.id, path: folder };
-  });
-
-  ipcMain.handle("library:exportSongToChosenFolder", async (event, payload = {}) => {
-    const { songId, versionId, albumArt, grant } = normalizeExportPayload(payload);
-    if (!songId) throw new Error("No project selected to export.");
-    if (!exportGrant || exportGrant.id !== grant || exportGrant.sender !== event.sender) {
-      throw new Error("Choose the export folder again.");
-    }
-    const out = await libraryStore.exportSongIntoFolder(await libraryContext(), songId, exportGrant.folder, exportGrant.taken, { versionId, albumArt });
-    return { path: out.path, format: out.format };
   });
 
   ipcMain.handle("library:saveSongToCloneHeroLibrary", async (_event, payload = {}) => {
@@ -938,15 +907,6 @@ function registerIpcHandlers() {
       return { jobId: result.jobId, status: result.status, chartText: result.chartText, inpaint: result.inpaint };
     } catch (err) {
       throw new Error(err.message || "Inpaint failed.");
-    }
-  });
-
-  let queueSleepBlock = null;
-  ipcMain.handle("engine:keepAwake", (_event, on) => {
-    if (on && queueSleepBlock == null) queueSleepBlock = powerSaveBlocker.start("prevent-app-suspension");
-    if (!on && queueSleepBlock != null) {
-      powerSaveBlocker.stop(queueSleepBlock);
-      queueSleepBlock = null;
     }
   });
 

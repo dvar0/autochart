@@ -1,5 +1,4 @@
-import { takeNumber } from "./takeNames.js";
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import * as chartWriter from "@autochart/chart-writer";
 import { DIFF } from "../../data/difficultyMetadata.js";
 import { GAME_LIBRARY_NAME } from "../../data/gameLibrary.js";
@@ -17,21 +16,19 @@ import {
 } from "./edit/chartEditor.js";
 import { isUnsupportedGenerationTarget } from "./generationGate.js";
 import { canRetryUsingCpu } from "./hardwareRecovery.js";
-import { mergeSongMap } from "./liveScore.js";
 import {
   beginExclusiveMediaTransaction,
   beginMediaRequest,
   buildSourceReplacementRecord,
 } from "./sourceReplacement.js";
 import { createEditorState, editorReducer } from "./edit/editorReducer.js";
-import { MODEL_FAMILIES, defaultGeneratorIdFrom, savedGeneratorChoice, selectableGeneratorsFrom } from "../../data/modelFamilies.js";
+import { MODEL_FAMILIES, defaultGeneratorIdFrom, selectableGeneratorsFrom } from "../../data/modelFamilies.js";
 import {
   LITE_FAMILY, LITE_GENERATOR_ID, nextSeparationClock, separationIsSlow, separationSecondsLeft,
 } from "./liteOffer.js";
 import { updateAppSettings } from "../../services/appSettings.js";
-import { countUsage, isWebApp } from "../../services/runtimeBridge.js";
-import { activeModelInstalls, installAssets, subscribeModelInstallEvents, subscribeModelInstalls } from "../../services/modelSetup.js";
-import { generationDownloadSize } from "../../data/generationCatalog.js";
+import { countUsage } from "../../services/runtimeBridge.js";
+import { installAssets, subscribeModelInstallEvents } from "../../services/modelSetup.js";
 import {
   DEFAULT_GENERATION_CONTROLS,
   DEFAULT_GENERATOR_ID,
@@ -59,9 +56,6 @@ import {
   emptyFinalSlots,
   finalSlotsFromRecord,
   finalValidationMessage,
-  getVersionDifficulty,
-  slotsAfterEdit,
-  slotsAfterRemoval,
   versionSourceVariantKey,
 } from "../../services/finalChart.js";
 import {
@@ -72,7 +66,6 @@ import {
   inpaintChart,
   listGenerators,
   prepareDemucs,
-  queueSongRunning,
   requiresPathBackedAudio,
   readEngineCacheFile,
   readDemucsStem,
@@ -80,7 +73,6 @@ import {
   subscribeGenerationEvents,
 } from "../../services/generation.js";
 import { isVideoMedia, makeVideoThumbnail, readMediaFileMetadata } from "../../services/mediaMetadata.js";
-import { unsupportedSongMessage } from "../../services/browserAudio.js";
 import { resolveVideoBackground } from "../../services/videoPreview.js";
 import useLibraryFolderGate, { isMissingLibraryFolderError } from "../../hooks/useLibraryFolderGate.js";
 import {
@@ -93,21 +85,6 @@ import {
   updateSongRecord,
 } from "../../services/songLibrary.js";
 import { DEFAULT_DEMUCS_ID, newSongId } from "../../services/songSchema.js";
-import { queueJobFor, queueJobIdFor, queueRunByJob, stopQueue, subscribeQueue } from "../../services/generationQueue.js";
-import {
-  generatorDifficultyIds,
-  generatorStemSetId,
-  hasSeparation,
-  readsStems,
-  separationStemSet,
-  sourceChartPayloadFromVersions,
-} from "../../services/projectRun.js";
-import { msg, t } from "../../i18n/index.js";
-import { separationLeadInName } from "./separationNames.js";
-import { renderStemWav } from "./stemRender.js";
-import { stemParts, stemRowsFor } from "./stemSets.js";
-
-export { generatorStemSetId, hasSeparation, separationStemSet };
 
 // Inpaint's model: Fretformer 2 stays the Generate model; its Inpaint
 // sibling rewrites picked bars.
@@ -137,12 +114,6 @@ function normalizeSourceArtifactsState(sourceArtifacts = {}) {
       items: Array.isArray(demucs.items) ? demucs.items.filter(Boolean) : [],
     },
   };
-}
-
-// The seconds of silence a separation put in front of the song.
-export function separationLeadInSeconds(artifact) {
-  const transform = artifact?.sourceTransform || sourceTransformFromKey(artifact?.sourceVariantKey);
-  return transform.leadInSilenceSeconds || 0;
 }
 
 function sourceTransformFromKey(key = "lead-in:0") {
@@ -286,6 +257,32 @@ function effectiveGenerator(generators = [], generatorId = "", preferences = {})
   return selectable.find((generator) => generator.id === generatorId) || selectable[0] || generators[0] || null;
 }
 
+// The stem set a generator separates with: v1's htdemucs stems unless the
+// generator names its own (the six-stem models: htdemucs_6s).
+export function generatorStemSetId(generator = null) {
+  const separation = generator?.separation || {};
+  return separation.cacheSubdir ? String(separation.stemSet || separation.cacheSubdir) : "htdemucs";
+}
+
+// False for a model that reads only the mix (Lite): its runs skip separation.
+function readsStems(generator) {
+  return generator?.capabilities?.usesStemCache !== false;
+}
+
+// One separation can hold a stem set per separation model; `stems` is v1's.
+export function separationStemSet(artifact, stemSetId = "htdemucs") {
+  const fromSet = artifact?.stemSets?.[stemSetId]?.stems;
+  if (fromSet && Object.keys(fromSet).length) return fromSet;
+  return stemSetId === "htdemucs" ? artifact?.stems || {} : {};
+}
+
+// Whether a separation holds this stem set: its stems, or (usually) only
+// their mel tables, which is all charts need.
+export function hasSeparation(artifact, stemSetId = "htdemucs") {
+  if (artifact?.stemSets?.[stemSetId]?.melTables) return true;
+  return Object.values(separationStemSet(artifact, stemSetId)).some((stem) => stem?.path);
+}
+
 export function demucsAuditionKey(artifactId, stemSetId, stem) {
   return `${artifactId}:${stemSetId}:${stem}`;
 }
@@ -327,29 +324,22 @@ function demucsArtifactFromResult(result, fallback = {}) {
   };
 }
 
-// A separation's stored tables file as it was when saved.
-function tablesKey(artifact, stemSetId) {
-  const tables = artifact?.stemSets?.[stemSetId]?.melTables;
-  return tables?.path ? `${tables.path}|${JSON.stringify(tables.identity || null)}` : "";
-}
-
 function sourceVariantKeyFromArtifact(artifact = null) {
   return artifact?.sourceVariantKey || artifact?.sourceTransform?.key || "lead-in:0";
 }
 
-// The separation a lead-in's charts use, from its separations (all made with
-// that lead-in): the first of `preferredIds` that holds the stem set, else the
-// newest that does, else the first preferred one (to be filled by the run).
-export function separationForLeadIn(artifacts, preferredIds, stemSetId) {
-  const preferred = preferredIds.map((id) => artifacts.find((artifact) => artifact.id === id)).filter(Boolean);
-  const holds = (artifact) => hasSeparation(artifact, stemSetId);
-  const made = (artifact) => Number(artifact.updatedAt || artifact.createdAt || 0);
-  const newest = artifacts.filter(holds).sort((a, b) => made(b) - made(a))[0];
-  return preferred.find(holds) || newest || preferred[0] || null;
-}
-
 function newDemucsId() {
   return `demucs_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function generatorDifficultyIds(generator) {
+  const raw = Array.isArray(generator?.capabilities?.difficulties)
+    ? generator.capabilities.difficulties
+    : [];
+  const supported = raw
+    .map((value) => String(value || "").trim().toLowerCase())
+    .filter((value) => FINAL_SLOT_ORDER.includes(value));
+  return supported.length ? supported : FINAL_SLOT_ORDER;
 }
 
 function preferredGeneratorDifficulty(generator) {
@@ -359,20 +349,20 @@ function preferredGeneratorDifficulty(generator) {
 
 function stageStatusMessage(event) {
   const names = {
-    queued: msg("Queued generation job"),
-    timing: msg("Detecting timing grid"),
-    smoothing: msg("Smoothing timing grid"),
-    demucs: msg("Preparing Demucs separation"),
-    features: msg("Building stem features"),
-    chart: msg("Generating chart"),
-    done: msg("Finalizing chart"),
-    saved: msg("Loading generated chart"),
+    queued: "Queued generation job",
+    timing: "Detecting timing grid",
+    smoothing: "Smoothing timing grid",
+    demucs: "Preparing Demucs separation",
+    features: "Building stem features",
+    chart: "Generating chart",
+    done: "Finalizing chart",
+    saved: "Loading generated chart",
   };
-  const name = names[event.stage] ? t(names[event.stage]) : event.stage || t("Generation");
-  if (event.cache === "hit") return t("{step}: reused.", { step: name });
-  if (event.status === "completed") return t("{step}: done.", { step: name });
-  if (event.status === "failed") return t("{step}: failed.", { step: name });
-  return t("{step}…", { step: name });
+  const name = names[event.stage] || event.stage || "Generation";
+  if (event.cache === "hit") return `${name} cache hit.`;
+  if (event.status === "completed") return `${name} complete.`;
+  if (event.status === "failed") return `${name} failed.`;
+  return `${name}…`;
 }
 
 // Scrape a percentage out of an engine log line (tqdm bars, "45.2%", etc).
@@ -403,7 +393,7 @@ function generatorStateFromManifest(manifest) {
             status: manifest.status || manifest.setup?.status || "",
           }
         : null,
-    engineError: manifest?.available === false ? manifest.error || t("Generator engine is unavailable.") : "",
+    engineError: manifest?.available === false ? manifest.error || "Generator engine is unavailable." : "",
     preferences: manifest?.preferences || {},
   };
 }
@@ -479,87 +469,7 @@ function chartTextFromPartial(live, difficulty = "expert", metadata = {}) {
   }).text;
 }
 
-// One engine event's effect on a run's state.
-export function runAfterEvent(run, event) {
-  if (event.type === "song_map") return { ...run, map: mergeSongMap(run.map, event) };
-  if (event.type === "stage") {
-    // Engine time, and the queue keeps when a stage began (`since`), so a run
-    // opened partway through still shows real step times.
-    const at = Number(event.time) || Date.now();
-    const status = event.status || "running";
-    const next = {
-      ...run,
-      map: mergeSongMap(run.map, event),
-      stages: {
-        ...run.stages,
-        [event.stage]: {
-          status,
-          cache: event.cache === "hit",
-          downloading: Boolean(event.downloading),
-          since: run.stages?.[event.stage]?.since || Number(event.since) || at,
-          until: status === "running" ? 0 : at,
-        },
-      },
-    };
-    // The ONNX demucs stage emits a `progress` field as an index/total
-    // fraction. Capture it as a 0..100 in-stage percent so the canonical
-    // progress function can map it into the demucs stage range only — it
-    // must never leak as the whole-run percent.
-    if (typeof event.progress === "number" && Number.isFinite(event.progress) && event.stage) {
-      const frac = Math.max(0, Math.min(1, event.progress));
-      next.stageProgress = { ...(run.stageProgress || {}), [event.stage]: frac * 100 };
-    }
-    // The browser version's first run downloads the model: bytes across
-    // the whole download, for the live board.
-    if (event.downloading && Number(event.downloadBytes) > 0) {
-      next.download = { loaded: Number(event.downloadedBytes) || 0, total: Number(event.downloadBytes) };
-    }
-    // Time the separation so a slow device can be offered Lite. Once
-    // it's slow it stays slow for the run, so the offer doesn't flicker.
-    if (event.stage === "demucs" && event.status === "running" && !event.downloading) {
-      next.separationClock = nextSeparationClock(run.separationClock, event);
-      if (!run.slowSeparation && separationIsSlow(next.separationClock)) next.slowSeparation = true;
-    }
-    return next;
-  }
-  if (event.type === "partial_chart") {
-    return { ...run, live: mergePartialChartEvent(run.live, event) };
-  }
-  if (event.type === "analysis_audio") {
-    // The engine cached the run's analysis audio (padded when the run uses
-    // lead-in silence). The live board plays this instead of the unpadded
-    // source so in-flight playback matches the final take's timeline. The
-    // event's lead-in is authoritative — the main process normalizes and
-    // clamps it, and it is what's actually baked into the audio file.
-    const ms = Number(event.leadInSilenceMs);
-    return {
-      ...run,
-      analysisAudioPath: event.path || "",
-      ...(Number.isFinite(ms) ? { leadInSilenceMs: ms, leadInSeconds: ms / 1000 } : {}),
-    };
-  }
-  if (event.type === "runtime_fallback") {
-    // The ONNX session loader latched a failed GPU EP (webgpu/cuda)
-    // to CPU for the rest of this run. Surface it once on the run so the
-    // progress panel can show a quiet inline notice.
-    return run.runtimeFallback ? run : { ...run, runtimeFallback: { from: event.from || "", reason: event.reason || "" } };
-  }
-  if (event.type === "log") {
-    const logs = [...run.logs, { stream: event.stream || "stdout", message: event.message || "" }];
-    const next = { ...run, logs: logs.length > 200 ? logs.slice(logs.length - 200) : logs };
-    // Engine log events carry the stage they belong to; any percent in
-    // the line (e.g. a tqdm bar) becomes real in-stage progress, mapped
-    // into that stage's own range only — never shown raw.
-    const percent = parseLogPercent(event.message);
-    if (percent != null && event.stage) {
-      next.stageProgress = { ...(run.stageProgress || {}), [event.stage]: percent };
-    }
-    return next;
-  }
-  return run;
-}
-
-export function buildLiveGenerationPreview(live, difficulty, metadata) {
+function buildLiveGenerationPreview(live, difficulty, metadata) {
   if (!live) return null;
   const chartText = chartTextFromPartial(live, difficulty, metadata);
   const committedBeats = Number(live.committedBeats) || 0;
@@ -606,23 +516,15 @@ function revokeObjectUrlRef(ref) {
 
 function stemDisplayName(stem, stemSetId = "htdemucs") {
   // htdemucs_6s splits guitar out, so its "other" is everything left over.
-  if (stemSetId !== "htdemucs" && stem === "other") return t("Other stem");
+  if (stemSetId !== "htdemucs" && stem === "other") return "Other stem";
   const names = {
-    guitar: msg("Guitar stem"),
-    other: msg("Guitar / other stem"),
-    drums: msg("Drums stem"),
-    bass: msg("Bass stem"),
-    vocals: msg("Vocals stem"),
+    guitar: "Guitar stem",
+    other: "Guitar / other stem",
+    drums: "Drums stem",
+    bass: "Bass stem",
+    vocals: "Vocals stem",
   };
-  return names[stem] ? t(names[stem]) : t("{stem} stem", { stem });
-}
-
-// Stems heard together ("guitar+drums") read as "Guitar + Drums".
-function stemsDisplayName(stem, stemSetId = "htdemucs") {
-  const parts = stemParts(stem);
-  if (parts.length < 2) return stemDisplayName(stem, stemSetId);
-  const rows = stemRowsFor(stemSetId);
-  return parts.map((id) => t(rows.find((row) => row.id === id)?.label || id)).join(" + ");
+  return names[stem] || `${stem} stem`;
 }
 
 function versionForSave(version) {
@@ -633,6 +535,17 @@ function versionForSave(version) {
 
 function randomSeedValue() {
   return String(Math.floor(1000 + Math.random() * 9999000));
+}
+
+function sourceChartPayloadFromVersions(versions = [], importedSong = null) {
+  const sourceVersion = versions.find((v) => v.source === "imported-chart" && v.chart?.text) || null;
+  const chartText = sourceVersion?.chart?.text || (importedSong?.source !== "generated" ? importedSong?.chart?.text : "") || "";
+  if (!chartText) return null;
+  return {
+    text: chartText,
+    versionId: sourceVersion?.id || "imported",
+    name: sourceVersion?.name || "Imported Clone Hero",
+  };
 }
 
 // A project that ships a human-charted notes.chart reuses its sync track by
@@ -656,16 +569,16 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const [reusedFrom, setReusedFrom] = useState(null);
   const [cachedGeneratorState] = useState(() => generatorStateFromManifest(lastGeneratorManifest));
   const [generators, setGenerators] = useState(cachedGeneratorState.generators);
-  // Model settings from Settings (default model, Inpaint drafting).
+  // Model settings from Settings (default model, Fill-in drafting).
   const [generatorPreferences, setGeneratorPreferences] = useState(cachedGeneratorState.preferences);
   const [generatorId, setGeneratorId] = useState(() => {
     const { generators: cached, preferences } = cachedGeneratorState;
-    const saved = savedGeneratorChoice(importedSong?.settings?.generation);
+    const saved = importedSong?.settings?.generation?.generatorId;
     return saved ? pickGeneratorId(cached, saved, preferences) : defaultGeneratorIdFrom(cached, preferences);
   });
   // True once the model comes from the project or the user. Until then the
   // workspace follows the default model from Settings as the manifest loads.
-  const generatorChosenRef = useRef(Boolean(savedGeneratorChoice(importedSong?.settings?.generation)));
+  const generatorChosenRef = useRef(Boolean(importedSong?.settings?.generation?.generatorId));
   const [setupStatus, setSetupStatus] = useState(cachedGeneratorState.setupStatus);
   const [engineError, setEngineError] = useState(cachedGeneratorState.engineError);
   const [busyAction, setBusyAction] = useState("");
@@ -715,13 +628,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const [pendingAudioFile, setPendingAudioFile] = useState(null);
   const [pendingAlbumFile, setPendingAlbumFile] = useState(null);
   const [pendingAlbumUrl, setPendingAlbumUrl] = useState(null);
-  // The saved cover was taken off (the generated one shows); the next save
-  // removes it from the project.
-  const [albumCleared, setAlbumCleared] = useState(false);
-  // Separations whose stored tables can't be read any more (the cache was
-  // cleared since). They show as not separated; the next chart separates the
-  // song again. Keyed by file identity, so a fresh separation counts again.
-  const [goneTables, setGoneTables] = useState(() => new Set());
   const [background, setBackground] = useState(null);
   const [pendingBgFile, setPendingBgFile] = useState(null);
   const [pendingBgFromAudio, setPendingBgFromAudio] = useState(false);
@@ -737,7 +643,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const [workTab, setWorkTab] = useState("generate");
   const [editorState, dispatchEditor] = useReducer(editorReducer, undefined, () => createEditorState(null));
   const [editorSourceVersionId, setEditorSourceVersionId] = useState("");
-  // The Inpaint model picked for the take open in the editor (sourceKey).
+  // The Fill-in model picked for the take open in the editor (sourceKey).
   const [inpaintPick, setInpaintPick] = useState({ sourceKey: "", generatorId: "" });
   const [editorDraftVersionId, setEditorDraftVersionId] = useState("");
   const [editorDirty, setEditorDirty] = useState(false);
@@ -749,8 +655,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const [editorPlayRequest, setEditorPlayRequest] = useState(null);
   const [editorPlaying, setEditorPlaying] = useState(false);
   const editorSavingRef = useRef(false);
-  // Edits made this session whose place in the final chart isn't saved yet.
-  const editSlotsUnsavedRef = useRef(new Set());
   const editorRevisionRef = useRef(0);
   editorRevisionRef.current = editorState.revision;
   const [localVersions, setLocalVersions] = useState([]);
@@ -768,8 +672,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const [demucsAudition, setDemucsAudition] = useState(null);
   const [demucsAuditionLoadingKey, setDemucsAuditionLoadingKey] = useState("");
   const [demucsAuditionMode, setDemucsAuditionMode] = useState("single");
-  // The separation the Separation stage shows (its card is picked in the deck).
-  const [demucsViewId, setDemucsViewId] = useState("");
   const pendingAlbumUrlRef = useRef(null);
   const pendingBgUrlRef = useRef(null);
   const demucsAuditionUrlRef = useRef(null);
@@ -813,7 +715,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         if (!active) return;
         setGenerators([]);
         setSetupStatus(null);
-        setEngineError(err.message || t("Generator engine is unavailable."));
+        setEngineError(err.message || "Generator engine is unavailable.");
       });
     return () => {
       active = false;
@@ -849,107 +751,96 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
           matched = true;
           return { ...run, finishedAt: Date.now(), ok: false, canceled: true, error: "", stopping: false };
         });
-        if (matched) setStatusMsg(t("Stopped."));
+        if (matched) setStatusMsg("Stopped.");
         return;
       }
-      if (event.type === "error") {
-        setStatusMsg(event.message || t("Generation failed."));
+      if (event.type === "stage") {
+        setStatusMsg(stageStatusMessage(event));
+        setGenRun((run) => {
+          if (!forActiveRun(run)) return run;
+          const next = {
+            ...run,
+            stages: {
+              ...run.stages,
+              [event.stage]: { status: event.status || "running", cache: event.cache === "hit", downloading: Boolean(event.downloading) },
+            },
+          };
+          // The ONNX demucs stage emits a `progress` field as an index/total
+          // fraction. Capture it as a 0..100 in-stage percent so the canonical
+          // progress function can map it into the demucs stage range only — it
+          // must never leak as the whole-run percent.
+          if (typeof event.progress === "number" && Number.isFinite(event.progress) && event.stage) {
+            const frac = Math.max(0, Math.min(1, event.progress));
+            next.stageProgress = { ...(run.stageProgress || {}), [event.stage]: frac * 100 };
+          }
+          // The browser version's first run downloads the model: bytes across
+          // the whole download, for the live board.
+          if (event.downloading && Number(event.downloadBytes) > 0) {
+            next.download = { loaded: Number(event.downloadedBytes) || 0, total: Number(event.downloadBytes) };
+          }
+          // Time the separation so a slow device can be offered Lite. Once
+          // it's slow it stays slow for the run, so the offer doesn't flicker.
+          if (event.stage === "demucs" && event.status === "running" && !event.downloading) {
+            next.separationClock = nextSeparationClock(run.separationClock, event);
+            if (!run.slowSeparation && separationIsSlow(next.separationClock)) next.slowSeparation = true;
+          }
+          return next;
+        });
+      } else if (event.type === "partial_chart") {
         setGenRun((run) =>
-          forActiveRun(run) ? { ...run, error: event.message || t("Generation failed.") } : run
+          forActiveRun(run)
+            ? {
+                ...run,
+                live: mergePartialChartEvent(run.live, event),
+              }
+            : run
         );
-        return;
+      } else if (event.type === "analysis_audio") {
+        // The engine cached the run's analysis audio (padded when the run uses
+        // lead-in silence). The live board plays this instead of the unpadded
+        // source so in-flight playback matches the final take's timeline. The
+        // event's lead-in is authoritative — the main process normalizes and
+        // clamps it, and it is what's actually baked into the audio file.
+        setGenRun((run) => {
+          if (!forActiveRun(run)) return run;
+          const ms = Number(event.leadInSilenceMs);
+          return {
+            ...run,
+            analysisAudioPath: event.path || "",
+            ...(Number.isFinite(ms) ? { leadInSilenceMs: ms, leadInSeconds: ms / 1000 } : {}),
+          };
+        });
+      } else if (event.type === "runtime_fallback") {
+        // The ONNX session loader latched a failed GPU EP (webgpu/cuda)
+        // to CPU for the rest of this run. Surface it once on the run so the
+        // progress panel can show a quiet inline notice.
+        setGenRun((run) =>
+          forActiveRun(run) && !run.runtimeFallback
+            ? { ...run, runtimeFallback: { from: event.from || "", reason: event.reason || "" } }
+            : run
+        );
+      } else if (event.type === "log") {
+        setGenRun((run) => {
+          if (!forActiveRun(run)) return run;
+          const logs = [...run.logs, { stream: event.stream || "stdout", message: event.message || "" }];
+          const next = { ...run, logs: logs.length > 200 ? logs.slice(logs.length - 200) : logs };
+          // Engine log events carry the stage they belong to; any percent in
+          // the line (e.g. a tqdm bar) becomes real in-stage progress, mapped
+          // into that stage's own range only — never shown raw.
+          const percent = parseLogPercent(event.message);
+          if (percent != null && event.stage) {
+            next.stageProgress = { ...(run.stageProgress || {}), [event.stage]: percent };
+          }
+          return next;
+        });
+      } else if (event.type === "error") {
+        setStatusMsg(event.message || "Generation failed.");
+        setGenRun((run) =>
+          forActiveRun(run) ? { ...run, error: event.message || "Generation failed." } : run
+        );
       }
-      if (event.type === "stage") setStatusMsg(stageStatusMessage(event));
-      setGenRun((run) => (forActiveRun(run) ? runAfterEvent(run, event) : run));
     });
   }, []);
-
-  // A take the queue finishes for this open project joins its takes and final
-  // chart without touching what's on screen, unless the run was being watched.
-  useEffect(() => {
-    if (!songId) return undefined;
-    return subscribeGenerationEvents(async (event) => {
-      if (event?.type !== "project_saved" || event.projectId !== songId || !queueSongRunning()) return;
-      const watched = watchedJobRef.current === event.jobId;
-      try {
-        const record = await getSongRecord(songId);
-        if (!record) return;
-        const versions = playableVersionsFromRecord(record);
-        setLocalVersions((current) => [...current, ...versions.filter((version) => !current.some((item) => item.id === version.id))]);
-        setFinalSlots(finalSlotsFromRecord(record, versions));
-        setSourceArtifacts(normalizeSourceArtifactsState(record.sourceArtifacts));
-        const newest = versions.filter((version) => version.source === "generated").at(-1);
-        if (newest && watched) {
-          if (!previewPlayingRef.current && previewModeRef.current !== "compare") setSingleVersion(newest.id);
-          setJustGeneratedId(newest.id);
-          if (justGeneratedTimer.current) clearTimeout(justGeneratedTimer.current);
-          justGeneratedTimer.current = setTimeout(() => setJustGeneratedId(""), 1700);
-        }
-      } catch (error) {
-        console.warn("[generation] Could not add the queue's take:", error);
-      }
-    });
-  }, [songId]);
-
-  // While the queue charts this project, the page shows that run as its own:
-  // the same progress and live notes, caught up from what the queue has seen.
-  const watchedJobId = useSyncExternalStore(subscribeQueue, () => queueJobIdFor(songId));
-  const watchedJobRef = useRef("");
-  useEffect(() => {
-    if (watchedJobId) {
-      if (genRun?.jobId === watchedJobId) return;
-      if (busyAction && !watchedJobRef.current) return;
-      const job = queueJobFor(songId);
-      if (!job) return;
-      watchedJobRef.current = job.jobId;
-      setGenRun(job.events.reduce(runAfterEvent, {
-        songId,
-        jobId: job.jobId,
-        watching: true,
-        startedAt: job.startedAt,
-        finishedAt: 0,
-        ok: false,
-        canceled: false,
-        stopping: false,
-        error: "",
-        stages: {},
-        logs: [],
-        live: null,
-        runtimeFallback: null,
-        hardwareMode: job.hardwareMode === "cpu" ? "cpu" : "auto",
-        generatorId: job.generatorId,
-        difficulty: job.difficulty,
-        leadInSilenceMs: 0,
-        leadInSeconds: 0,
-        metadata: { title: job.title, artist: job.artist, charter: "Autochart", genre: "" },
-        summary: [
-          job.generatorLabel,
-          DIFF[job.difficulty]?.name || job.difficulty,
-          job.presetName && t(job.presetName),
-          ...job.style.map(({ name, value }) => `${t(name)} ${value}`),
-        ].filter(Boolean).join(" · "),
-      }));
-      setBusyAction("generating");
-      setLiveStageFocused(previewModeRef.current !== "compare" && !previewPlayingRef.current);
-      return;
-    }
-    const jobId = watchedJobRef.current;
-    if (!jobId) return;
-    watchedJobRef.current = "";
-    setBusyAction("");
-    setStatusMsg("");
-    const ended = queueRunByJob(jobId);
-    setGenRun((run) => (run?.jobId === jobId && !run.finishedAt
-      ? {
-          ...run,
-          finishedAt: Date.now(),
-          stopping: false,
-          ok: ended?.status === "done",
-          canceled: ended?.status === "waiting",
-          error: ended?.status === "failed" ? ended.error : "",
-        }
-      : run));
-  }, [watchedJobId, songId, genRun?.jobId, busyAction]);
 
   // Drop a stale progress report when the user moves to a different song.
   // The run's songId is updated when a fresh generation saves a new record,
@@ -976,7 +867,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       setDetails(EMPTY_DETAILS);
       setPendingAudioFile(null);
       setPendingAlbumFile(null);
-      setAlbumCleared(false);
       setPendingAlbumUrl(null);
       setBackground(null);
       setPendingBgFile(null);
@@ -1017,14 +907,15 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     setBackground(importedSong.background || null);
     setPendingAudioFile(null);
     setPendingAlbumFile(null);
-    setAlbumCleared(false);
     setPendingAlbumUrl(null);
     setPendingBgFromAudio(false);
     const versions = importedSong.versions || [];
     // Reopen a project on the model it last generated with (when installed).
-    const savedGeneratorId = savedGeneratorChoice(importedSong.settings?.generation);
-    generatorChosenRef.current = Boolean(savedGeneratorId);
-    setGeneratorId(savedGeneratorId || defaultGeneratorIdFrom(generators, generatorPreferences));
+    const savedGeneratorId = importedSong.settings?.generation?.generatorId;
+    if (savedGeneratorId) {
+      generatorChosenRef.current = true;
+      setGeneratorId(savedGeneratorId);
+    }
     setGenerationControls(
       controlsFromSavedGeneration(
         importedSong.settings?.generation,
@@ -1073,7 +964,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   // Cover extraction follows video readiness without holding up import,
   // playback, or generation. A source change/unmount discards stale results.
   useEffect(() => {
-    if (background?.type !== "video" || importedSong?.albumUrl || pendingAlbumUrlRef.current || albumCleared) return;
+    if (background?.type !== "video" || importedSong?.albumUrl || pendingAlbumUrlRef.current) return;
     let active = true;
     (async () => {
       try {
@@ -1097,7 +988,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       }
     })();
     return () => { active = false; };
-  }, [background, importedSong?.albumUrl, songId, albumCleared]);
+  }, [background, importedSong?.albumUrl, songId]);
 
   const pickBackground = (kind) => (e) => {
     const f = e.target.files?.[0];
@@ -1110,36 +1001,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     setPendingBgFile(f);
     setPendingBgFromAudio(false);
     setBackground({ type, url, file: f });
-  };
-
-  // A cover picked for the song; saved with the project, like its details.
-  const pickAlbumArt = (e) => {
-    const f = e.target.files?.[0];
-    e.target.value = "";
-    if (!f || busy) return;
-    if (!/^image\/(png|jpe?g|gif|webp)$/i.test(f.type || "") && !/\.(png|jpe?g|gif|webp)$/i.test(f.name || "")) {
-      setStatusMsg(t("Pick a PNG, JPEG, GIF or WebP image for the cover."));
-      return;
-    }
-    if (f.size > 24 * 1024 * 1024) {
-      setStatusMsg(t("That image is too big for a cover (24 MB at most)."));
-      return;
-    }
-    revokeObjectUrlRef(pendingAlbumUrlRef);
-    const url = URL.createObjectURL(f);
-    pendingAlbumUrlRef.current = url;
-    setPendingAlbumFile(f);
-    setPendingAlbumUrl(url);
-    setAlbumCleared(false);
-  };
-
-  // Back to the generated cover.
-  const clearAlbumArt = () => {
-    if (busy) return;
-    revokeObjectUrlRef(pendingAlbumUrlRef);
-    setPendingAlbumFile(null);
-    setPendingAlbumUrl(null);
-    setAlbumCleared(true);
   };
 
   const clearBackground = () => {
@@ -1156,33 +1017,21 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     handleMediaFile(f);
   };
 
-  // On desktop a song brought in is saved as a project right away (a new
-  // one, if a song is already open), so it's in the Library even before
-  // anything is generated. The web keeps a new song unsaved until its first
-  // run: its projects live in the tab, and a save counts as unexported work.
   const handleMediaFile = async (f) => {
     if (!f) return;
-    const unsupported = await unsupportedSongMessage(f);
-    if (unsupported) {
-      setStatusMsg(unsupported);
-      return;
-    }
-    const saveNow = Boolean(songId) || !isWebApp();
-    // A new project's read can be superseded (StrictMode mounts it twice);
-    // only the latest request saves.
     const transaction = songId ? beginExclusiveMediaTransaction(mediaTransactionRef) : null;
     if (songId && !transaction) return;
     const request = beginMediaRequest(mediaRequestRef);
-    setStatusMsg(t("Reading media metadata…"));
-    if (saveNow) setBusyAction("replacing-source");
+    setStatusMsg("Reading media metadata…");
+    if (songId) setBusyAction("replacing-source");
     try {
       const [info, previewBuffer] = await Promise.all([
         readMediaFileMetadata(f, { skipVideoThumbnail: true }),
-        saveNow ? f.arrayBuffer() : Promise.resolve(null),
+        songId ? f.arrayBuffer() : Promise.resolve(null),
       ]);
       if (!request.isCurrent()) return;
 
-      if (saveNow) {
+      if (songId) {
         const replacementRecord = buildSourceReplacementRecord({
           file: f,
           mediaInfo: info,
@@ -1191,7 +1040,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         const saved = await saveSongRecord(replacementRecord);
         if (!request.isCurrent()) return;
         const persisted = await getSongRecord(saved.id);
-        if (!persisted) throw new Error("The new project could not be reloaded.");
+        if (!persisted) throw new Error("The replacement project could not be reloaded.");
         const payload = await recordToImported(persisted, { audioBuffer: previewBuffer });
         if (!request.isCurrent()) return;
         pendingSeedSongIdRef.current = null;
@@ -1223,11 +1072,9 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         const albumUrl = URL.createObjectURL(info.albumBlob);
         pendingAlbumUrlRef.current = albumUrl;
         setPendingAlbumFile(info.albumBlob);
-        setAlbumCleared(false);
         setPendingAlbumUrl(albumUrl);
       } else {
         setPendingAlbumFile(null);
-        setAlbumCleared(false);
         setPendingAlbumUrl(null);
       }
 
@@ -1253,14 +1100,14 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         charter: "Autochart",
       });
       setStatusMsg(info.albumBlob || isVideoMedia(f)
-        ? t("Media metadata loaded.")
-        : t("Media loaded. No embedded cover found."));
+        ? "Media metadata loaded."
+        : "Media loaded. No embedded cover found.");
     } catch (err) {
       if (!request.isCurrent()) return;
-      setStatusMsg(err.message || t("Could not read or save source media."));
+      setStatusMsg(err.message || "Could not read or save source media.");
     } finally {
       transaction?.release();
-      if (request.isCurrent() && saveNow) setBusyAction("");
+      if (request.isCurrent() && songId) setBusyAction("");
     }
   };
 
@@ -1286,11 +1133,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       : sourceTransformFromControls(generationControls);
     return {
       difficulty: generationSettings.difficulty,
-      generation: {
-        ...generationSettings.generation,
-        sourceTransform,
-        ...(generatorChosenRef.current ? { modelPicked: true } : {}),
-      },
+      generation: { ...generationSettings.generation, sourceTransform },
       sourceTransform,
       demucsSeparation: activeDemucsArtifact,
       ...(activeId ? { activeVersionId: activeId } : {}),
@@ -1305,13 +1148,13 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     : DEFAULT_TIMING_DETECTOR_ID;
   const usesSourceChartSync = generationControls.timingDetector === SOURCE_CHART_TIMING_DETECTOR_ID;
   const sourceAudioBuffer = importedSong?.audioBuffer || null;
-  const albumUrl = albumCleared ? null : pendingAlbumUrl || importedSong?.albumUrl || null;
+  const albumUrl = pendingAlbumUrl || importedSong?.albumUrl || null;
   const sourceAudioFile = pendingAudioFile || importedSong?.audioFile || null;
   const sourceAudioName = pendingAudioFile?.name || importedSong?.audioName || "";
   const sourceAudioMeta = pendingAudioFile
-    ? `${formatBytes(pendingAudioFile.size)}${pendingBgFromAudio ? ` · ${t("video background")}` : ""}`
+    ? `${formatBytes(pendingAudioFile.size)}${pendingBgFromAudio ? " · video background" : ""}`
     : importedSong?.audioName
-      ? t("Imported media")
+      ? "Imported media"
       : "";
   const normalizedSourceArtifacts = normalizeSourceArtifactsState(sourceArtifacts);
   const currentSourceTransform = usesSourceChartSync ? sourceTransformFromKey() : sourceTransformFromControls(generationControls);
@@ -1328,15 +1171,10 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     normalizedSourceArtifacts.demucs.activeBySourceVariant?.[currentSourceTransform.key] ||
     (currentSourceTransform.key === "lead-in:0" ? normalizedSourceArtifacts.demucs.activeId : "") ||
     defaultCurrentDemucsId;
-  // New charts use this lead-in's separation. Separating again gives the same
-  // stems, so one per lead-in is enough; of older duplicates, the picked one
-  // wins unless only another holds the selected model's stems.
-  const chartStemSetId = generatorStemSetId(effectiveGenerator(generators, generatorId, generatorPreferences));
-  const activeDemucsArtifact = separationForLeadIn(
-    compatibleDemucsArtifacts,
-    [preferredDemucsId, defaultCurrentDemucsId],
-    chartStemSetId
-  ) || defaultDemucsArtifact(null, currentSourceTransform);
+  const activeDemucsArtifact =
+    compatibleDemucsArtifacts.find((artifact) => artifact.id === preferredDemucsId) ||
+    compatibleDemucsArtifacts.find((artifact) => artifact.id === defaultCurrentDemucsId) ||
+    defaultDemucsArtifact(null, currentSourceTransform);
   const activeDemucsId = activeDemucsArtifact.id;
 
   const versionOptions = localVersions.length
@@ -1371,10 +1209,10 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
           availableDifficulties: FINAL_SLOT_ORDER.filter((difficulty) => slots[difficulty]),
         },
       });
-      if (!quiet) setStatusMsg(t("Final chart saved."));
+      if (!quiet) setStatusMsg("Final chart assignment saved.");
       onSaved?.();
     } catch (err) {
-      setStatusMsg(err.message || t("Could not save the final chart."));
+      setStatusMsg(err.message || "Could not save final chart assignment.");
     }
   };
 
@@ -1402,7 +1240,11 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       const sourceVersions = versionOptions.filter(
         (item) => item.id !== version.id && item.id !== FINAL_VERSION_ID
       );
-      const cleanSlots = slotsAfterRemoval(finalSlots, version, sourceVersions);
+      const nextSlots = FINAL_SLOT_ORDER.reduce((slots, difficulty) => {
+        slots[difficulty] = finalSlots[difficulty] === version.id ? "" : finalSlots[difficulty] || "";
+        return slots;
+      }, {});
+      const cleanSlots = cleanFinalSlots(nextSlots, sourceVersions);
       const fallbackVersion =
         sourceVersions.find((item) => item.source === "generated") ||
         sourceVersions.find((item) => item.source === "imported-chart") ||
@@ -1439,10 +1281,10 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         resetEditorSession();
         setWorkTab("generate");
       }
-      setStatusMsg(t("Removed {take}.", { take: version.name }));
+      setStatusMsg(`Removed ${version.name}.`);
       onSaved?.();
     } catch (err) {
-      setStatusMsg(err.message || t("Could not remove take."));
+      setStatusMsg(err.message || "Could not remove take.");
     } finally {
       setBusyAction("");
     }
@@ -1472,7 +1314,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
 
   const handleSave = async () => {
     if (!songId) {
-      setStatusMsg(t("Import a song from the Library before saving."));
+      setStatusMsg("Import a song from the Library before saving.");
       return;
     }
     const saveVersionId = activeVersionId || singleVersion;
@@ -1501,9 +1343,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       if (pendingAlbumFile) {
         blobPatch.albumArt = pendingAlbumFile;
         assetPatch.albumArt = pendingAlbumFile.name || "album.bin";
-      } else if (albumCleared) {
-        blobPatch.albumArt = null;
-        assetPatch.albumArt = null;
       }
       if (pendingBgFile) {
         const bgType = isVideoMedia(pendingBgFile) ? "video" : "image";
@@ -1519,14 +1358,13 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       }
       await updateSongRecord(songId, patch);
       await refreshImportedSong(saveVersionId);
-      // The shown cover stays as picked (the project as opened still has the old one).
       setPendingAlbumFile(null);
       setPendingBgFile(null);
       setPendingBgFromAudio(false);
       onSaved?.();
-      setStatusMsg(t("Project saved."));
+      setStatusMsg("Project saved.");
     } catch (err) {
-      setStatusMsg(err.message || t("Save failed"));
+      setStatusMsg(err.message || "Save failed");
     } finally {
       setBusyAction("");
     }
@@ -1536,10 +1374,10 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     if (!songId) return;
     try {
       await updateSongRecord(songId, { sourceArtifacts: nextArtifacts });
-      if (!quiet) setStatusMsg(t("Separation choice saved."));
+      if (!quiet) setStatusMsg("Separation choice saved.");
       onSaved?.();
     } catch (err) {
-      setStatusMsg(err.message || t("Could not save separation choice."));
+      setStatusMsg(err.message || "Could not save separation choice.");
     }
   };
   const ensurePathBackedAudioSource = (_audioFile, storedSource = null) => {
@@ -1553,7 +1391,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     return { source: null, persisted: false };
   };
 
-  const selectDemucsSeparation = async (id) => {
+  const selectDemucsSeparation = async (id, { quiet = false } = {}) => {
     const nextId = id || defaultDemucsIdForSourceVariant(currentSourceTransform.key);
     const artifact = demucsArtifacts.find((item) => item.id === nextId) || null;
     const sourceVariantKey = artifact?.sourceVariantKey || currentSourceTransform.key;
@@ -1570,6 +1408,8 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     };
     setSourceArtifacts(nextArtifacts);
     await persistSourceArtifacts(nextArtifacts);
+    if (quiet) return;
+    setStatusMsg(`${artifact?.name || "Selected separation"} ${compactSourceVariantLabel(artifact?.sourceTransform || currentSourceTransform)} is active for matching charts.`);
   };
 
   // `generator` picks the separation model (its stem set); the selected model by
@@ -1582,12 +1422,12 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       : generators.find((g) => readsStems(g) && generatorStemSetId(g) === generatorStemSetId(pickedGenerator)) || pickedGenerator;
     const runAudioFile = pendingAudioFile || importedSong?.audioFile || null;
     if (!runAudioFile) {
-      setStatusMsg(t("Choose a media file before separating."));
+      setStatusMsg("Choose a media file before preparing Demucs.");
       return null;
     }
     const generatorSetup = generator?.setup;
     if (generatorSetup && !generatorSetup.ready) {
-      setStatusMsg(generatorSetup.message || t("Separation needs setup before this model can run."));
+      setStatusMsg(generatorSetup.message || "Demucs preparation needs setup before this generator can run.");
       return null;
     }
 
@@ -1597,7 +1437,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     const generatedIndex = demucsArtifacts.filter(
       (artifact) => (artifact.engineId || artifact.id) !== DEFAULT_DEMUCS_ID && artifact.sourceVariantKey === runSourceTransform.key
     ).length + 1;
-    const runName =
+    const separationName =
       name ||
       existing?.name ||
       ((existing?.engineId || separationId) === DEFAULT_DEMUCS_ID
@@ -1605,7 +1445,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         : `Regenerated separation ${generatedIndex}${runSourceTransform.leadInSilenceMs ? ` (${runSourceTransform.label})` : ""}`);
 
     setBusyAction("separating");
-    setStatusMsg(t("Separating stems…"));
+    setStatusMsg("Preparing Demucs separation…");
     try {
       const runAudioResolution = ensurePathBackedAudioSource(
         runAudioFile,
@@ -1617,7 +1457,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         audioSource: runAudioResolution.source,
         generatorId: generator?.id || generatorId,
         separationId: existing?.engineId || separationId,
-        name: runName,
+        name: separationName,
         metadata: details,
         sourceTransform: runSourceTransform,
         needStems,
@@ -1625,7 +1465,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       const artifact = demucsArtifactFromResult(result, {
         ...existing,
         id: separationId,
-        name: runName,
+        name: separationName,
         sourceTransform: runSourceTransform,
         sourceVariantKey: runSourceTransform.key,
       });
@@ -1636,11 +1476,10 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       );
       setSourceArtifacts(nextArtifacts);
       if (songId) await persistSourceArtifacts(nextArtifacts);
-      setDemucsViewId(artifact.id);
-      setStatusMsg(t("Stems ready ({leadIn}).", { leadIn: separationLeadInName(artifact) }));
+      setStatusMsg(`${artifact.name} ${compactSourceVariantLabel(artifact.sourceTransform)} is ready${makeActive ? " and active for matching charts" : ""}.`);
       return artifact;
     } catch (err) {
-      setStatusMsg(err.message || t("Separation failed."));
+      setStatusMsg(err.message || "Demucs preparation failed.");
       throw err;
     } finally {
       setBusyAction("");
@@ -1648,43 +1487,37 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   };
 
   // stemSetId says which model's stems to play (defaults to the selected
-  // model's). Kept stem files play as they are; otherwise the stem is made
-  // from the separation's mel tables, never by separating again.
+  // model's); a missing set is separated on demand with the model that makes it.
   const loadDemucsStem = async (artifact, stem, { activate = false, stemSetId = generatorStemSetId(selectedGenerator) } = {}) => {
     if (!artifact) return null;
     const key = demucsAuditionKey(artifact.id, stemSetId, stem);
+    setDeckTab("demucs");
     setDemucsAuditionLoadingKey(key);
     setStatusMsg("");
     try {
-      // Stems heard together are made from the tables even when kept as files.
-      const stemInfo = stemParts(stem).length > 1 ? null : separationStemSet(artifact, stemSetId)?.[stem];
-      const tablesPath = artifact.stemSets?.[stemSetId]?.melTables?.path || "";
-      let data;
-      let mime;
-      if (stemInfo?.path) {
-        data = await readDemucsStem(stemInfo.path);
-        mime = stemInfo.mime || (stemInfo.format === "wav" ? "audio/wav" : "audio/flac");
-      } else if (tablesPath && sourceAudioBuffer) {
-        const transform = artifact.sourceTransform || sourceTransformFromKey(artifact.sourceVariantKey);
-        data = await renderStemWav({
-          songBytes: sourceAudioBuffer,
-          leadInSeconds: transform.leadInSilenceSeconds || 0,
-          tablesPath,
-          rows: stemRowsFor(stemSetId),
-          stem,
+      let readyArtifact = artifact;
+      if (!separationStemSet(readyArtifact, stemSetId)?.[stem]?.path) {
+        readyArtifact = await prepareDemucsSeparation({
+          id: artifact.id,
+          name: artifact.name,
+          makeActive: artifact.id === activeDemucsId,
+          sourceTransform: artifact.sourceTransform || sourceTransformFromKey(artifact.sourceVariantKey),
+          generator: generatorForStemSet(stemSetId) || selectedGenerator,
+          needStems: true,
         });
-        mime = "audio/wav";
-      } else {
-        throw new Error(t("This separation has no {stem} stem.", { stem: stemsDisplayName(stem, stemSetId).toLowerCase() }));
       }
+      const stemInfo = separationStemSet(readyArtifact, stemSetId)?.[stem];
+      if (!stemInfo?.path) throw new Error(`No ${stemDisplayName(stem, stemSetId).toLowerCase()} was found for ${readyArtifact?.name || "this separation"}.`);
+      const data = await readDemucsStem(stemInfo.path);
+      const mime = stemInfo.mime || (stemInfo.format === "wav" ? "audio/wav" : "audio/flac");
       const url = URL.createObjectURL(new Blob([data], { type: mime }));
       const nextAudition = {
-        id: artifact.id,
-        name: artifact.name,
+        id: readyArtifact.id,
+        name: readyArtifact.name,
         stem,
         stemSet: stemSetId,
-        stemName: stemsDisplayName(stem, stemSetId),
-        label: `${separationLeadInName(artifact)} · ${stemsDisplayName(stem, stemSetId)}`,
+        stemName: stemDisplayName(stem, stemSetId),
+        label: `${readyArtifact.name} · ${stemDisplayName(stem, stemSetId)}`,
         url,
         data,
         mime,
@@ -1696,54 +1529,31 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       }
       return nextAudition;
     } catch (err) {
-      setStatusMsg(err.message || t("Could not play the separated audio."));
+      setStatusMsg(err.message || "Could not audition separated audio.");
       throw err;
     } finally {
       setDemucsAuditionLoadingKey("");
     }
   };
 
-  const stopDemucsAudition = () => {
-    revokeObjectUrlRef(demucsAuditionUrlRef);
-    setDemucsAudition(null);
-  };
-
   const auditionDemucsStem = (artifact, stem, stemSetId) =>
     loadDemucsStem(artifact, stem, { activate: true, ...(stemSetId ? { stemSetId } : {}) });
-
-  // A stem (or "mix", or ids joined with "+") heard live on the Separation
-  // stage: StemLivePlayer streams it from the song and the tables, so nothing
-  // is loaded here.
-  const listenLive = (artifact, stem, stemSetId = generatorStemSetId(selectedGenerator)) => {
-    if (!artifact) return;
-    const stemName = stem === "mix" ? t("Full song") : stemsDisplayName(stem, stemSetId);
-    revokeObjectUrlRef(demucsAuditionUrlRef);
-    setDemucsAudition({
-      id: artifact.id,
-      name: artifact.name,
-      stem,
-      stemSet: stemSetId,
-      stemName,
-      label: `${separationLeadInName(artifact)} · ${stemName}`,
-      live: true,
-    });
-  };
 
   const handleGenerate = async ({ hardwareMode, settingsSnapshot, sourceSnapshot } = {}) => {
     if (generationInFlightRef.current) return;
     const runAudioFile = pendingAudioFile || importedSong?.audioFile || null;
     if (!runAudioFile) {
-      setStatusMsg(t("Choose a media file before generating a chart."));
+      setStatusMsg("Choose a media file before generating a chart.");
       return;
     }
     const generatorSetup = selectedGenerator?.setup;
     if (generatorSetup && !generatorSetup.ready) {
-      setStatusMsg(generatorSetup.message || t("Chart generation needs setup before this model can run."));
+      setStatusMsg(generatorSetup.message || "Chart generation needs setup before this generator can run.");
       return;
     }
     if ((activeDemucsArtifact?.engineId || activeDemucsArtifact?.id) !== DEFAULT_DEMUCS_ID && !activeDemucsArtifact?.cache?.workspace) {
       setDeckTab("demucs");
-      setStatusMsg(t("Separate the song again, or pick another separation, before generating a chart."));
+      setStatusMsg("Prepare or reselect the Demucs separation before generating a chart.");
       return;
     }
     generationInFlightRef.current = true;
@@ -1762,7 +1572,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       runSettings = settingsSnapshot || buildRunSettings();
       const runUsesSourceChartSync = runSettings.generation.resolved.timingDetector === SOURCE_CHART_TIMING_DETECTOR_ID;
       if (runUsesSourceChartSync && !sourceChartPayload?.text) {
-        setStatusMsg(t("Imported chart sync needs the song's notes.chart."));
+        setStatusMsg("Imported chart sync needs a source notes.chart.");
         return;
       }
       const runSeed = runSettings.generation.resolved.seed;
@@ -1832,9 +1642,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         if (pendingAlbumFile) {
           mediaPatch._blobs.albumArt = pendingAlbumFile;
           mediaPatch.assets.albumArt = pendingAlbumFile.name || "album.bin";
-        } else if (albumCleared) {
-          mediaPatch._blobs.albumArt = null;
-          mediaPatch.assets.albumArt = null;
         }
         if (pendingBgFile) {
           const type = isVideoMedia(pendingBgFile) ? "video" : "image";
@@ -1865,7 +1672,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         live: null,
         runtimeFallback: null,
         hardwareMode: hardwareMode === "cpu" ? "cpu" : "auto",
-        waitingForQueue: queueSongRunning(),
         willSeparate: readsStems(selectedGenerator) && !separationIsCached(runDemucsSeparation, selectedGenerator),
         generatorId: runSettings.generation.generatorId,
         difficulty: runSettings.difficulty,
@@ -1909,7 +1715,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         parentVersionId: selectedSingleVersion?.id || null,
       });
       if (result.status === "canceled") {
-        setStatusMsg(t("Stopped."));
+        setStatusMsg("Stopped.");
         setGenRun((run) =>
           run
             ? { ...run, finishedAt: Date.now(), ok: false, canceled: true, error: "", stopping: false }
@@ -1975,9 +1781,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         if (pendingAlbumFile) {
           blobPatch.albumArt = pendingAlbumFile;
           assetPatch.albumArt = pendingAlbumFile.name || "album.bin";
-        } else if (albumCleared) {
-          blobPatch.albumArt = null;
-          assetPatch.albumArt = null;
         }
         if (pendingBgFile) {
           const bgType = isVideoMedia(pendingBgFile) ? "video" : "image";
@@ -2009,10 +1812,10 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         setJustGeneratedId(generated.id);
         if (justGeneratedTimer.current) clearTimeout(justGeneratedTimer.current);
         justGeneratedTimer.current = setTimeout(() => setJustGeneratedId(""), 1700);
-        setStatusMsg(t("Generated {take} as a new take.", { take: generated.name }));
+        setStatusMsg(`Generated ${generated.name} as a new version.`);
         onSaved?.();
       } else {
-        setStatusMsg(result.chartPath ? t("Generated chart at {path}", { path: result.chartPath }) : result.message || `${result.jobId}: ${result.status}`);
+        setStatusMsg(result.chartPath ? `Generated chart at ${result.chartPath}` : result.message || `Job ${result.jobId}: ${result.status}`);
       }
       setGenRun((run) => (run ? { ...run, finishedAt: Date.now(), ok: true } : run));
       // The browser downloads a model on its first run; re-read the list so
@@ -2024,10 +1827,10 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       if (runSettings && retrySource && hardwareMode !== "cpu" && err?.code !== "storage_full") {
         cpuRetryRef.current = () => handleGenerate({ hardwareMode: "cpu", settingsSnapshot: runSettings, sourceSnapshot: retrySource });
       }
-      setStatusMsg(err.message || t("Generation failed"));
+      setStatusMsg(err.message || "Generation failed");
       setGenRun((run) =>
         run
-          ? { ...run, finishedAt: Date.now(), ok: false, error: run.error || err.message || t("Generation failed") }
+          ? { ...run, finishedAt: Date.now(), ok: false, error: run.error || err.message || "Generation failed" }
           : run
       );
     } finally {
@@ -2040,10 +1843,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     if (!genRun || genRun.finishedAt || genRun.stopping || !genRun.jobId) return;
     const jobId = genRun.jobId;
     setGenRun((run) => (run && !run.finishedAt ? { ...run, stopping: true } : run));
-    if (genRun.watching) {
-      stopQueue();
-      return;
-    }
     try {
       const result = await cancelGeneration(jobId);
       if (!result?.ok || result.status === "idle") {
@@ -2059,7 +1858,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   };
 
   const ensureFinalVersionSaved = async () => {
-    if (!songId) throw new Error(t("Generate or open a saved song before building the final chart."));
+    if (!songId) throw new Error("Generate or open a saved song before building the final chart.");
     const previousFinalVersion = versionOptions.find((version) => version.id === FINAL_VERSION_ID) || null;
     const { slots: cleanSlots, finalVersion, versionsWithFinal } = buildFinalChartVersion({
       versions: versionOptions,
@@ -2090,7 +1889,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
 
   const handleExportFinal = async () => {
     if (!songId) {
-      setStatusMsg(t("Open or generate a saved song before exporting."));
+      setStatusMsg("Open or generate a saved song before exporting.");
       return;
     }
     if (finalTimingIssue) {
@@ -2103,13 +1902,13 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       const finalVersion = await ensureFinalVersionSaved();
       const result = await exportChart(songId, finalVersion.id);
       if (result.canceled) {
-        setStatusMsg(result.message || t("Export canceled."));
+        setStatusMsg(result.message || "Export canceled.");
         return;
       }
       markProjectExported(songId);
-      setStatusMsg(result.message || t("Exported final chart to {path}", { path: result.path }));
+      setStatusMsg(result.message || `Exported final chart to ${result.path}`);
     } catch (err) {
-      setStatusMsg(err.message || t("Final chart export failed"));
+      setStatusMsg(err.message || "Final chart export failed");
     } finally {
       setBusyAction("");
     }
@@ -2122,11 +1921,11 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       const finalVersion = await ensureFinalVersionSaved();
       const result = await saveChartToCloneHeroLibrary(songId, finalVersion.id);
       if (!result?.canceled) markProjectExported(songId);
-      setStatusMsg(result.message || t("Saved final chart to {library}: {path}", { library: GAME_LIBRARY_NAME, path: result.path }));
+      setStatusMsg(result.message || `Saved final chart to ${GAME_LIBRARY_NAME}: ${result.path}`);
       setLibrarySavedAt(Date.now());
     } catch (err) {
       if (isMissingLibraryFolderError(err)) libraryFolderGate.request(saveFinalToLibrary);
-      else setStatusMsg(err.message || t("Could not save final chart to {library}.", { library: GAME_LIBRARY_NAME }));
+      else setStatusMsg(err.message || `Could not save final chart to ${GAME_LIBRARY_NAME}.`);
     } finally {
       setBusyAction("");
     }
@@ -2134,7 +1933,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
 
   const handleSaveFinalToLibrary = async (event) => {
     if (!songId) {
-      setStatusMsg(t("Open or generate a saved song before saving to {library}.", { library: GAME_LIBRARY_NAME }));
+      setStatusMsg(`Open or generate a saved song before saving to ${GAME_LIBRARY_NAME}.`);
       return;
     }
     if (finalTimingIssue) {
@@ -2156,7 +1955,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
           ? "E"
         : v.status === "draft"
           ? "M"
-          : takeNumber(v, index),
+          : String(index),
     noteCount: v.noteCount ?? v.meta?.noteCount ?? v.track?.notes?.length ?? 0,
   }));
   const candidateVersions = decoratedVersions.filter((v) => v.id !== FINAL_VERSION_ID);
@@ -2209,7 +2008,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   // Offered while a run's separation is on track to take well past the
   // song's length, unless the user said to keep going once before.
   const liteGenerator = generators.find((generator) => generator.id === LITE_GENERATOR_ID) || null;
-  const liteOffer = genRun && !genRun.watching && !genRun.finishedAt && genRun.slowSeparation && !genRun.liteOfferDismissed
+  const liteOffer = genRun && !genRun.finishedAt && genRun.slowSeparation && !genRun.liteOfferDismissed
     && genRun.stages?.demucs?.status === "running" && genRun.generatorId !== LITE_GENERATOR_ID
     && liteGenerator && liteGenerator.setup?.status !== "unsupported"
     && !generatorPreferences.liteOfferDeclined && !liteSwitch
@@ -2237,20 +2036,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     return next.generators.find((generator) => generator.id === LITE_GENERATOR_ID) || null;
   };
 
-  const [installingPacks, setInstallingPacks] = useState(activeModelInstalls);
-  const [modelDownloadPercent, setModelDownloadPercent] = useState(null);
-  const [modelDownloadError, setModelDownloadError] = useState("");
-  useEffect(() => subscribeModelInstalls((packIds) => {
-    setInstallingPacks(packIds);
-    if (!packIds.length) {
-      setModelDownloadPercent(null);
-      refreshGenerators().catch(() => {});
-    }
-  }), []);
-  useEffect(() => subscribeModelInstallEvents((event) => {
-    if (Number.isFinite(event?.percent)) setModelDownloadPercent(Math.round(event.percent));
-  }), []);
-
   // Stops the run, makes Lite the model new projects start with, downloads it
   // when it isn't yet, then runs again with the same settings on Lite.
   const switchToLite = async () => {
@@ -2276,12 +2061,12 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         }
         lite = await refreshGenerators();
       }
-      if (!lite?.setup?.ready) throw new Error(lite?.setup?.message || t("{model} isn't ready.", { model: "Fretformer 2 Lite" }));
+      if (!lite?.setup?.ready) throw new Error(lite?.setup?.message || "Fretformer 2 Lite isn't ready.");
       generatorChosenRef.current = true;
       setGeneratorId(LITE_GENERATOR_ID);
       setLiteSwitch({ phase: "starting" });
     } catch (err) {
-      setLiteSwitch({ phase: "failed", error: err.message || t("Couldn't switch to Lite.") });
+      setLiteSwitch({ phase: "failed", error: err.message || "Couldn't switch to Lite." });
     }
   };
 
@@ -2300,7 +2085,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     const version = localVersions.find((v) => v.id === versionId);
     const generation = version?.settings?.generation;
     if (!generation) {
-      setStatusMsg(t("This take has no saved generation settings."));
+      setStatusMsg("This take has no saved generation settings.");
       return;
     }
     const controls = controlsFromSavedGeneration(
@@ -2322,7 +2107,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     setGenerationControls(controls);
     const demucsId = version.meta?.demucsId || version.provenance?.sourceSeparation?.id || version.settings?.demucsSeparation?.id || "";
     if (demucsId && demucsArtifacts.some((artifact) => artifact.id === demucsId) && demucsId !== activeDemucsArtifact?.id) {
-      void selectDemucsSeparation(demucsId);
+      void selectDemucsSeparation(demucsId, { quiet: true });
     }
     const decorated = decoratedVersions.find((v) => v.id === version.id);
     setReusedFrom({
@@ -2332,7 +2117,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       controls: JSON.stringify(controls),
       generatorId: generatorAvailable ? takeGeneratorId : generatorId,
     });
-    setStatusMsg(generatorAvailable || !takeGeneratorId ? "" : t("That take's model isn't installed. Its other settings are loaded."));
+    setStatusMsg(generatorAvailable || !takeGeneratorId ? "" : "That take's model isn't installed. Its other settings are loaded.");
   };
   const reusedSettingsMatch = Boolean(
     reusedFrom
@@ -2344,90 +2129,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const resolvedSettings = currentGeneration.resolved;
   const selectedGeneratorLabel = selectedGenerator?.label || TRANSCRIBER_MODEL.label;
   const selectedGeneratorSetup = selectedGenerator?.setup || null;
-
-  // The Separation tab: one row per lead-in the selected model has stems for,
-  // plus the current lead-in's (charts use it; it may not be separated yet).
-  const noteTablesGone = (artifact, stemSetId) => {
-    const key = tablesKey(artifact, stemSetId);
-    if (key) setGoneTables((prev) => (prev.has(key) ? prev : new Set(prev).add(key)));
-  };
-  const separationLeadIns = (() => {
-    const stemSetId = generatorStemSetId(selectedGenerator);
-    const usable = (artifact) => hasSeparation(artifact, stemSetId) && !goneTables.has(tablesKey(artifact, stemSetId));
-    const keys = new Set([currentSourceTransform.key]);
-    for (const artifact of demucsArtifacts) {
-      if (hasSeparation(artifact, stemSetId)) keys.add(sourceVariantKeyFromArtifact(artifact));
-    }
-    const takesBy = new Map();
-    for (const version of candidateVersions) {
-      if (version.source !== "generated") continue;
-      const takeGeneratorId = version.meta?.generatorId || version.settings?.generation?.generatorId || "";
-      if (generatorStemSetId(generators.find((item) => item.id === takeGeneratorId)) !== stemSetId) continue;
-      const key = versionSourceVariantKey(version);
-      takesBy.set(key, (takesBy.get(key) || 0) + 1);
-    }
-    return [...keys]
-      .map((key) => {
-        const current = key === currentSourceTransform.key;
-        const artifact = current
-          ? activeDemucsArtifact
-          : separationForLeadIn(
-            demucsArtifacts.filter((item) => sourceVariantKeyFromArtifact(item) === key),
-            [normalizedSourceArtifacts.demucs.activeBySourceVariant?.[key], defaultDemucsIdForSourceVariant(key)].filter(Boolean),
-            stemSetId
-          );
-        return {
-          key,
-          transform: current ? currentSourceTransform : sourceTransformFromKey(key),
-          artifact,
-          separated: usable(artifact),
-          cleared: hasSeparation(artifact, stemSetId) && !usable(artifact),
-          current,
-          takes: takesBy.get(key) || 0,
-        };
-      })
-      .sort((a, b) => a.transform.leadInSilenceMs - b.transform.leadInSilenceMs);
-  })();
-  // The picked model isn't on this computer yet: Generate offers its download.
-  const missingFamily = !isWebApp() && selectedGeneratorSetup && !selectedGeneratorSetup.ready
-    && selectedGeneratorSetup.status !== "unsupported"
-    ? MODEL_FAMILIES.find((family) => family.generatorId === selectedGenerator.id || family.inpaintGeneratorId === selectedGenerator.id)
-    : null;
-  const modelDownload = missingFamily
-    ? {
-        label: missingFamily.label,
-        action: selectedGeneratorSetup.status === "corrupt"
-          ? t("Repair {model}", { model: missingFamily.label })
-          : selectedGeneratorSetup.status === "partial"
-            ? t("Finish downloading {model}", { model: missingFamily.label })
-            : t("Download {model}", { model: missingFamily.label }),
-        message: installingPacks.includes(missingFamily.packId)
-          ? t("{model} is downloading. Generate turns on when it's done.", { model: missingFamily.label })
-          : modelDownloadError || (selectedGeneratorSetup.status === "corrupt"
-            ? t("{model} has a damaged file.", { model: missingFamily.label })
-            : selectedGeneratorSetup.status === "partial"
-              ? t("{model}'s download didn't finish.", { model: missingFamily.label })
-              : t("{model} isn't downloaded yet.", { model: missingFamily.label })),
-        size: selectedGeneratorSetup.status === "missing"
-          ? (() => {
-              const pack = setupStatus?.scan?.packs?.find((item) => item.id === missingFamily.packId);
-              return pack ? generationDownloadSize(pack) : "";
-            })()
-          : "",
-        installing: installingPacks.includes(missingFamily.packId),
-        waiting: installingPacks.length > 0 && !installingPacks.includes(missingFamily.packId),
-        percent: modelDownloadPercent,
-      }
-    : null;
-  const downloadSelectedModel = async () => {
-    setModelDownloadError("");
-    setModelDownloadPercent(null);
-    try {
-      await installAssets(missingFamily.packId);
-    } catch (err) {
-      setModelDownloadError(err?.message || t("The download didn't finish."));
-    }
-  };
   const liveGeneration = useMemo(
     () => buildLiveGenerationPreview(
       genRun?.live,
@@ -2450,7 +2151,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   );
   const setupMessage =
     selectedGeneratorSetup?.status === "missing"
-      ? t("Download it to start making charts.")
+      ? "The chart generation package is not installed. Open Setup to download it."
       : setupStatus?.message ||
         selectedGeneratorSetup?.message ||
         (engineError ? engineError : "");
@@ -2486,7 +2187,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         if (!cancelled) {
           setPreviewAudio(EMPTY_PREVIEW_AUDIO);
           setPreviewAudioError(
-            t("This chart was generated with lead-in silence, but its padded audio cache is missing. Regenerate the chart before previewing.")
+            "This chart was generated with lead-in silence, but its padded audio cache is missing. Regenerate the chart before previewing."
           );
         }
       });
@@ -2617,7 +2318,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const startEditingVersion = (versionId) => {
     const version = editorVersionOptions.find((v) => v.id === versionId);
     if (!version?.chart?.text) {
-      setStatusMsg(t("This take has no chart to edit."));
+      setStatusMsg("This take has no chart text to edit.");
       return;
     }
     const difficulty = version.settings?.difficulty || version.difficulty || "expert";
@@ -2627,7 +2328,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       doc = parseEditableChart(version.chart.text, difficulty);
       if (editingExistingDraft) doc = restoreEditHistory(doc, version.editHistory);
     } catch (err) {
-      setStatusMsg(err.message || t("Could not open this take in the editor."));
+      setStatusMsg(err.message || "Could not open this take in the editor.");
       return;
     }
     dispatchEditor({ type: "replaceDoc", doc });
@@ -2651,11 +2352,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     const chartText = doc ? writeEditableChart(doc.chartText, doc.difficulty, doc) : source.chart.text;
     const draft = makeEditedVersion(source, chartText, nextEditName(source, editorVersionOptions.map((v) => v.name)), doc, editorVersionOptions);
     setLocalVersions((prev) => [...(prev.length ? prev : versionOptions), draft]);
-    // The edit takes over its source's place in the final chart; the first
-    // save writes it down.
-    const difficulty = doc?.difficulty || getVersionDifficulty(source);
-    setFinalSlots((slots) => slotsAfterEdit(slots, source, draft, difficulty, [...editorVersionOptions, draft]));
-    editSlotsUnsavedRef.current.add(draft.id);
     setEditorDraftVersionId(draft.id);
     setSingleVersion(draft.id);
     return draft.id;
@@ -2697,27 +2393,15 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       const nextVersions = existing
         ? editorVersionOptions.map((v) => (v.id === draftId ? draft : v))
         : [...editorVersionOptions, draft];
-      // A new edit takes over its source's place in the final chart, in the
-      // same save that first writes it.
-      const firstSave = !existing || editSlotsUnsavedRef.current.has(draftId);
-      const nextSlots = firstSave ? slotsAfterEdit(finalSlots, source, draft, doc.difficulty, nextVersions) : null;
       if (songId) {
         await updateSongRecord(songId, {
           versions: nextVersions.map(versionForSave).filter(Boolean),
           settings: { ...(importedSong?.settings || {}), activeVersionId: draftId },
-          ...(nextSlots
-            ? {
-              arrangements: buildSongFinalArrangementList(nextSlots, nextVersions),
-              meta: { availableDifficulties: FINAL_SLOT_ORDER.filter((difficulty) => nextSlots[difficulty]) },
-            }
-            : {}),
         });
         await refreshImportedSong();
       } else {
         setLocalVersions(nextVersions);
       }
-      if (nextSlots) setFinalSlots(nextSlots);
-      editSlotsUnsavedRef.current.delete(draftId);
       setEditorDraftVersionId(draftId);
       // The draft takes over the selection only while the edited take is
       // still the one selected; a save that lands after the user picked
@@ -2727,12 +2411,12 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       // Changes made while this save was in flight stay dirty for the next one.
       if (editorRevisionRef.current === savedRevision) setEditorDirty(false);
       setEditorSavedAt(Date.now());
-      if (!quiet) setStatusMsg(t("Edit saved as draft."));
+      if (!quiet) setStatusMsg("Edit saved as draft.");
       onSaved?.();
       return true;
     } catch (err) {
       // Keep dirty editor state in memory so nothing is lost on a failed save.
-      setStatusMsg(err.message || t("Could not save edit."));
+      setStatusMsg(err.message || "Could not save edit.");
       return false;
     } finally {
       editorSavingRef.current = false;
@@ -2756,11 +2440,11 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   // takes without a chart.
   const editBlockedReason =
     !hasMedia || !selectedSingleVersion
-      ? t("Generate a take first")
+      ? "Generate a take first"
       : busyAction === "generating" || busyAction === "separating"
-        ? t("Wait for the generation to finish")
+        ? "Wait for the generation to finish"
         : !selectedSingleVersion.chart?.text
-          ? t("This take has no chart to edit")
+          ? "This take has no chart to edit"
           : "";
 
   // Switching tabs keeps the editor session: picks, selections, undo
@@ -2813,7 +2497,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       generatorId: family.inpaintGeneratorId,
       label: family.label,
       ready: Boolean(generator?.setup?.ready),
-      message: generator?.setup?.ready ? "" : t("Download {model} in Settings first", { model: family.label }),
+      message: generator?.setup?.ready ? "" : `Download ${family.label} in Settings first`,
     };
   });
   const inpaintModel = inpaintModels.find((model) => model.generatorId === inpaintGeneratorId) || null;
@@ -2822,9 +2506,9 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const inpaintBlockedReason = !canInpaint()
     ? ""
     : !inpaintGenerator || (inpaintGenerator.setup && !inpaintGenerator.setup.ready)
-      ? inpaintModel?.message || t("Download {model} in Settings first", { model: "Fretformer 2" })
+      ? inpaintModel?.message || "Download Fretformer 2 in Settings first"
       : !(requiresPathBackedAudio() ? importedSong?.audioSource : importedSong?.audioFile)
-        ? t("Save the song first")
+        ? "Save the song first"
         : "";
   const startInpaint = ({ regions, knobs, tries, seed, onProgress }) => {
     const doc = editorState.doc;
@@ -2837,7 +2521,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       if (inpaintBlockedReason) throw new Error(inpaintBlockedReason);
       unsubscribe = subscribeGenerationEvents((event) => {
         if (event?.jobId !== jobId) return;
-        // Before notes come: the browser downloads Inpaint on its first use,
+        // Before notes come: the browser downloads Fill-in on its first use,
         // and a song without stored stems separates first.
         if (event.type === "stage" && event.status === "running") {
           if (event.downloading && Number(event.downloadBytes) > 0) {
@@ -2872,14 +2556,14 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         areas: result.inpaint.regions.map((region) => ({
           startTick: region.startTick,
           endTick: region.endTick,
-          tries: region.tries.map((item) => notesFromNoteLines(item.noteLines)),
-          seams: region.tries.map((item) => item.seam),
+          tries: region.tries.map((t) => notesFromNoteLines(t.noteLines)),
+          seams: region.tries.map((t) => t.seam),
           chosen: region.chosen,
         })),
       };
     })()
       .catch((err) => {
-        if (err?.name !== "AbortError") setStatusMsg(err.message || t("Inpaint failed."));
+        if (err?.name !== "AbortError") setStatusMsg(err.message || "Inpaint failed.");
         throw err;
       })
       .finally(() => unsubscribe());
@@ -2935,14 +2619,11 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     pickAudio,
     pickBackground,
     clearBackground,
-    pickAlbumArt,
-    clearAlbumArt,
     handleMediaFile,
     // status
     busy,
     busyAction,
     statusMsg,
-    setStatusMsg,
     engineError,
     setupStatus,
     setupBlocking,
@@ -2959,8 +2640,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     generatorForStemSet,
     selectedGeneratorSetup,
     selectedGeneratorLabel,
-    modelDownload,
-    downloadSelectedModel,
     supportedDifficultyIds,
     selectedPreset,
     currentGeneration,
@@ -3029,15 +2708,8 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     demucsAuditionLoadingKey,
     demucsAuditionMode,
     setDemucsAuditionMode,
-    demucsViewId,
-    separationLeadIns,
-    noteTablesGone,
-    setDemucsViewId,
     loadDemucsStem,
     auditionDemucsStem,
-    stopDemucsAudition,
-    listenLive,
-    songBytes: sourceAudioBuffer,
     prepareDemucsSeparation,
     selectDemucsSeparation,
     // versions

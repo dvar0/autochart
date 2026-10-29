@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { GAME_LIBRARY_NAME } from "../data/gameLibrary.js";
 import { I } from "../icons.jsx";
-import { t } from "../i18n/index.js";
 
 const FOCUSABLE = "button:not(:disabled), [href], input:not(:disabled), [tabindex]:not([tabindex='-1'])";
 
@@ -72,9 +71,9 @@ export default function LibraryFolderPrompt({ gate, onOpenSettings }) {
       {open && (
         <div className="lib-prompt-panel">
           <div className="lib-prompt-icon" aria-hidden="true"><I.folder /></div>
-          <h2 id="lib-prompt-title" className="lib-prompt-title">{t("Set your songs folder")}</h2>
+          <h2 id="lib-prompt-title" className="lib-prompt-title">Set your songs folder</h2>
           <p id="lib-prompt-body" className="lib-prompt-body">
-            {t("Pick your {library} songs folder to save this chart. You only need to do this once.", { library: GAME_LIBRARY_NAME })}
+            Pick your {GAME_LIBRARY_NAME} songs folder to save this chart. You only need to do this once.
           </p>
           {error && <p className="lib-prompt-error" role="alert">{error}</p>}
           <div className="lib-prompt-actions">
@@ -87,14 +86,14 @@ export default function LibraryFolderPrompt({ gate, onOpenSettings }) {
                   onOpenSettings();
                 }}
               >
-                <I.gear /> {t("Open Settings")}
+                <I.gear /> Open Settings
               </button>
             )}
             <button type="button" className="btn-quiet" onClick={dismiss}>
-              {t("Cancel")}
+              Cancel
             </button>
             <button type="button" ref={primaryRef} className="btn-primary" onClick={chooseFolderAndSave}>
-              <I.folder /> {t("Choose Folder & Save")}
+              <I.folder /> Choose Folder &amp; Save
             </button>
           </div>
         </div>

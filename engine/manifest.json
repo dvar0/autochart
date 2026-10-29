@@ -11,9 +11,8 @@
   "generators": [
     {
       "id": "autochart.fretformer.v1-onnx",
-      "label": "Fretformer 1",
+      "label": "Fretformer",
       "titleTag": "Fretformer",
-      "availability": "installed",
       "description": "Fully-local ONNX chart engine (Demucs separation -> Beat This detection -> transcriber) running entirely on onnxruntime-node. GPU-accelerated via WebGPU with automatic CPU fallback; no Python at runtime.",
       "status": "stable",
       "platforms": [
@@ -53,7 +52,7 @@
       "label": "Fretformer 2",
       "titleTag": "Fretformer 2",
       "badge": "New",
-      "description": "Six-stem separation, style knobs, and solo and section markers. Comes with Inpaint.",
+      "description": "Six-stem separation, style knobs, and solo and section markers. Comes with Fill-in.",
       "status": "stable",
       "platforms": [
         "linux",
@@ -146,7 +145,7 @@
       "label": "Fretformer 2 Lite",
       "titleTag": "Fretformer 2 Lite",
       "badge": "Lite",
-      "description": "For slower computers: skips stem separation, so it follows the melody less closely. Has its own Inpaint model.",
+      "description": "For slower computers: skips stem separation, so it follows the melody less closely. Has its own Fill-in.",
       "status": "experimental",
       "availability": "installed",
       "platforms": [
@@ -182,6 +181,54 @@
       "runtime": {
         "backend": "onnxruntime-node",
         "executionProvider": "cpu"
+      }
+    },
+    {
+      "id": "autochart.fretformer.v3-writer-onnx",
+      "label": "Fretformer 3 sections",
+      "titleTag": "Fretformer 3 sections",
+      "badge": "v3",
+      "description": "Writes the sections, solos and star power first, then drafts every beat's notes together and redraws the weakest bars.",
+      "status": "experimental",
+      "availability": "installed",
+      "platforms": [
+        "linux",
+        "darwin",
+        "win32"
+      ],
+      "capabilities": {
+        "difficulties": [
+          "easy",
+          "medium",
+          "hard",
+          "expert"
+        ],
+        "sustains": "never-strip",
+        "triples": true,
+        "requiresGpu": false,
+        "usesTimingCache": true,
+        "usesStemCache": true,
+        "descriptorKnobs": ["speed", "chords", "hopos", "taps", "movement"],
+        "structureMarkers": ["solos", "sections"],
+        "starPower": true
+      },
+      "separation": {
+        "model": "htdemucs_6s",
+        "stemSet": "htdemucs_6s",
+        "cacheSubdir": "stems_htdemucs_6s",
+        "stems": ["drums", "bass", "vocals", "guitar", "other"]
+      },
+      "models": {
+        "onnxFolder": "fretformer-v3-sections"
+      },
+      "runtime": {
+        "backend": "onnxruntime-node",
+        "executionProvider": "cpu",
+        "devices": {
+          "linux": { "demucs": "cpu" },
+          "darwin": { "demucs": "cpu" },
+          "win32": { "demucs": "cpu" }
+        }
       }
     }
   ]

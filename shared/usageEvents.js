@@ -6,14 +6,12 @@
 export const COMMON_FIELDS = Object.freeze(["browser", "device", "version"]);
 
 export const USAGE_EVENTS = Object.freeze({
-  // Once per browser per UTC day, when the browser version is open.
-  active: [],
   generate_started: ["model", "difficulty"],
-  generate_finished: ["model", "difficulty", "engine", "minutes", "length", "os"],
-  generate_failed: ["model", "difficulty", "engine", "stage", "reason", "format", "os"],
+  generate_finished: ["model", "difficulty", "engine", "minutes", "length"],
+  generate_failed: ["model", "difficulty", "engine", "stage", "reason"],
   inpaint_finished: ["model", "engine", "minutes"],
   inpaint_failed: ["model", "engine", "stage", "reason"],
-  run_interrupted: ["kind", "model", "stage", "engine", "length", "how"],
+  run_interrupted: ["kind", "model", "stage", "how"],
   exported: ["format"],
   model_downloaded: ["model"],
   lite_offered: [],

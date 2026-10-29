@@ -93,24 +93,19 @@ async function main() {
       await waitFor(() => evaluate(`Boolean(${selector})`), `button ${text}`);
       await evaluate(`(() => { ${selector}.click(); return true; })()`);
     };
-    const removeBackground = `document.querySelector('button[title="Remove background"]')`;
-    const clickRemoveBackground = async () => {
-      await waitFor(() => evaluate(`Boolean(${removeBackground})`), "button Remove background");
-      await evaluate(`(() => { ${removeBackground}.click(); return true; })()`);
-    };
     const running = () => evaluate(`Boolean([...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Stop'))`);
     await click("Open project");
     await waitFor(() => evaluate('Boolean(document.querySelector("img.bg-layer"))'), "saved background visible");
-    await click("Song");
-    await clickRemoveBackground();
+    await click("Media");
+    await click("Remove background");
     await waitFor(() => evaluate('!document.querySelector(".bg-layer")'), "background cleared immediately");
     await click("Save");
     await waitFor(async () => (await library.getSong(context, seed.id)).assets.background === null, "background removal saved");
     await waitFor(() => evaluate('document.body.innerText.includes("Project saved.")'), "save completed");
     await click("Library");
     await click("Open project");
-    await click("Song");
-    assert.equal(await evaluate(`${removeBackground}.disabled`), true, "background restored after reopening");
+    await click("Media");
+    assert.equal(await evaluate('document.body.innerText.includes("Remove background")'), false, "background restored after reopening");
     // Picking another image after clearing is allowed; clearing it before
     // generation must also discard the pending upload.
     await evaluate(`(() => {
@@ -121,7 +116,7 @@ async function main() {
       input.dispatchEvent(new Event('change', { bubbles: true }));
     })()`);
     await waitFor(() => evaluate('Boolean(document.querySelector("img.bg-layer"))'), "replacement image visible");
-    await clickRemoveBackground();
+    await click("Remove background");
     await waitFor(() => evaluate('!document.querySelector(".bg-layer")'), "pending background cleared");
     await click("Generate chart");
     await waitFor(() => jobs.length === 1, "job started");
@@ -146,13 +141,6 @@ async function main() {
     await waitFor(() => evaluate('Boolean(document.querySelector(".single-preview .transport-btn:not(.ghost):not(:disabled)"))'), "single preview ready");
     await evaluate('document.querySelector(".single-preview .transport-btn").click()');
     await waitFor(() => evaluate('document.querySelector(".single-preview .transport-btn")?.textContent.includes("Pause")'), "single preview playing");
-    // A volume set on the single preview carries into compare.
-    await evaluate(`(() => {
-      const slider = document.querySelector(".single-preview .volume-slider");
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(slider, "0.2");
-      slider.dispatchEvent(new Event("input", { bubbles: true }));
-      return true;
-    })()`);
     // Checking the second take opens compare on its own, and it carries on
     // playing from where the single preview was.
     const singleTime = await evaluate('Number(document.querySelector(".single-preview .seekbar")?.value)');
@@ -160,7 +148,6 @@ async function main() {
     await waitFor(() => evaluate('document.querySelectorAll(".joined-highway-canvas").length === 2 && Number(document.querySelector(".compare-timeline .seekbar")?.max) > 29'), "joined compare loaded with audio duration");
     const compareButton = 'document.querySelector(".compare-transport .transport-btn")';
     await waitFor(() => evaluate(`Number(document.querySelector(".compare-timeline .seekbar")?.value) > ${singleTime + 0.2}`), "joined compare keeps playing from the single preview's time");
-    assert.equal(await evaluate('Number(document.querySelector(".compare-transport .volume-slider")?.value)'), 0.2, "compare opens at the single preview's volume");
     await evaluate(`${compareButton}.click()`);
     await evaluate(`(() => {
       const seek = document.querySelector('.compare-timeline .seekbar');
@@ -168,15 +155,11 @@ async function main() {
       seek.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
     await waitFor(() => evaluate('document.querySelector(".compare-transport .transport-time")?.textContent === "0:10"'), "compare seek updates transport");
-    // Grid is the same highways tiled: switching keeps the engine, so it
-    // keeps the time and doesn't reload.
-    await click("Grid");
-    await waitFor(() => evaluate('Boolean(document.querySelector(".joined-highway-grid.is-grid")) && document.querySelectorAll(".joined-highway-canvas").length === 2 && !document.querySelector(".highway-loading")'), "grid compare ready");
+    await click("Split");
+    await waitFor(() => evaluate('document.querySelectorAll(".compare-pane canvas.highway-canvas").length === 2 && !document.querySelector(".highway-loading")'), "split compare ready");
     await evaluate(`${compareButton}.click()`);
-    await waitFor(() => evaluate('Number(document.querySelector(".compare-timeline .seekbar")?.value) > 10.2'), "grid compare playback advances");
-    await click("Side by side");
-    await waitFor(() => evaluate('Boolean(document.querySelector(".joined-highway-grid.is-side")) && document.querySelector(".compare-transport .transport-btn")?.textContent.includes("Pause")'), "side by side keeps playing after the switch");
-    await click("Close compare");
+    await waitFor(() => evaluate('Number(document.querySelector(".compare-timeline .seekbar")?.value) > 10.2'), "split compare playback advances");
+    await click("✕ Close compare");
     await waitFor(() => evaluate('Boolean(document.querySelector(".single-preview"))'), "single preview restored after compare");
     // ...and the single preview carries on playing from compare's time.
     await waitFor(() => evaluate('document.querySelector(".single-preview .transport-btn")?.textContent.includes("Pause") && Number(document.querySelector(".single-preview .seekbar")?.value) > 10.2'), "single preview keeps playing from compare's time");
@@ -238,10 +221,7 @@ async function main() {
   } finally {
     win?.destroy();
     testWindow = null;
-    // Windows can still hold a file Electron opened; a leftover temp folder
-    // mustn't hide the test's own result.
-    await fs.rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
-      .catch((error) => console.warn(`[cleanup] ${error.message}`));
+    await fs.rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 

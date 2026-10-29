@@ -14,11 +14,8 @@ async function persistGeneratedTake(context, projectId, result, input = {}) {
     let versions = record.versions || [];
     if (record.source === "imported-chart" && record.chart?.text &&
         !versions.some(version => version.source === "imported-chart" && version.chart?.text)) {
-      // The project's settings hold the latest run's; the imported chart keeps
-      // only its difficulty (see importedVersionFromRecord in songSchema.js).
-      versions = [{ id: "imported", name: "Imported Clone Hero", source: "imported-chart",
-        status: "charted", chart: { text: record.chart.text },
-        settings: { difficulty: record.settings?.difficulty || record.meta?.difficulty || "expert", model: "" },
+      versions = [{ id: "imported", name: "Imported chart", source: "imported-chart",
+        status: "charted", chart: { text: record.chart.text }, settings: record.settings || {},
       }, ...versions];
     }
     savedVersion = versions.find(version =>
@@ -48,9 +45,7 @@ async function persistGeneratedTake(context, projectId, result, input = {}) {
     for (const [slot, versionId] of Object.entries(final.slots || {})) {
       if (versionId) slots[slot] = versionId;
     }
-    // A take from the queue was asked for to be played, so it becomes the final
-    // chart's; the take it replaces stays in the project.
-    slots[difficulty] = (input.replaceFinal ? "" : final.slots?.[difficulty]) || savedVersion.id;
+    slots[difficulty] = final.slots?.[difficulty] || savedVersion.id;
     const nextFinal = { ...final, slots, status: "ready", updatedAt: now, difficulties: Object.keys(slots).filter(key => slots[key]) };
     if (finalIndex < 0) arrangements.push(nextFinal);
     else arrangements[finalIndex] = nextFinal;

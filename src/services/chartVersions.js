@@ -2,9 +2,7 @@ import { combinedProvenance, provenanceFields, updateChartMetadata } from "../..
 import { TRACK_BY_DIFFICULTY, parseChart } from "../lib/chart/parseChart.js";
 import { generationVersionName } from "../data/generationSettings.js";
 import { newVersionId } from "./songSchema.js";
-import { t } from "../i18n/index.js";
 import { buildGeneratedVersion } from "../../shared/generatedVersion.js";
-import { chartTimingKey } from "../../shared/timingSignature.js";
 
 function sectionNameForDifficulty(difficulty = "expert") {
   return TRACK_BY_DIFFICULTY[difficulty] || TRACK_BY_DIFFICULTY.expert;
@@ -37,9 +35,37 @@ function removeDifficultySections(chartText) {
   return sectionNames.reduce((text, sectionName) => removeSection(text, sectionName), chartText);
 }
 
-// Library listings carry the key instead of the chart.
+function songTimingValues(lines) {
+  const values = { resolution: 192, offset: 0 };
+  const section = findSection(lines, "Song");
+  if (!section) return values;
+  for (let i = section.bodyStart; i < section.bodyEnd; i++) {
+    const match = lines[i].trim().match(/^(Resolution|Offset)\s*=\s*(.+)$/i);
+    if (!match) continue;
+    const value = Number(match[2]);
+    const key = match[1].toLowerCase();
+    if (Number.isFinite(value) && (key !== "resolution" || value > 0)) values[key] = value;
+  }
+  return values;
+}
+
+export function chartTimingSignature(chartText = "") {
+  const lines = String(chartText || "").split(/\r?\n/);
+  const section = findSection(lines, "SyncTrack");
+  if (!section) return "";
+  const body = lines
+    .slice(section.bodyStart, section.bodyEnd)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join("\n");
+  if (!body) return "";
+  // Resolution and offset both affect playback, even when sync lines match.
+  const song = songTimingValues(lines);
+  return `res:${song.resolution};offset:${song.offset}\n${body}`;
+}
+
 export function versionTimingSignature(version = null) {
-  return version?.chart?.text ? chartTimingKey(version.chart.text) : version?.chart?.timingKey || "";
+  return chartTimingSignature(version?.chart?.text || "");
 }
 
 function versionSourceVariantKey(version = null) {
@@ -125,18 +151,22 @@ export function createFinalChartVersion({
   previousVersion = null,
 } = {}) {
   const assigned = Object.entries(slotVersions).filter(([, version]) => version?.chart?.text);
-  if (!assigned.length) throw new Error(t("Assign at least one difficulty before building the final chart."));
+  if (!assigned.length) throw new Error("Assign at least one difficulty before building the final chart.");
 
   const firstVersion = assigned[0][1];
   const firstSourceVariantKey = versionSourceVariantKey(firstVersion);
   const sourceMismatch = assigned.find(([, version]) => versionSourceVariantKey(version) !== firstSourceVariantKey);
   if (sourceMismatch) {
-    throw new Error(t("Final chart needs one shared source audio. Assign takes generated with the same lead-in silence before exporting."));
+    throw new Error(
+      "Final chart needs one shared source audio. Assign takes generated with the same lead-in silence before exporting."
+    );
   }
-  const firstTimingSignature = chartTimingKey(firstVersion.chart.text);
-  const mismatch = assigned.find(([, version]) => chartTimingKey(version.chart.text) !== firstTimingSignature);
+  const firstTimingSignature = chartTimingSignature(firstVersion.chart.text);
+  const mismatch = assigned.find(([, version]) => chartTimingSignature(version.chart.text) !== firstTimingSignature);
   if (mismatch) {
-    throw new Error(t("Final chart needs one shared beatmap. Assign takes with the same timing grid before exporting."));
+    throw new Error(
+      "Final chart needs one shared beatmap. Assign takes with the same timing grid before exporting."
+    );
   }
 
   // Prefer an assigned imported chart as the base text: its [Song] metadata,
@@ -160,7 +190,7 @@ export function createFinalChartVersion({
   }
 
   if (!assignedDifficulties.length) {
-    throw new Error(t("The assigned takes have no playable chart sections."));
+    throw new Error("Assigned candidates do not contain playable chart sections.");
   }
 
   const difficulty = highestPreviewDifficulty(assignedDifficulties);

@@ -559,8 +559,6 @@ async function main() {
     await runNode("Electron system theme and preference persistence", "scripts/test-theme.cjs", ["--no-sandbox"]);
     const navigationElectron = electronHarnessCommand("scripts/test-generation-navigation.cjs", ["--no-sandbox"]);
     await run("Electron navigation, durable takes, and CPU recovery", navigationElectron.command, navigationElectron.args);
-    const queueElectron = electronHarnessCommand("scripts/test-generation-queue.cjs", ["--no-sandbox"]);
-    await run("Electron Library queue", queueElectron.command, queueElectron.args);
     const folderPromptElectron = electronHarnessCommand("scripts/test-library-folder-prompt-electron.cjs", ["--no-sandbox"]);
     await run("Electron songs-folder prompt from Library and Generate", folderPromptElectron.command, folderPromptElectron.args);
     const playbackElectron = electronHarnessCommand("scripts/test-highway-playback-electron.cjs", ["--no-sandbox"]);
@@ -586,11 +584,9 @@ async function main() {
       "scripts/smoke-generate.cjs",
       [...smokeArgs({ ...options, cleanInstall: false }), "--generator", "autochart.fretformer.v1-onnx"]
     );
-    await runNode("Engine gate 1/5: ONNX generation smoke", "engine/test/generate-onnx-smoke.cjs", engineGateArgs(options));
-    await runNode("Engine gate 2/5: CFG batch parity", "engine/test/transcribe-cfg-batch-parity.cjs", engineGateArgs(options));
-    await runNode("Engine gate 3/5: in-place decoder parity", "engine/test/decoder-inplace-parity.cjs", engineGateArgs(options));
-    await runNode("Engine gate 4/5: WebGPU parity", "engine/test/webgpu-parity.cjs", engineGateArgs(options));
-    await runNode("Engine gate 5/5: WebGPU per-layer decoder parity", "engine/test/decoder-layerkv-parity.cjs", engineGateArgs(options));
+    await runNode("Engine gate 1/3: ONNX generation smoke", "engine/test/generate-onnx-smoke.cjs", engineGateArgs(options));
+    await runNode("Engine gate 2/3: CFG batch parity", "engine/test/transcribe-cfg-batch-parity.cjs", engineGateArgs(options));
+    await runNode("Engine gate 3/3: WebGPU parity", "engine/test/webgpu-parity.cjs", engineGateArgs(options));
 
     if (target.platform === "linux") {
       const noDriver = path.join(options.isolationRoot, "no-vulkan-driver.json");

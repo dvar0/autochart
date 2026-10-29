@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import DensityStrip from "../../highway/DensityStrip.jsx";
 import { DIFF } from "../../data/difficultyMetadata.js";
+import { GENERATOR_LABELS } from "../../data/humanLabels.js";
 import {
   GAME_LIBRARY_NAME,
   GAME_LIBRARY_SAVE_LABEL,
@@ -9,6 +10,7 @@ import {
 } from "../../data/gameLibrary.js";
 import {
   ALL_DESCRIPTOR_KNOBS,
+  DEFAULT_GENERATOR_ID,
   DEFAULT_TIMING_DETECTOR_ID,
   GENERATION_DIFFICULTIES,
   GENERATION_PRESETS,
@@ -21,15 +23,33 @@ import {
 import { I } from "../../icons.jsx";
 import { FINAL_SLOT_ORDER, getVersionDifficulty } from "../../services/finalChart.js";
 import { LiveGenerationTakeCard } from "./LiveGeneration.jsx";
-import { modelName, takeCardName } from "./takeNames.js";
+import { StageSignal } from "./StageAnimations.jsx";
 import {
+  demucsAuditionKey,
   generatorStemSetId,
+  hasSeparation,
   MIN_COMPARE_CHARTS,
+  separationStemSet,
 } from "./useGenerateProject.js";
-import { leadInText } from "./separationNames.js";
-import { stemRowsFor } from "./stemSets.js";
-import { loadStemLevels } from "./stemMelGraphs.js";
-import { t, tn } from "../../i18n/index.js";
+
+const STEM_OPTIONS = [
+  { id: "other", label: "Other" },
+  { id: "drums", label: "Drums" },
+  { id: "bass", label: "Bass" },
+  { id: "vocals", label: "Vocals" },
+];
+
+// htdemucs_6s stems (piano is folded into other). The six-stem models use these.
+const SIX_STEM_OPTIONS = [
+  { id: "guitar", label: "Guitar" },
+  ...STEM_OPTIONS,
+];
+
+// The stem sets a separation card can list, one per separation model.
+const STEM_SETS = [
+  { id: "htdemucs", stems: STEM_OPTIONS },
+  { id: "htdemucs_6s", stems: SIX_STEM_OPTIONS },
+];
 
 const SLOT_LETTERS = { easy: "E", medium: "M", hard: "H", expert: "X" };
 
@@ -54,10 +74,57 @@ function leadInTag(version) {
   if (!Number.isFinite(ms) || ms <= 0) return null;
   const seconds = ms / 1000;
   const label = Number.isInteger(seconds) ? String(seconds) : seconds.toFixed(2).replace(/0+$/g, "").replace(/\.$/, "");
-  return { text: `+${label}s`, title: t("Lead-in silence: {seconds} seconds", { seconds: label }), mod: true };
+  return { text: `+${label}s`, title: `Lead-in silence: ${label} seconds`, mod: true };
+}
+
+function sourceVariantTag(artifact) {
+  const ms = Number(artifact?.sourceTransform?.leadInSilenceMs || 0);
+  if (!Number.isFinite(ms) || ms <= 0) return "0s";
+  const seconds = ms / 1000;
+  return `+${Number.isInteger(seconds) ? seconds : seconds.toFixed(2).replace(/0+$/g, "").replace(/\.$/, "")}s`;
+}
+
+function baseSeparationName(name = "") {
+  return String(name || "Default separation").replace(/\s*\([^)]*lead-in[^)]*\)\s*$/i, "").trim();
+}
+
+function compactSeparationName(name = "", variant = "0s") {
+  const base = baseSeparationName(name);
+  const suffix = variant === "0s" ? "" : ` · ${variant}`;
+  if (/^default separation$/i.test(base)) return `Default${suffix}`;
+  const regenerated = base.match(/^regenerated separation\s*(.*)$/i);
+  if (regenerated) return `Regen${regenerated[1] ? ` ${regenerated[1].trim()}` : ""}${suffix}`;
+  return `${base.replace(/\s+separation$/i, " sep")}${suffix}`;
+}
+
+function separationKindTag(name = "") {
+  return /^regenerated separation/i.test(baseSeparationName(name)) ? "regen" : null;
+}
+
+function separationCardName(artifact) {
+  const base = baseSeparationName(artifact?.name);
+  const variant = sourceVariantTag(artifact);
+  const suffix = variant === "0s" ? "" : ` · ${variant}`;
+  if (/^default separation$/i.test(base)) return `Default${suffix}`;
+  const regenerated = base.match(/^regenerated separation\s*(.*)$/i);
+  if (regenerated) return `Regen${regenerated[1] ? ` ${regenerated[1].trim()}` : ""}${suffix}`;
+  return `${base}${suffix}`;
 }
 
 const KNOB_COLORS = ["var(--fret-g)", "var(--fret-r)", "var(--fret-y)", "var(--fret-b)", "var(--fret-o)"];
+
+// The model a take came from. Edited drafts carry "Edited" as their model
+// label, so they fall back to the generator they were made with.
+function modelName(version, generators = []) {
+  const label = String(version.settings?.model || "").trim();
+  if (label && label !== "Edited") return label;
+  const generatorId = version.meta?.generatorId || version.settings?.generation?.generatorId || "";
+  const generator = generators.find((item) => item.id === generatorId);
+  if (generator?.label) return generator.label;
+  if (GENERATOR_LABELS[generatorId]) return GENERATOR_LABELS[generatorId];
+  if (generatorId === DEFAULT_GENERATOR_ID) return "Fretformer";
+  return generatorId.split(".").pop()?.toUpperCase() || "";
+}
 
 // Sampling presets wear a temperature colour: safe is green, the default is
 // neutral, wild is peach. Values off any preset are purple, like every
@@ -99,14 +166,14 @@ function takeRecipe(version, generators = []) {
   const sampling = !preset
     ? {
       value: `T ${formatSetting(temperature)} · P ${formatSetting(topP)}`,
-      chips: [{ text: t("Custom"), tone: "purple" }],
-      title: t("Temperature {temperature} · Top-p {topP}", { temperature, topP }),
+      chips: [{ text: "Custom", tone: "purple" }],
+      title: `Temperature ${temperature} · Top-p ${topP}`,
       mod: true,
     }
     : {
       value: "",
-      chips: [{ text: t(presetName), tone: PRESET_TONES[preset.id] || "neutral" }],
-      title: t("{preset}: temperature {temperature} · top-p {topP}", { preset: t(presetName), temperature, topP }),
+      chips: [{ text: presetName, tone: PRESET_TONES[preset.id] || "neutral" }],
+      title: `${presetName}: temperature ${temperature} · top-p ${topP}`,
     };
 
   const timingDetector = controls.timingDetector || timingDetectorOptionFromResolved(resolved);
@@ -115,17 +182,17 @@ function takeRecipe(version, generators = []) {
     timing = { value: timingDetectorLabel(timingDetector, { short: true }), title: timingDetectorLabel(timingDetector) };
   } else if (timingSmoothingEnabledFromGeneration(generation)) {
     timing = usesOlderTimingSmoother(generation)
-      ? { value: t("old smooth"), title: t("Beat map from the previous smoother"), tone: "amber" }
-      : { value: t("smooth"), title: t("Smoothed beat map") };
+      ? { value: "old smooth", title: "Beat map from the previous smoother", tone: "amber" }
+      : { value: "smooth", title: "Smoothed beat map" };
   } else {
-    timing = { value: t("raw"), title: t("Beat map without smoothing"), mod: true };
+    timing = { value: "raw", title: "Beat map without smoothing", mod: true };
   }
 
   const knobValues = controls.knobs ?? resolved.knobs ?? {};
   const knobs = Object.keys(knobValues).map((id, index) => {
     const knob = ALL_DESCRIPTOR_KNOBS.find((item) => item.id === id);
     return {
-      name: knob?.name ? t(knob.name) : id,
+      name: knob?.name || id,
       compact: knob?.compact || id.slice(0, 2),
       value: knobValues[id],
       color: KNOB_COLORS[index % KNOB_COLORS.length],
@@ -134,24 +201,28 @@ function takeRecipe(version, generators = []) {
   const setKnobs = knobs.filter((knob) => knob.value != null);
   const guidance = settingNumber(resolved.guidanceScale ?? controls.guidanceScale);
   const styleTitle = knobs.length
-    ? knobs.map((knob) => `${knob.name} ${knob.value ?? t("auto")}`).join(" · ") + (setKnobs.length && guidance != null ? ` · ${t("strength {value}", { value: guidance })}` : "")
-    : t("This model has no style controls");
+    ? knobs.map((knob) => `${knob.name} ${knob.value ?? "auto"}`).join(" · ") + (setKnobs.length && guidance != null ? ` · strength ${guidance}` : "")
+    : "This model has no style controls";
 
+  const demucsName = version.meta?.demucsName || version.provenance?.sourceSeparation?.name || "";
   // Models that read only the full mix (Lite) never used a separation.
   const generatorId = version.meta?.generatorId || generation.generatorId || "";
   const fullMix = generators.find((item) => item.id === generatorId)?.capabilities?.usesStemCache === false;
 
   return [
-    { key: "seed", label: t("Seed"), value: seed != null ? String(seed) : t("random") },
-    { key: "lead", label: t("Lead-in"), value: leadIn, title: t("Lead-in silence: {seconds}", { seconds: leadIn }), faint: leadIn === "0s" },
-    { key: "timing", label: t("Timing"), ...timing },
+    { key: "seed", label: "Seed", value: seed != null ? String(seed) : "random" },
+    { key: "lead", label: "Lead-in", value: leadIn, title: `Lead-in silence: ${leadIn}`, faint: leadIn === "0s" },
+    { key: "timing", label: "Timing", ...timing },
     fullMix
-      ? { key: "audio", label: t("Audio"), value: t("Full mix"), title: t("Reads the full mix, no separation") }
-      : { key: "audio", label: t("Audio"), value: t("Stems"), title: t("Reads the separated stems") },
-    { key: "sampling", label: t("Sampling"), full: true, compare: `${presetName}|${temperature}|${topP}`, ...sampling },
+      ? { key: "audio", label: "Audio", value: "Full mix", title: "Reads the full mix, no separation" }
+      : {
+        key: "audio", label: "Audio", value: demucsName ? compactSeparationName(demucsName) : "Default",
+        title: `Separation: ${demucsName || "Default separation"}`,
+      },
+    { key: "sampling", label: "Sampling", full: true, compare: `${presetName}|${temperature}|${topP}`, ...sampling },
     {
-      key: "style", label: t("Style"), full: true, title: styleTitle, compare: styleTitle,
-      value: setKnobs.length ? "" : knobs.length ? t("auto") : t("none"),
+      key: "style", label: "Style", full: true, title: styleTitle, compare: styleTitle,
+      value: setKnobs.length ? "" : knobs.length ? "auto" : "none",
       faint: !setKnobs.length,
       chips: setKnobs.map((knob) => ({ text: `${knob.compact} ${knob.value}`, color: knob.color })),
     },
@@ -176,189 +247,238 @@ function RecipeValue({ row }) {
   );
 }
 
-// The stem channels a separation's tables hold (null until read).
-// Each stem's loudness over the song (see loadStemLevels), or null while it loads.
-function useStemLevels(tablesPath, rowIds, onGone) {
-  const [levels, setLevels] = useState(null);
-  const key = rowIds.join(",");
-  useEffect(() => {
-    setLevels(null);
-    if (!tablesPath) return undefined;
-    let cancelled = false;
-    loadStemLevels(tablesPath, rowIds)
-      .then((next) => {
-        if (!cancelled) setLevels(next);
-      })
-      .catch(() => {
-        if (!cancelled) onGone?.();
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [tablesPath, key]);
-  return levels;
+function versionDemucsId(version) {
+  return version?.meta?.demucsId || version?.provenance?.sourceSeparation?.id || version?.settings?.demucsSeparation?.id || "";
 }
 
-// A separation's stems as small lanes, one per stem in its color, so the card
-// shows what the stage will play. A stem the separation lacks is an empty lane.
-function StemLanes({ rows, levels }) {
-  return (
-    <div className="sep-lanes">
-      {rows.map((stem) => {
-        const level = levels?.[stem.id];
-        const gone = levels && !level;
-        return (
-          <div
-            key={stem.id}
-            className={"sep-lane" + (gone ? " is-missing" : "")}
-            style={{ "--stem": stem.color }}
-          >
-            <span className="sep-lane-name" title={gone ? t("Not in this separation") : undefined}>{t(stem.label)}</span>
-            <svg className="sep-lane-bars" viewBox={`0 0 ${level?.length || 1} 2`} preserveAspectRatio="none" aria-hidden="true">
-              {level && Array.from(level, (v, x) => {
-                const h = Math.max(0.06, v * 2);
-                return <rect key={x} x={x + 0.15} y={1 - h / 2} width={0.7} height={h} />;
-              })}
-            </svg>
-          </div>
-        );
-      })}
-    </div>
-  );
+function artifactReady(artifact) {
+  return STEM_SETS.some((stemSet) => hasSeparation(artifact, stemSet.id));
 }
 
-// One lead-in's separation. Separating the same song again gives the same
-// stems, so a lead-in has one; it only needs redoing when it's missing a stem
-// this model has now (piano).
-function SeparationCard({ row, rows, stemSetId, onStage, separating, busy, canSeparate, showing, onView, onSeparate, onGone }) {
-  const tablesPath = row.artifact?.stemSets?.[stemSetId]?.melTables?.path || "";
-  const levels = useStemLevels(row.separated ? tablesPath : "", rows.map((stem) => stem.id), onGone);
-  const missing = levels ? rows.filter((stem) => !levels[stem.id]) : [];
-  const name = leadInText(row.transform.label);
-  const viewable = row.separated && !separating;
-  const action = separating ? null : !row.separated ? t("Separate now") : missing.length ? t("Separate again") : null;
-  return (
-    <div
-      className={
-        "sep-card" +
-        (onStage && viewable ? " selected" : "") +
-        (row.current ? " is-current" : "") +
-        (viewable ? "" : " is-empty")
-      }
-      onClick={viewable ? onView : undefined}
-      role={viewable ? "button" : undefined}
-      aria-pressed={viewable ? onStage : undefined}
-      tabIndex={viewable && showing ? 0 : -1}
-      onKeyDown={(e) => {
-        if (viewable && e.key === "Enter") {
-          e.preventDefault();
-          onView();
-        }
-      }}
-    >
-      <div className="sep-card-top">
-        <b>{name}</b>
-        {row.current && <span className="sep-card-use" title={t("New charts use this. It follows the Lead-in silence setting.")}>{t("In use")}</span>}
-      </div>
-      {separating ? (
-        <div className="sep-card-empty" aria-live="polite">
-          <div className="gen-progressbar sm" aria-hidden="true"><i className="indeterminate" /></div>
-          <span>{t("Separating stems…")}</span>
-        </div>
-      ) : row.separated ? (
-        <StemLanes rows={rows} levels={levels} />
-      ) : (
-        <div className="sep-card-empty">
-          <b>{row.cleared ? t("Separation files cleared") : t("Not separated yet")}</b>
-          <span>{row.cleared ? t("The next chart separates it again.") : t("Its first chart separates it.")}</span>
-        </div>
-      )}
-      <div className="sep-card-foot">
-        <span className={"sep-card-takes" + (row.takes ? "" : " faint")}>{tn(row.takes, "{count} take", "{count} takes")}</span>
-        {action && (
-          <button
-            type="button"
-            className="take-action"
-            onClick={(e) => {
-              e.stopPropagation();
-              onSeparate();
-            }}
-            disabled={busy || !canSeparate}
-            tabIndex={showing ? 0 : -1}
-            title={
-              !canSeparate
-                ? t("Choose media first")
-                : row.separated
-                  ? t("Made before {stems} had its own stem", { stems: missing.map((stem) => t(stem.label)).join(", ") })
-                  : undefined
-            }
-          >
-            {action}
-          </button>
-        )}
-      </div>
-    </div>
-  );
+function fmtArtifactDate(value) {
+  if (!value) return "on demand";
+  return new Date(value).toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
 
-function DemucsPanel({ project, showing }) {
+function DemucsPanel({ project }) {
   const {
     busy,
     busyAction,
-    demucsViewId,
-    setDemucsViewId,
-    demucsAudition,
+    demucsArtifacts,
     activeDemucsId,
+    demucsAudition,
+    demucsAuditionLoadingKey,
+    auditionDemucsStem,
     prepareDemucsSeparation,
-    separationLeadIns,
+    selectDemucsSeparation,
+    selectedSingleVersion,
     sourceAudioFile,
+    currentSourceVariantKey,
+    currentSourceVariantLabel,
     selectedGenerator,
+    generatorForStemSet,
   } = project;
   const [error, setError] = useState("");
-  const [separatingKey, setSeparatingKey] = useState("");
-  const stemSetId = generatorStemSetId(selectedGenerator);
-  const rows = stemRowsFor(stemSetId);
-  const separated = separationLeadIns.filter((row) => row.separated);
-  const shownId = [demucsViewId, demucsAudition?.id, activeDemucsId]
-    .find((id) => id && separated.some((row) => row.artifact.id === id)) || separated[0]?.artifact.id;
-  const separatingNow = busyAction === "separating";
+  const selectedStemSetId = generatorStemSetId(selectedGenerator);
+  const stemSetLabel = (stemSetId) =>
+    generatorForStemSet?.(stemSetId)?.label || (stemSetId === "htdemucs" ? "Fretformer" : stemSetId);
 
-  const separate = async (row) => {
+  const playStem = async (artifact, stem, stemSetId) => {
     setError("");
-    setSeparatingKey(row.key);
     try {
-      await prepareDemucsSeparation({
-        id: row.artifact?.id || "",
-        name: row.artifact?.name || "",
-        makeActive: row.current,
-        sourceTransform: row.transform,
-      });
+      await auditionDemucsStem(artifact, stem, stemSetId);
     } catch (err) {
-      setError(err.message || t("Separation failed."));
-    } finally {
-      setSeparatingKey("");
+      setError(err.message || "Could not play that stem.");
     }
   };
 
+  // Separate an existing separation (same lead-in) with another model's Demucs.
+  const separateFor = async (artifact, stemSetId) => {
+    setError("");
+    try {
+      await prepareDemucsSeparation({
+        id: artifact.id,
+        name: artifact.name,
+        makeActive: artifact.id === activeDemucsId,
+        sourceTransform: artifact.sourceTransform || null,
+        generator: generatorForStemSet?.(stemSetId) || selectedGenerator,
+      });
+    } catch (err) {
+      setError(err.message || "Separation failed.");
+    }
+  };
+
+  const regenerate = async () => {
+    setError("");
+    try {
+      await prepareDemucsSeparation({ makeActive: true });
+    } catch (err) {
+      setError(err.message || "Separation failed.");
+    }
+  };
+
+  const selectedDemucsId = versionDemucsId(selectedSingleVersion);
+  const separating = busyAction === "separating";
+  const separationsNewestFirst = [...demucsArtifacts].reverse();
+
   return (
     <>
-      <div className="sep-list">
-        {separationLeadIns.map((row) => (
-          <SeparationCard
-            key={row.key}
-            row={row}
-            rows={rows}
-            stemSetId={stemSetId}
-            onStage={row.artifact?.id === shownId}
-            separating={separatingNow && (separatingKey ? separatingKey === row.key : row.current)}
-            busy={busy}
-            canSeparate={Boolean(sourceAudioFile)}
-            showing={showing}
-            onView={() => setDemucsViewId(row.artifact.id)}
-            onSeparate={() => separate(row)}
-            onGone={() => project.noteTablesGone(row.artifact, stemSetId)}
-          />
-        ))}
+      <div className="takes-row demucs-row">
+        {separating && (
+          <div className="take-card ghost live-take-card is-separating" aria-live="polite">
+            <div className="take-card-top">
+              <span className="live-rec-badge split"><i />SPLIT</span>
+              <span className="take-name">Separating stems…</span>
+            </div>
+            <div className="live-take-viewport">
+              <StageSignal size="strip" mode="split" />
+            </div>
+            <div className="gen-progressbar sm live-take-progress" aria-hidden="true">
+              <i className="indeterminate" />
+            </div>
+            <div className="take-meta">Vocals, guitar, bass, drums</div>
+          </div>
+        )}
+
+        {separationsNewestFirst.map((artifact, index) => {
+          const compatible = (artifact.sourceVariantKey || "lead-in:0") === currentSourceVariantKey;
+          const active = compatible && artifact.id === activeDemucsId;
+          const usedByPreview = selectedDemucsId && selectedDemucsId === artifact.id;
+          const ready = artifactReady(artifact);
+          // v1's set is always listed (it separates on first play, as before);
+          // another model's set is listed once it exists or while that model is selected.
+          const stemSets = STEM_SETS.filter((stemSet) =>
+            stemSet.id === "htdemucs" || stemSet.id === selectedStemSetId || hasSeparation(artifact, stemSet.id)
+          );
+          const labelStemSets = stemSets.length > 1;
+          const badgeIndex = demucsArtifacts.length - 1 - index;
+          const displayName = separationCardName(artifact);
+          const kindTag = separationKindTag(artifact.name);
+          return (
+            <div
+              key={artifact.id}
+              className={
+                "take-card demucs-card" +
+                (labelStemSets ? " multi" : "") +
+                (active ? " selected" : "") +
+                (usedByPreview && !active ? " is-highlight" : "")
+              }
+            >
+              <div className="take-card-top">
+                <span className="version-badge">{(artifact.engineId || artifact.id) === "demucs_default" ? "D" : badgeIndex}</span>
+                <span className="take-name" title={artifact.name}>{displayName}</span>
+              </div>
+              <div className="take-meta">
+                {artifact.profile || "Standard Demucs"} · {ready ? fmtArtifactDate(artifact.updatedAt || artifact.createdAt) : "runs on first play"}
+              </div>
+              <div className="take-tags">
+                <span className="take-tag mod" title={`Lead-in silence: ${sourceVariantTag(artifact)}`}>{sourceVariantTag(artifact)}</span>
+                {kindTag && <span className="take-tag secondary" title={artifact.name}>{kindTag}</span>}
+                {usedByPreview && <span className="take-tag">in current chart</span>}
+                {!compatible && <span className="take-tag secondary">not current</span>}
+              </div>
+              {stemSets.map((stemSet) => {
+                const label = stemSetLabel(stemSet.id);
+                const heading = labelStemSets && (
+                  <div className="demucs-set-label">{label} · {stemSet.stems.length} stems</div>
+                );
+                if (stemSet.id !== "htdemucs" && !hasSeparation(artifact, stemSet.id)) {
+                  return (
+                    <div className="demucs-set" key={stemSet.id}>
+                      {heading}
+                      <div
+                        className="demucs-set-missing"
+                        title={`${label} separates this audio itself. Its first chart on this separation makes these stems, or separate now.`}
+                      >
+                        <span>Not separated yet</span>
+                        <button
+                          type="button"
+                          className="take-pip wide"
+                          onClick={() => separateFor(artifact, stemSet.id)}
+                          disabled={busy || !sourceAudioFile}
+                          title={sourceAudioFile ? `Run the ${label} separation now` : "Choose media first"}
+                        >
+                          SEPARATE NOW
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+                return (
+                  <div className="demucs-set" key={stemSet.id}>
+                    {heading}
+                    <div
+                      className={"demucs-stem-grid" + (labelStemSets ? " compact" : "")}
+                      style={labelStemSets ? { "--stem-cols": stemSet.stems.length } : undefined}
+                    >
+                      {stemSet.stems.map((stem) => {
+                        const key = demucsAuditionKey(artifact.id, stemSet.id, stem.id);
+                        const loading = demucsAuditionLoadingKey === key;
+                        const auditioning = demucsAudition?.id === artifact.id && demucsAudition?.stem === stem.id &&
+                          (demucsAudition?.stemSet || "htdemucs") === stemSet.id;
+                        return (
+                          <button
+                            key={stem.id}
+                            className={auditioning ? "active" : ""}
+                            onClick={() => playStem(artifact, stem.id, stemSet.id)}
+                            disabled={busy || loading || !sourceAudioFile}
+                            title={
+                              !sourceAudioFile
+                                ? "Choose media first"
+                                : separationStemSet(artifact, stemSet.id)[stem.id]?.path
+                                  ? `Audition ${stem.label.toLowerCase()} in the preview stage`
+                                  : `Separates this song again to play ${stem.label.toLowerCase()}`
+                            }
+                          >
+                            {loading ? <span className="cta-spinner" aria-hidden="true" /> : !labelStemSets && <I.play />}
+                            {stem.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+              <div className="demucs-card-actions">
+                <button
+                  className="take-pip wide on tone-red"
+                  onClick={() => selectDemucsSeparation(artifact.id)}
+                  disabled={busy || active || !compatible}
+                  title={
+                    !compatible
+                      ? `Switch lead-in to ${sourceVariantTag(artifact)} to use this separation`
+                      : active
+                        ? "New charts use this separation"
+                        : "Use this separation for new charts"
+                  }
+                >
+                  {active ? "IN USE" : "USE FOR CHARTS"}
+                </button>
+              </div>
+            </div>
+          );
+        })}
+
+        <button
+          className="take-card placeholder demucs-new-card"
+          onClick={regenerate}
+          disabled={busy || !sourceAudioFile}
+          title={sourceAudioFile ? "Run Demucs again and keep both versions" : "Choose media first"}
+        >
+          <div className="take-card-top">
+            <span className="version-badge">+</span>
+            <span className="take-name">New separation</span>
+          </div>
+          <div className="take-meta">
+            Run Demucs again for {currentSourceVariantLabel}
+            {selectedStemSetId !== "htdemucs" ? ` (${stemSetLabel(selectedStemSetId)} stems)` : ""}
+          </div>
+        </button>
       </div>
       {error && <div className="demucs-error">{error}</div>}
     </>
@@ -394,6 +514,8 @@ export default function TakesDeck({ project }) {
     selectedPreset,
     deckTab,
     setDeckTab,
+    demucsArtifacts,
+    activeDemucsArtifact,
     demucsAuditionMode,
     setDemucsAuditionMode,
     reuseVersionSettings,
@@ -422,50 +544,6 @@ export default function TakesDeck({ project }) {
   const fallbackDuration = importedSong?.meta?.durationSec || 0;
   const showingDemucs = deckTab === "demucs";
   const takesNewestFirst = [...candidateVersions].reverse();
-
-  // Export and Save with nothing assigned show where the final chart is
-  // picked: the viewed take (else the newest) scrolls into view, then its
-  // E M H X pips and the Final strip pulse.
-  const rowRef = useRef(null);
-  const cardRefs = useRef(new Map());
-  const [nudgedId, setNudgedId] = useState("");
-  const nudgeRun = useRef(0);
-  useEffect(() => () => { nudgeRun.current += 1; }, []);
-  const assignableTakes = takesNewestFirst.filter((v) => v.chart?.text);
-  const finalBlocked = busy || !songId || Boolean(finalTimingIssue) || (!finalFilledCount && !assignableTakes.length);
-  const showWhereToAssign = () => {
-    const viewed = previewMode === "single" && !showingLiveStage ? selectedSingleVersion : null;
-    const target = assignableTakes.find((v) => v.id === viewed?.id) || assignableTakes[0];
-    if (!target) return;
-    project.setStatusMsg(t("Pick E, M, H or X on a take to put it in the final chart."));
-    const run = ++nudgeRun.current;
-    setNudgedId("");
-    const pulse = () => {
-      if (run !== nudgeRun.current) return;
-      requestAnimationFrame(() => {
-        if (run !== nudgeRun.current) return;
-        setNudgedId(target.id);
-        setTimeout(() => run === nudgeRun.current && setNudgedId(""), 1700);
-      });
-    };
-    const card = cardRefs.current.get(target.id);
-    const row = rowRef.current;
-    if (!card || !row) return pulse();
-    const box = card.getBoundingClientRect();
-    const view = row.getBoundingClientRect();
-    if (box.left >= view.left - 1 && box.right <= view.right + 1) return pulse();
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      row.removeEventListener("scrollend", finish);
-      pulse();
-    };
-    row.addEventListener("scrollend", finish);
-    setTimeout(finish, 1200);
-    card.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
-    return undefined;
-  };
   const recipesById = new Map(
     takesNewestFirst.map((v) => [v.id, takeRecipe(v, project.generators || [])])
   );
@@ -486,14 +564,14 @@ export default function TakesDeck({ project }) {
   return (
     <section className="takes-deck">
       <div className="takes-deck-head">
-        <div className="segmented deck-tabs" role="tablist" aria-label={t("Generation deck")}>
+        <div className="deck-tabs" role="tablist" aria-label="Generation deck">
           <button
             className={deckTab === "takes" ? "active" : ""}
             onClick={() => setDeckTab("takes")}
             role="tab"
             aria-selected={deckTab === "takes"}
           >
-            {t("Takes")} <span>{candidateVersions.length}</span>
+            TAKES <span>{candidateVersions.length}</span>
           </button>
           <button
             className={showingDemucs ? "active" : ""}
@@ -501,14 +579,14 @@ export default function TakesDeck({ project }) {
             role="tab"
             aria-selected={showingDemucs}
           >
-            {t("Separation")} <span>{project.separationLeadIns.filter((row) => row.separated).length}</span>
+            SEPARATION <span>{demucsArtifacts.length}</span>
           </button>
         </div>
 
         {!showingDemucs ? (
           <>
-            <div className={"final-strip" + (nudgedId ? " is-nudged" : "")} title={t("Final chart · {count} assigned", { count: finalReadyLabel })}>
-              <span className="final-strip-label">{t("Final")}</span>
+            <div className="final-strip" title={`Final chart · ${finalReadyLabel} assigned`}>
+              <span className="final-strip-label">FINAL</span>
               {FINAL_SLOT_ORDER.map((difficulty) => {
                 const assigned = finalSlotVersions[difficulty];
                 const tone = slotTone(difficulty);
@@ -522,12 +600,10 @@ export default function TakesDeck({ project }) {
                     disabled={!assigned}
                     title={
                       assigned
-                        ? t("{difficulty}: {take} — click to preview", { difficulty: DIFF[difficulty]?.name || difficulty, take: assigned.name })
-                        : t("{difficulty}: empty", { difficulty: DIFF[difficulty]?.name || difficulty })
+                        ? `${DIFF[difficulty]?.name || difficulty}: ${assigned.name} — click to preview`
+                        : `${DIFF[difficulty]?.name || difficulty}: empty`
                     }
-                    aria-label={assigned
-                      ? t("Final {difficulty} slot, {take}", { difficulty: DIFF[difficulty]?.name || difficulty, take: assigned.name })
-                      : t("Final {difficulty} slot, empty", { difficulty: DIFF[difficulty]?.name || difficulty })}
+                    aria-label={`Final ${difficulty} slot${assigned ? `, ${assigned.name}` : ", empty"}`}
                   >
                     {SLOT_LETTERS[difficulty]}
                   </button>
@@ -535,7 +611,7 @@ export default function TakesDeck({ project }) {
               })}
             </div>
             {finalTimingIssue && (
-              <span className="final-timing-warning" title={finalTimingIssue}>{t("Timing mismatch")}</span>
+              <span className="final-timing-warning" title={finalTimingIssue}>Timing mismatch</span>
             )}
 
             <button
@@ -544,51 +620,51 @@ export default function TakesDeck({ project }) {
                 (savingLibrary ? " is-saving" : "") +
                 (justSavedLibrary ? " just-saved" : "")
               }
-              onClick={finalFilledCount ? handleSaveFinalToLibrary : showWhereToAssign}
+              onClick={handleSaveFinalToLibrary}
               aria-label={
                 savingLibrary
-                  ? t("Saving final chart to {library}", { library: GAME_LIBRARY_NAME })
+                  ? `Saving final chart to ${GAME_LIBRARY_NAME}`
                   : justSavedLibrary
-                    ? t("Saved final chart to {library}", { library: GAME_LIBRARY_NAME })
-                    : t("Save final chart to {library}", { library: GAME_LIBRARY_NAME })
+                    ? `Saved final chart to ${GAME_LIBRARY_NAME}`
+                    : `Save final chart to ${GAME_LIBRARY_NAME}`
               }
-              disabled={finalBlocked}
+              disabled={busy || !songId || !finalFilledCount || Boolean(finalTimingIssue)}
               title={
                 !songId
-                  ? t("Import and save a song first")
+                  ? "Import and save a song first"
                   : !finalFilledCount
-                    ? t("Assign at least one difficulty")
-                    : finalTimingIssue || t("Save an Autochart copy to your {library} songs folder", { library: GAME_LIBRARY_NAME })
+                    ? "Assign at least one difficulty"
+                    : finalTimingIssue || `Save an Autochart copy to your ${GAME_LIBRARY_NAME} songs folder`
               }
             >
               {savingLibrary ? (
                 <>
-                  <span className="cta-spinner" aria-hidden="true" /> {t(GAME_LIBRARY_SAVING_LABEL)}
+                  <span className="cta-spinner" aria-hidden="true" /> {GAME_LIBRARY_SAVING_LABEL}
                 </>
               ) : justSavedLibrary ? (
                 <>
-                  <span className="save-check-pop" aria-hidden="true"><I.check /></span> {t(GAME_LIBRARY_SAVED_LABEL)}
+                  {GAME_LIBRARY_SAVED_LABEL} <span className="save-check-pop" aria-hidden="true"><I.check /></span>
                 </>
               ) : (
                 <>
-                  <I.check /> {t(GAME_LIBRARY_SAVE_LABEL)}
+                  {GAME_LIBRARY_SAVE_LABEL} <I.check />
                 </>
               )}
             </button>
 
             <button
               className="deck-export"
-              onClick={finalFilledCount ? handleExportFinal : showWhereToAssign}
-              disabled={finalBlocked}
+              onClick={handleExportFinal}
+              disabled={busy || !songId || !finalFilledCount || Boolean(finalTimingIssue)}
               title={
                 !songId
-                  ? t("Import and save a song first")
+                  ? "Import and save a song first"
                   : !finalFilledCount
-                    ? t("Assign at least one difficulty")
+                    ? "Assign at least one difficulty"
                     : finalTimingIssue || undefined
               }
             >
-              <I.upload /> {busyAction === "exporting" ? t("Exporting…") : t("Export")}
+              {busyAction === "exporting" ? "Exporting…" : "Export"} <I.upload />
             </button>
 
             <button
@@ -597,28 +673,28 @@ export default function TakesDeck({ project }) {
               disabled={previewMode !== "compare" && compareSelection.length < MIN_COMPARE_CHARTS}
               title={
                 previewMode === "compare"
-                  ? t("Back to single preview")
+                  ? "Back to single preview"
                   : compareSelection.length < MIN_COMPARE_CHARTS
-                    ? t("Check at least two takes to compare")
+                    ? "Check at least two takes to compare"
                     : undefined
               }
             >
-              {previewMode === "compare" ? <><I.close /> {t("Comparing")}</> : t("Compare ({count})", { count: compareSelection.length })}
+              {previewMode === "compare" ? "✕ Comparing" : `Compare (${compareSelection.length})`}
             </button>
           </>
         ) : (
           <>
             <div className="demucs-headline">
-              <span>{t("New charts use")}</span>
-              <b>{leadInText(project.separationLeadIns.find((row) => row.current)?.transform.label)}</b>
+              <span>Active</span>
+              <b>{activeDemucsArtifact?.name || "Default separation"}</b>
             </div>
             <button
               className={"deck-compare-btn" + (demucsAuditionMode === "compare" ? " active" : "")}
               onClick={() => setDemucsAuditionMode(demucsAuditionMode === "compare" ? "single" : "compare")}
               disabled={busy}
-              title={demucsAuditionMode === "compare" ? t("Back to playing one stem") : t("Compare two separated stems")}
+              title={demucsAuditionMode === "compare" ? "Back to single stem audition" : "Compare two separated stems"}
             >
-              {demucsAuditionMode === "compare" ? <><I.close /> {t("Comparing")}</> : t("Compare")}
+              {demucsAuditionMode === "compare" ? "✕ Comparing" : "Compare"}
             </button>
           </>
         )}
@@ -626,7 +702,7 @@ export default function TakesDeck({ project }) {
 
       <div className="deck-body">
         <div className={"deck-pane" + (deckTab === "takes" ? " active" : "")} aria-hidden={showingDemucs}>
-          <div className="takes-row" ref={rowRef}>
+          <div className="takes-row">
             {generating && project.track && (
               <LiveGenerationTakeCard
                 project={project}
@@ -652,10 +728,6 @@ export default function TakesDeck({ project }) {
               return (
                 <div
                   key={v.id}
-                  ref={(node) => {
-                    if (node) cardRefs.current.set(v.id, node);
-                    else cardRefs.current.delete(v.id);
-                  }}
                   className={
                     "take-card" +
                     (finalTone ? ` is-final tone-${finalTone}` : "") +
@@ -671,10 +743,8 @@ export default function TakesDeck({ project }) {
                   role="button"
                   aria-pressed={isSelected}
                   tabIndex={showingDemucs ? -1 : 0}
-                  // Enter picks the take; Space is left to play and pause, so
-                  // a card still focused after a shift-click doesn't close compare.
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") {
+                    if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
                       previewVersion(v.id);
                     }
@@ -682,7 +752,7 @@ export default function TakesDeck({ project }) {
                 >
                   <div className="take-card-top">
                     <span className="version-badge">{v.badge}</span>
-                    <span className="take-name" title={takeCardName(v, project.generators || [])}>{takeCardName(v, project.generators || [])}</span>
+                    <span className="take-name" title={v.name}>{v.name}</span>
                     <div className="take-card-actions">
                       {removable && (
                         <button
@@ -692,8 +762,8 @@ export default function TakesDeck({ project }) {
                             removeCandidate(v);
                           }}
                           disabled={busy}
-                          title={t("Remove take")}
-                          aria-label={t("Remove {take}", { take: v.name })}
+                          title="Remove take"
+                          aria-label={`Remove ${v.name}`}
                           tabIndex={showingDemucs ? -1 : 0}
                         >
                           <I.trash />
@@ -701,14 +771,14 @@ export default function TakesDeck({ project }) {
                       )}
                       <label
                         className="take-check"
-                        title={t("Mark for compare")}
+                        title="Mark for compare"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <input
                           type="checkbox"
                           checked={inCompare}
                           onChange={() => toggleCompareSelection(v.id)}
-                          aria-label={t("Compare {take}", { take: v.name })}
+                          aria-label={`Compare ${v.name}`}
                           tabIndex={showingDemucs ? -1 : 0}
                         />
                       </label>
@@ -726,7 +796,7 @@ export default function TakesDeck({ project }) {
                         {model.text}
                       </span>
                     )}
-                    <span className="take-notes">{v.noteCount ? tn(v.noteCount, "{count} note", "{count} notes") : t("-- notes")}</span>
+                    <span className="take-notes">{v.noteCount || "--"} notes</span>
                   </div>
                   {recipe ? (
                     <dl className="take-recipe">
@@ -751,7 +821,7 @@ export default function TakesDeck({ project }) {
                     </dl>
                   ) : (
                     <p className="take-recipe-none">
-                      {v.source === "imported-chart" ? t("From the imported chart") : t("Made outside Autochart")}
+                      {v.source === "imported-chart" ? "From the imported chart" : "Made outside Autochart"}
                     </p>
                   )}
                   <div className="take-foot">
@@ -761,13 +831,13 @@ export default function TakesDeck({ project }) {
                         className={"take-action" + (reusedFrom?.id === v.id ? " is-current" : "")}
                         onClick={() => reuseVersionSettings(v.id)}
                         disabled={busy || !reusable}
-                        title={reusable ? t("Load this take's settings, seed included, into the console") : t("This take wasn't generated here")}
+                        title={reusable ? "Load this take's settings, seed included, into the console" : "This take wasn't generated here"}
                         tabIndex={showingDemucs ? -1 : 0}
                       >
-                        <I.reuse /> {t("Use settings")}
+                        <I.reuse /> Use settings
                       </button>
                     </div>
-                    <div className={"take-pips" + (nudgedId === v.id ? " is-nudged" : "")} onClick={(e) => e.stopPropagation()}>
+                    <div className="take-pips" onClick={(e) => e.stopPropagation()}>
                       {FINAL_SLOT_ORDER.map((difficulty) => {
                         const tone = slotTone(difficulty);
                         const on = cleanedFinalSlots[difficulty] === v.id;
@@ -779,10 +849,10 @@ export default function TakesDeck({ project }) {
                             disabled={busy || !assignable}
                             title={
                               !assignable
-                                ? t("This take has no exportable chart")
+                                ? "This take has no exportable chart"
                                 : on
-                                  ? t("Clear final {difficulty}", { difficulty: DIFF[difficulty]?.name || difficulty })
-                                  : t("Use for final {difficulty}", { difficulty: DIFF[difficulty]?.name || difficulty })
+                                  ? `Clear final ${DIFF[difficulty]?.name || difficulty}`
+                                  : `Use for final ${DIFF[difficulty]?.name || difficulty}`
                             }
                             aria-pressed={on}
                             tabIndex={showingDemucs ? -1 : 0}
@@ -801,16 +871,16 @@ export default function TakesDeck({ project }) {
               <div className="take-card placeholder">
                 <div className="take-card-top">
                   <span className="version-badge">1</span>
-                  <span className="take-name">{t("Next generation")}</span>
+                  <span className="take-name">Next generation</span>
                 </div>
-                <div className="take-meta">{difficultyName} · {t(selectedPreset.name)} · {t("-- notes")}</div>
+                <div className="take-meta">{difficultyName} · {selectedPreset.name} · -- notes</div>
               </div>
             )}
           </div>
         </div>
 
         <div className={"deck-pane" + (showingDemucs ? " active" : "")} aria-hidden={!showingDemucs}>
-          <DemucsPanel project={project} showing={showingDemucs} />
+          <DemucsPanel project={project} />
         </div>
       </div>
     </section>

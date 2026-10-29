@@ -6,11 +6,10 @@
 // media is copied as-is instead of converted.
 
 import { exportChartMetadata } from "../../shared/chartProvenance.js";
-import { t } from "../i18n/index.js";
 import { decodeAudioFile } from "../../engine/web/audio.mjs";
 import { loadMelTables } from "../../engine/web/stemStore.mjs";
 import {
-  audioLeadInMs, buildProjectFile, delayChart, exportableTables, isProjectFileName, PROJECT_FILE, tablesFileName, versionLeadInMs,
+  audioLeadInMs, buildProjectFile, delayChart, exportableTables, PROJECT_FILE, tablesFileName, versionLeadInMs,
 } from "../../shared/projectFile.js";
 import { buildSng, iniToSngMetadata } from "../../shared/sng.js";
 import { exportCover } from "../lib/coverArt/exportCover.js";
@@ -19,10 +18,6 @@ import { getAppSettings } from "../services/appSettings.js";
 import { getSongRecord } from "../services/songLibrary.js";
 
 const GAME_AUDIO = new Set(["ogg", "mp3", "opus", "wav"]);
-// The files an export writes under one of their names (as the desktop
-// export's CLONE_HERO_ASSET_NAMES). Saving again replaces them all, so a
-// file from an earlier save (song.ogg next to a new song.wav) can't linger.
-const MANAGED_FILE = /^(?:notes\.(?:chart|mid|midi)|song\.(?:ini|ogg|mp3|opus|wav|flac|m4a|aac|aiff?|mp4)|album\.(?:png|jpe?g)|background\.(?:png|jpe?g|webp|mp4)|video\.(?:mp4|webm|ogv))$/i;
 const LITE_GENERATOR_ID = "autochart.fretformer.v2-lite-onnx";
 const VIDEO = new Set(["webm", "mp4"]);
 
@@ -67,8 +62,6 @@ function buildSongIni(meta, resources = {}) {
     ["autochart_ai_generated", meta.autochart_ai_generated],
     ["autochart_generated_difficulties", meta.autochart_generated_difficulties],
     ["autochart_generator", meta.autochart_generator],
-    // Marks the folder as an Autochart export so a later export may replace it.
-    ["autochart_export", "1"],
     ["loading_phrase", meta.autochart_ai_generated === "true"
       ? `Contains AI-generated guitar difficulties: ${meta.autochart_generated_difficulties}. ${generatedWith(meta)}`
       : ""],
@@ -115,7 +108,7 @@ function withLeadIn({ left, right, sampleRate }, leadInMs) {
 
 async function songAudio(record, leadInMs) {
   const blob = record._blobs?.audio;
-  if (!blob) throw new Error(t("Add song audio before exporting to Clone Hero / YARG."));
+  if (!blob) throw new Error("Add song audio before exporting to Clone Hero / YARG.");
   const ext = extOf(record.assets?.audio || blob.name, blob.type);
   if (!leadInMs && GAME_AUDIO.has(ext)) return { name: `song.${ext}`, data: blob };
   const decoded = await decodeAudioFile(await blob.arrayBuffer());
@@ -125,13 +118,13 @@ async function songAudio(record, leadInMs) {
 // The files of a song's Clone Hero folder for one chart version.
 export async function cloneHeroFiles(songId, versionId = null) {
   const record = await getSongRecord(songId);
-  if (!record) throw new Error(t("This project is gone from the library."));
+  if (!record) throw new Error("Project not found in library.");
   const versions = Array.isArray(record.versions) ? record.versions : [];
   const requested = versionId ? versions.find((v) => v.id === versionId) : null;
   const active = versions.find((v) => v.id === record.settings?.activeVersionId);
   const version = requested || active || versions.find((v) => v.chart?.text) || null;
   const chartText = version?.chart?.text || record.chart?.text || "";
-  if (!chartText) throw new Error(t("This take has no chart data."));
+  if (!chartText) throw new Error("Selected chart version has no notes.chart data.");
   const exported = exportChartMetadata(version || { ...record, chart: { text: chartText } }, record.meta, versions);
   const versionMeta = version?.meta || {};
   // The audio holds the longest lead-in any take was charted with, so the
@@ -288,8 +281,8 @@ export async function downloadCloneHeroSong(songId, versionId = null) {
     songId,
     versionId: exportedId,
     message: zip
-      ? t("Downloaded {file}. Unzip it into your Clone Hero or YARG songs folder.", { file: name })
-      : t("Downloaded {file}. Put it in your Clone Hero or YARG songs folder.", { file: name }),
+      ? `Downloaded ${name}. Unzip it into your Clone Hero or YARG songs folder.`
+      : `Downloaded ${name}. Put it in your Clone Hero or YARG songs folder.`,
   };
 }
 
@@ -346,38 +339,18 @@ export async function chooseSongsFolder() {
   return handle.name;
 }
 
-// An earlier save's files this one doesn't write again. Only in a folder an
-// Autochart export made (its song.ini says so), never another song's.
-async function removeEarlierSave(dir, files) {
-  const writing = new Set(files.map((file) => file.name.toLowerCase()));
-  let ini = "";
-  try {
-    ini = await (await (await dir.getFileHandle("song.ini")).getFile()).text();
-  } catch {
-    return;
-  }
-  if (!/^\s*autochart_(?:export|provenance_version)\s*=\s*1\s*$/im.test(ini)) return;
-  const stale = [];
-  for await (const [name, handle] of dir.entries()) {
-    if (handle.kind !== "file" || writing.has(name.toLowerCase())) continue;
-    if (MANAGED_FILE.test(name) || isProjectFileName(name)) stale.push(name);
-  }
-  for (const name of stale) await dir.removeEntry(name).catch(() => {});
-}
-
 export async function saveToSongsFolder(songId, versionId = null) {
-  if (!canSaveToFolder()) throw new Error(t("This browser can't save into folders. Use Export to download the song instead."));
+  if (!canSaveToFolder()) throw new Error("This browser can't save into folders. Use Export to download the song instead.");
   const { record, versionId: exportedId, files } = await cloneHeroFiles(songId, versionId);
   let root;
   try {
     root = await songsFolder();
   } catch (err) {
-    if (err?.name === "AbortError") return { canceled: true, message: t("Save canceled.") };
+    if (err?.name === "AbortError") return { canceled: true, message: "Save canceled." };
     throw err;
   }
   const folder = cloneHeroFolderName(record.meta, { copy: true });
   const dir = await root.getDirectoryHandle(folder, { create: true });
-  await removeEarlierSave(dir, files);
   for (const file of files) {
     const handle = await dir.getFileHandle(file.name, { create: true });
     const writable = await handle.createWritable();
@@ -390,6 +363,6 @@ export async function saveToSongsFolder(songId, versionId = null) {
     format: "clone-hero",
     songId,
     versionId: exportedId,
-    message: t("Saved to {path}", { path: `${root.name}/${folder}` }),
+    message: `Saved to ${root.name}/${folder}`,
   };
 }

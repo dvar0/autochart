@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import useAppTheme from "../../hooks/useAppTheme.js";
+import HighwayPreview from "../../highway/HighwayPreview.jsx";
 import useSpaceToPlay from "../../hooks/useSpaceToPlay.js";
 import JoinedHighwayCompare from "../../highway/JoinedHighwayCompare.jsx";
 import DensityStrip from "../../highway/DensityStrip.jsx";
@@ -8,7 +8,6 @@ import { MEDIA_ACCEPT } from "../../services/mediaMetadata.js";
 import { dragHasFiles, readDrop, songFoldersFromFileList } from "../../services/droppedItems.js";
 import { SongArchiveError } from "../../services/songArchives.js";
 import { I } from "../../icons.jsx";
-import { takeCardName, takeTitle } from "./takeNames.js";
 import { GenerationPreviewStage } from "./LiveGeneration.jsx";
 import { StemSeparationStage } from "./StageAnimations.jsx";
 import {
@@ -17,18 +16,31 @@ import {
   demucsAuditionKey,
   fmtTime,
   generatorStemSetId,
-  separationLeadInSeconds,
 } from "./useGenerateProject.js";
 import { useOwnedFullscreen } from "../../hooks/useOwnedFullscreen.js";
-import { msg, t } from "../../i18n/index.js";
-import { separationLeadInName } from "./separationNames.js";
-import StemMelStack from "./StemMelStack.jsx";
-import { loadStemMelGraphs } from "./stemMelGraphs.js";
-import StemLivePlayer, { decodeSongPcm } from "./stemLivePlayer.js";
-import { MIX_GRAPH_COLOR } from "../../data/notePalette.js";
-import { stemParts, stemRowsFor } from "./stemSets.js";
 
 const HIGHWAY_VOLUME_KEY = "highway.volume";
+const DEMUCS_STEMS = [
+  { id: "other", label: "Guitar / other" },
+  { id: "drums", label: "Drums" },
+  { id: "bass", label: "Bass" },
+  { id: "vocals", label: "Vocals" },
+];
+
+// The six-stem models separate with htdemucs_6s: guitar gets its own stem and
+// other holds the rest (piano included).
+const SIX_STEM_DEMUCS_STEMS = [
+  { id: "guitar", label: "Guitar" },
+  { id: "other", label: "Other" },
+  { id: "drums", label: "Drums" },
+  { id: "bass", label: "Bass" },
+  { id: "vocals", label: "Vocals" },
+];
+
+function demucsStemsFor(generator) {
+  return generatorStemSetId(generator) === "htdemucs_6s" ? SIX_STEM_DEMUCS_STEMS : DEMUCS_STEMS;
+}
+
 function loadHighwayVolume() {
   try {
     const raw = localStorage.getItem(HIGHWAY_VOLUME_KEY);
@@ -168,7 +180,7 @@ function decodeWaveformData(data) {
 function DemucsCompareLane({
   slot,
   lane,
-  stems = stemRowsFor("htdemucs"),
+  stems = DEMUCS_STEMS,
   stemSetId = "htdemucs",
   artifacts,
   loadingKey,
@@ -192,11 +204,10 @@ function DemucsCompareLane({
   const loading = Boolean(lane.stem && loadingKey === demucsAuditionKey(artifact?.id, stemSetId, lane.stem));
   const effectivelyMuted = globalMuted || lane.muted || (anySolo && !lane.solo) || volume <= 0;
   const selectedStem = stems.find((stem) => stem.id === lane.stem);
-  const theme = useAppTheme();
 
   useEffect(() => {
     drawWaveform(canvasRef.current, lane.peaks, progress, Boolean(loaded));
-  }, [lane.peaks, progress, loaded, theme]);
+  }, [lane.peaks, progress, loaded]);
 
   useEffect(() => {
     if (laneAudioRef.current) laneAudioRef.current.volume = volume;
@@ -218,7 +229,7 @@ function DemucsCompareLane({
       <div className="demucs-compare-lane-head">
         <span className="compare-badge">{slot}</span>
         <label>
-          <span>{t("Separation")}</span>
+          <span>Separation</span>
           <select
             value={artifact?.id || ""}
             onChange={(e) => {
@@ -228,33 +239,33 @@ function DemucsCompareLane({
             disabled={loading}
           >
             {artifacts.map((item) => (
-              <option key={item.id} value={item.id}>{separationLeadInName(item)}</option>
+              <option key={item.id} value={item.id}>{item.name}</option>
             ))}
           </select>
         </label>
         <label>
-          <span>{t("Stem")}</span>
+          <span>Stem</span>
           <select
             value={lane.stem}
             onChange={(e) => onSelect(artifact, e.target.value).catch(() => {})}
             disabled={!artifact || loading}
           >
-            <option value="">{t("Choose stem…")}</option>
+            <option value="">Choose stem…</option>
             {stems.map((stem) => (
-              <option key={stem.id} value={stem.id}>{t(stem.label)}</option>
+              <option key={stem.id} value={stem.id}>{stem.label}</option>
             ))}
           </select>
         </label>
         <button className={"demucs-mix-btn" + (lane.muted ? " active" : "")} onClick={onToggleMute} disabled={!loaded}>
-          {t("Mute")}
+          Mute
         </button>
         <button className={"demucs-mix-btn" + (lane.solo ? " active" : "")} onClick={onToggleSolo} disabled={!loaded}>
-          {t("Solo")}
+          Solo
         </button>
       </div>
       <button className="demucs-compare-wave" onClick={onSeek} disabled={!loaded}>
         <canvas ref={canvasRef} aria-hidden="true" />
-        {!loaded && <span>{loading ? (selectedStem ? t("Loading {stem}…", { stem: t(selectedStem.label) }) : t("Loading stem…")) : t("Choose a stem to load this lane")}</span>}
+        {!loaded && <span>{loading ? `Loading ${selectedStem?.label || "stem"}…` : "Choose a stem to load this lane"}</span>}
       </button>
       {loaded && (
         <audio
@@ -277,20 +288,15 @@ function DemucsAuditionStage({ project }) {
   const {
     demucsAudition,
     demucsAuditionLoadingKey,
-    separationLeadIns,
+    demucsArtifacts,
     activeDemucsArtifact,
     auditionDemucsStem,
     loadDemucsStem,
     demucsAuditionMode,
     selectedGenerator,
-    listenLive,
-    noteTablesGone,
-    stopDemucsAudition,
-    songBytes,
-    demucsViewId,
   } = project;
+  const stemChoices = demucsStemsFor(selectedGenerator);
   const stemSetId = generatorStemSetId(selectedGenerator);
-  const stemChoices = stemRowsFor(stemSetId);
   const audioRef = useRef(null);
   const compareAudioRefs = useRef({});
   const compareLanesRef = useRef([]);
@@ -302,153 +308,18 @@ function DemucsAuditionStage({ project }) {
   const [volume, setVolume] = useState(loadHighwayVolume);
   const [muted, setMuted] = useState(false);
   const [peaks, setPeaks] = useState([]);
-  const theme = useAppTheme();
   const [waveStatus, setWaveStatus] = useState("");
   const [compareLanes, setCompareLanes] = useState(() => [
     { id: "A", artifactId: "", stem: "", audition: null, peaks: [], duration: 0, muted: false, solo: false },
     { id: "B", artifactId: "", stem: "", audition: null, peaks: [], duration: 0, muted: false, solo: false },
   ]);
   const auditionMode = demucsAuditionMode || "single";
-  // Where a stem switch picks up: the moment the last stem was at.
-  const resumeAtRef = useRef(0);
-  const [graphs, setGraphs] = useState(null);
 
-  // The selected model's separations, one per lead-in; the one picked in the
-  // deck, else the one being heard, else the one new charts use.
-  const usableArtifacts = separationLeadIns.filter((row) => row.separated).map((row) => row.artifact);
   const activeArtifact =
-    usableArtifacts.find((artifact) => artifact.id === demucsViewId) ||
-    usableArtifacts.find((artifact) => artifact.id === demucsAudition?.id) ||
-    usableArtifacts.find((artifact) => artifact.id === activeDemucsArtifact?.id) ||
-    usableArtifacts[0] ||
-    null;
-  const melTablesPath = activeArtifact?.stemSets?.[stemSetId]?.melTables?.path || "";
-  const stackGraphs = graphs?.path === melTablesPath ? graphs : null;
-  const showStack = auditionMode === "single" && Boolean(melTablesPath);
-  const auditionBelongs = Boolean(demucsAudition) && demucsAudition.id === activeArtifact?.id &&
-    (demucsAudition.stem === "mix" || (demucsAudition.stemSet || "htdemucs") === stemSetId);
-  const heardStem = auditionBelongs ? demucsAudition.stem : null;
-  const timeRef = useRef(0);
-  timeRef.current = time;
-
-  // The stack plays live: StemLivePlayer runs the song through the heard
-  // stem's mask as it plays, so a pick, a switch or a seek starts at once.
-  // Only the song's first decode and the tables wait.
-  const [player] = useState(() => new StemLivePlayer());
-  const [songPcm, setSongPcm] = useState(null);
-  const live = showStack && auditionMode === "single";
-  const liveAudition = Boolean(demucsAudition?.live);
-  const stackPowers = stackGraphs?.powers || null;
-  const liveReady = Boolean(songPcm && stackPowers);
-  const playWhenReadyRef = useRef(false);
-
-  useEffect(() => () => player.dispose(), [player]);
-
-  useEffect(() => {
-    const sync = () => {
-      setTime(player.currentTime);
-      setPlaying(!player.paused);
-    };
-    const events = ["play", "pause", "ended", "timeupdate"];
-    events.forEach((type) => player.addEventListener(type, sync));
-    return () => events.forEach((type) => player.removeEventListener(type, sync));
-  }, [player]);
-
-  useEffect(() => {
-    setSongPcm(null);
-    if (!songBytes || !showStack) return undefined;
-    let cancelled = false;
-    decodeSongPcm(songBytes)
-      .then((pcm) => {
-        if (!cancelled) setSongPcm(pcm);
-      })
-      .catch((err) => console.warn("[separation] Couldn't decode the song:", err));
-    return () => {
-      cancelled = true;
-    };
-  }, [songBytes, showStack]);
-
-  const leadInSeconds = separationLeadInSeconds(activeArtifact);
-  useEffect(() => {
-    if (!live || !liveReady) return;
-    player.setSource({ song: songPcm, leadIn: leadInSeconds, powers: stackPowers });
-    setDuration(player.duration);
-    if (playWhenReadyRef.current && liveAudition) {
-      playWhenReadyRef.current = false;
-      player.setHeard(heardStem);
-      player.play().catch((err) => console.warn("[separation] Couldn't play:", err));
-    }
-  }, [live, liveReady, songPcm, stackPowers, leadInSeconds]);
-
-  useEffect(() => {
-    if (liveAudition && heardStem) player.setHeard(heardStem);
-  }, [liveAudition, heardStem]);
-
-  // Leaving the stack, or the audition ending, stops the live stream.
-  useEffect(() => {
-    if (!live || !liveAudition) {
-      playWhenReadyRef.current = false;
-      player.pause();
-    }
-  }, [live, liveAudition]);
-
-  const listenTo = (stem) => {
-    listenLive(activeArtifact, stem);
-    if (!player.ready || !liveReady) {
-      playWhenReadyRef.current = true;
-      return;
-    }
-    player.setHeard(stem);
-    if (player.paused) player.play().catch((err) => console.warn("[separation] Couldn't play:", err));
-  };
-
-  useEffect(() => {
-    if (!melTablesPath) return undefined;
-    let cancelled = false;
-    loadStemMelGraphs(melTablesPath, stemRowsFor(stemSetId), MIX_GRAPH_COLOR)
-      .then((next) => {
-        if (!cancelled) setGraphs({ ...next, path: melTablesPath });
-      })
-      .catch((err) => {
-        console.warn("[separation] Stem graphs unavailable:", err);
-        if (!cancelled) noteTablesGone?.(activeArtifact, stemSetId);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [melTablesPath, stemSetId]);
-
-  // Picking another separation (or model) keeps the stem being heard, from
-  // the same moment; a stem the new one doesn't have stops.
-  const viewKey = `${activeArtifact?.id || ""}|${stemSetId}`;
-  const viewKeyRef = useRef(viewKey);
-  useEffect(() => {
-    if (viewKeyRef.current === viewKey) return;
-    viewKeyRef.current = viewKey;
-    if (!demucsAudition || auditionBelongs || auditionMode !== "single") return;
-    const stem = demucsAudition.stem;
-    const hasStem = stem === "mix" || stemParts(stem).every((id) => stemChoices.some((row) => row.id === id));
-    // The stack carries on live from the same moment once the new tables are in.
-    if (activeArtifact && hasStem && showStack) {
-      audioRef.current?.pause?.();
-      if (!liveAudition) {
-        player.currentTime = timeRef.current;
-        playWhenReadyRef.current = playing;
-      }
-      listenLive(activeArtifact, stem);
-      return;
-    }
-    audioRef.current?.pause?.();
-    player.pause();
-    if (!activeArtifact || !hasStem || stem === "mix") {
-      resumeAtRef.current = 0;
-      stopDemucsAudition();
-      return;
-    }
-    resumeAtRef.current = timeRef.current;
-    auditionDemucsStem(activeArtifact, stem).catch((err) => console.warn("[separation] Couldn't switch stems:", err));
-  }, [viewKey]);
-  const fallbackCompareArtifactId = activeArtifact?.id || "";
+    demucsArtifacts.find((artifact) => artifact.id === demucsAudition?.id) ||
+    activeDemucsArtifact ||
+    demucsArtifacts[0];
+  const fallbackCompareArtifactId = activeDemucsArtifact?.id || demucsArtifacts[0]?.id || "";
   const anySolo = compareLanes.some((lane) => lane.audition && lane.solo);
   const compareDuration = Math.max(...compareLanes.map((lane) => lane.duration || 0), 0);
   const activeDuration = auditionMode === "compare" ? compareDuration : duration;
@@ -467,9 +338,8 @@ function DemucsAuditionStage({ project }) {
   }, [fallbackCompareArtifactId]);
 
   useEffect(() => {
-    if (demucsAudition?.live) return undefined;
     setPlaying(false);
-    setTime(resumeAtRef.current);
+    setTime(0);
     setDuration(0);
     setPeaks([]);
     if (!demucsAudition?.data) {
@@ -477,7 +347,7 @@ function DemucsAuditionStage({ project }) {
       return undefined;
     }
     let cancelled = false;
-    setWaveStatus(t("Building waveform…"));
+    setWaveStatus("Building waveform…");
     decodeWaveformData(demucsAudition.data)
       .then(({ peaks: nextPeaks, duration: nextDuration }) => {
         if (cancelled) return;
@@ -498,11 +368,6 @@ function DemucsAuditionStage({ project }) {
   }, [volume, muted, demucsAudition?.url]);
 
   useEffect(() => {
-    player.volume = volume;
-    player.muted = muted || volume <= 0;
-  }, [player, volume, muted]);
-
-  useEffect(() => {
     if (!demucsAudition?.url) return undefined;
     const timer = setTimeout(() => {
       audioRef.current?.play?.()
@@ -514,7 +379,7 @@ function DemucsAuditionStage({ project }) {
 
   useEffect(() => {
     drawWaveform(canvasRef.current, peaks, progress, Boolean(demucsAudition?.url));
-  }, [peaks, progress, demucsAudition?.url, theme]);
+  }, [peaks, progress, demucsAudition?.url]);
 
   useEffect(() => {
     const onResize = () => drawWaveform(canvasRef.current, peaks, progress, Boolean(demucsAudition?.url));
@@ -529,8 +394,6 @@ function DemucsAuditionStage({ project }) {
       Object.values(compareAudioRefs.current).forEach((node) => {
         if (node) node.currentTime = Math.min(safe, node.duration || safe);
       });
-    } else if (live) {
-      player.currentTime = safe;
     } else if (audioRef.current) {
       audioRef.current.currentTime = safe;
     }
@@ -563,11 +426,6 @@ function DemucsAuditionStage({ project }) {
         nodes.forEach((node) => node.pause());
         setPlaying(false);
       }
-      return;
-    }
-    if (live) {
-      if (!player.paused) player.pause();
-      else if (liveReady) listenTo(heardStem || "mix");
       return;
     }
     const node = audioRef.current;
@@ -651,7 +509,6 @@ function DemucsAuditionStage({ project }) {
   useEffect(() => {
     if (auditionMode === "compare") {
       audioRef.current?.pause?.();
-      player.pause();
     } else {
       Object.values(compareAudioRefs.current).forEach((node) => node?.pause?.());
     }
@@ -670,7 +527,7 @@ function DemucsAuditionStage({ project }) {
       {auditionMode === "compare" ? (
         <div className="demucs-compare-stack">
           {compareLanes.map((lane) => {
-            const artifact = usableArtifacts.find((item) => item.id === lane.artifactId) || activeArtifact;
+            const artifact = demucsArtifacts.find((item) => item.id === lane.artifactId) || activeArtifact;
             return (
               <DemucsCompareLane
                 key={lane.id}
@@ -678,7 +535,7 @@ function DemucsAuditionStage({ project }) {
                 lane={{ ...lane, artifactId: artifact?.id || lane.artifactId }}
                 stems={stemChoices}
                 stemSetId={stemSetId}
-                artifacts={usableArtifacts}
+                artifacts={demucsArtifacts}
                 loadingKey={demucsAuditionLoadingKey}
                 audioRef={(node) => {
                   compareAudioRefs.current[lane.id] = node;
@@ -703,36 +560,6 @@ function DemucsAuditionStage({ project }) {
             );
           })}
         </div>
-      ) : !activeArtifact ? (
-        <div className="stem-stack-panel stem-stack-empty">
-          <b>{t("No {model} separation yet", { model: selectedGenerator?.label || t("this model") })}</b>
-          <span>{t("Its first chart separates the song, or separate it below.")}</span>
-        </div>
-      ) : showStack ? (
-        <StemMelStack
-          graphs={stackGraphs}
-          rows={[
-            {
-              id: "mix",
-              label: t("Mix"),
-              color: MIX_GRAPH_COLOR,
-              disabled: !songBytes,
-              title: t("The song isn't loaded yet"),
-            },
-            ...stemChoices.map((stem) => ({
-              id: stem.id,
-              label: t(stem.label),
-              color: stem.color,
-              disabled: !stackGraphs || !stackGraphs.images[stem.id],
-              title: stackGraphs ? t("This separation was made before {stem} had its own stem. Separate again to hear it.", { stem: t(stem.label).toLowerCase() }) : "",
-            })),
-          ]}
-          heard={heardStem}
-          loading={liveAudition && heardStem && !liveReady ? heardStem : ""}
-          progress={stackGraphs?.seconds ? time / stackGraphs.seconds : 0}
-          onPick={listenTo}
-          onSeek={(fraction) => seekTo(fraction * (stackGraphs?.seconds || duration))}
-        />
       ) : (
         <div
           className="demucs-wave-panel"
@@ -750,8 +577,8 @@ function DemucsAuditionStage({ project }) {
           {!demucsAudition?.url && (
             <div className="demucs-wave-empty">
               <I.volume />
-              <b>{t("Nothing playing")}</b>
-              <span>{t("Pick a stem below to listen.")}</span>
+              <b>Nothing playing</b>
+              <span>Pick a stem below to listen.</span>
             </div>
           )}
           {waveStatus && <div className="demucs-wave-status">{waveStatus}</div>}
@@ -759,8 +586,8 @@ function DemucsAuditionStage({ project }) {
       )}
 
       <div className="demucs-stage-transport">
-        <button className="transport-btn" onClick={togglePlay} disabled={auditionMode === "compare" ? !compareLanes.some((lane) => lane.audition) : live ? !liveReady : !demucsAudition?.url}>
-          {playing ? <><I.pause /> {t("Pause")}</> : <><I.play /> {t("Play")}</>}
+        <button className="transport-btn" onClick={togglePlay} disabled={auditionMode === "compare" ? !compareLanes.some((lane) => lane.audition) : !demucsAudition?.url}>
+          {playing ? <><I.pause /> Pause</> : <><I.play /> Play</>}
         </button>
         <button className="transport-btn ghost" onClick={() => seekTo(Math.max(0, time - 10))} disabled={!activeDuration}>-10s</button>
         <span className="transport-time">{fmtTime(time)}</span>
@@ -773,7 +600,7 @@ function DemucsAuditionStage({ project }) {
           value={Math.min(time, activeDuration || 0)}
           onChange={(e) => seekTo(Number(e.target.value))}
           disabled={!activeDuration}
-          aria-label={t("Stem position")}
+          aria-label="Audition time"
         />
         <span className="transport-time">{fmtTime(activeDuration)}</span>
         <button className="transport-btn ghost" onClick={() => seekTo(Math.min(activeDuration || 0, time + 10))} disabled={!activeDuration}>+10s</button>
@@ -782,8 +609,8 @@ function DemucsAuditionStage({ project }) {
             className="volume-mute-btn"
             type="button"
             onClick={handleMute}
-            title={muted || volume <= 0 ? t("Unmute stem") : t("Mute stem")}
-            aria-label={muted || volume <= 0 ? t("Unmute stem") : t("Mute stem")}
+            title={muted || volume <= 0 ? "Unmute audition" : "Mute audition"}
+            aria-label={muted || volume <= 0 ? "Unmute audition" : "Mute audition"}
             aria-pressed={muted || volume <= 0}
           >
             {muted || volume <= 0 ? <I.volumeMute /> : <I.volume />}
@@ -796,12 +623,12 @@ function DemucsAuditionStage({ project }) {
             step={0.01}
             value={volume}
             onChange={handleVolume}
-            aria-label={t("Stem volume")}
+            aria-label="Audition volume"
           />
         </div>
       </div>
 
-      {auditionMode === "single" && activeArtifact && !showStack && <div className="demucs-stage-stems" aria-label={t("Stems from the selected separation")}>
+      {auditionMode === "single" && <div className="demucs-stage-stems" aria-label="Audition stems from selected separation">
         {stemChoices.map((stem) => {
           const loading = demucsAuditionLoadingKey === demucsAuditionKey(activeArtifact?.id, stemSetId, stem.id);
           const active = demucsAudition?.id === activeArtifact?.id && demucsAudition?.stem === stem.id &&
@@ -814,7 +641,7 @@ function DemucsAuditionStage({ project }) {
               disabled={!activeArtifact || loading}
             >
               {loading ? <span className="cta-spinner" aria-hidden="true" /> : <I.play />}
-              {t(stem.label)}
+              {stem.label}
             </button>
           );
         })}
@@ -827,10 +654,6 @@ function DemucsAuditionStage({ project }) {
           onLoadedMetadata={(e) => {
             const audioDuration = e.currentTarget.duration || 0;
             setDuration((prev) => prev || audioDuration);
-            if (resumeAtRef.current > 0) {
-              e.currentTarget.currentTime = Math.min(resumeAtRef.current, audioDuration || resumeAtRef.current);
-              resumeAtRef.current = 0;
-            }
           }}
           onTimeUpdate={(e) => setTime(e.currentTarget.currentTime || 0)}
           onPlay={() => setPlaying(true)}
@@ -874,6 +697,7 @@ export default function PreviewStage({ project, ws, highwayRef, onOpenSongFolder
   // versions of regenerated areas in the slots and the song map as transport.
   const regenCompare = editing && Boolean(ws?.comparing);
   const inCompare = regenCompare || previewMode === "compare";
+  const compareCount = regenCompare ? ws.compareCharts.length : selectedCompareVersions.length;
 
   const [dropHot, setDropHot] = useState(false);
   // An empty project also opens Clone Hero song folders, in its own place.
@@ -881,36 +705,22 @@ export default function PreviewStage({ project, ws, highwayRef, onOpenSongFolder
   const [folderError, setFolderError] = useState("");
   const folderInputRef = useRef(null);
   const canOpenFolders = Boolean(onOpenSongFolders) && !sourceAudioFile && !busy;
-  const [compareLayout, setCompareLayout] = useState("side");
+  const [compareLayout, setCompareLayout] = useState("joined");
   const [comparePlaying, setComparePlaying] = useState(false);
   const [compareProgress, setCompareProgress] = useState({ time: 0, duration: 0 });
   const compareDuration = compareProgress.duration;
   const [compareVolume, setCompareVolume] = useState(loadHighwayVolume);
   const [compareMuted, setCompareMuted] = useState(false);
   const lastCompareVolumeRef = useRef(compareVolume > 0 ? compareVolume : 1);
-  // The single stage keeps its own volume (saved as it changes), so a
-  // compare picks up the saved one each time it opens, not the one from when
-  // this page did.
-  const [compareOpen, setCompareOpen] = useState(inCompare);
-  if (compareOpen !== inCompare) {
-    setCompareOpen(inCompare);
-    if (inCompare) {
-      const saved = loadHighwayVolume();
-      setCompareVolume(saved);
-      setCompareMuted(saved <= 0);
-    }
-  }
-  useEffect(() => {
-    if (compareVolume > 0) lastCompareVolumeRef.current = compareVolume;
-  }, [compareVolume]);
   const compareShellRef = useRef(null);
   const joinedCompareRef = useRef(null);
+  const comparePreviewRefs = useRef([]);
 
   // Where the single stage picks up after a compare closes.
   const [handoff, setHandoff] = useState({ time: 0, playing: false });
 
   useEffect(() => {
-    setCompareLayout("side");
+    setCompareLayout("joined");
     setComparePlaying(false);
     setCompareProgress({ time: 0, duration: 0 });
     setHandoff({ time: 0, playing: false });
@@ -928,7 +738,10 @@ export default function PreviewStage({ project, ws, highwayRef, onOpenSongFolder
     label: "compare",
   });
 
-  const getComparePreviews = () => [joinedCompareRef.current].filter(Boolean);
+  const getComparePreviews = () =>
+    compareLayout === "joined"
+      ? [joinedCompareRef.current].filter(Boolean)
+      : comparePreviewRefs.current.slice(0, compareCount).filter(Boolean);
 
   const pauseCompare = () => {
     getComparePreviews().forEach((preview) => preview.pause?.());
@@ -988,6 +801,10 @@ export default function PreviewStage({ project, ws, highwayRef, onOpenSongFolder
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inCompare, baseTrack]);
 
+  useEffect(() => {
+    comparePreviewRefs.current = comparePreviewRefs.current.slice(0, compareCount);
+  }, [compareCount]);
+
   const handleMediaDragOver = (e) => {
     if (!dragHasFiles(e)) return;
     e.preventDefault();
@@ -1006,7 +823,7 @@ export default function PreviewStage({ project, ws, highwayRef, onOpenSongFolder
     try {
       await onOpenSongFolders(folders);
     } catch (error) {
-      setFolderError(error?.message || t("That folder couldn't be opened."));
+      setFolderError(error?.message || "That folder couldn't be opened.");
     } finally {
       setFolderBusy(false);
     }
@@ -1021,23 +838,27 @@ export default function PreviewStage({ project, ws, highwayRef, onOpenSongFolder
       return;
     }
     if (folderBusy) return;
-    readDrop(e.dataTransfer).then(({ folders, songs, directories, archives, file }) => {
-      if (folders.length || songs.length > 1) openSongFolders(songs);
-      else if (directories || archives) setFolderError(t("No Clone Hero song in there. It needs a notes.chart and the song's audio."));
+    readDrop(e.dataTransfer).then(({ folders, directories, archives, file }) => {
+      if (folders.length) openSongFolders(folders);
+      else if (directories || archives) setFolderError("No Clone Hero song in there. It needs a notes.chart and the song's audio.");
       else if (file) {
         setFolderError("");
         handleMediaFile(file);
       }
-    }).catch((err) => setFolderError(err instanceof SongArchiveError ? err.message : t("That drop couldn't be read.")));
+    }).catch((err) => setFolderError(err instanceof SongArchiveError ? err.message : "That drop couldn't be read."));
   };
 
-  // Both layouts are the same highways on one engine, so switching keeps
-  // playing and stays in full screen.
-  const handleCompareLayout = (layout) => setCompareLayout(layout);
+  const handleCompareLayout = (layout) => {
+    if (layout === compareLayout) return;
+    pauseCompare();
+    if (compareFullscreen) void handleCompareFullscreen();
+    setCompareLayout(layout);
+  };
 
-  // Compare renders every selected take; the deck checkboxes cap at 4.
+  // Joined view renders every selected take; the deck checkboxes cap at 4.
   // Inpaint's versions all share the draft's timing, so no offsets.
   const compareVersions = regenCompare ? ws.compareCharts : selectedCompareVersions;
+  const joinedCompareVersions = compareVersions;
   const compareLeadInSeconds = regenCompare
     ? 0
     : selectedCompareVersions.reduce((max, version) => Math.max(max, leadInSilenceSecondsFromVersion(version)), 0);
@@ -1060,7 +881,7 @@ export default function PreviewStage({ project, ws, highwayRef, onOpenSongFolder
       if (highwayRef.current === facade) highwayRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [regenCompare]);
+  }, [regenCompare, compareLayout]);
   const regenProgress = (time, duration) => {
     setCompareProgress({ time, duration });
     ws.onProgress(time, duration);
@@ -1121,54 +942,59 @@ export default function PreviewStage({ project, ws, highwayRef, onOpenSongFolder
     return () => reportPreviewPlaying?.(false);
   }, [showingSinglePreview, reportPreviewPlaying]);
 
-  // The layout switch and Close compare. In full screen they move inside the
-  // full-screen element, in the same corner, so the layout can still change.
-  const compareActions = (
-    <div className="stage-overlay-actions">
-      <div className="segmented compare-layout-tabs" aria-label={t("Compare layout")}>
-        <button
-          className={compareLayout === "side" ? "active" : ""}
-          aria-pressed={compareLayout === "side"}
-          onClick={() => handleCompareLayout("side")}
-        >
-          {t("Side by side")}
-        </button>
-        <button
-          className={compareLayout === "grid" ? "active" : ""}
-          aria-pressed={compareLayout === "grid"}
-          onClick={() => handleCompareLayout("grid")}
-        >
-          {t("Grid")}
-        </button>
-      </div>
-      <button className="compare-pill" onClick={regenCompare ? ws.toggleCompare : exitCompare}>
-        <I.close /> {t("Close compare")}
-      </button>
-    </div>
-  );
-
   return (
     <section className="gen-preview-card">
-      {/* What's on stage sits on the highway; the stage itself gets the room. */}
-      <div className="stage-overlay">
-        {showingDemucsStage ? (
-          <div className="stage-label" title={demucsAudition?.label || t("Audio separation")}>
-            <span className="stage-label-name">{demucsAudition?.label || t("Audio separation")}</span>
-          </div>
-        ) : track && !inCompare && !showingLiveStage && selectedSingleVersion ? (
-          <div className="stage-label" title={selectedSingleVersion.name}>
-            <span className="compare-badge">{selectedSingleVersion.badge}</span>
-            <span className="stage-label-name">{takeTitle(selectedSingleVersion, project.generators || [])}</span>
-            {editing && <EditStageActions project={project} />}
-          </div>
-        ) : <span />}
-        {!showingDemucsStage && track && inCompare && !compareFullscreen && compareActions}
-      </div>
-      {!showingDemucsStage && previewMode === "compare" && compareLyric && (
-        <div className="compare-head-lyrics" title={compareLyric.text}>
-          {compareLyric.text}
+      <div className="gen-panel-head">
+        <div className="gen-head-line">
+          <div className="gen-head">{showingDemucsStage ? "SEPARATION AUDITION" : "PREVIEW STAGE"}</div>
+          {!showingDemucsStage && previewMode === "compare" && compareLyric && (
+            <div className="compare-head-lyrics" title={compareLyric.text}>
+              {compareLyric.text}
+            </div>
+          )}
         </div>
-      )}
+        <div className="preview-head-actions">
+          {/* Before the take chip, so the chip sits in the same place on every tab. */}
+          {editing && <EditStageActions project={project} />}
+          {showingDemucsStage && (
+            <div className="single-version-head demucs-stage-head-pill">
+              <span className="compare-badge">A</span>
+              <span className="single-version-name" title={demucsAudition?.label || activeDemucsArtifact?.name || "Audio separation"}>
+                {demucsAudition?.label || activeDemucsArtifact?.name || "Audio separation"}
+              </span>
+            </div>
+          )}
+          {!showingDemucsStage && track && !inCompare && selectedSingleVersion && (
+            <div className="single-version-head">
+              <span className="compare-badge">{selectedSingleVersion.badge}</span>
+              <span className="single-version-name" title={selectedSingleVersion.name}>
+                {selectedSingleVersion.name}
+              </span>
+            </div>
+          )}
+          {!showingDemucsStage && track && inCompare && (
+            <>
+              <div className="compare-layout-tabs" aria-label="Compare layout">
+                <button
+                  className={compareLayout === "joined" ? "active" : ""}
+                  onClick={() => handleCompareLayout("joined")}
+                >
+                  Joined
+                </button>
+                <button
+                  className={compareLayout === "split" ? "active" : ""}
+                  onClick={() => handleCompareLayout("split")}
+                >
+                  Split
+                </button>
+              </div>
+              <button className="compare-pill" onClick={regenCompare ? ws.toggleCompare : exitCompare}>
+                ✕ Close compare
+              </button>
+            </>
+          )}
+        </div>
+      </div>
 
       {busyAction === "separating" ? (
         <StemSeparationStage />
@@ -1203,11 +1029,10 @@ export default function PreviewStage({ project, ws, highwayRef, onOpenSongFolder
           onDragLeave={handleMediaDragLeave}
           onDrop={handleMediaDrop}
         >
-          <input type="file" accept={MEDIA_ACCEPT} multiple={canOpenFolders} onChange={(e) => {
-            const picked = Array.from(e.target.files || []);
+          <input type="file" accept={MEDIA_ACCEPT} onChange={(e) => {
+            const f = e.target.files?.[0];
             e.target.value = "";
-            if (picked.length > 1) openSongFolders(picked.map((file) => ({ name: file.name, file })));
-            else if (picked[0]) handleMediaFile(picked[0]);
+            if (f) handleMediaFile(f);
           }} hidden />
           <div className="dz-illu">
             <svg viewBox="0 0 132 110" fill="none">
@@ -1233,18 +1058,18 @@ export default function PreviewStage({ project, ws, highwayRef, onOpenSongFolder
             </svg>
           </div>
           <div className="dz-title">
-            {dropHot ? t("Drop to import") : sourceAudioFile ? t("Media is ready") : t("No chart yet")}
+            {dropHot ? "Drop to import" : sourceAudioFile ? "Media is ready" : "No chart yet"}
           </div>
           <div className={"dz-sub" + (folderError ? " is-error" : "")} role={folderError ? "alert" : undefined}>
             {folderError || (sourceAudioFile
-              ? t("Generate a chart to preview it.")
+              ? "Generate a chart to preview it."
               : canOpenFolders
-                ? t("Drop a song, music video or Clone Hero song folder here, or click to browse.")
-                : t("Drop a song or music video here, or click to browse."))}
+                ? "Drop a song, music video or Clone Hero song folder here, or click to browse."
+                : "Drop a song or music video here, or click to browse.")}
           </div>
           {!sourceAudioFile && (
             <span className="dz-browse">
-              <I.upload /> {t("Choose a media file")}
+              <I.upload /> Choose Media File
             </span>
           )}
           {canOpenFolders && (
@@ -1258,62 +1083,106 @@ export default function PreviewStage({ project, ws, highwayRef, onOpenSongFolder
                 folderInputRef.current?.click();
               }}
             >
-              <I.folder /> {folderBusy ? t("Opening…") : t("Open a Clone Hero song folder")}
+              <I.folder /> {folderBusy ? "Opening…" : "Open a Clone Hero song folder"}
             </button>
           )}
         </label>
         </>
       ) : (
         <div
-          className={`compare-shell${compareFullscreen ? " is-fullscreen" : ""}`}
-          ref={compareShellRef}
+          className={`compare-shell compare-shell-${compareLayout}${compareFullscreen ? " is-fullscreen" : ""}`}
+          ref={compareLayout === "joined" ? compareShellRef : null}
         >
-          {compareFullscreen && (
-            <div className="stage-overlay compare-fullscreen-overlay">
-              <span />
-              {compareActions}
-            </div>
-          )}
           {previewAudioError ? (
             <div className="preview-audio-error">{previewAudioError}</div>
+          ) : compareLayout === "joined" ? (
+            <>
+              <div className="joined-compare-selectors">
+                {joinedCompareVersions.map((version, index) => {
+                  const slotLabel = COMPARE_SLOT_LABELS[index] || String(index + 1);
+                  return (
+                    <div className="joined-version-select" key={`${index}-${version.id}`}>
+                      <span className="compare-badge">{slotLabel}</span>
+                      <span className="compare-pane-name" title={version.name}>
+                        {version.name}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+              <JoinedHighwayCompare
+                ref={joinedCompareRef}
+                charts={joinedCompareVersions.map((version, index) => ({
+                  id: version.id,
+                  updatedAt: version.updatedAt,
+                  name: version.name,
+                  badge: COMPARE_SLOT_LABELS[index] || String(index + 1),
+                  track: version.track || baseTrack,
+                  compareOffset: compareOffsetForVersion(version),
+                }))}
+                audioBuffer={audioBuffer}
+                videoOffset={activeVideoOffset}
+                background={background}
+                muted={compareMuted}
+                volume={compareVolume}
+                initialTime={compareProgress.time}
+                playOnReady={comparePlaying}
+                className="joined-compare-shell"
+                onProgress={regenCompare ? regenProgress : (time, duration) => setCompareProgress({ time, duration })}
+                onPlayingChange={regenCompare ? project.setEditorPlaying : undefined}
+              />
+            </>
           ) : (
-            <JoinedHighwayCompare
-              ref={joinedCompareRef}
-              layout={compareLayout}
-              charts={compareVersions.map((version, index) => ({
-                id: version.id,
-                updatedAt: version.updatedAt,
-                name: takeCardName(version, project.generators || []),
-                badge: version.badge || COMPARE_SLOT_LABELS[index] || String(index + 1),
-                track: version.track || baseTrack,
-                compareOffset: compareOffsetForVersion(version),
-              }))}
-              audioBuffer={audioBuffer}
-              videoOffset={activeVideoOffset}
-              background={background}
-              muted={compareMuted}
-              volume={compareVolume}
-              initialTime={compareProgress.time}
-              playOnReady={comparePlaying}
-              className="joined-compare-shell"
-              onProgress={regenCompare ? regenProgress : (time, duration) => setCompareProgress({ time, duration })}
-              onPlayingChange={regenCompare ? project.setEditorPlaying : undefined}
-            />
+            <div className={`compare-grid compare-grid-${compareVersions.length}`}>
+              {compareVersions.map((version, index) => {
+                const slotLabel = COMPARE_SLOT_LABELS[index] || String(index + 1);
+                return (
+                  <div className="compare-pane" key={`${index}-${version.id}`}>
+                    <div className="compare-pane-head">
+                      <span className="compare-badge">{slotLabel}</span>
+                      <span className="compare-pane-name" title={version.name}>
+                        {version.name}
+                      </span>
+                    </div>
+                    <HighwayPreview
+                      ref={(node) => {
+                        comparePreviewRefs.current[index] = node;
+                      }}
+                      track={version.track || baseTrack}
+                      compareOffset={compareOffsetForVersion(version)}
+                      audioBuffer={audioBuffer}
+                      videoOffset={activeVideoOffset}
+                      background={background}
+                      hideTransport
+                      hideControls
+                      showLyrics={false}
+                      muted={compareMuted || index !== 0}
+                      volume={compareVolume}
+                      initialTime={compareProgress.time}
+                      playOnReady={comparePlaying}
+                      className="compare-preview"
+                      onProgress={index === 0 ? (regenCompare ? regenProgress : (time, duration) => setCompareProgress({ time, duration })) : undefined}
+                      onPlayingChange={regenCompare && index === 0 ? project.setEditorPlaying : undefined}
+                    />
+                  </div>
+                );
+              })}
+            </div>
           )}
 
           {!regenCompare && <div className="compare-transport">
             <button className="transport-btn" onClick={handleComparePlay}>
-              {comparePlaying ? <><I.pause /> {t("Pause")}</> : <><I.play /> {t("Play")}</>}
+              {comparePlaying ? <><I.pause /> Pause</> : <><I.play /> Play</>}
             </button>
-            <button className="transport-btn ghost icon-only" onClick={handleCompareRestart} title={t("Restart all charts")} aria-label={t("Restart all charts")}>
-              <I.restart aria-hidden="true" />
+            <button className="transport-btn ghost" onClick={handleCompareRestart} title="Restart all charts">
+              ⟲
             </button>
             <span className="transport-time">{fmtTime(compareProgress.time)}</span>
             <div
               className="compare-timeline"
             >
               <DensityStrip
-                lanes={compareVersions.map(
+                lanes={(compareLayout === "joined" ? joinedCompareVersions : selectedCompareVersions).map(
                   (version, index) => ({
                     notes: (version.track || baseTrack)?.notes || [],
                     solos: (version.track || baseTrack)?.solos,
@@ -1339,8 +1208,8 @@ export default function PreviewStage({ project, ws, highwayRef, onOpenSongFolder
                 className="volume-mute-btn"
                 type="button"
                 onClick={handleCompareMute}
-                title={compareMuted || compareVolume <= 0 ? t("Unmute chart audio") : t("Mute chart audio")}
-                aria-label={compareMuted || compareVolume <= 0 ? t("Unmute chart audio") : t("Mute chart audio")}
+                title={compareMuted || compareVolume <= 0 ? "Unmute chart audio" : "Mute chart audio"}
+                aria-label={compareMuted || compareVolume <= 0 ? "Unmute chart audio" : "Mute chart audio"}
                 aria-pressed={compareMuted || compareVolume <= 0}
               >
                 {compareMuted || compareVolume <= 0 ? <I.volumeMute /> : <I.volume />}
@@ -1353,17 +1222,14 @@ export default function PreviewStage({ project, ws, highwayRef, onOpenSongFolder
                 step={0.01}
                 value={compareVolume}
                 onChange={handleCompareVolumeChange}
-                aria-label={t("Volume")}
+                aria-label="Volume"
               />
             </div>
-            <button
-              className="transport-btn ghost icon-only"
-              onClick={handleCompareFullscreen}
-              title={compareFullscreen ? t("Exit full screen") : t("Full screen")}
-              aria-label={compareFullscreen ? t("Exit full screen") : t("Full screen")}
-            >
-              {compareFullscreen ? <I.fullscreenExit aria-hidden="true" /> : <I.fullscreen aria-hidden="true" />}
-            </button>
+            {compareLayout === "joined" && (
+              <button className="transport-btn ghost" onClick={handleCompareFullscreen}>
+                {compareFullscreen ? "⤢ Exit" : "⛶ Full screen"}
+              </button>
+            )}
         </div>}
         </div>
       )}
@@ -1373,7 +1239,11 @@ export default function PreviewStage({ project, ws, highwayRef, onOpenSongFolder
 
 function EditStageActions({ project }) {
   const { editor } = project;
-  const saveLabel = editor.dirty ? t("Saving…") : editor.savedAt ? t("Saved") : "";
-  if (!saveLabel) return null;
-  return <span className={"stage-edit-meta" + (editor.dirty ? " busy" : "")}>{saveLabel}</span>;
+  const saveLabel = editor.dirty ? "Saving…" : editor.savedAt ? "Saved" : "";
+  return (
+    <span className="stage-edit-meta">
+      {editor.draftVersion && editor.sourceVersion && <span>from {editor.sourceVersion.name}</span>}
+      {saveLabel && <span className={editor.dirty ? "busy" : ""}>{saveLabel}</span>}
+    </span>
+  );
 }

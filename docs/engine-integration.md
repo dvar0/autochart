@@ -35,52 +35,6 @@ its core network runs as an ONNX graph. Fretformer v1's folder still lists the
 two STFT basis graphs (`demucs_analysis_stft.onnx`, `demucs_synthesis_istft.onnx`)
 because its published pack pins them, but the engine no longer loads them and
 the browser doesn't download them. The Fretformer 2 folders don't have them.
-The STFTs run on worker threads while the core runs (`stftTasks.mjs`, started
-by the host: `stftWorker.cjs` on the desktop, `engine/web/stftWorker.mjs` in
-the browser): the analysis of the next chunks and the inverse STFT of the last
-ones. Chunks are still overlap-added in order on the calling thread, so the
-stems and the progress and stem-level events are the same as on one thread.
-`stftWorkerCount` in `demucsSeparate.mjs` picks the count (up to 4 on CPU,
-where the core keeps ONNX Runtime's default threads; up to 8 on a GPU); a host
-without workers, or a worker that fails, leaves the rest to the calling thread.
-`engine/test/stft-workers-parity.cjs` checks both against each other.
-
-On the CPU the transcriber's decoders (`decoder_step` and Inpaint's
-`fim_decoder`) are rewritten as they load (`decoderInPlace.mjs`, through the
-`cpuGraph` session option both hosts take); the model files stay as they are.
-The exported graphs take the whole self-attention cache and return it with
-the new rows appended, so every token copied the whole cache several times and
-decoding slowed down as the chart grew. The rewritten graph reads each layer's
-cache in place from a buffer with spare rows that `transcribe.mjs` keeps, and
-returns only the new rows. On a 4-minute song the decode took 13.5 s instead
-of 80 s (25 s instead of 211 s with style knobs), and one 4-bar Inpaint hole
-7 s instead of 44 s, with the same tokens. A graph the rewrite doesn't
-recognize loads as is. `engine/test/decoder-inplace-parity.cjs` checks the two
-against each other.
-
-On WebGPU, `decoder_step` is rewritten too (`decoderLayerKv.mjs`, through the
-`gpuGraph` session option; the desktop host takes it, the browser host keeps
-the exported graph). Each layer's cache comes in and goes out as its own
-tensor (`past_key_<i>`/`present_key_<i>`) with spare rows, and the
-self-attention runs as one `com.microsoft` GroupQueryAttention that writes the
-new row into that tensor in place (`transcribe.mjs` passes the same tensors as
-inputs and outputs, and grows them 1024 rows at a time), so a token no longer
-copies the whole cache in and out. Every weight matmul is also split along its
-inner dimension into blocks of 64 (Reshape, batched MatMul, ReduceSum), and
-the query, key and value projections that read the same input run as one:
-ONNX Runtime's WebGPU kernels run a one-row matmul on too few threads, and the
-split form takes about half the time. A token takes about 4.4 ms instead of
-7 ms at any chart length. On a 5-minute song the decode took 14 s instead of
-25 s and the whole generation 24 s instead of 34 s, with about 700 MB less GPU
-memory and the same chart. The cache stays on the device; `sliceCache` cuts it
-there for Force a solo. Inpaint's fill-in decoder, which takes several tokens of one
-stream per call, is rewritten the same way (its matmuls split with the blocks
-as the batch, so a 512-token prefill chunk still runs as a few large
-matmuls): two 4-bar spans with 4 tries each took 4.5 s instead of 7.3 s on a
-5-minute song, with the same fills. `engine/test/decoder-layerkv-parity.cjs`
-checks both rewrites against the exported graphs on WebGPU. The browser keeps
-the exported graphs: in Chrome a token takes about 7 ms either way, as each
-run there costs a few microseconds per graph node whatever the node does.
 
 ### Browser engine
 
@@ -161,16 +115,16 @@ installed bytes at that location, and the engine receives it as
 `job.engine.modelsFolder`; both use the same folder before falling back to
 development symlinks.
 
-## Fretformer 2 and Inpaint
+## Fretformer 2 and Fill-in
 
 `autochart.fretformer.v2-onnx` ("Fretformer 2") and
 `autochart.fretformer.v2-inpaint-onnx` ("Fretformer 2 Inpaint", shown as
-Inpaint) download together as the `fretformer-2` pack into
+Fill-in) download together as the `fretformer-2` pack into
 `<settings.modelsFolder>/fretformer-v2/` and `fretformer-v2-inpaint/`. Both are
 listed on the Generate screen whether or not they are downloaded; new projects
 start on the user's default model, else Fretformer 2 when it is downloaded,
 else any downloaded model. Settings shows one Download per family
-(`src/data/modelFamilies.js` names each family's `packId`). Inpaint is offered
+(`src/data/modelFamilies.js` names each family's `packId`). Fill-in is offered
 for whole charts only while "Write whole charts" is on. Takes are named and
 tagged with their model's label, and a project reopens on the model it last
 generated with. Inpaint rewrites picked bars with Fretformer 2 Inpaint
@@ -216,9 +170,7 @@ from the mix), so a separation is stored as those features
 1.2 MB per minute of audio) instead of its stems (about 100 MB per minute).
 Right after Demucs, the engine runs the mel graph on each stem channel on the
 CPU, clips 80 dB under the loudest stem, rounds to 1/256 dB and stores the
-result delta-coded and gzipped. The stems reach that step as WAV bytes in
-memory, resampled by FFmpeg side by side, and go to disk only when they're
-kept. The transcriber
+result delta-coded and gzipped; then it deletes the stems. The transcriber
 clips 80 dB under its reference, which is at least as loud as any stem, so the
 clip changes nothing, and the rounding leaves charts unchanged (same notes for
 the same seed, checked on CPU and WebGPU with Fretformer, Fretformer 2 and
@@ -245,18 +197,18 @@ Its transcriber reads only the full mix (`stages.transcriber.channelOrder` is
 `["full"]`), so the folder has no Demucs graphs and generation skips separation:
 `needsStems(manifest)` in `pipeline.mjs` is false, the engine emits the
 `demucs` stage as `skipped`, and the result leaves it out of `stages`. The same
-folder holds an inpaint decoder, so Lite inpaints its own takes without stems.
+folder holds a fill-in decoder, so Lite fills in its own takes without stems.
 
-On the Inpaint tab a take starts on its own family's Inpaint model (Lite takes
+On the Inpaint tab a take starts on its own family's Fill-in model (Lite takes
 on Lite, others on Fretformer 2's), and the model picker switches between them.
-Fretformer 2's Inpaint on a Lite take separates first, then keeps the
+Fretformer 2's Fill-in on a Lite take separates first, then keeps the
 separation as usual. Lite's generator lists the `htdemucs_6s` stem set
 (`capabilities.usesStemCache: false`), so the separation cards and Separate now
 use Fretformer 2's separation while Lite is selected.
 
-Lite and Fretformer v1 are `"availability": "installed"`, so the Generate picker
-lists them only once they're downloaded (or picked in Settings). The app offers
-Lite when a device needs it, not before:
+Lite is `"availability": "installed"`, so the Generate picker lists it only
+once it's downloaded (or picked in Settings). The app offers it when a device
+needs it, not before:
 
 - **Slow separation.** The engine's `demucs` progress events carry
   `audioSeconds`. `src/pages/generate/liteOffer.js` times the segments after

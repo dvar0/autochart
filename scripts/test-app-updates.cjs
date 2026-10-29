@@ -8,9 +8,8 @@ const crypto = require("node:crypto");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
-const { pathToFileURL } = require("node:url");
 const {
-  compareVersions, createAppUpdates, detectInstallMode, relaunchAppImage, replaceAppImage, verifyFeed,
+  compareVersions, createAppUpdates, detectInstallMode, replaceAppImage, verifyFeed,
 } = require("../electron/appUpdates.cjs");
 const { makeUpdateFeed } = require("./make-update-feed.cjs");
 
@@ -78,10 +77,6 @@ async function main() {
   assert.equal(compareVersions("1.0.0", "1.0.0"), 0);
   assert.equal(compareVersions("1.0.0-beta.1", "1.0.0"), -1);
   assert.equal(compareVersions("1.0.1", "1.0.0"), 1);
-  assert.equal(compareVersions("1.0.0-beta.2", "1.0.0-beta.10"), -1, "prerelease numbers compare by value");
-  assert.equal(compareVersions("1.0.0-beta", "1.0.0-beta.1"), -1);
-  assert.equal(compareVersions("1.0.0-alpha.9", "1.0.0-beta.1"), -1);
-  assert.equal(compareVersions("1.0.0-1", "1.0.0-rc"), -1, "numeric identifiers sort before words");
 
   // Signatures and feed shape
   assert.equal(verifyFeed(signed(feed()), PUBLIC).feed.version, "0.3.0");
@@ -106,29 +101,6 @@ async function main() {
   assert.throws(() => verifyFeed(signed(feed({ headline: "x".repeat(81) })), PUBLIC), /headline/);
   // The shipped key is a real Ed25519 key, and a test-signed feed doesn't pass it.
   assert.throws(() => verifyFeed(signed(feed())), /signature/);
-
-  // Translations: kept per language, checked like the English text.
-  const spanish = { headline: " Grande ", sub: "Todo.", features: [{ title: "Más rápido", text: "Todo lo es." }], fixes: ["Un arreglo", " "] };
-  assert.deepEqual(verifyFeed(signed(feed({ translations: { es: spanish, "pt-BR": { sub: "Tudo." } } })), PUBLIC).feed.translations, {
-    es: { headline: "Grande", sub: "Todo.", features: [{ title: "Más rápido", text: "Todo lo es." }], fixes: ["Un arreglo"] },
-    "pt-BR": { headline: "", sub: "Tudo.", features: [], fixes: [] },
-  });
-  assert.deepEqual(verifyFeed(signed(feed()), PUBLIC).feed.translations, {});
-  assert.throws(() => verifyFeed(signed(feed({ translations: { "../es": { sub: "x" } } })), PUBLIC), /translations/);
-  assert.throws(() => verifyFeed(signed(feed({ translations: ["es"] })), PUBLIC), /translations/);
-  assert.throws(() => verifyFeed(signed(feed({ translations: { es: { features: [{ title: "a" }, { title: "b" }] } } })), PUBLIC), /translations/);
-  assert.throws(() => verifyFeed(signed(feed({ translations: { es: { headline: "x".repeat(81) } } })), PUBLIC), /translations/);
-  assert.throws(() => verifyFeed(signed(feed({ translations: { es: { fixes: [3] } } })), PUBLIC), /translations/);
-
-  // The update window's text in the app's language, English where untranslated.
-  const { updateInLanguage } = await import(pathToFileURL(path.join(__dirname, "..", "src", "services", "appUpdates.js")).href);
-  const offered = { version: "0.3.0", headline: "Big", sub: "All.", features: [{ icon: "spark", title: "Faster", text: "Everything is." }], fixes: ["One fix"],
-    translations: { es: { headline: "", sub: "Todo.", features: [{ title: "Más rápido", text: "Todo lo es." }], fixes: [] } } };
-  assert.equal(updateInLanguage(offered, "pt-BR"), offered);
-  assert.deepEqual(updateInLanguage(offered, "es"), {
-    ...offered, sub: "Todo.", features: [{ icon: "spark", title: "Más rápido", text: "Todo lo es." }],
-  });
-  assert.equal(updateInLanguage(null, "es"), null);
 
   // Install modes
   assert.equal(detectInstallMode({ packaged: false, platform: "linux", env: { APPIMAGE: "/x" } }), "page");
@@ -177,7 +149,6 @@ async function main() {
     assert.deepEqual(state.update.features, [{ icon: "spark", title: "Faster", text: "Everything is." }]);
     assert.deepEqual(state.update.fixes, ["One fix"]);
     assert.equal(state.update.notesUrl, "https://example.com/releases/tag/v0.3.0");
-    assert.deepEqual(state.update.translations, {});
     assert.equal(state.announce, true);
     assert.equal(state.dismissed, false);
     assert.equal((await instance.markAnnounced()).announce, false);
@@ -272,64 +243,8 @@ async function main() {
     await fs.writeFile(download, BYTES);
     await replaceAppImage(download, appImage);
     assert.deepEqual(await fs.readFile(appImage), BYTES);
-    // Windows has no Unix permissions (stat always reports 0o666 there).
-    if (process.platform !== "win32") assert.equal((await fs.stat(appImage)).mode & 0o777, 0o755);
+    assert.equal((await fs.stat(appImage)).mode & 0o777, 0o755);
     assert.deepEqual((await fs.readdir(dir)).sort(), ["Autochart.AppImage", "download.AppImage"]);
-  }
-
-  // The new AppImage opens after the old process exits, outside its mount,
-  // able to run setuid fusermount (app.relaunch blocked that), and without
-  // files the old process left open (they'd keep its mount alive).
-  if (process.platform === "linux") {
-    // Bash (the usual case) closes every inherited file; a plain sh such as
-    // Ubuntu's dash can only close fds up to 9 but must still open the app.
-    for (const shell of ["/bin/bash", "/bin/sh"]) {
-      const dir = await tempDir();
-      const appImage = path.join(dir, "Autochart.AppImage");
-      const out = path.join(dir, "out.json");
-      const held = path.join(dir, "icudtl.dat");
-      const heldHigh = path.join(dir, "resources.pak");
-      await fs.writeFile(held, "");
-      await fs.writeFile(heldHigh, "");
-      await fs.writeFile(appImage, `#!/bin/sh\nexec "${process.execPath}" -e '
-        const fs = require("fs");
-        const fds = fs.readdirSync("/proc/self/fd").map((fd) => { try { return fs.readlinkSync("/proc/self/fd/" + fd); } catch { return ""; } });
-        fs.writeFileSync(${JSON.stringify(out)}, JSON.stringify({ args: process.argv.slice(1), env: process.env, fds,
-          privs: fs.readFileSync("/proc/self/status", "utf8").match(/NoNewPrivs:\\s*(\\d)/)[1], at: Date.now() }))' -- "$@"\n`, { mode: 0o755 });
-      const mount = "/tmp/.mount_autochTEST";
-      const env = {
-        HOME: process.env.HOME || "/tmp", APPDIR: mount, APPIMAGE: appImage, ARGV0: appImage, OWD: dir,
-        PATH: `${mount}:${mount}/usr/sbin:/usr/bin:/bin`, LD_LIBRARY_PATH: `${mount}/usr/lib`,
-      };
-      const { spawn } = require("node:child_process");
-      const old = spawn(process.execPath, ["-e", "setTimeout(() => {}, 600)"]);
-      const exited = new Promise((resolve) => old.on("exit", () => resolve(Date.now())));
-      // Electron passes some files to what it starts (Node doesn't), so the
-      // relaunch runs from a shell holding one open at fd 7 and one at fd 12.
-      const highFd = require("node:fs").openSync(heldHigh, "r");
-      relaunchAppImage(appImage, ["--no-sandbox"], {
-        pid: old.pid,
-        env,
-        shell,
-        start: (command, args, options) => spawn("/bin/sh", ["-c", 'exec 7<"$0"; exec "$@"', held, command, ...args],
-          { ...options, stdio: [...Array(12).fill("ignore"), highFd] }),
-      });
-      require("node:fs").closeSync(highFd);
-      const exitedAt = await exited;
-      let ran = null;
-      for (let i = 0; i < 100 && !ran; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        ran = await fs.readFile(out, "utf8").then(JSON.parse, () => null);
-      }
-      assert(ran, `the new AppImage never opened (${shell})`);
-      assert(ran.at >= exitedAt, "the new AppImage opened before the old one exited");
-      assert.deepEqual(ran.args, ["--no-sandbox"]);
-      assert.equal(ran.privs, "0", "the new AppImage can't run setuid fusermount");
-      assert(!ran.fds.includes(held), "the new AppImage inherited a file the old one had open");
-      if (shell === "/bin/bash") assert(!ran.fds.includes(heldHigh), "the new AppImage inherited a high fd the old one had open");
-      assert.equal(ran.env.PATH, "/usr/bin:/bin");
-      for (const name of ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "LD_LIBRARY_PATH"]) assert.equal(ran.env[name], undefined, name);
-    }
   }
 
   // The release script signs a feed the app accepts.
@@ -351,10 +266,7 @@ async function main() {
     await fs.writeFile(path.join(dir, "hero.webp"), BYTES);
     const { text } = await makeUpdateFeed({
       dir,
-      notes: {
-        headline: "Big", features: [{ title: "One", text: "Line." }], fixes: ["Fix"], image: "hero.webp",
-        translations: { es: { headline: "Grande", features: [{ title: "Uno", text: "Línea." }], fixes: ["Arreglo"] } },
-      },
+      notes: { headline: "Big", features: [{ title: "One", text: "Line." }], fixes: ["Fix"], image: "hero.webp" },
       privateKeyPem: PRIVATE,
       version: "0.3.0",
     });
@@ -368,7 +280,6 @@ async function main() {
     assert.match(verified.page, /\/releases\/tag\/v0\.3\.0$/);
     assert.equal(verified.notesUrl, verified.page);
     assert.deepEqual(verified.fixes, ["Fix"]);
-    assert.deepEqual(verified.translations.es.fixes, ["Arreglo"]);
     await assert.rejects(
       makeUpdateFeed({ dir: await tempDir(), privateKeyPem: PRIVATE, version: "0.3.0" }),
       /ENOENT/

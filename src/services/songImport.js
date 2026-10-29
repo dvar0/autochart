@@ -8,14 +8,11 @@ import {
 
 import { parseChart } from "../lib/chart/parseChart.js";
 import { buildPlayableTrack } from "../lib/chart/tempoMap.js";
-import { DIFF } from "../data/difficultyMetadata.js";
-import { t } from "../i18n/index.js";
-import { isVideoMedia, readMediaFileMetadata } from "./mediaMetadata.js";
-import { buildSourceReplacementRecord } from "../pages/generate/sourceReplacement.js";
+import { readMediaFileMetadata } from "./mediaMetadata.js";
 import { seedSeparation } from "./generation.js";
 import { getStoredAssetSource, recordFromImport, saveSongRecord, updateSongRecord } from "./songLibrary.js";
 
-const AUDIO_EXTS = [".ogg", ".oga", ".ogx", ".opus", ".mp3", ".wav", ".wave", ".flac", ".m4a", ".aac", ".aiff", ".aif"];
+const AUDIO_EXTS = [".ogg", ".opus", ".mp3", ".wav", ".wave", ".flac", ".m4a", ".aac", ".aiff", ".aif"];
 const ART_STEMS = ["album", "albumart", "artwork", "cover", "coverart", "folder", "front"];
 const BACKGROUND_STEMS = ["background", "bg", "stage", "venue"];
 const VIDEO_STEMS = ["background", "bg", "video"];
@@ -49,26 +46,6 @@ function namedLike(name, stems, exts) {
   return stems.some((s) => stem === s || stem.startsWith(s));
 }
 
-// Clone Hero folders hold the song's mix as song.<ext>, often next to its
-// preview clip and the band's stems (guitar.ogg, drums_1.ogg, crowd.ogg...).
-// The mix comes first, then any audio that isn't a preview or a stem, and a
-// stem (the guitar first) only when nothing else is there.
-const NOT_THE_MIX = /^(preview|crowd|guitar|rhythm|bass|keys|backing|harmony|vocals(_\d)?|drums(_\d)?)$/;
-
-function songAudioFile(files) {
-  const audio = files.filter((file) => hasExt(basename(file), AUDIO_EXTS));
-  const stemOf = (file) => {
-    const name = basename(file);
-    return name.slice(0, -extname(name).length);
-  };
-  return audio.find((file) => basename(file) === "song.ogg")
-    || audio.find((file) => stemOf(file) === "song")
-    || audio.find((file) => !NOT_THE_MIX.test(stemOf(file)))
-    || audio.find((file) => stemOf(file) === "guitar")
-    || audio.find((file) => stemOf(file) !== "preview")
-    || null;
-}
-
 // Minimal song.ini parser — just the [song] section key/values we care about.
 function parseSongIni(text) {
   const meta = {};
@@ -94,7 +71,9 @@ export async function importSongFolder(fileList, { difficulty = "expert" } = {})
   const chartFile = find((n) => n === "notes.chart");
   const midFile = find((n) => n === "notes.mid" || n === "notes.midi");
   const iniFile = find((n) => n === "song.ini");
-  const audioFile = songAudioFile(files);
+  const audioFile =
+    find((n) => n === "song.ogg") ||
+    find((n) => AUDIO_EXTS.some((e) => n.endsWith(e)));
   const artFile = find((n) => namedLike(n, ART_STEMS, IMAGE_EXTS));
 
   // Background: Clone Hero songs may ship a video (video.mp4 / video.webm)
@@ -104,33 +83,33 @@ export async function importSongFolder(fileList, { difficulty = "expert" } = {})
 
   if (!chartFile) {
     if (midFile) {
-      throw new Error(t("This song only has a notes.mid. For now, songs need a notes.chart."));
+      throw new Error(
+        "This song only ships notes.mid. MIDI import isn't wired up yet. .chart only for now."
+      );
     }
-    throw new Error(t("No notes.chart found in the selected folder."));
+    throw new Error("No notes.chart found in the selected folder.");
   }
-  if (!audioFile) throw new Error(t("No audio file found in the selected folder."));
+  if (!audioFile) throw new Error("No audio file found in the selected folder.");
 
   const ini = iniFile ? parseSongIni(await iniFile.text()) : {};
   const chartText = await chartFile.text();
   const chart = parseChart(chartText);
 
-  // Pick the requested difficulty, else the hardest available. Charts often
-  // keep an empty section for a difficulty nobody charted.
-  const charted = Object.keys(chart.tracks).filter((d) => chart.tracks[d].notes.length);
-  const available = charted.length ? charted : Object.keys(chart.tracks);
+  // Pick the requested difficulty, else the hardest available.
+  const available = Object.keys(chart.tracks);
   let chosen = difficulty;
-  if (!available.includes(chosen)) {
+  if (!chart.tracks[chosen]) {
     const order = ["expert", "hard", "medium", "easy"];
-    chosen = order.find((d) => available.includes(d)) || available[0];
+    chosen = order.find((d) => chart.tracks[d]) || available[0];
     if (chosen) {
-      warnings.push(t("No {missing} chart, so {used} is shown.", { missing: DIFF[difficulty]?.name || difficulty, used: DIFF[chosen]?.name || chosen }));
+      warnings.push(`Difficulty "${difficulty}" missing; using "${chosen}".`);
     }
   }
   const track = buildPlayableTrack(chart, chosen);
 
   const mediaInfo = await readMediaFileMetadata(audioFile);
   const albumBlob = artFile || mediaInfo.albumBlob || null;
-  if (!albumBlob) warnings.push(t("No album art found."));
+  if (!albumBlob) warnings.push("No album art found.");
 
   let background = null;
   if (bgVideoFile) {
@@ -216,22 +195,9 @@ export async function saveImportedSong(result) {
   return saved;
 }
 
-// Saves a song's audio or video as a project with no chart yet, ready to
-// generate from the Library.
-export async function saveMediaSong(file) {
-  const mediaInfo = await readMediaFileMetadata(file, { skipVideoThumbnail: true });
-  return saveSongRecord(buildSourceReplacementRecord({
-    file,
-    mediaInfo,
-    backgroundType: isVideoMedia(file) ? "video" : null,
-  }));
-}
-
-// Imports songs (from droppedItems.js: song folders, or { name, file } for a
-// loose audio or video file) one at a time, saving each as it lands, so a
-// stopped or failed run keeps what it finished. Returns the saved projects'
-// ids and titles and why any song failed. onImported also gets the song it
-// came from.
+// Imports song folders (from droppedItems.js) one at a time, saving each as
+// it lands, so a stopped or failed run keeps what it finished. Returns the
+// saved projects' ids and titles and why any folder failed.
 export async function importSongFolders(folders, { onProgress, onImported, shouldStop } = {}) {
   const imported = [];
   const failed = [];
@@ -239,12 +205,10 @@ export async function importSongFolders(folders, { onProgress, onImported, shoul
     if (shouldStop?.()) break;
     onProgress?.({ done: index, total: folders.length, name: folder.name });
     try {
-      const saved = folder.file
-        ? await saveMediaSong(folder.file)
-        : await saveImportedSong(await importSongFolder(folder.files));
+      const saved = await saveImportedSong(await importSongFolder(folder.files));
       const project = { id: saved.id, title: saved.meta?.title || folder.name };
       imported.push(project);
-      onImported?.(project, folder, saved);
+      onImported?.(project);
     } catch (error) {
       failed.push({ name: folder.name || "Song", message: error?.message || String(error) });
     }

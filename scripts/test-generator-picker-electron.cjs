@@ -1,16 +1,15 @@
 // Run with: npx electron scripts/test-generator-picker-electron.cjs [--screenshots <dir>]
 // Real React UI and preload IPC with the shipped engine/manifest.json:
-// - with only Fretformer 1 downloaded, Fretformer 2 is the default and Generate
-//   downloads it right there, with Settings joining that download;
-// - once Fretformer 2 is downloaded it generates, with no badge or note;
+// - with only Fretformer 1 downloaded, Fretformer 2 is listed (Generate offers
+//   its download) and Fretformer 1 stays the default;
+// - once Fretformer 2 is downloaded it is the default, with no badge or note;
 // - picking the six-stem model swaps the Style faders to its set and the
 //   generate payload carries its generator id and knob names;
-// - the Separation tab lists one row per lead-in the selected model has stems
-//   for, plus the lead-in in use (three lead-in separations, only one
-//   separated for the six-stem set);
+// - separation cards list each model's stems only where that separation has
+//   them (three lead-in separations, only one separated for the six-stem set);
 // - a model that marks solos shows Mark solos and Force a solo in More
 //   settings, and the payload carries both;
-// - the Inpaint model is listed as Beta only while "Write whole charts" is on;
+// - the fill-in model is listed as Beta only while "Write whole charts" is on;
 // - Fretformer 2 Lite is listed but never the default while it isn't downloaded.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
@@ -53,8 +52,6 @@ async function main() {
   const context = { userDataPath: temp, projectsFolder: path.join(temp, "projects") };
   const payloads = [];
   let installedReady = false;
-  let installs = 0;
-  let finishInstall = () => {};
   let fillInDrafts = false;
   let win;
   try {
@@ -115,7 +112,7 @@ async function main() {
     ipcMain.handle("window:isFullscreen", () => false);
     ipcMain.handle("engine:getManifest", () => ({
       available: true,
-      setup: { ready: true, scan: { packs: [{ id: "fretformer-2", downloadBytes: 952319821 }] } },
+      setup: { ready: true },
       preferences: { defaultGeneratorId: "", fillInDrafts },
       generators: engineManifest.generators.map((generator) => ({
         ...generator,
@@ -124,14 +121,6 @@ async function main() {
           : { ready: true, status: "ready" },
       })),
     }));
-    ipcMain.handle("modelSetup:install", async () => {
-      installs += 1;
-      await new Promise((resolve) => { finishInstall = resolve; });
-      installedReady = true;
-      return { setup: { packs: [] } };
-    });
-    ipcMain.handle("modelSetup:scan", () => ({ packs: [{ id: "fretformer-2", downloadBytes: 952319821 }], generatorReadiness: {}, combinedStatus: "ready" }));
-    ipcMain.handle("hardware:probe", () => ({ supportedPlatform: true, platform: process.platform, arch: process.arch }));
     ipcMain.handle("engine:generateChart", (_event, payload) => {
       payloads.push(payload);
       return { jobId: payload.jobId, status: "canceled" };
@@ -183,7 +172,7 @@ async function main() {
       if (!screenshotDir) return;
       await fs.mkdir(screenshotDir, { recursive: true });
       await new Promise((resolve) => setTimeout(resolve, 250));
-      const rect = await evaluate('(() => { const r = document.querySelector(".sep-list").getBoundingClientRect(); return { x: Math.floor(r.x), y: Math.floor(r.y), width: Math.ceil(r.width), height: Math.ceil(r.height) }; })()');
+      const rect = await evaluate('(() => { const r = document.querySelector(".demucs-row").getBoundingClientRect(); return { x: Math.floor(r.x), y: Math.floor(r.y), width: Math.ceil(r.width), height: Math.ceil(r.height) }; })()');
       const image = await win.webContents.capturePage(rect);
       await fs.writeFile(path.join(screenshotDir, `${name}.png`), image.toPNG());
     };
@@ -196,8 +185,8 @@ async function main() {
       await fs.writeFile(path.join(screenshotDir, `${name}.png`), image.toPNG());
     };
 
-    // Only Fretformer 1 downloaded: Fretformer 2 is the default and Generate offers
-    // its download in plain words.
+    // Only Fretformer 1 downloaded: it is the default, Fretformer 2 is listed,
+    // v1 faders, solos disabled.
     const pickerOptions = () => evaluate('[...document.querySelectorAll(".model-plate-picker option")].map(o => [o.value, o.textContent])');
     await click("Open project");
     await waitFor(() => evaluate('Boolean(document.querySelector(".model-plate-picker select"))'), "model picker");
@@ -206,68 +195,32 @@ async function main() {
       engineManifest.generators.filter((g) => g.id !== BETA_ID && g.id !== LITE_ID).map((g) => [g.id, g.label]),
       "Fretformer 2 is listed before it is downloaded; Lite is not",
     );
-    const pickModel = (id) => evaluate(`(() => {
-      const select = document.querySelector(".model-plate-picker select");
-      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(select, ${JSON.stringify(id)});
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-      return true;
-    })()`);
-    const cta = () => evaluate('document.querySelector(".gen-cta").textContent.trim()');
-    const warning = () => evaluate('document.querySelector(".model-plate-warning")?.textContent.trim() || ""');
-    assert.equal(await evaluate('document.querySelector(".model-plate-picker select").value'), SIX_STEM.id, "new projects start on Fretformer 2");
-    await waitFor(async () => (await cta()) === "Download Fretformer 2 · 952 MB", "the download button");
-    assert.equal(await warning(), "Fretformer 2 isn't downloaded yet.");
-    assert.equal(await evaluate('document.querySelector(".gen-cta").disabled'), false, "the download button works");
-    await screenshot("0-fretformer-2-not-downloaded");
-
-    // Fretformer 1 is still one pick away: v1 faders, solos disabled, it generates.
-    await pickModel(V1_ID);
-    await waitFor(async () => (await faderNames()).join() === "Density,Chords,Tech,Move,Repeat", "v1 style faders");
-    assert.equal(await warning(), "");
-    assert.match(await cta(), /^Generate chart/);
-    assert.deepEqual(await faderNames(), ["Density", "Chords", "Tech", "Move", "Repeat"]);
+    assert.equal(await evaluate('document.querySelector(".model-plate-picker select").value'), V1_ID, "the downloaded model is the default");
+    await waitFor(async () => (await faderNames()).length > 0, "style faders");
+    assert.deepEqual(await faderNames(), ["Speed", "Chords", "Tech", "Move", "Repeat"]);
     await openMoreSettings();
     const v1Solos = settingButton("Mark solos");
     await waitFor(() => evaluate(`Boolean(${v1Solos})`), "Mark solos row");
     assert.equal(await evaluate(`${v1Solos}.disabled`), true, "v1 cannot mark solos");
-    assert.equal(await evaluate('document.body.innerText.includes("This model doesn\'t mark solos")'), true, "v1 explains that it has no solos");
+    assert.equal(await evaluate('document.body.innerText.includes("this model doesn\'t mark solos")'), true, "v1 explains that it has no solos");
     await screenshot("1-v1-only");
 
-    // The button downloads right there. Settings shows that download instead of
-    // starting another, and Generate is ready when it finishes.
-    await pickModel(SIX_STEM.id);
-    await waitFor(async () => (await cta()) === "Download Fretformer 2 · 952 MB", "the download button again");
-    await evaluate('(() => { document.querySelector(".gen-cta").click(); return true; })()');
-    await waitFor(async () => (await cta()).startsWith("Downloading"), "the download running");
-    assert.equal(await warning(), "Fretformer 2 is downloading. Generate turns on when it's done.");
-    assert.equal(await evaluate('document.querySelector(".gen-cta").disabled'), true, "one download at a time");
-    await screenshot("0-fretformer-2-downloading");
-    await click("Settings");
-    await waitFor(() => evaluate('Boolean(document.querySelector(".settings-models"))'), "settings");
-    await waitFor(() => evaluate('document.querySelector(".settings-models").innerText.includes("Installing…")'), "settings joining the download");
-    assert.equal(installs, 1, "settings started a second download");
-    await click("Project");
-    await waitFor(async () => (await cta()).startsWith("Downloading"), "the download still running on Generate");
-    finishInstall();
-    await waitFor(async () => /^Generate chart/.test(await cta()), "Generate ready after the download");
-    assert.equal(await warning(), "");
-    assert.equal(installs, 1, "the download ran more than once");
-
     // Installed: reload the manifest (navigate away and back).
+    installedReady = true;
     await click("Library");
     await click("Open project");
     await waitFor(() => evaluate('Boolean(document.querySelector(".model-plate-picker select"))'), "model picker");
     assert.deepEqual(
       await pickerOptions(),
       engineManifest.generators.filter((g) => g.id !== BETA_ID && g.id !== LITE_ID).map((g) => [g.id, g.label]),
-      "Inpaint is not offered while Write whole charts is off",
+      "fill-in is not offered while Write whole charts is off",
     );
 
-    // Write whole charts on: Inpaint joins the picker as Beta.
+    // Write whole charts on: fill-in joins the picker as Beta.
     fillInDrafts = true;
     await click("Library");
     await click("Open project");
-    await waitFor(async () => (await pickerOptions()).some(([id]) => id === BETA_ID), "Inpaint in the picker");
+    await waitFor(async () => (await pickerOptions()).some(([id]) => id === BETA_ID), "fill-in in the picker");
     assert.deepEqual(
       await pickerOptions(),
       engineManifest.generators.filter((g) => g.id !== LITE_ID).map((g) => [g.id, g.id === BETA_ID ? `${g.label} · Beta` : g.label]),
@@ -285,25 +238,26 @@ async function main() {
       return true;
     })()`);
     await waitFor(async () => (await faderNames())[2] === "HOPOs", "six-stem faders");
-    assert.deepEqual(await faderNames(), ["Density", "Chords", "HOPOs", "Taps", "Move"]);
+    assert.deepEqual(await faderNames(), ["Speed", "Chords", "HOPOs", "Taps", "Move"]);
     assert.equal(await evaluate('Boolean(document.querySelector(".model-plate-badge, .model-plate-note"))'), false, "no badge or note");
     await screenshot("3-six-stem-selected");
 
-    // Separation cards: only the +0.5s separation has six-stem stems; the
-    // lead-in in use (none) is listed too, not separated yet.
-    const rows = () => evaluate(`[...document.querySelectorAll(".sep-card")].map((row) => ({
-      name: row.querySelector(".sep-card-top b").textContent.trim(),
-      current: row.classList.contains("is-current"),
-      separated: !row.classList.contains("is-empty"),
-      stems: [...row.querySelectorAll(".sep-lane-name")].map((n) => n.textContent.trim()),
-      action: row.querySelector(".sep-card-foot button")?.textContent.trim() || "",
+    // Separation cards: only the +0.5s separation has six-stem stems.
+    const cards = () => evaluate(`[...document.querySelectorAll(".demucs-card")].map((card) => ({
+      name: card.querySelector(".take-name").textContent.trim(),
+      labels: [...card.querySelectorAll(".demucs-set-label")].map((n) => n.textContent.trim()),
+      missing: [...card.querySelectorAll(".demucs-set-missing")].length,
+      buttons: [...card.querySelectorAll(".demucs-stem-grid button")].map((b) => b.textContent.trim()),
     }))`);
-    await evaluate('[...document.querySelectorAll("button")].find((b) => b.textContent.trim().startsWith("Separation")).click()');
-    await waitFor(async () => (await rows()).length === 2, "two separation cards");
-    assert.deepEqual(await rows(), [
-      { name: "No lead-in", current: true, separated: false, stems: [], action: "Separate now" },
-      { name: "+0.5s lead-in", current: false, separated: true, stems: ["Guitar", "Other", "Drums", "Bass", "Vocals"], action: "" },
-    ]);
+    await evaluate('[...document.querySelectorAll("button")].find((b) => b.textContent.trim().startsWith("SEPARATION")).click()');
+    await waitFor(async () => (await cards()).length === 3, "three separation cards");
+    const sixStemCards = Object.fromEntries((await cards()).map((card) => [card.name, card]));
+    assert.deepEqual(sixStemCards["Default · +0.5s"].labels, ["Fretformer · 4 stems", `${SIX_STEM.label} · 5 stems`]);
+    assert.deepEqual(sixStemCards["Default · +0.5s"].buttons, ["Other", "Drums", "Bass", "Vocals", "Guitar", "Other", "Drums", "Bass", "Vocals"]);
+    for (const name of ["Default", "Default · +1s"]) {
+      assert.equal(sixStemCards[name].missing, 1, `${name} says it has no six-stem stems yet`);
+      assert.deepEqual(sixStemCards[name].buttons, ["Other", "Drums", "Bass", "Vocals"], `${name} plays only its v1 stems`);
+    }
     await screenshotDeck("4-separations-six-stem");
 
     await openMoreSettings();
@@ -311,8 +265,8 @@ async function main() {
     const forceButton = settingButton("Force a solo");
     await waitFor(() => evaluate(`Boolean(${solosButton})`), "Mark solos switch");
     assert.equal(await evaluate(`${solosButton}.disabled`), false, "the six-stem model can mark solos");
-    assert.equal(await evaluate(`${solosButton}.getAttribute("aria-pressed")`), "true", "Mark solos defaults to on");
-    assert.equal(await evaluate(`${forceButton}.getAttribute("aria-pressed")`), "false", "Force a solo defaults to off");
+    assert.equal(await evaluate(`${solosButton}.textContent.trim()`), "On", "Mark solos defaults to on");
+    assert.equal(await evaluate(`${forceButton}.textContent.trim()`), "Off", "Force a solo defaults to off");
     assert.equal(await evaluate(`${forceButton}.disabled`), false, "Force a solo is available while Mark solos is on");
     const tooltip = await evaluate('document.querySelector(".ms-info")?.getAttribute("title") || ""');
     assert.match(tooltip, /takes longer/, "Force a solo has its info tooltip");
@@ -329,7 +283,7 @@ async function main() {
     // Generating briefly disables the console; click once it is back.
     await waitFor(() => evaluate(`${forceButton}.disabled === false`), "Force a solo enabled");
     await evaluate(`(() => { ${forceButton}.click(); return true; })()`);
-    await waitFor(async () => (await evaluate(`${forceButton}.getAttribute("aria-pressed")`)) === "true", "Force a solo on");
+    await waitFor(async () => (await evaluate(`${forceButton}.textContent.trim()`)) === "On", "Force a solo on");
     await screenshot("6-force-solo", ".more-settings");
     await click("Generate chart");
     await waitFor(() => payloads.length === 2, "force-solo generate payload");
@@ -341,14 +295,14 @@ async function main() {
     await openMoreSettings();
     await waitFor(() => evaluate(`${solosButton}.disabled === false`), "Mark solos enabled");
     await evaluate(`(() => { ${solosButton}.click(); return true; })()`);
-    await waitFor(async () => (await evaluate(`${solosButton}.getAttribute("aria-pressed")`)) === "false", "Mark solos off");
+    await waitFor(async () => (await evaluate(`${solosButton}.textContent.trim()`)) === "Off", "Mark solos off");
     assert.equal(await evaluate(`${forceButton}.disabled`), true, "Force a solo is disabled while Mark solos is off");
     await click("Generate chart");
     await waitFor(() => payloads.length === 3, "solos-off payload");
     assert.equal(payloads[2].generation.controls.solos, false, "payload carries solos=false");
     assert.equal(payloads[2].generation.resolved.forceSolo, false, "Force a solo is off while Mark solos is off");
 
-    // Back on v1, every lead-in has its four stems.
+    // Back on v1, cards without six-stem stems look exactly as before.
     await evaluate(`(() => {
       const select = document.querySelector(".model-plate-picker select");
       const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set;
@@ -356,15 +310,12 @@ async function main() {
       select.dispatchEvent(new Event("change", { bubbles: true }));
       return true;
     })()`);
-    const v1Rows = ["Guitar / other", "Drums", "Bass", "Vocals"];
-    await waitFor(async () => (await rows()).length === 3, "three v1 rows");
-    assert.deepEqual(await rows(), [
-      { name: "No lead-in", current: true, separated: true, stems: v1Rows, action: "" },
-      { name: "+0.5s lead-in", current: false, separated: true, stems: v1Rows, action: "" },
-      { name: "+1s lead-in", current: false, separated: true, stems: v1Rows, action: "" },
-    ]);
+    await waitFor(async () => (await cards()).every((card) => card.missing === 0), "v1 cards");
+    const v1Cards = Object.fromEntries((await cards()).map((card) => [card.name, card]));
+    assert.deepEqual(v1Cards.Default.labels, [], "plain v1 card has no model rows");
+    assert.equal(v1Cards["Default · +0.5s"].labels.length, 2, "existing six-stem stems stay listed");
     await screenshotDeck("5-separations-v1");
-    console.log("generator picker: listed before download, downloaded model default, six-stem knobs and payload, separation rows, Mark solos and Force a solo, Beta label passed");
+    console.log("generator picker: listed before download, downloaded model default, six-stem knobs and payload, Mark solos and Force a solo, Beta label passed");
   } finally {
     win?.destroy();
     await fs.rm(temp, { recursive: true, force: true });

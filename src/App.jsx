@@ -1,33 +1,27 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Rail } from "./components/index.jsx";
 import { getAppSettings, updateAppSettings } from "./services/appSettings.js";
 import {
   browserHasLocalSongRecords, forgetProject, getSongRecord, hasUnexportedWork, recordToImported,
 } from "./services/songLibrary.js";
-import { queueSongRunning, subscribeGenerationEvents } from "./services/generation.js";
+import { subscribeGenerationEvents } from "./services/generation.js";
 import { startBulkImport } from "./services/bulkImport.js";
-import { getQueue, subscribeQueue } from "./services/generationQueue.js";
 import { importSongFolder, saveImportedSong } from "./services/songImport.js";
 import Generate from "./pages/generate/GeneratePage.jsx";
 import Library from "./pages/Library.jsx";
 import Start from "./pages/Start.jsx";
-import Setup from "./pages/Setup.jsx";
+import SetupWizard from "./pages/SetupWizard.jsx";
 import Settings from "./pages/Settings.jsx";
 import useResolvedTheme from "./hooks/useResolvedTheme.js";
 import { isWebApp } from "./services/runtimeBridge.js";
-import { ConfirmHost, askConfirm } from "./components/ConfirmDialog.jsx";
 import UpdateSheet from "./components/UpdateSheet.jsx";
 import WhatsNewSheet from "./components/WhatsNewSheet.jsx";
 import {
   dismissUpdate, getUpdateState, markUpdateAnnounced, markWhatsNewSeen, onUpdateState, updatesAvailable,
 } from "./services/appUpdates.js";
 import { whatsNewBetween } from "./data/whatsNew.js";
-import { setLanguagePreference, t, useLanguage } from "./i18n/index.js";
 
 export default function App() {
-  // Redraws everything below when the language changes. Memoized parts and
-  // canvases call useLanguage() themselves.
-  useLanguage();
   const [themePreference, setThemePreference] = useState("system");
   const theme = useResolvedTheme(themePreference);
   // The browser version has no library: it opens on Start, where a project begins.
@@ -51,7 +45,6 @@ export default function App() {
   // Desktop only: the update notice in the rail, and the sheets it opens.
   const [updateState, setUpdateState] = useState(null);
   const [sheet, setSheet] = useState(null);
-  const queueRunning = useSyncExternalStore(subscribeQueue, getQueue).running;
   const autoOpened = useRef(false);
 
   useEffect(() => {
@@ -98,7 +91,6 @@ export default function App() {
       .then(async (settings) => {
         if (!active || !settings) return;
         if (["system", "light", "dark"].includes(settings.theme)) setThemePreference(settings.theme);
-        if (settings.language) setLanguagePreference(settings.language, { fromSettings: true });
         if (settings.railCollapsed) setRailCollapsed(true);
         if (!settings.setupComplete && !isWebApp()) {
           const hasLocalLibrary = await browserHasLocalSongRecords();
@@ -131,13 +123,8 @@ export default function App() {
   }, []);
 
   // The web works on one song at a time, so opening another closes this one.
-  const confirmCloseSong = async () => !hasWorkToLose()
-    || askConfirm({
-      title: t("Close this song?"),
-      body: t("Anything you haven't exported will be lost."),
-      confirmLabel: "Close song",
-      danger: true,
-    });
+  const confirmCloseSong = () => !hasWorkToLose()
+    || window.confirm("Close this song? Anything you haven't exported will be lost.");
 
   // Web: the projects a new song replaces (running ones keep going), and the
   // memory they held.
@@ -152,9 +139,8 @@ export default function App() {
     setLibraryRefresh((n) => n + 1);
     const project = workspaceRef.current.projects.find(item => item.songId === event.projectId);
     // A mounted run consumes its own result. After a renderer reload, recover
-    // the saved take into an idle workspace that has no completion promise. A
-    // take from the queue joins the open project on its own (useGenerateProject).
-    if (!project || project.busy || queueSongRunning()) return;
+    // the saved take into an idle workspace that has no completion promise.
+    if (!project || project.busy) return;
     try {
       const record = await getSongRecord(event.projectId);
       if (!record) return;
@@ -209,13 +195,12 @@ export default function App() {
     setPage("generate");
   };
 
-  // Song folders (or several song files) brought into an empty project. One
-  // folder opens in that project's place; several songs import into the
-  // Library, where the import can be undone, and the empty project stays as
-  // it was.
+  // Song folders brought into an empty project. One opens in that project's
+  // place; several import into the Library, where the import can be undone,
+  // and the empty project stays as it was.
   const handleOpenSongFolders = async (key, folders) => {
     if (folders.length > 1) {
-      if (isWebApp()) throw new Error(t("That's more than one song. Open one at a time here."));
+      if (isWebApp()) throw new Error("That's a folder of songs. Open one song folder at a time here.");
       setPage("library");
       startBulkImport(folders).catch((error) => console.warn("[import] Folder import failed:", error));
       return;
@@ -262,8 +247,7 @@ export default function App() {
 
   const handleGeneratedSong = (key, data) => {
     setWorkspace((current) => ({ ...current, projects: current.projects.map((project) =>
-      // Saved now: its starting file is done with.
-      project.key === key ? { ...project, songId: data.id, importedSong: data, pendingFile: null } : project
+      project.key === key ? { ...project, songId: data.id, importedSong: data } : project
     ) }));
   };
 
@@ -331,7 +315,6 @@ export default function App() {
             <Generate
               key={project.key}
               workspaceKey={project.key}
-              theme={theme}
               onBusyChange={handleProjectBusyChange}
               active={page === "generate" && activeProject === project.key}
               importedSong={project.importedSong}
@@ -346,13 +329,12 @@ export default function App() {
             />
           ))}
           {page === "settings" && <Settings setPage={setPage} />}
-          {page === "setup" && <Setup onDone={handleSetupDone} />}
+          {page === "setup" && <SetupWizard onDone={handleSetupDone} />}
         </div>
-        <ConfirmHost />
         {sheet?.kind === "update" && (
           <UpdateSheet
             state={updateState}
-            busy={queueRunning || projects.some((project) => project.busy)}
+            busy={projects.some((project) => project.busy)}
             onClose={closeSheet}
             onWhatsNew={() => {
               if (updateState?.update && !updateState.dismissed) dismissUpdate().catch(() => {});

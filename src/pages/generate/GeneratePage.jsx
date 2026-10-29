@@ -1,6 +1,4 @@
-import { useEffect, useRef, useState } from "react";
-import useCoverAccent from "../../hooks/useCoverAccent.js";
-import { coverArtSeed } from "../../lib/coverArt/render.js";
+import { useEffect, useRef } from "react";
 import useGenerateProject from "./useGenerateProject.js";
 import ProjectBar from "./ProjectBar.jsx";
 import PreviewStage from "./PreviewStage.jsx";
@@ -14,7 +12,6 @@ import LibraryFolderPrompt from "../../components/LibraryFolderPrompt.jsx";
 
 import UnsupportedGenerationState from "./UnsupportedGenerationState.jsx";
 import { targetLabel } from "../../data/supportedTargets.js";
-import { t } from "../../i18n/index.js";
 // Generate screen v3 — "Studio Deck". DAW mental model: monitor (stage) in the
 // middle, channel strip (console) on the right, takes at the bottom. This file
 // owns only the grid skeleton and hands the project state hook to each region.
@@ -23,22 +20,10 @@ import { t } from "../../i18n/index.js";
 // deck; Inpaint and Edit swap them for the editor panel and the song map +
 // piano roll. The stage stays put through every switch: one highway, one
 // playhead.
-export default function GeneratePage({ importedSong, initialFile = null, onOpenSongFolders, onSongTitle, onSaved, onGeneratedSong, onProjectIdentified, onSetup, onOpenSettings, active = true, workspaceKey, onBusyChange, theme = "light" }) {
+export default function GeneratePage({ importedSong, initialFile = null, onOpenSongFolders, onSongTitle, onSaved, onGeneratedSong, onProjectIdentified, onSetup, onOpenSettings, active = true, workspaceKey, onBusyChange }) {
   const project = useGenerateProject({ importedSong, onSaved, onGeneratedSong, onProjectIdentified, visible: active });
   const highwayRef = useRef(null);
   const ws = useEditWorkspace(project, highwayRef, active);
-
-  // The rail wears the song's color, as the Library's panel does. The color
-  // settles once typing pauses, so each keystroke doesn't draw a cover.
-  const { title, artist } = project.details || {};
-  const named = Boolean(project.songId || project.sourceAudioFile) && Boolean(title || artist);
-  const seed = named ? coverArtSeed(title, artist) : null;
-  const [tintSeed, setTintSeed] = useState(seed);
-  useEffect(() => {
-    const timer = setTimeout(() => setTintSeed(seed), 400);
-    return () => clearTimeout(timer);
-  }, [seed]);
-  const { tint } = useCoverAccent({ cover: project.albumUrl, artSeed: tintSeed }, theme);
 
   // A project begun from the web Start page arrives with its song file. (Under
   // StrictMode this runs twice; the second read supersedes the first.)
@@ -48,7 +33,7 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
   }, []);
 
   // The web rail names the open song.
-  const songTitle = project.hasMedia ? project.details?.title || t("Untitled song") : "";
+  const songTitle = project.hasMedia ? project.details?.title || "Untitled song" : "";
   useEffect(() => {
     onSongTitle?.(workspaceKey, songTitle);
   }, [workspaceKey, songTitle, onSongTitle]);
@@ -75,18 +60,18 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
       <div className="ac-body setup-cta-page">
         <main className="settings-main">
           <header className="page-head">
-            <h1 className="page-title">{t("Autochart needs its model")}</h1>
+            <h1 className="page-title">Chart generation needs setup</h1>
             <p className="page-sub">
-              {t("It writes your charts, so download it before making one.")}
+              Download or locate the chart generation package before making charts.
             </p>
           </header>
           <section className="setup-cta-panel">
             <div>
-              <h2>{t("The model isn't installed")}</h2>
-              <p>{project.setupMessage || t("Open setup to download it.")}</p>
+              <h2>Chart generation package is missing</h2>
+              <p>{project.setupMessage || "Open setup to scan the chart generation files and choose runtime settings."}</p>
             </div>
             <button className="btn-primary" onClick={onSetup}>
-              {t("Open setup")}
+              Set Up Autochart
             </button>
           </section>
         </main>
@@ -98,7 +83,7 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
   return (
     <div className="ac-body">
       <div className="main" style={{ padding: 0 }}>
-        <div className={"gen-screen" + (editing ? " is-editing" : "")} data-tab={project.workTab} style={{ "--art-accent": tint }}>
+        <div className={"gen-screen" + (editing ? " is-editing" : "")} data-tab={project.workTab}>
           <ProjectBar project={project} />
           <PreviewStage project={project} ws={ws} highwayRef={highwayRef} onOpenSongFolders={onOpenSongFolders} />
           {editing ? (

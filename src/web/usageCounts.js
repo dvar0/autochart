@@ -25,24 +25,12 @@ export async function countsEnabled() {
   return settings.shareUsageCounts !== false;
 }
 
-// Browser family only: no versions.
+// Browser family only: no versions, no OS.
 function browserFamily(ua = navigator.userAgent) {
   if (/Edg\//.test(ua)) return "edge";
   if (/Firefox\/|FxiOS\//.test(ua)) return "firefox";
   if (/Chrome\/|CriOS\//.test(ua)) return "chrome";
   if (/Safari\//.test(ua)) return "safari";
-  return "other";
-}
-
-// Operating system family only, for runs: whether WebGPU is on by default
-// depends on it. "windows", "mac", "linux", "chromeos", "android", "ios".
-function osFamily(ua = navigator.userAgent) {
-  if (/iPhone|iPad|iPod/.test(ua) || navigator.maxTouchPoints > 1 && /Macintosh/.test(ua)) return "ios";
-  if (/Android/.test(ua)) return "android";
-  if (/CrOS/.test(ua)) return "chromeos";
-  if (/Windows/.test(ua)) return "windows";
-  if (/Macintosh|Mac OS X/.test(ua)) return "mac";
-  if (/Linux|X11/.test(ua)) return "linux";
   return "other";
 }
 
@@ -80,7 +68,6 @@ export function failureReason(error) {
   const code = String(error?.code || "");
   const text = `${error?.name || ""} ${error?.message || error || ""}`;
   if (code === "storage_full" || /quota/i.test(text)) return "storage_full";
-  if (code === "decode_failed") return "decode_failed";
   if (/out of memory|allocation failed|bad_alloc|RangeError|OOM/i.test(text)) return "out_of_memory";
   if (/device (was )?lost|lost the device|GPUDevice|context lost/i.test(text)) return "gpu_lost";
   if (/no usable WebGPU|WebGPU is not|webgpu.*(unavailable|not supported)/i.test(text)) return "no_webgpu";
@@ -103,9 +90,8 @@ export function count(event, fields = {}) {
   void countsEnabled().then((enabled) => {
     if (!enabled) return;
     const body = { event, browser: browserFamily(), device: deviceKind(), ...(VERSION ? { version: VERSION } : {}) };
-    const filled = allowed.includes("os") ? { os: osFamily(), ...fields } : fields;
     for (const key of allowed) {
-      const value = String(filled[key] ?? "").toLowerCase();
+      const value = String(fields[key] ?? "").toLowerCase();
       if (FIELD_VALUE.test(value)) body[key] = value;
     }
     const text = JSON.stringify(body);
@@ -119,163 +105,85 @@ export function count(event, fields = {}) {
   }).catch(() => {});
 }
 
-// ----- days the browser version was open -----
-// One "active" count per browser per UTC day (the server's days are UTC too),
-// so the totals give how many browsers used it each day. The only thing kept
-// here is the last day counted.
-
-const ACTIVE_KEY = "autochart.activeDay";
-
-async function countActiveDay() {
-  if (!(await countsEnabled().catch(() => false))) return;
-  const store = storage();
-  if (!store) return;
-  const today = new Date().toISOString().slice(0, 10);
-  try {
-    if (store.getItem(ACTIVE_KEY) === today) return;
-    store.setItem(ACTIVE_KEY, today);
-  } catch {
-    return; // Storage blocked: without the note this browser would count every load.
-  }
-  count("active");
-}
-
 // ----- runs that never finished -----
-// Each run leaves a small note in this browser while it works, so a run that
-// a crashed or closed tab cut short is counted later, by this tab or the next
-// one. A run stopped with Stop is counted at once. The note holds only what
-// the count sends, and is deleted once counted.
+// A run leaves a small note in this browser while it works, so a run that a
+// crashed or closed tab cut short is counted on the next visit. The note
+// holds only what the count sends, and is deleted once counted.
 
-const RUN_PREFIX = "autochart.run.";
-const OLD_RUN_KEY = "autochart.run";
+const RUN_KEY = "autochart.run";
 const BEAT_MS = 10_000;
-// A live tab keeps its notes fresh; only a stale one was cut short. Generous,
-// since a hidden tab's timers can run as rarely as once a minute.
-const STALE_MS = 3 * 60_000;
+// Another tab's run keeps its note fresh; only a stale one was cut short.
+const STALE_MS = 3 * BEAT_MS;
 
-// This page's runs, by job id.
-const runs = new Map();
+let running = null;
 let beat = null;
 
-function storage() {
+function writeRun() {
+  if (!running) return;
   try {
-    return window.localStorage;
+    localStorage.setItem(RUN_KEY, JSON.stringify({ ...running, at: Date.now() }));
   } catch {
-    return null; // Storage blocked: interrupted runs just aren't counted.
+    // Storage blocked: interrupted runs just aren't counted.
   }
 }
 
-function writeRun(jobId) {
-  const note = runs.get(jobId);
-  if (!note) return;
-  try {
-    storage()?.setItem(RUN_PREFIX + jobId, JSON.stringify({ ...note, at: Date.now() }));
-  } catch {
-    // Storage full or blocked.
-  }
+export function runStarted({ kind, model }) {
+  running = { kind, model, stage: "queued", closed: false };
+  writeRun();
+  clearInterval(beat);
+  beat = setInterval(writeRun, BEAT_MS);
 }
 
-function writeRuns() {
-  for (const jobId of runs.keys()) writeRun(jobId);
+export function runStage(stage) {
+  if (!running) return;
+  running.stage = stageName(stage);
+  writeRun();
 }
 
-function forgetRun(jobId) {
-  runs.delete(jobId);
+export function runEnded() {
+  running = null;
+  clearInterval(beat);
+  beat = null;
   try {
-    storage()?.removeItem(RUN_PREFIX + jobId);
+    localStorage.removeItem(RUN_KEY);
   } catch {
     // Nothing to clean up.
   }
-  if (!runs.size) {
-    clearInterval(beat);
-    beat = null;
-  }
 }
 
-function countInterrupted(note, how) {
+function countLastRun() {
+  let note = null;
+  try {
+    note = JSON.parse(localStorage.getItem(RUN_KEY) || "null");
+  } catch {
+    note = null;
+  }
+  if (!note || Date.now() - Number(note.at || 0) < STALE_MS) return;
+  try {
+    localStorage.removeItem(RUN_KEY);
+  } catch {
+    return;
+  }
   count("run_interrupted", {
     kind: note.kind === "inpaint" ? "inpaint" : "generate",
     model: note.model,
     stage: stageName(note.stage),
-    engine: note.engine,
-    length: note.length,
-    how,
+    how: note.closed ? "closed" : "crashed",
   });
-}
-
-// Counts the notes no live run is keeping fresh, once each.
-function countStaleRuns() {
-  const store = storage();
-  if (!store) return;
-  let keys = [];
-  try {
-    keys = Array.from({ length: store.length }, (_, index) => store.key(index));
-  } catch {
-    return;
-  }
-  for (const key of keys) {
-    if (key !== OLD_RUN_KEY && !key?.startsWith(RUN_PREFIX)) continue;
-    if (runs.has(key.slice(RUN_PREFIX.length))) continue;
-    let note = null;
-    try {
-      note = JSON.parse(store.getItem(key) || "null");
-    } catch {
-      note = null;
-    }
-    if (note && Date.now() - Number(note.at || 0) < STALE_MS) continue;
-    try {
-      store.removeItem(key);
-    } catch {
-      continue;
-    }
-    if (note) countInterrupted(note, note.closed ? "closed" : "crashed");
-  }
-}
-
-export function runStarted(jobId, { kind, model }) {
-  runs.set(jobId, { kind, model, stage: "queued", engine: "", length: "", closed: false });
-  writeRun(jobId);
-  countStaleRuns();
-  beat ??= setInterval(() => {
-    writeRuns();
-    countStaleRuns();
-  }, BEAT_MS);
-}
-
-// What's known about a run so far: its stage, then WebGPU or CPU, the song's length.
-export function runUpdate(jobId, { stage, engine, length } = {}) {
-  const note = runs.get(jobId);
-  if (!note) return;
-  if (stage) note.stage = stageName(stage);
-  if (engine) note.engine = engine;
-  if (length) note.length = length;
-  writeRun(jobId);
-}
-
-// A run that ended. One stopped with Stop counts as cut short.
-export function runEnded(jobId, { stopped = false } = {}) {
-  const note = runs.get(jobId);
-  if (note && stopped) countInterrupted(note, "stopped");
-  forgetRun(jobId);
 }
 
 // A tab closed on purpose fires pagehide first; one the browser killed doesn't.
 if (typeof window !== "undefined") {
   window.addEventListener("pagehide", () => {
-    for (const note of runs.values()) note.closed = true;
-    writeRuns();
+    if (!running) return;
+    running.closed = true;
+    writeRun();
   });
   window.addEventListener("pageshow", (event) => {
-    if (!event.persisted) return;
-    for (const note of runs.values()) note.closed = false;
-    writeRuns();
+    if (event.persisted && running) {
+      running.closed = false;
+      writeRun();
+    }
   });
-  countStaleRuns();
-  void countActiveDay();
-  // A tab left open past midnight counts the new day when it's looked at again.
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") void countActiveDay();
-  });
-  // A note left by a crash just before this load is still fresh now.
-  setTimeout(countStaleRuns, STALE_MS + BEAT_MS);
+  countLastRun();
 }

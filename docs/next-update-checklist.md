@@ -4,23 +4,9 @@ Checks for changes made since the last public release. Clear every item before
 publishing, then delete the section once the update ships. The general release
 gates are in [release-checklist.md](release-checklist.md).
 
-## Library queue
-
-- [ ] Queue ten songs of mixed length, some already separated, with two
-  difficulties, and let it finish: the percent climbs steadily and the songs that
-  have stems skip separating.
-- [ ] Drop more songs on the Library with the queue open while it runs.
-- [ ] Start a project's Generate during a queue run: it goes next and the queue
-  carries on afterwards.
-- [ ] Save all, then play the songs in Clone Hero and YARG. Check Export all too.
-- [ ] Open the song being charted from the queue: progress and notes catch up and keep coming, and Stop stops the queue.
-- [ ] Quit with songs waiting and reopen: the queue comes back and waits for Generate.
-- [ ] Leave a long queue running with the screen off on Windows, macOS and Linux:
-  the computer doesn't sleep until it finishes.
-
 ## Fretformer 2 download
 
-Fretformer 2 and its Inpaint model are in `engine/catalog.json` as the
+Fretformer 2 and its Fill-in model are in `engine/catalog.json` as the
 `fretformer-2` pack and are the catalog default. They aren't on the model host
 yet, so setup can't download them until this is done:
 
@@ -32,39 +18,18 @@ yet, so setup can't download them until this is done:
 - [ ] Clean install: setup downloads about 952 MB, and Fretformer 2 is the
   default for new projects.
 - [ ] Update from the last public release with only Fretformer v1 installed: new
-  projects start on Fretformer 2, and Generate's button reads **Download
-  Fretformer 2** with its size. It downloads right there, then turns into
-  **Generate chart**. Projects from 0.1.0 open on Fretformer 2 too. Picking
-  Fretformer 1 in Settings, in a project's picker, or with **Use settings** on an
-  old take still works, and a project keeps that pick after it's reopened. The
-  download copies the shared files instead of fetching them again.
-- [ ] Start that download on Generate or in What's new, then open Settings: it shows
-  the same download's progress and doesn't offer a second one.
+  projects stay on Fretformer v1 until Fretformer 2 is downloaded in Settings;
+  the download copies the shared files instead of fetching them again.
 - [ ] Release notes give the new download size and say that Fretformer v1 stays
   available in Settings.
 - [ ] Fretformer 2 Lite (`fretformer-2-lite` pack, experimental) downloads from
-  Settings, generates with separation skipped, and inpaints its own takes;
-  Fretformer 2's Inpaint on a Lite take separates first. Decide whether it
+  Settings, generates with separation skipped, and fills in its own takes;
+  Fretformer 2's Fill-in on a Lite take separates first. Decide whether it
   ships in this update or comes out of the catalog.
 - [ ] On a slow machine, a run whose separation is projected past twice the
   song's length offers Lite once; Switch to Lite downloads it and reruns, Keep
   going never offers it again. Lite stays out of the Generate picker until
   it's downloaded.
-
-## First-run setup
-
-Setup is now one screen (`src/pages/Setup.jsx`): it names Fretformer 2, shows its
-size and the free space, downloads it, and opens Generate. Fretformer v1 and Lite
-aren't listed on Generate until they're downloaded.
-
-- [ ] On each platform, on a clean install: **Download Fretformer 2** finishes and
-  opens Generate on Fretformer 2, and the model picker offers nothing else.
-- [ ] **Change location** opens the folder picker, and the free space updates for
-  the new drive (Windows, macOS and Linux report it differently).
-- [ ] Quit during the download and reopen: it offers **Finish download** and only
-  fetches what's missing.
-- [ ] Unplug the network during the download: the error shows, and **Try again**
-  keeps the finished files.
 
 ## App updates and What's new
 
@@ -81,9 +46,7 @@ Copies of 0.1.0 can't, so they only hear about it from the release itself.
   signed by the real key and served from a test release or local HTTPS:
   `AUTOCHART_UPDATE_FEED_URL=https://… ` makes a dev build check it.
 - [ ] Per platform, a version older than the feed shows the rail notice, and
-  the update installs: AppImage swaps in place and reopens on the new version
-  (no "Cannot mount AppImage" message, which means it was started with
-  no_new_privs; don't use `app.relaunch` for it), the Windows
+  the update installs: AppImage swaps in place and restarts, the Windows
   installer updates and reopens, the macOS DMG opens and the app closes.
   Portable Windows (zip) only offers the download page.
 
@@ -100,7 +63,7 @@ How it stays compatible:
 - Cached beat maps are keyed `smoothgrid3`, so no old grid is reused.
 - New takes record `timingSmoothing.method: "line-fit"`. Takes without it were
   made with the old smoother: their take chip reads **old smooth**, and the
-  final-chart message says the take was made with **older timing**.
+  final-chart mismatch message says **old smoothing**.
 - An old take's chart keeps the tempo map it was made with. Nothing rewrites it.
 
 Check before publishing:
@@ -110,7 +73,7 @@ Check before publishing:
 - [ ] Generate a new take in one of them. It shows **smooth**, gets a new beat
   map, and old takes are untouched.
 - [ ] Put an old take and a new take in the final chart. It refuses with the
-  "made with older timing … Generate it again" message, not a broken
+  "needs one shared beatmap … old smoothing … smoothed" message, not a broken
   export. Decide whether that message should offer to regenerate the other
   difficulty.
 - [ ] Projects using imported chart sync are unaffected (no smoother runs).

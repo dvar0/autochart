@@ -6,7 +6,6 @@ const os = require('node:os');
 const path = require('node:path');
 const { app, BrowserWindow } = require('electron');
 const { build } = require('esbuild');
-const viteWorkers = require('./esbuild-vite-workers.cjs');
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 // Let main's cleanup finish and report failures before exiting.
@@ -115,7 +114,6 @@ async function main() {
       },
       alias: { "@autochart/chart-writer": path.resolve(__dirname, "../shared/chartWriter.js") },
       bundle: true,
-      plugins: [viteWorkers],
       outfile: path.join(temp, 'app.js'),
       format: 'iife', platform: 'browser', jsx: 'automatic',
       define: { 'process.env.NODE_ENV': '"development"', 'import.meta.env.DEV': 'true' },
@@ -316,10 +314,7 @@ async function main() {
 
   } finally {
     win?.destroy();
-    // Windows can still hold a file Electron opened; a leftover temp folder
-    // mustn't hide the test's own result.
-    await fs.rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
-      .catch((error) => console.warn(`[cleanup] ${error.message}`));
+    await fs.rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 

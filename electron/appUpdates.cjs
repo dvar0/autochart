@@ -2,7 +2,6 @@ const crypto = require("crypto");
 const fs = require("fs/promises");
 const fsSync = require("fs");
 const path = require("path");
-const { spawn } = require("child_process");
 
 // Each GitHub release carries a signed update.json naming its version and
 // downloads. Only the signature is trusted, so the feed can move hosts without
@@ -26,10 +25,6 @@ const SHA256 = /^[a-f0-9]{64}$/;
 const VERSION = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
 const INSTALL_EXTENSIONS = { replace: ".AppImage", installer: ".exe", dmg: ".dmg" };
 const HEADLINE_MAX_CHARS = 80;
-// The release text in other languages: { es: { headline, sub, features, fixes } }.
-// Features translate the English ones in order (icons and pictures stay).
-const LANGUAGE = /^[a-z]{2,3}(?:-[A-Z]{2})?$/;
-const LANGUAGE_LIMIT = 12;
 const IMAGE_MAX_BYTES = 2 * 1024 * 1024;
 const IMAGE_TYPES = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp" };
 
@@ -37,24 +32,6 @@ function parseVersion(value) {
   const match = VERSION.exec(String(value || ""));
   if (!match) return null;
   return { core: match.slice(1, 4).map(Number), pre: match[4] || "" };
-}
-
-// Prerelease identifiers in semver order: numbers by value and before words,
-// words by ASCII, and a longer list after its own prefix (beta.2 < beta.10).
-function comparePrerelease(left, right) {
-  const a = left.split(".");
-  const b = right.split(".");
-  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
-    if (a[i] === undefined) return -1;
-    if (b[i] === undefined) return 1;
-    if (a[i] === b[i]) continue;
-    const numA = /^\d+$/.test(a[i]);
-    const numB = /^\d+$/.test(b[i]);
-    if (numA && numB) return Number(a[i]) < Number(b[i]) ? -1 : 1;
-    if (numA !== numB) return numA ? -1 : 1;
-    return a[i] < b[i] ? -1 : 1;
-  }
-  return 0;
 }
 
 // Release order; a prerelease sorts before its release.
@@ -68,7 +45,7 @@ function compareVersions(left, right) {
   if (a.pre === b.pre) return 0;
   if (!a.pre) return 1;
   if (!b.pre) return -1;
-  return comparePrerelease(a.pre, b.pre);
+  return a.pre < b.pre ? -1 : 1;
 }
 
 function httpsUrl(value, label) {
@@ -132,7 +109,6 @@ function validateFeed(feed) {
   for (const [target, file] of Object.entries(feed.files || {})) files[target] = validateFile(file, target);
   const headline = feed.headline == null ? "" : feed.headline;
   if (typeof headline !== "string" || headline.length > HEADLINE_MAX_CHARS) throw new Error("Update feed headline is invalid.");
-  const translations = validateTranslations(feed.translations, features.length, line);
   let image = null;
   if (feed.image != null) {
     image = validateFile(feed.image, "image");
@@ -153,41 +129,10 @@ function validateFeed(feed) {
     }))
       .filter((feature) => feature.title),
     fixes: fixes.map((fix) => fix.trim()).filter(Boolean),
-    translations,
     page: httpsUrl(feed.page, "Update page"),
     notesUrl: feed.notesUrl == null ? "" : httpsUrl(feed.notesUrl, "Release notes URL"),
     files,
   };
-}
-
-function validateTranslations(value, featureCount, line) {
-  if (value == null) return {};
-  const invalid = () => new Error("Update feed translations are invalid.");
-  if (typeof value !== "object" || Array.isArray(value)) throw invalid();
-  const entries = Object.entries(value);
-  if (entries.length > LANGUAGE_LIMIT) throw invalid();
-  const translations = {};
-  for (const [language, text] of entries) {
-    if (!LANGUAGE.test(language) || !text || typeof text !== "object" || Array.isArray(text)) throw invalid();
-    const features = text.features == null ? [] : text.features;
-    const fixes = text.fixes == null ? [] : text.fixes;
-    if (
-      (text.headline != null && !line(text.headline, HEADLINE_MAX_CHARS)) ||
-      (text.sub != null && !line(text.sub)) ||
-      !Array.isArray(features) || (features.length && features.length !== featureCount) ||
-      features.some((feature) => !line(feature?.title, TITLE_MAX_CHARS) || !line(feature?.text ?? "")) ||
-      !Array.isArray(fixes) || fixes.length > FIX_LIMIT || fixes.some((fix) => !line(fix))
-    ) {
-      throw invalid();
-    }
-    translations[language] = {
-      headline: String(text.headline || "").trim(),
-      sub: String(text.sub || "").trim(),
-      features: features.map((feature) => ({ title: feature.title.trim(), text: String(feature.text || "").trim() })),
-      fixes: fixes.map((fix) => fix.trim()).filter(Boolean),
-    };
-  }
-  return translations;
 }
 
 // How this copy can update itself. Anything unrecognised (a portable zip, a
@@ -272,7 +217,6 @@ function createAppUpdates({
         hasImage: imageReady,
         features: update.features,
         fixes: update.fixes,
-        translations: update.translations || {},
         notesUrl: update.notesUrl || update.page,
         important: update.important,
         size: file()?.size || 0,
@@ -488,50 +432,11 @@ async function replaceAppImage(downloadedPath, appImagePath) {
   }
 }
 
-// The running AppImage's environment without what it added for itself, so the
-// next one doesn't inherit paths into a mount that's about to go away.
-function freshAppImageEnv(env) {
-  const fresh = { ...env };
-  for (const name of ["APPDIR", "APPIMAGE", "ARGV0", "OWD"]) delete fresh[name];
-  if (!env.APPDIR) return fresh;
-  for (const name of ["PATH", "LD_LIBRARY_PATH", "XDG_DATA_DIRS", "GSETTINGS_SCHEMA_DIR"]) {
-    if (fresh[name] === undefined) continue;
-    const kept = fresh[name].split(":").filter((entry) => entry !== env.APPDIR && !entry.startsWith(`${env.APPDIR}/`));
-    if (kept.length) fresh[name] = kept.join(":");
-    else delete fresh[name];
-  }
-  return fresh;
-}
-
-// Opens the AppImage again once this process has exited and freed the
-// single-instance lock. app.relaunch can't do this: Electron starts it with
-// no_new_privs, and an AppImage needs setuid fusermount to mount itself.
-// Chromium leaves some files open across exec, so they're closed first;
-// otherwise the new app would hold the old mount (and old file) until it quits.
-// Bash can close any inherited file; a plain sh like dash only handles fds
-// 0-9 (and exits on the rest), so there the loop stops at 9.
-function relaunchAppImage(appImagePath, args = [], {
-  pid = process.pid, env = process.env, start = spawn, shell = fsSync.existsSync("/bin/bash") ? "/bin/bash" : "/bin/sh",
-} = {}) {
-  const waitThenOpen = [
-    'for fd in /proc/self/fd/*; do fd=${fd##*/}; [ "$fd" -gt 2 ] 2>/dev/null && { [ -n "$BASH_VERSION" ] || [ "$fd" -le 9 ]; } && eval "exec $fd>&-"; done',
-    'i=0; while [ "$i" -lt 100 ] && kill -0 "$0" 2>/dev/null; do i=$((i+1)); sleep 0.1; done',
-    'exec "$@"',
-  ].join("\n");
-  const child = start(shell, ["-c", waitThenOpen, String(pid), appImagePath, ...args], {
-    detached: true,
-    stdio: "ignore",
-    env: freshAppImageEnv(env),
-  });
-  child.unref();
-}
-
 module.exports = {
   FEED_URL,
   compareVersions,
   createAppUpdates,
   detectInstallMode,
-  relaunchAppImage,
   replaceAppImage,
   verifyFeed,
 };

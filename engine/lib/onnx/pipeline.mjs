@@ -13,13 +13,14 @@ import { computePrefixBias } from "./prefixTables.mjs";
 import { loadEncoderSessions, loadDecoderSession, generate, makeRng } from "./transcribe.mjs";
 import { generateWithForcedSolo } from "./forceSolo.mjs";
 import * as stream from "./chartEventStream.mjs";
-import { stemLevels } from "./songMap.mjs";
+import { BeatDiffusionDecoder, beatDiffusionStage, encodeAudio, loadBeatDiffusion } from "./beatDiffusion.mjs";
+import { LANE_VOCAB_KEYS, barStartBeats, decodeStarPower, joinStream, starPowerChartLines } from "./beatLanes.mjs";
+import { disposeGpuTensor } from "./transcribe.mjs";
 
 const VOCAB_KEYS = ["DIFF_BASE", "DESC_BASE", "N_DESCRIPTORS", "DESCRIPTOR_BIN_COUNT", "VOCAB_SIZE"];
 
 // Demucs over stereo audio at orch.sampleRate. Returns the folded stems.
-// onStems gets each finished stretch's stem levels (songMap.mjs).
-export async function separateStems({ manifest, device, left, right, log = null, onDevice = null, onProgress = null, onStems = null }) {
+export async function separateStems({ manifest, device, left, right, log = null, onDevice = null, onProgress = null }) {
   const orch = demucsOrchestration(manifest);
   const length = left.length;
   if (log) log("loading separation models");
@@ -32,24 +33,20 @@ export async function separateStems({ manifest, device, left, right, log = null,
   planar.set(left, 0);
   planar.set(right, length);
   if (log) log(`running ${orch.sources.length}-stem separation`);
-  const sourceStems = await separate(planar, length, sessions, orch, {
-    log,
-    onProgress,
-    onPower: onStems && (({ first, power }) => onStems({ from: first, levels: stemLevels(power, orch) })),
-  });
+  const sourceStems = await separate(planar, length, sessions, orch, { log, onProgress });
   return { stems: foldStems(sourceStems, orch), device: executionProvider, model: orch.model, sampleRate: orch.sampleRate };
 }
 
 // Beat This over mono audio at the beat stage's rate (22.05 kHz).
 export async function detectTiming({
-  manifest, device, mono, smooth, log = null, onDevice = null, onSmoothingStart = null, onSmoothingError = null, onChunk = null,
+  manifest, device, mono, smooth, log = null, onDevice = null, onSmoothingStart = null, onSmoothingError = null,
 }) {
   const orch = beatOrchestration(manifest);
   const sessions = await loadBeatSessions(manifest, device);
   const executionProvider = sessions.device || device;
   if (onDevice) onDevice(executionProvider);
   const detected = await detectBeats(mono, manifest, sessions, orch, {
-    log, smooth, onSmoothingStart, onSmoothingError, onChunk,
+    log, smooth, onSmoothingStart, onSmoothingError,
   });
   const activeBeatTimes = smooth ? detected.beatTimes : detected.rawBeatTimes;
   const timingMode = smooth ? "smoothed" : "raw";
@@ -139,6 +136,12 @@ export async function transcribe({
   beatTimes, resolution, offset = 0, syncLines = null,
   log = null, onDevice = null, onPartial = null,
 }) {
+  if (beatDiffusionStage(manifest)) {
+    return transcribeBeatDiffusion({
+      manifest, device, settings, knobNames, fullMono, stemMonos, melTables, audioDuration,
+      beatTimes, resolution, offset, syncLines, log, onDevice, onPartial,
+    });
+  }
   const transcriberStage = transcriberStageOf(manifest);
   const modelConfig = (transcriberStage && transcriberStage.modelConfig) || {};
   const maxBeats = Number(modelConfig.maxBeats || 1280);
@@ -163,11 +166,6 @@ export async function transcribe({
   }
   const descriptorTrained = Boolean(transcriberStage && transcriberStage.prefixConditioning);
 
-  // Silence, or a clip shorter than a beat, leaves nothing to chart.
-  const wholeBeats = beatTimes.findIndex((time) => time > audioDuration);
-  if ((wholeBeats < 0 ? beatTimes.length : wholeBeats) < 2) {
-    throw new Error("No beat was found in this audio, so there's nothing to chart. It may be silent or too short.");
-  }
   const melSession = await loadMelSession(manifest, device);
   if (onDevice) onDevice(sessionDevice(melSession, device));
   const finalSyncLines = Array.isArray(syncLines) && syncLines.length
@@ -320,27 +318,161 @@ export async function transcribe({
   };
 }
 
-// Where a chart stops short of the song: the model reads at most maxBeats
-// beats and writes at most maxTokens tokens. Returns the warnings for the
-// take's chart validation (none when the whole song was charted) and, when
-// short, the audio second the chart ends at.
-export function chartLengthWarnings({ manifest, tokens, nBeats, beatTimes, audioDuration }) {
-  const maxTokens = Number(transcriberStageOf(manifest).modelConfig?.maxTokens || 8192);
-  const beatsInAudio = beatTimes.findIndex((time) => time > audioDuration);
-  const songBeats = (beatsInAudio < 0 ? beatTimes.length : beatsInAudio) - 1;
-  let decodedBeats = 0;
-  for (const token of tokens) if (token === stream.BEAT_TOKEN) decodedBeats += 1;
-  const outOfTokens = tokens.length >= maxTokens && tokens[tokens.length - 1] !== stream.EOS_TOKEN && decodedBeats < nBeats;
-  const chartedBeats = outOfTokens ? decodedBeats : nBeats;
-  if (!(chartedBeats < songBeats)) return { warnings: [], chartedUntil: null };
-  const chartedUntil = beatTimes[chartedBeats];
-  const clock = `${Math.floor(chartedUntil / 60)}:${String(Math.floor(chartedUntil % 60)).padStart(2, "0")}`;
+// The beat-diffusion models' transcription (beatDiffusion.mjs): same mel
+// features as the transcriber, then the structure writer, the note draft and
+// the revisions instead of the autoregressive decode. Same result shape as
+// transcribe. Partial charts show the beats committed so far, wherever they are.
+async function transcribeBeatDiffusion({
+  manifest, device, settings, knobNames,
+  fullMono, stemMonos = null, melTables = null, audioDuration,
+  beatTimes, resolution, offset = 0, syncLines = null,
+  log = null, onDevice = null, onPartial = null,
+}) {
+  const stage = transcriberStageOf(manifest);
+  const modelConfig = stage.modelConfig || {};
+  const maxBeats = Number(modelConfig.maxBeats || 1280);
+  const channelOrder = transcriberChannels(manifest);
+  const refOnlyMixes = transcriberRefMixes(manifest);
+  if (modelConfig.inChannels != null && Number(modelConfig.inChannels) !== channelOrder.length) {
+    throw new Error(`transcription: model expects ${modelConfig.inChannels} channels but the manifest orders ${channelOrder.length}`);
+  }
+  const vocab = stage.vocab || {};
+  for (const key of VOCAB_KEYS) {
+    if (vocab[key] != null && Number(vocab[key]) !== stream[key]) {
+      throw new Error(`transcription: model vocab ${key}=${vocab[key]} does not match the engine (${stream[key]})`);
+    }
+  }
+  for (const [key, value] of Object.entries(LANE_VOCAB_KEYS)) {
+    if (vocab[key] != null && Number(vocab[key]) !== value) {
+      throw new Error(`transcription: model vocab ${key}=${vocab[key]} does not match the engine (${value})`);
+    }
+  }
+  const descNames = (vocab.DESCRIPTOR_NAMES || stream.DESCRIPTOR_NAMES).map(String);
+  if (descNames.join(",") !== knobNames.join(",")) {
+    throw new Error(`transcription: model knobs (${descNames.join(", ")}) do not match generator knobs (${knobNames.join(", ")})`);
+  }
+
+  const melSession = await loadMelSession(manifest, device);
+  if (onDevice) onDevice(sessionDevice(melSession, device));
+  const finalSyncLines = Array.isArray(syncLines) && syncLines.length
+    ? syncLines
+    : stream.beatsToSyncLines(beatTimes, resolution, 0.5);
+  if (log) log(`transcription: building beat_mel (${beatTimes.length - 1} beats, audio ${audioDuration.toFixed(1)}s)`);
+  const { beatMel, nBeats, nFramesFinal, refDb } = await buildBeatMel({
+    melSession,
+    fullMono22050: fullMono,
+    stemMonos22050: stemMonos,
+    melTables,
+    beatTimes,
+    maxBeats,
+    audioDuration,
+    channelOrder,
+    refOnlyMixes,
+    log,
+  });
+  const beatMelShape = [1, nBeats, channelOrder.length, 80, 32];
+
+  const knobs = settings.knobs || {};
+  const bins = descNames.map((name) => {
+    const v = knobs[name];
+    if (v == null) return stream.DESC_AUTO_BIN;
+    const n = Math.trunc(Number(v));
+    return Number.isFinite(n) ? Math.max(0, Math.min(6, n)) : stream.DESC_AUTO_BIN;
+  });
+  const structure = stage.structure || null;
+  const flags = stream.structurePrefixTokens(structure, { solos: settings.solos });
+  // The model's prefix has no BOS; the stream it returns starts with one.
+  const prefixTokens = [stream.difficultyToken(settings.difficulty), ...bins.map((b, k) => stream.descriptorToken(k, b)), ...flags];
+  // With every knob on auto the two rows are the same, so guidance is skipped.
+  const useCfg = settings.guidanceScale > 1.0 && bins.some((b) => b !== stream.DESC_AUTO_BIN);
+  const uncondPrefixTokens = useCfg
+    ? [stream.difficultyToken(settings.difficulty), ...descNames.map((_, k) => stream.descriptorToken(k, stream.DESC_AUTO_BIN)), ...flags]
+    : null;
+  if (settings.forceSolo && log) log("transcription: force-a-solo is not available for this model; ignored");
+
+  const model = await loadBeatDiffusion(manifest, device, log);
+  const executionProvider = Object.values(model.sessions).map((s) => sessionDevice(s, device)).includes("cpu")
+    ? "cpu" : sessionDevice(model.sessions.head, device) || device;
+  if (onDevice) onDevice(executionProvider);
+  const sampler = { ...(stage.sampler || {}) };
+  const barStarts = barStartBeats(finalSyncLines, resolution, nBeats);
+  const greedy = settings.temperature <= 0;
+  if (log) {
+    log(`transcription: beat diffusion (device=${executionProvider}, ${greedy ? "greedy" : "sampled"}, T=${settings.temperature}, top_p=${settings.topP}, seed=${settings.seed}, ${useCfg ? `CFG w=${settings.guidanceScale}` : "no CFG"}, draft ${sampler.draftSteps} steps, ${sampler.reviseRounds} revisions, ${barStarts.length} bars)`);
+  }
+
+  let sequence = 0;
+  let lastPartialAt = 0;
+  const emitPartial = ({ phase, fraction, beats }, done = false) => {
+    if (!onPartial) return;
+    const now = Date.now();
+    if (!done && now - lastPartialAt < 400) return;
+    lastPartialAt = now;
+    const shown = beats ? beats.map((b) => b || []) : new Array(nBeats).fill([]);
+    const { events, issues } = stream.decodeTokens(joinStream(prefixTokens, shown));
+    const noteLines = stream.flattenNoteLines(stream.eventsToChartNotes(events, resolution));
+    sequence += 1;
+    onPartial({
+      sequence,
+      complete: done,
+      done,
+      phase,
+      committedBeats: done ? nBeats : Math.floor(fraction * nBeats),
+      totalBeats: nBeats,
+      tokenCount: 0,
+      eventCount: events.length,
+      noteLineCount: noteLines.length,
+      noteLines,
+      decodeIssues: {
+        orphanModifiers: issues.orphan_modifiers,
+        orphanPositions: issues.orphan_positions,
+        notesWithoutPosition: issues.notes_without_position,
+        duplicatePositions: issues.duplicate_positions,
+      },
+      ...(sequence === 1 ? { timing: { resolution, syncLines: finalSyncLines, offset } } : {}),
+    });
+  };
+
+  const t0 = Date.now();
+  const audioStates = await encodeAudio(model.sessions, beatMel, nBeats, channelOrder.length);
+  const decoder = new BeatDiffusionDecoder(model);
+  let tokens;
+  try {
+    tokens = await decoder.generate({
+      audioStates,
+      nBeats,
+      prefix: prefixTokens,
+      uncondPrefix: uncondPrefixTokens,
+      guidanceScale: useCfg ? settings.guidanceScale : 1.0,
+      temperature: settings.temperature,
+      topP: settings.topP,
+      rng: makeRng(settings.seed),
+      barStarts,
+      ...sampler,
+      gumbelScale: greedy ? 0 : sampler.gumbelScale,
+      onProgress: (progress) => emitPartial(progress),
+    });
+  } finally {
+    disposeGpuTensor(audioStates);
+  }
+  const elapsed = Math.round((Date.now() - t0) / 10) / 100;
+  if (log) log(`transcription: ${tokens.length} tokens in ${elapsed}s (graph calls ${JSON.stringify(decoder.calls)})`);
+  emitPartial({ phase: "done", fraction: 1, beats: null }, true);
   return {
-    warnings: [
-      `Only the first ${chartedBeats} of ${songBeats} beats were charted (to ${clock}): ` +
-      (outOfTokens ? `the model writes at most ${maxTokens} tokens.` : `the model reads at most ${nBeats} beats.`),
-    ],
-    chartedUntil,
+    tokens,
+    stats: { generationSeconds: elapsed, nTokens: tokens.length, nBeats },
+    device: executionProvider,
+    structure,
+    forceSolo: false,
+    forcedSolo: null,
+    syncLines: finalSyncLines,
+    nBeats,
+    descNames,
+    bins,
+    descriptorTrained: true,
+    useCfg,
+    prefix: { cond: prefixTokens, uncond: uncondPrefixTokens },
+    featureBuild: { refDb, nFramesFinal, nBeats, maxBeats, channelOrder, beatMelShape },
   };
 }
 
@@ -350,6 +482,10 @@ export function chartFromTokens({ tokens, structure, nBeats, resolution, syncLin
   const rows = stream.eventsToChartNotes(events, resolution);
   const structureMarks = stream.decodeStructure(tokens, structure);
   const { trackEvents, globalEvents } = stream.structureChartLines(structureMarks, resolution, nBeats);
+  if (structure && structure.STAR_START_TOKEN != null) {
+    structureMarks.starPower = decodeStarPower(tokens);
+    trackEvents.push(...starPowerChartLines(structureMarks.starPower, resolution));
+  }
   const { text, noteLineCount } = stream.writeChartText(rows, {
     ...metadata,
     difficulty,

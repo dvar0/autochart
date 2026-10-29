@@ -5,16 +5,14 @@
 // live in the origin private file system.
 
 import engineManifest from "../../engine/manifest.json";
-import { t } from "../i18n/index.js";
-import { audioContainer, decodeAudioFile, unsupportedAudioFormat } from "../../engine/web/audio.mjs";
-import { unsupportedSongMessage } from "../services/browserAudio.js";
+import { decodeAudioFile } from "../../engine/web/audio.mjs";
 import {
   cachedModelSummary, clearModelCache, ensureModelFiles, fitsInRoom, loadModelManifest, modelFolderStatus,
   removeModelFolder, storageRoom,
 } from "../../engine/web/modelStore.mjs";
 import {
-  clearLeftovers, clearStems, hasMelTables, loadMelTables, melTablesKeyOf, melTablesPath, readStoredAudio, removeStemsExcept,
-  removeStoredStems, saveAnalysisAudio, saveMelTables, stemKey, stemPaths, storedStemBytes, storedStemNames,
+  clearLeftovers, clearStems, hasMelTables, readStoredAudio, removeStemsExcept, removeStoredStems, saveAnalysisAudio,
+  saveMelTables, stemKey, stemPaths, storedStemBytes, storedStemNames,
 } from "../../engine/web/stemStore.mjs";
 import { getAppSettings } from "../services/appSettings.js";
 import { tablesFileHeader } from "../../shared/projectFile.js";
@@ -22,7 +20,7 @@ import { MODEL_FAMILIES } from "../data/modelFamilies.js";
 import { LITE_FAMILY, browserNeedsLite } from "../pages/generate/liteOffer.js";
 import { deviceFromProbe } from "../components/DeviceFacts.jsx";
 import {
-  count, failureReason, minutesRange, modelName, runEnded, runStarted, runUpdate, songLengthRange, stageName,
+  count, failureReason, minutesRange, modelName, runEnded, runStage, runStarted, songLengthRange, stageName,
 } from "./usageCounts.js";
 
 const DEFAULT_DEMUCS_ID = "demucs_default";
@@ -51,9 +49,6 @@ const installListeners = new Set();
 // repository's download count file, the same one the desktop installer asks
 // for, so Hugging Face counts it (scripts/prepare-huggingface.py).
 function modelDownloaded(generatorId) {
-  // The model's status is "downloaded" from now on, so the next run doesn't
-  // count as a first download again.
-  generatorStatusCache = null;
   count("model_downloaded", { model: modelName(generatorId) });
   fetch(new URL("meta.yaml", MODELS_BASE), { method: "HEAD", cache: "no-store" }).catch(() => {});
 }
@@ -142,26 +137,6 @@ let active = null; // { id, resolve, reject, stage }
 const queue = [];
 // "webgpu" or "cpu" for each running job, for its usage count.
 const jobEngines = new Map();
-// Each job's working time, for its usage count: from the moment it reaches
-// the worker, leaving out any model download shown on the progress card.
-const jobClocks = new Map();
-
-function clockDownload(jobId, downloading) {
-  const clock = jobClocks.get(jobId);
-  if (!clock) return;
-  const now = Date.now();
-  if (downloading && !clock.downloadSince) clock.downloadSince = now;
-  if (!downloading && clock.downloadSince) {
-    clock.downloadMs += now - clock.downloadSince;
-    clock.downloadSince = 0;
-  }
-}
-
-function workMinutes(jobId) {
-  clockDownload(jobId, false);
-  const clock = jobClocks.get(jobId);
-  return clock ? minutesRange((Date.now() - clock.startedAt - clock.downloadMs) / 1000) : "unknown";
-}
 
 function startWorker() {
   worker = new Worker(new URL("../../engine/web/engine.worker.mjs", import.meta.url), { type: "module" });
@@ -174,13 +149,11 @@ function startWorker() {
         const threads = event.crossOriginIsolated ? "multithreaded CPU" : "single-threaded CPU";
         emit(active.id, { type: "log", stage: "queued", stream: "stdout", message: `Browser engine: ${gpu}, ${threads} (${browserName(event.userAgent)})` });
         jobEngines.set(active.id, event.webgpu ? "webgpu" : "cpu");
-        runUpdate(active.id, { engine: jobEngines.get(active.id) });
         return;
       }
-      if (event.type === "stage") clockDownload(active.id, event.status === "running" && event.downloading === true);
       if (event.type === "stage" && event.status === "running") {
         active.stage = event.stage;
-        runUpdate(active.id, { stage: event.stage });
+        runStage(event.stage);
       }
       emit(active.id, event);
     } else if (data.type === "result") {
@@ -191,7 +164,7 @@ function startWorker() {
     }
   };
   worker.onerror = (event) => {
-    if (active) finish(new Error(event.message || t("The engine stopped unexpectedly.")));
+    if (active) finish(new Error(event.message || "The engine stopped unexpectedly."));
   };
 }
 
@@ -207,7 +180,6 @@ function next() {
   if (active || !queue.length) return;
   const job = queue.shift();
   active = job;
-  jobClocks.set(job.id, { startedAt: Date.now(), downloadMs: 0, downloadSince: 0 });
   if (!worker) startWorker();
   worker.postMessage(
     { type: "job", id: job.id, kind: job.kind, job: job.job, wasmPaths: WASM_BASE },
@@ -216,31 +188,11 @@ function next() {
   );
 }
 
-// Jobs still reading their audio, before they reach the worker's queue, and
-// the ones of those that were stopped meanwhile (as the desktop engine's
-// pending cancels).
-const preparing = new Set();
-const stoppedWhilePreparing = new Set();
-
 function runJob(kind, id, job, transfer = []) {
-  preparing.delete(id);
-  if (stoppedWhilePreparing.delete(id)) return Promise.reject(canceledError());
   return new Promise((resolve, reject) => {
     queue.push({ id, kind, job, transfer, resolve, reject, stage: "queued" });
     next();
   });
-}
-
-// Runs `work` as job `jobId`'s preparation: a stop before it reaches the
-// worker ends the job there.
-async function preparingJob(jobId, work) {
-  preparing.add(jobId);
-  try {
-    return await work();
-  } finally {
-    preparing.delete(jobId);
-    stoppedWhilePreparing.delete(jobId);
-  }
 }
 
 function canceledError() {
@@ -255,20 +207,13 @@ async function cancelJob({ jobId } = {}) {
     emit(jobId, { type: "canceled" });
     return { ok: true, jobId, status: "canceled" };
   }
-  if (active?.id === jobId) {
-    // A run can't be interrupted mid-inference: drop the worker (and its models).
-    worker?.terminate();
-    worker = null;
-    emit(jobId, { type: "canceled" });
-    finish(canceledError());
-    return { ok: true, jobId, status: "canceled" };
-  }
-  if (preparing.has(jobId)) {
-    stoppedWhilePreparing.add(jobId);
-    emit(jobId, { type: "canceled" });
-    return { ok: true, jobId, status: "canceling" };
-  }
-  return { ok: true, jobId, status: "idle" };
+  if (active?.id !== jobId) return { ok: true, jobId, status: "idle" };
+  // A run can't be interrupted mid-inference: drop the worker (and its models).
+  worker?.terminate();
+  worker = null;
+  emit(jobId, { type: "canceled" });
+  finish(canceledError());
+  return { ok: true, jobId, status: "canceled" };
 }
 
 // ----- shared steps -----
@@ -277,7 +222,7 @@ async function cancelJob({ jobId } = {}) {
 // transferred to the worker, so each run decodes its own copy.
 async function prepareAudio(jobId, payload) {
   const blob = payload.audio?.blob;
-  if (!(blob instanceof Blob)) throw new Error(t("Choose a song file first."));
+  if (!(blob instanceof Blob)) throw new Error("Choose a song file first.");
   emit(jobId, { type: "stage", stage: "queued", status: "running" });
   const bytes = await blob.arrayBuffer();
   const audioSha256 = await sha256Hex(bytes);
@@ -285,10 +230,7 @@ async function prepareAudio(jobId, payload) {
   try {
     audio = await decodeAudioFile(bytes);
   } catch {
-    const message = (await unsupportedSongMessage(blob)) || t("This browser can't decode that file. Try an MP3, OGG, FLAC or WAV.");
-    // The kind of file, such as "mp4" or "alac", is counted with the failure.
-    const format = (await unsupportedAudioFormat(blob)) || audioContainer(new Uint8Array(bytes, 0, Math.min(bytes.byteLength, 65536)));
-    throw Object.assign(new Error(message), { code: "decode_failed", format });
+    throw new Error("This browser can't decode that file. Try an MP3, OGG, FLAC or WAV.");
   }
   return { audio, audioSha256, sourceTransform: sourceTransformFrom(payload.sourceTransform || payload.generation?.controls) };
 }
@@ -334,7 +276,7 @@ async function separationStemSets(audioSha256, sourceTransform, separationId) {
     if (names?.length || melTables) {
       stemSets[stemSet] = {
         stems: names?.length ? stemPaths(key, names) : {},
-        ...(melTables ? { melTables: { path: melTablesPath(key) } } : {}),
+        ...(melTables ? { melTables: { path: `opfs:${key}` } } : {}),
       };
     }
   }
@@ -434,24 +376,18 @@ function runFields(jobId, payload) {
 
 function countFailure(event, jobId, payload, err) {
   if (err?.code === "CANCELED") return;
-  const reason = failureReason(err);
-  const format = reason === "decode_failed" ? err?.format || "unknown" : "";
-  count(event, { ...runFields(jobId, payload), stage: stageName(err?.stage || "prepare"), reason, format });
+  count(event, { ...runFields(jobId, payload), stage: stageName(err?.stage || "prepare"), reason: failureReason(err) });
 }
 
-function generateChart(payload = {}) {
+async function generateChart(payload = {}) {
   const jobId = payload.jobId || crypto.randomUUID();
-  return preparingJob(jobId, () => generateChartJob(jobId, payload));
-}
-
-async function generateChartJob(jobId, payload) {
+  const startedAt = Date.now();
   const { model, difficulty } = runFields(jobId, payload);
   count("generate_started", { model, difficulty });
-  runStarted(jobId, { kind: "generate", model });
+  runStarted({ kind: "generate", model });
   try {
     const { job, generator, transfer } = await baseJob(jobId, payload);
     const songSeconds = job.audio.left.length / job.audio.sampleRate;
-    runUpdate(jobId, { length: songLengthRange(songSeconds) });
     const sourceChartText = String(payload.sourceChart?.text || "");
     if (sourceChartText.trim()) {
       job.sourceChartText = sourceChartText;
@@ -464,7 +400,6 @@ async function generateChartJob(jobId, payload) {
     const analysisAudioPath = await storeAnalysisAudio(jobId, payload.audio.blob, job.audio, job.audioSha256, job.sourceTransform);
     const firstDownload = keepModelsIfDownloading(generator);
     const result = await runJob("generate", jobId, job, transfer);
-    const minutes = workMinutes(jobId);
     if (await firstDownload) modelDownloaded(generator.id);
     const stems = await separationStemSets(job.audioSha256, job.sourceTransform, job.separationId);
     const base = result.sourceSeparation || job.demucsSeparation || null;
@@ -481,7 +416,7 @@ async function generateChartJob(jobId, payload) {
     emit(jobId, { type: "stage", stage: "saved", status: "completed" });
     count("generate_finished", {
       ...runFields(jobId, payload),
-      minutes,
+      minutes: minutesRange((Date.now() - startedAt) / 1000),
       length: songLengthRange(songSeconds),
     });
     return {
@@ -498,27 +433,19 @@ async function generateChartJob(jobId, payload) {
       sourceSeparation,
     };
   } catch (err) {
-    if (err?.code === "CANCELED") {
-      runEnded(jobId, { stopped: true });
-      return { jobId, status: "canceled" };
-    }
+    if (err?.code === "CANCELED") return { jobId, status: "canceled" };
     countFailure("generate_failed", jobId, payload, err);
     emit(jobId, { type: "error", message: err?.message || String(err) });
     throw failedMessage(err, "Generation");
   } finally {
     songsInUse.delete(jobId);
     jobEngines.delete(jobId);
-    jobClocks.delete(jobId);
-    runEnded(jobId);
+    runEnded();
   }
 }
 
-function prepareDemucs(payload = {}) {
+async function prepareDemucs(payload = {}) {
   const jobId = payload.jobId || crypto.randomUUID();
-  return preparingJob(jobId, () => prepareDemucsJob(jobId, payload));
-}
-
-async function prepareDemucsJob(jobId, payload) {
   try {
     const { job, generator, transfer } = await baseJob(jobId, payload);
     const separationId = String(payload.separationId || DEFAULT_DEMUCS_ID);
@@ -554,39 +481,30 @@ async function prepareDemucsJob(jobId, payload) {
   }
 }
 
-function inpaintChart(payload = {}) {
+async function inpaintChart(payload = {}) {
   const jobId = payload.jobId || crypto.randomUUID();
-  return preparingJob(jobId, () => inpaintChartJob(jobId, payload));
-}
-
-async function inpaintChartJob(jobId, payload) {
-  if (!payload.inpaint) throw new Error(t("Inpaint needs bars to rewrite."));
+  if (!payload.inpaint) throw new Error("Inpaint needs bars to rewrite.");
+  const startedAt = Date.now();
   const { model } = runFields(jobId, payload);
-  runStarted(jobId, { kind: "inpaint", model });
+  runStarted({ kind: "inpaint", model });
   try {
     const { job, generator, transfer } = await baseJob(jobId, payload);
-    runUpdate(jobId, { length: songLengthRange(job.audio.left.length / job.audio.sampleRate) });
-    if (!generator.capabilities?.inpaint) throw new Error(t("{model} can't redo part of a chart.", { model: generator.label }));
+    if (!generator.capabilities?.inpaint) throw new Error(`${generator.label} can't regenerate part of a chart.`);
     job.inpaint = payload.inpaint;
     const firstDownload = keepModelsIfDownloading(generator);
     const result = await runJob("inpaint", jobId, job, transfer);
-    const minutes = workMinutes(jobId);
     if (await firstDownload) modelDownloaded(generator.id);
     const { engine } = runFields(jobId, payload);
-    count("inpaint_finished", { model, engine, minutes });
+    count("inpaint_finished", { model, engine, minutes: minutesRange((Date.now() - startedAt) / 1000) });
     return { jobId, status: result.status, chartText: result.chartText, inpaint: result.inpaint };
   } catch (err) {
-    if (err?.code === "CANCELED") {
-      runEnded(jobId, { stopped: true });
-      return { jobId, status: "canceled" };
-    }
+    if (err?.code === "CANCELED") return { jobId, status: "canceled" };
     countFailure("inpaint_failed", jobId, payload, err);
     throw failedMessage(err, "Inpaint");
   } finally {
     songsInUse.delete(jobId);
     jobEngines.delete(jobId);
-    jobClocks.delete(jobId);
-    runEnded(jobId);
+    runEnded();
   }
 }
 
@@ -595,7 +513,7 @@ async function inpaintChartJob(jobId, payload) {
 // tables: [{ stemSet, bytes }]. Tables already stored for the song stay.
 async function seedSeparation(payload = {}) {
   const blob = payload.audio?.blob;
-  if (!(blob instanceof Blob)) throw new Error(t("Choose a song file first."));
+  if (!(blob instanceof Blob)) throw new Error("Choose a song file first.");
   const audioSha256 = await sha256Hex(await blob.arrayBuffer());
   const transform = sourceTransformFrom({});
   const known = new Set(WEB_GENERATORS.map(stemSetOf));
@@ -612,15 +530,8 @@ async function seedSeparation(payload = {}) {
 async function readDemucsStem({ path } = {}) {
   if (String(path).startsWith(RUN_AUDIO_PREFIX)) {
     const blob = runAudio.get(String(path).slice(RUN_AUDIO_PREFIX.length));
-    if (!blob) throw new Error(t("This run's audio is no longer loaded."));
+    if (!blob) throw new Error("This run's audio is no longer loaded.");
     return blob.arrayBuffer();
-  }
-  // A separation's mel tables (the Separation tab draws and plays from them).
-  const tablesKey = melTablesKeyOf(path);
-  if (tablesKey) {
-    const bytes = await loadMelTables(tablesKey);
-    if (!bytes) throw new Error("This separation is no longer stored in the browser.");
-    return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
   }
   return readStoredAudio(path);
 }
@@ -661,7 +572,7 @@ async function generatorStatuses({ fresh = false } = {}) {
       manifest = null;
     }
     if (!manifest) {
-      return [generator.id, { ready: false, status: "unsupported", message: t("Not available in the browser yet.") }];
+      return [generator.id, { ready: false, status: "unsupported", message: "Not available in the browser yet." }];
     }
     const { files, cachedFiles } = await modelFolderStatus(manifest);
     const downloaded = cachedFiles === files;
@@ -671,7 +582,7 @@ async function generatorStatuses({ fresh = false } = {}) {
       status: downloaded ? "ready" : cachedFiles ? "partial" : "missing",
       downloaded,
       bytes: folderBytes(sizes, modelUrl(generator)),
-      message: downloaded ? t("Downloaded.") : t("Downloads the first time you use it."),
+      message: downloaded ? "Downloaded." : "Downloads the first time you use it.",
     };
     // A model that won't fit says so before its download starts.
     const neededMb = !cachedFiles && MODEL_FAMILIES.find((family) => family.generatorId === generator.id)?.downloadMb;
@@ -679,7 +590,7 @@ async function generatorStatuses({ fresh = false } = {}) {
       status.spaceShort = { neededMb, freeMb: Math.floor(room.free / 1e6) };
     }
     if (generator.id === LITE_FAMILY.generatorId && !(await liteOffered(status))) {
-      return [generator.id, { ...status, ready: false, message: t("Offered on slower devices.") }];
+      return [generator.id, { ...status, ready: false, message: "Offered on slower devices." }];
     }
     return [generator.id, status];
   }));
@@ -705,7 +616,7 @@ async function getManifest() {
       setupComplete: true,
       standardReady: ready,
       status: ready ? "ready" : "missing",
-      message: ready ? t("At least one model is ready.") : t("No model is reachable right now."),
+      message: ready ? "At least one generator is ready." : "No model is reachable right now.",
     },
     preferences: {
       defaultGeneratorId: settings.defaultGeneratorId
@@ -747,7 +658,7 @@ async function scanModels({ fresh = false } = {}) {
     supportedPlatform: true,
     cachedBytes: bytes,
     stemBytes,
-    message: t("Models download into this browser the first time they're used."),
+    message: "Models download into this browser the first time they're used.",
   };
 }
 
@@ -767,9 +678,9 @@ async function installModels(request = {}) {
   const family = named && statuses[named.generatorId] && statuses[named.generatorId].status !== "unsupported"
     ? named
     : downloadFamily(statuses);
-  if (!family) throw new Error(t("No model is reachable right now."));
+  if (!family) throw new Error("No model is reachable right now.");
   const ids = [inpaint ? family.inpaintGeneratorId : family.generatorId];
-  emitInstall({ phase: "starting", percent: 0, message: t("Preparing download.") });
+  emitInstall({ phase: "starting", percent: 0, message: "Preparing download." });
   keepModelsStored();
   for (const [index, id] of ids.entries()) {
     const manifest = await loadModelManifest(modelUrl(generatorById(id)));
@@ -779,12 +690,12 @@ async function installModels(request = {}) {
         emitInstall({
           phase: "downloading",
           percent: Math.floor(((index + part) / ids.length) * 100),
-          message: t("Downloading {model}.", { model: family.label }),
+          message: `Downloading ${family.label}.`,
         });
       },
     });
   }
-  emitInstall({ phase: "complete", percent: 100, message: t("Downloaded.") });
+  emitInstall({ phase: "complete", percent: 100, message: "Downloaded." });
   for (const id of ids) modelDownloaded(id);
   return { setup: await scanModels({ fresh: true }) };
 }
@@ -806,7 +717,7 @@ async function probeHardware() {
     platformLabel: "Browser",
     arch: "",
     supportedPlatform: true,
-    supportLabel: t("Runs in this browser."),
+    supportLabel: "Runs in this browser.",
     cpu: "",
     cpuCount: navigator.hardwareConcurrency || null,
     totalMemoryMb: navigator.deviceMemory ? navigator.deviceMemory * 1024 : null,
@@ -821,9 +732,9 @@ async function probeHardware() {
     effectiveHardwareMode: selectedMode,
     selectedModeLabel: selectedMode === "webgpu" ? "WebGPU" : "CPU mode",
     selectedRuntimePack: "onnxruntime-web",
-    fallbackReason: webgpu ? "" : t("This browser has no usable WebGPU, so models run on the CPU."),
+    fallbackReason: webgpu ? "" : "This browser has no usable WebGPU, so models run on the CPU.",
     crossOriginIsolated: Boolean(globalThis.crossOriginIsolated),
-    smokeTest: { status: "skipped", message: t("Checked when a chart is generated.") },
+    smokeTest: { status: "skipped", message: "Checked when a chart is generated." },
   };
 }
 
@@ -841,7 +752,7 @@ async function removeModels(request = {}) {
     await Promise.all([clearModelCache(), removeStoredStems()]);
   } else {
     const family = MODEL_FAMILIES.find((item) => item.packId === packId);
-    if (!family) throw new Error(t("Unknown model."));
+    if (!family) throw new Error("Unknown model.");
     const ids = [...new Set([family.generatorId, family.inpaintGeneratorId].filter(Boolean))];
     await Promise.all(ids.map((id) => removeModelFolder(modelUrl(generatorById(id)))));
   }

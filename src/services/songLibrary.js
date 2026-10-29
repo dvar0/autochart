@@ -67,7 +67,7 @@ export function mimeFromFile(fileName, fallback = "application/octet-stream") {
   if (name.endsWith(".aac")) return "audio/aac";
   if (name.endsWith(".wav") || name.endsWith(".wave")) return "audio/wav";
   if (name.endsWith(".opus")) return "audio/opus";
-  if (name.endsWith(".ogg") || name.endsWith(".oga") || name.endsWith(".ogx")) return "audio/ogg";
+  if (name.endsWith(".ogg") || name.endsWith(".oga")) return "audio/ogg";
   if (name.endsWith(".mp4")) return "video/mp4";
   if (name.endsWith(".webm")) return "video/webm";
   if (name.endsWith(".ogv")) return "video/ogg";
@@ -275,30 +275,6 @@ async function getElectronAssetUrl(id, fileName) {
   return electronLibrary().getAssetUrl(id, fileName);
 }
 
-// The audio's own length in seconds, or 0 when it can't be read. Most projects
-// have no length saved.
-export async function readSongAudioSeconds(record) {
-  if (!hasElectronLibrary()) return 0;
-  const url = await getElectronAssetUrl(record?.id, record?.assets?.audio);
-  if (!url) return 0;
-  return new Promise((resolve) => {
-    const audio = new Audio();
-    const finish = (seconds) => {
-      clearTimeout(timer);
-      audio.onloadedmetadata = null;
-      audio.onerror = null;
-      audio.removeAttribute("src");
-      audio.load();
-      resolve(seconds);
-    };
-    const timer = setTimeout(() => finish(0), 5000);
-    audio.preload = "metadata";
-    audio.onloadedmetadata = () => finish(Number.isFinite(audio.duration) ? audio.duration : 0);
-    audio.onerror = () => finish(0);
-    audio.src = url;
-  });
-}
-
 export async function getProjectDeletionDetails(id) {
   if (hasElectronLibrary()) {
     return electronLibrary().getProjectDeletionDetails(id);
@@ -355,6 +331,13 @@ export async function setSongFavorite(id, favorite) {
 
 // --- UI helpers ---
 
+function fmtDuration(sec) {
+  if (!sec || !isFinite(sec)) return "-";
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
 const assetUrlCache = new Map();
 
 function cacheKey(id, kind, fileName = "") {
@@ -409,7 +392,7 @@ export async function recordToCard(rec) {
     year: m.year || "",
     genre: m.genre || "",
     charter: m.charter || "Imported",
-    takes: (r.versions || []).length,
+    duration: fmtDuration(m.durationSec),
     added: ADDED_DATE.format(new Date(r.createdAt)),
     status: r.status || "charted",
     fav: Boolean(r.meta?.favorite),

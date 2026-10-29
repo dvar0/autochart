@@ -1,0 +1,264 @@
+// Beat-diffusion charts are written one beat at a time in two lanes: the
+// notes, and a structure lane (section label, solo, star power). This file
+// turns them back into one chart event stream, and holds the other pure
+// helpers the decoder needs. Port of the reference join_stream, has_notes,
+// note_content, lane_star_phrases and merge_lanes (beat lane format), and of
+// bar_start_beats and decode_star_power.
+
+import {
+  BOS_TOKEN,
+  EOS_TOKEN,
+  BEAT_TOKEN,
+  POS_BASE,
+  NOTE_BASE,
+  OPEN_TOKEN,
+  INTENSITY_BASE,
+  TICKS_PER_BEAT,
+} from "./chartEventStream.mjs";
+
+export const SOLO_START_TOKEN = 152;
+export const SOLO_END_TOKEN = 153;
+export const SECTION_BASE = 156;
+export const STAR_START_TOKEN = 172;
+export const STAR_END_TOKEN = 173;
+export const LANE_SECTION_NONE = 174;
+export const LANE_SECTION_BASE = 175;
+export const LANE_SECTION_START = 186;
+export const LANE_SOLO_IN = 187;
+export const LANE_SOLO_START = 188;
+export const LANE_STAR_IN = 189;
+export const LANE_STAR_SKIPS = 8;
+export const LANE_STAR_START = 190;
+export const LANE_STAR_END_SKIP = 197;
+
+// The model manifest's vocab must agree with the constants above.
+export const LANE_VOCAB_KEYS = {
+  SOLO_START_TOKEN, SOLO_END_TOKEN, SECTION_BASE, STAR_START_TOKEN, STAR_END_TOKEN,
+  LANE_SECTION_NONE, LANE_SECTION_BASE, LANE_SECTION_START, LANE_SOLO_IN, LANE_SOLO_START,
+  LANE_STAR_IN, LANE_STAR_SKIPS, LANE_STAR_START, LANE_STAR_END_SKIP,
+};
+
+// Python's round(): halves go to the even neighbor.
+export function roundHalfEven(x) {
+  const floor = Math.floor(x);
+  const diff = x - floor;
+  if (diff > 0.5) return floor + 1;
+  if (diff < 0.5) return floor;
+  return floor % 2 === 0 ? floor : floor + 1;
+}
+
+export function joinStream(prefix, beats) {
+  const out = [BOS_TOKEN, ...prefix];
+  for (const beat of beats) {
+    out.push(BEAT_TOKEN);
+    for (const token of beat) out.push(token);
+  }
+  out.push(EOS_TOKEN);
+  return out;
+}
+
+export function hasNotes(beat) {
+  return beat.some((t) => POS_BASE <= t && t < INTENSITY_BASE);
+}
+
+// A bar's note content (markers left out) as a key for exact-repeat
+// matching, and whether it holds any note.
+export function noteContent(beats, start, end) {
+  const parts = [];
+  let notes = false;
+  for (let b = start; b < end; b += 1) {
+    const kept = beats[b].filter((t) => t < INTENSITY_BASE);
+    if (!notes && hasNotes(kept)) notes = true;
+    parts.push(kept.join(","));
+  }
+  return { key: parts.join("|"), hasNotes: notes };
+}
+
+const TS_LINE = /^\s*(\d+)\s*=\s*TS\s+(\d+)(?:\s+(\d+))?\s*$/;
+
+// Bar-line beats in [0, nBeats) from the chart's TS lines. A beat is a
+// quarter note (resolution ticks); TS n d has n beats of 1/2**d (d defaults to
+// 2), so a bar is n * 4 / 2**d quarter beats; a bar line between beats rounds
+// to the nearest one. No TS line means 4/4.
+export function barStartBeats(syncLines, resolution, nBeats) {
+  const res = Math.max(1, Math.trunc(resolution));
+  const signatures = [];
+  for (const line of syncLines || []) {
+    const match = TS_LINE.exec(String(line));
+    if (!match) continue;
+    const numerator = Math.max(1, Number(match[2]));
+    const denominatorExp = match[3] ? Number(match[3]) : 2;
+    signatures.push([Number(match[1]), (numerator * 4.0) / 2 ** denominatorExp]);
+  }
+  signatures.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (!signatures.length || signatures[0][0] > 0) signatures.unshift([0, 4.0]);
+  const starts = [];
+  signatures.forEach(([tick, barBeats], index) => {
+    const begin = tick / res;
+    const end = index + 1 < signatures.length ? signatures[index + 1][0] / res : nBeats;
+    let position = begin;
+    while (position < end - 1e-6 && position < nBeats) {
+      const beat = roundHalfEven(position);
+      if (beat >= 0 && beat < nBeats && (!starts.length || beat > starts[starts.length - 1])) starts.push(beat);
+      position += Math.max(barBeats, 0.5);
+    }
+  });
+  return starts.length ? starts : [0];
+}
+
+// [start, end) beat spans of the bars.
+export function barSpans(barStarts, nBeats) {
+  const set = new Set([0]);
+  for (const s of barStarts || []) if (s >= 0 && s < nBeats) set.add(s);
+  const starts = [...set].sort((a, b) => a - b);
+  return starts.map((s, i) => [s, i + 1 < starts.length ? starts[i + 1] : nBeats]);
+}
+
+function eventStarts(tokens) {
+  const out = [];
+  tokens.forEach((t, i) => {
+    if (POS_BASE <= t && t < NOTE_BASE) out.push(i);
+  });
+  return out;
+}
+
+function firstIn(lane, lo, hi) {
+  for (const t of lane) if (lo <= t && t < hi) return t;
+  return null;
+}
+
+// Star power phrases in the structure lanes as [first beat, notes skipped in
+// it, last beat, notes left out at the end of it].
+export function laneStarPhrases(lanes) {
+  const phrases = [];
+  let open = null;
+  lanes.forEach((lane, b) => {
+    const start = firstIn(lane, LANE_STAR_START, LANE_STAR_START + LANE_STAR_SKIPS);
+    const startK = start == null ? null : start - LANE_STAR_START;
+    const end = firstIn(lane, LANE_STAR_END_SKIP + 1, LANE_STAR_END_SKIP + LANE_STAR_SKIPS);
+    const endJ = end == null ? null : end - LANE_STAR_END_SKIP;
+    const inside = lane.includes(LANE_STAR_IN) || startK != null;
+    let closedHere = false;
+    if (open) {
+      if (endJ != null) {
+        phrases.push([...open, b, endJ]);
+        open = null;
+        closedHere = true;
+      } else if (!inside || startK != null) {
+        phrases.push([...open, b - 1, 0]);
+        open = null;
+      }
+    }
+    if (startK != null) open = [b, startK];
+    else if (inside && !open && !closedHere) open = [b, 0];
+    if (open && open[0] === b && endJ != null && !closedHere) {
+      phrases.push([...open, b, endJ]);
+      open = null;
+    }
+  });
+  if (open) phrases.push([...open, lanes.length - 1, 0]);
+  return phrases;
+}
+
+const laterThan = (a, b) => a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]);
+
+// Note beats + structure lanes -> marker beats. Stream order in a beat:
+// SOLO_END, SECTION, SOLO_START, then the notes, with STAR_START before a
+// phrase's first note and STAR_END after its last. A lane label change starts
+// a section; a star power phrase with no note is dropped.
+export function mergeLanes(notes, lanes) {
+  const heads = notes.map(() => []);
+  const soloOcc = lanes.map((lane) => lane.includes(LANE_SOLO_IN) || lane.includes(LANE_SOLO_START));
+  let prevLabel = LANE_SECTION_NONE;
+  let prevSolo = false;
+  lanes.forEach((lane, b) => {
+    const solo = b < soloOcc.length ? soloOcc[b] : false;
+    const soloStart = solo && (b === 0 || !soloOcc[b - 1]);
+    if (prevSolo && (!solo || soloStart)) heads[b].push(SOLO_END_TOKEN);
+    const label = lane.length && LANE_SECTION_NONE <= lane[0] && lane[0] < LANE_SECTION_START ? lane[0] : LANE_SECTION_NONE;
+    if (label !== LANE_SECTION_NONE && (lane.includes(LANE_SECTION_START) || label !== prevLabel)) {
+      heads[b].push(SECTION_BASE + label - LANE_SECTION_BASE);
+    }
+    prevLabel = label;
+    if (soloStart) heads[b].push(SOLO_START_TOKEN);
+    prevSolo = solo;
+  });
+  const inserts = new Map(); // beat -> [token index, marker][]
+  const addInsert = (beat, entry) => {
+    if (!inserts.has(beat)) inserts.set(beat, []);
+    inserts.get(beat).push(entry);
+  };
+  let previousLast = [-1, -1];
+  for (const [firstBeat, skip, lastBeat, leave] of laneStarPhrases(lanes)) {
+    const events = [];
+    for (let b = firstBeat; b <= lastBeat; b += 1) {
+      const starts = eventStarts(notes[b]);
+      let idx = starts.map((_, i) => i);
+      if (b === lastBeat && leave) idx = idx.slice(0, Math.max(idx.length - leave, 0));
+      if (b === firstBeat) idx = idx.slice(skip);
+      for (const i of idx) if (laterThan([b, i], previousLast)) events.push([b, i]);
+    }
+    if (!events.length) continue;
+    const [b0, i0] = events[0];
+    const [b1, i1] = events[events.length - 1];
+    previousLast = events[events.length - 1];
+    const starts0 = eventStarts(notes[b0]);
+    const starts1 = eventStarts(notes[b1]);
+    addInsert(b0, [starts0[i0], STAR_START_TOKEN]);
+    addInsert(b1, [i1 + 1 < starts1.length ? starts1[i1 + 1] : notes[b1].length, STAR_END_TOKEN]);
+  }
+  return notes.map((beat, b) => {
+    const out = beat.slice();
+    // back to front; at one index STAR_END (closing the earlier phrase) goes before STAR_START
+    const list = (inserts.get(b) || []).slice().sort((x, y) => {
+      if (x[0] !== y[0]) return y[0] - x[0];
+      return Number(y[1] === STAR_START_TOKEN) - Number(x[1] === STAR_START_TOKEN);
+    });
+    for (const [index, marker] of list) out.splice(index, 0, marker);
+    return heads[b].concat(out);
+  });
+}
+
+// Star power phrases as [first note, last note] grid ticks (48 per beat) from
+// a stream. A phrase needs a note between STAR_START and STAR_END; an
+// unclosed or empty one is dropped, a second START while one is open ignored.
+export function decodeStarPower(tokens) {
+  let beat = -1;
+  let pos = null;
+  let lastNote = null;
+  let open = false;
+  let first = null;
+  const phrases = [];
+  for (const raw of tokens) {
+    const token = Number(raw) | 0;
+    if (token === EOS_TOKEN) break;
+    if (token === BEAT_TOKEN) {
+      beat += 1;
+    } else if (POS_BASE <= token && token < NOTE_BASE) {
+      pos = token - POS_BASE;
+    } else if (NOTE_BASE <= token && token <= OPEN_TOKEN && pos != null) {
+      lastNote = Math.max(beat, 0) * TICKS_PER_BEAT + pos;
+      if (open && first == null) first = lastNote;
+      pos = null;
+    } else if (token === STAR_START_TOKEN && !open) {
+      open = true;
+      first = null;
+    } else if (token === STAR_END_TOKEN && open) {
+      if (first != null && lastNote != null && lastNote >= first) phrases.push([first, lastNote]);
+      open = false;
+      first = null;
+    }
+  }
+  return phrases;
+}
+
+// .chart lines for decodeStarPower's phrases: `S 2 <length>` covering the
+// first and last note, after the notes at its tick (order 1.5: between the
+// notes and a solo end).
+export function starPowerChartLines(phrases, resolution = 192) {
+  return phrases.map(([first, last]) => {
+    const start = roundHalfEven((first * resolution) / TICKS_PER_BEAT);
+    const end = roundHalfEven((last * resolution) / TICKS_PER_BEAT);
+    return { tick: start, order: 1.5, text: `S 2 ${end - start + 1}` };
+  });
+}

@@ -548,14 +548,13 @@ async function saveSongUnlocked(context, payload, options = {}) {
 
     // Missing upload bytes preserve media; an explicit null declaration removes it.
     const clearBackground = !assets.background && record.assets?.background === null;
-    const clearAlbumArt = !assets.albumArt && record.assets?.albumArt === null;
     const mergedAssets = {
       audio: assets.audio
         ? names.audioFile
         : existing?.assets?.audio || record.assets?.audio || null,
       albumArt: assets.albumArt
         ? names.albumFile
-        : clearAlbumArt ? null : existing?.assets?.albumArt || record.assets?.albumArt || null,
+        : existing?.assets?.albumArt || record.assets?.albumArt || null,
       background: assets.background
         ? {
             type: assets.background.type || record.assets?.background?.type || "image",
@@ -579,7 +578,7 @@ async function saveSongUnlocked(context, payload, options = {}) {
     ].filter(Boolean));
     const superseded = [
       assets.audio ? existing?.assets?.audio : "",
-      assets.albumArt || clearAlbumArt ? existing?.assets?.albumArt : "",
+      assets.albumArt ? existing?.assets?.albumArt : "",
       assets.background || clearBackground ? existing?.assets?.background?.file : "",
     ].filter((name) => name && !retained.has(name));
     for (const oldName of new Set(superseded)) {
@@ -799,16 +798,13 @@ async function listSongs(context) {
 // would otherwise cross IPC on every visit. Projects are read in full when
 // opened, exported or saved.
 async function listSongSummaries(context) {
-  const { chartTimingKey } = await import("../shared/timingSignature.js");
   return (await listSongs(context)).map((record) => ({
     ...record,
-    versions: Array.isArray(record.versions)
-      ? record.versions.map((version) => versionSummary(version, chartTimingKey))
-      : record.versions,
+    versions: Array.isArray(record.versions) ? record.versions.map(versionSummary) : record.versions,
   }));
 }
 
-function versionSummary({ chart, provenance, ...version }, chartTimingKey) {
+function versionSummary({ chart, provenance, ...version }) {
   // An imported chart keeps its text: the Library reads which difficulties it
   // ships to fill the final chart (shared/finalSlots.js importedFinalSlotSeed).
   if (version.source === "imported-chart") {
@@ -817,8 +813,7 @@ function versionSummary({ chart, provenance, ...version }, chartTimingKey) {
   const { text, ...chartRest } = chart || {};
   return {
     ...version,
-    // The timing key lets the Library tell when takes can't share a final chart.
-    chart: { ...chartRest, hasText: Boolean(text), timingKey: chartTimingKey(text || "") },
+    chart: { ...chartRest, hasText: Boolean(text) },
     ...(provenance?.sourceTransform ? { provenance: { sourceTransform: provenance.sourceTransform } } : {}),
   };
 }
@@ -1549,17 +1544,6 @@ async function saveSongToCloneHeroLibrary(userDataPath, songId, cloneHeroLibrary
   return exportSongToFolder(userDataPath, songId, destDir, options);
 }
 
-// Export all: a song folder inside the picked folder. `taken` holds the names
-// already used, so two projects with the same name both come out.
-async function exportSongIntoFolder(userDataPath, songId, folder, taken, options = {}) {
-  const song = await getSong(userDataPath, songId);
-  const base = cloneHeroSongFolderName(song);
-  let name = base;
-  for (let n = 2; taken.has(name.toLowerCase()); n += 1) name = `${base} (${n})`;
-  taken.add(name.toLowerCase());
-  return exportSongToFolder(userDataPath, songId, path.join(folder, name), options);
-}
-
 module.exports = {
   updateSong,
   patchSong,
@@ -1576,6 +1560,5 @@ module.exports = {
   getMediaAssetSource,
   exportSongToFolder,
   saveSongToCloneHeroLibrary,
-  exportSongIntoFolder,
   __test: { atomicCopySelected, assertSelectedSource },
 };

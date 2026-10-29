@@ -19,6 +19,7 @@
 //                                            [--scratch <dir>]
 //                                            [--difficulty <easy|medium|hard|expert>]
 //                                            [--seed <int>]
+//                                            [--generator <id>]
 //                                            [--keep-output]
 //
 // Defaults pick the shortest `song.ogg` from the model repo's customs folder
@@ -38,7 +39,7 @@ const demucsWorkspace = require("../../electron/demucsWorkspace.cjs");
 const APP_ROOT = path.resolve(__dirname, "..", "..");
 const ENGINE_ROOT = path.join(APP_ROOT, "engine");
 const ENGINE_BIN = path.join(ENGINE_ROOT, "bin", "autochart-engine.cjs");
-const ONNX_GENERATOR_ID = "autochart.fretformer.v1-onnx";
+const DEFAULT_GENERATOR_ID = "autochart.fretformer.v1-onnx";
 
 // Optional local library of <song>/song.ogg folders to pick test audio from.
 const MODEL_REPO_CUSTOMS = process.env.AUTOCHART_TEST_AUDIO_ROOT || "";
@@ -58,6 +59,7 @@ function parseArgs(argv) {
     difficulty: "hard",
     seed: 12345,
     keepOutput: false,
+    generator: DEFAULT_GENERATOR_ID,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -71,6 +73,7 @@ function parseArgs(argv) {
     else if (arg === "--scratch") args.scratch = path.resolve(next());
     else if (arg === "--difficulty") args.difficulty = String(next());
     else if (arg === "--seed") args.seed = Number.parseInt(next(), 10);
+    else if (arg === "--generator") args.generator = String(next());
     else if (arg === "--keep-output") args.keepOutput = true;
     else if (arg === "--help" || arg === "-h") args.help = true;
     else throw new Error(`Unknown option: ${arg}`);
@@ -93,9 +96,9 @@ async function fileExists(p) {
   }
 }
 
-async function assertSelectedModelsFolder(modelsFolder) {
+async function assertSelectedModelsFolder(modelsFolder, generator) {
   if (!modelsFolder) return;
-  const nested = path.join(modelsFolder, "fretformer-v1", "manifest.json");
+  const nested = path.join(modelsFolder, generator.models?.onnxFolder || "fretformer-v1", "manifest.json");
   const direct = path.join(modelsFolder, "manifest.json");
   if (!(await fileExists(nested)) && !(await fileExists(direct))) {
     throw new Error(
@@ -162,20 +165,17 @@ function buildJob({
 }) {
   // A representative non-auto knob (chords=3) so CFG + descriptor tokens are
   // actually exercised. Guidance > 1 with knobsActive triggers CFG.
-  const knobs = {
-    speed: null,
-    chords: 3,
-    technique: null,
-    movement: null,
-    repetition: null,
-  };
+  const knobNames = Array.isArray(generator.capabilities?.descriptorKnobs)
+    ? generator.capabilities.descriptorKnobs
+    : ["speed", "chords", "technique", "movement", "repetition"];
+  const knobs = Object.fromEntries(knobNames.map((name) => [name, name === "chords" ? 3 : null]));
   const guidanceScale = 2.5;
   const temperature = 0.9;
   const topP = 0.95;
   return {
     schemaVersion: 1,
     jobId,
-    generatorId: ONNX_GENERATOR_ID,
+    generatorId: generator.id,
     generatorLabel: generator.label,
     generator,
     engineVersion: "onnx-smoke",
@@ -197,7 +197,7 @@ function buildJob({
     difficulty,
     stripSustains: false,
     generation: {
-      generatorId: ONNX_GENERATOR_ID,
+      generatorId: generator.id,
       presetId: "tight",
       presetName: "Tight",
       modified: true,
@@ -350,20 +350,21 @@ async function readJson(p) {
   return JSON.parse(await fs.readFile(p, "utf8"));
 }
 
-async function loadGenerator() {
+async function loadGenerator(id) {
   const manifest = await readJson(path.join(ENGINE_ROOT, "manifest.json"));
-  const gen = (manifest.generators || []).find((g) => g.id === ONNX_GENERATOR_ID);
-  if (!gen) throw new Error(`ONNX generator missing from ${ENGINE_ROOT}/manifest.json`);
+  const gen = (manifest.generators || []).find((g) => g.id === id);
+  if (!gen) throw new Error(`ONNX generator ${id} missing from ${ENGINE_ROOT}/manifest.json`);
   return gen;
 }
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
-    console.log("Usage: node engine/test/generate-onnx-smoke.cjs [--audio <path>] [--models-folder <path>] [--scratch <dir>] [--difficulty <hard>] [--seed <int>] [--keep-output]");
+    console.log("Usage: node engine/test/generate-onnx-smoke.cjs [--audio <path>] [--models-folder <path>] [--scratch <dir>] [--difficulty <hard>] [--seed <int>] [--generator <id>] [--keep-output]");
     return;
   }
-  await assertSelectedModelsFolder(args.modelsFolder);
+  const generator = await loadGenerator(args.generator);
+  await assertSelectedModelsFolder(args.modelsFolder, generator);
   const audio = args.audio || (await pickDefaultAudio());
   if (!(await fileExists(audio))) throw new Error(`Audio not found: ${audio}`);
   log("audio", audio);
@@ -377,7 +378,6 @@ async function main() {
   await fs.mkdir(outputDir, { recursive: true });
   await fs.mkdir(cacheDir, { recursive: true });
 
-  const generator = await loadGenerator();
   const audioSha256 = await sha256File(audio);
   const demucsWorkspacePath = await demucsWorkspace.resolveDemucsWorkspace(
     cacheDir,
@@ -571,7 +571,7 @@ async function main() {
     platform: process.platform,
     arch: process.arch,
     audio,
-    generatorId: ONNX_GENERATOR_ID,
+    generatorId: generator.id,
     jobId,
     wallSeconds,
     stages: stagesSeen,

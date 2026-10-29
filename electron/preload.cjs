@@ -64,8 +64,6 @@ contextBridge.exposeInMainWorld("autochart", {
     getAssetSource: (songId, fileName) =>
       ipcRenderer.invoke("library:getAssetSource", { songId, fileName }),
     exportSong: (payload) => ipcRenderer.invoke("library:exportSong", payload),
-    chooseExportFolder: (labels) => ipcRenderer.invoke("library:chooseExportFolder", labels),
-    exportSongToChosenFolder: (payload) => ipcRenderer.invoke("library:exportSongToChosenFolder", payload),
     saveSongToCloneHeroLibrary: (payload) =>
       ipcRenderer.invoke("library:saveSongToCloneHeroLibrary", payload),
   },
@@ -74,11 +72,11 @@ contextBridge.exposeInMainWorld("autochart", {
     get: () => ipcRenderer.invoke("settings:get"),
     dismissRecovery: () => ipcRenderer.invoke("settings:dismissRecovery"),
     update: (patch) => ipcRenderer.invoke("settings:update", patch),
-    chooseProjectsFolder: (labels) => ipcRenderer.invoke("settings:chooseProjectsFolder", labels),
-    chooseModelsFolder: (labels) => ipcRenderer.invoke("settings:chooseModelsFolder", labels),
-    chooseCacheFolder: (labels) => ipcRenderer.invoke("settings:chooseCacheFolder", labels),
-    chooseCloneHeroLibraryFolder: (labels) =>
-      ipcRenderer.invoke("settings:chooseCloneHeroLibraryFolder", labels),
+    chooseProjectsFolder: () => ipcRenderer.invoke("settings:chooseProjectsFolder"),
+    chooseModelsFolder: () => ipcRenderer.invoke("settings:chooseModelsFolder"),
+    chooseCacheFolder: () => ipcRenderer.invoke("settings:chooseCacheFolder"),
+    chooseCloneHeroLibraryFolder: () =>
+      ipcRenderer.invoke("settings:chooseCloneHeroLibraryFolder"),
     clearCloneHeroLibraryFolder: () =>
       ipcRenderer.invoke("settings:clearCloneHeroLibraryFolder"),
     resetPath: (key) => ipcRenderer.invoke("settings:resetPath", key),
@@ -126,7 +124,6 @@ contextBridge.exposeInMainWorld("autochart", {
     generateChart: (payload) => ipcRenderer.invoke("engine:generateChart", payload),
     inpaintChart: (payload) => ipcRenderer.invoke("engine:inpaintChart", payload),
     cancelJob: (payload) => ipcRenderer.invoke("engine:cancelJob", payload),
-    keepAwake: (on) => ipcRenderer.invoke("engine:keepAwake", Boolean(on)),
     prepareDemucs: (payload) => ipcRenderer.invoke("engine:prepareDemucs", payload),
     readDemucsStem: (payload) => ipcRenderer.invoke("engine:readDemucsStem", payload),
     seedSeparation: (payload) => ipcRenderer.invoke("engine:seedSeparation", payload),

@@ -1,5 +1,4 @@
 import { electronSettings } from "./runtimeBridge.js";
-import { t } from "../i18n/index.js";
 
 const STORAGE_KEY = "autochart.settings";
 
@@ -13,8 +12,8 @@ const DEFAULT_SETTINGS = {
   hardwareMode: "auto",
   updateChannel: "stable",
   theme: "system",
-  language: "system",
   railCollapsed: false,
+  assetBaseUrl: "",
   defaultGeneratorId: "",
   fillInDrafts: false,
   liteOfferDeclined: false,
@@ -62,30 +61,28 @@ export async function updateAppSettings(patch) {
   return writeBrowserSettings({ ...readBrowserSettings(), ...patch });
 }
 
-// The folder picker is the system's own window; its title and button come
-// from here so they're in the app's language.
-async function chooseFolder(methodName, title) {
+async function chooseFolder(methodName) {
   const bridge = electronSettings();
   if (!hasElectronSettings() || !bridge?.[methodName]) {
     throw new Error("Folder selection requires the Electron app.");
   }
-  return bridge[methodName]({ title, buttonLabel: t("Use this folder") });
+  return bridge[methodName]();
 }
 
 export async function chooseProjectsFolder() {
-  return chooseFolder("chooseProjectsFolder", t("Choose Autochart projects folder"));
+  return chooseFolder("chooseProjectsFolder");
 }
 
 export async function chooseModelsFolder() {
-  return chooseFolder("chooseModelsFolder", t("Choose chart generation files folder"));
+  return chooseFolder("chooseModelsFolder");
 }
 
 export async function chooseCacheFolder() {
-  return chooseFolder("chooseCacheFolder", t("Choose a parent folder for Autochart cache storage"));
+  return chooseFolder("chooseCacheFolder");
 }
 
 export async function chooseCloneHeroLibraryFolder() {
-  return chooseFolder("chooseCloneHeroLibraryFolder", t("Choose Clone Hero songs folder"));
+  return chooseFolder("chooseCloneHeroLibraryFolder");
 }
 
 export async function clearCloneHeroLibraryFolder() {

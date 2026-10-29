@@ -11,7 +11,7 @@
     {
       "id": "fretformer-v1-onnx",
       "kind": "chart-model",
-      "label": "Fretformer 1",
+      "label": "Fretformer v1 (ONNX)",
       "version": "1.0.0",
       "channel": "stable",
       "license": "CC-BY-NC-SA-4.0",
@@ -142,7 +142,7 @@
     {
       "id": "fretformer-2-onnx",
       "kind": "chart-model",
-      "label": "Fretformer 2",
+      "label": "Fretformer 2 (ONNX)",
       "version": "2.0.0",
       "channel": "stable",
       "license": "CC-BY-NC-SA-4.0",
@@ -261,13 +261,13 @@
     {
       "id": "fretformer-2-fill-in-onnx",
       "kind": "chart-model",
-      "label": "Fretformer 2 Inpaint",
+      "label": "Fretformer 2 Fill-in (ONNX)",
       "version": "2.0.0",
       "channel": "stable",
       "license": "CC-BY-NC-SA-4.0",
       "source": "autochart",
       "attribution": {
-        "title": "Fretformer 2 Inpaint model weights and ONNX export",
+        "title": "Fretformer 2 Fill-in model weights and ONNX export",
         "creator": "Autochart contributors",
         "source": "Autochart engine catalog component fretformer-2-fill-in-onnx, version 2.0.0",
         "license": "CC-BY-NC-SA-4.0",
@@ -385,7 +385,7 @@
     {
       "id": "fretformer-2-lite-onnx",
       "kind": "chart-model",
-      "label": "Fretformer 2 Lite",
+      "label": "Fretformer 2 Lite (ONNX)",
       "version": "2.0.0",
       "channel": "experimental",
       "license": "CC-BY-NC-SA-4.0",
@@ -520,7 +520,7 @@
         },
         {
           "id": "fretformer",
-          "label": "Fretformer 2 and Inpaint",
+          "label": "Fretformer 2 and Fill-in",
           "description": "Creates the playable note chart and redoes the parts you pick.",
           "delivery": "download",
           "fileCount": 12
@@ -622,7 +622,7 @@
         },
         {
           "id": "fretformer",
-          "label": "Fretformer 2 Lite and Inpaint",
+          "label": "Fretformer 2 Lite and Fill-in",
           "description": "Creates the playable note chart from the full mix and redoes the parts you pick.",
           "delivery": "download",
           "fileCount": 7

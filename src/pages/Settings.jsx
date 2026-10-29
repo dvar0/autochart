@@ -1,10 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import LanguagePicker from "../components/LanguagePicker.jsx";
-import { msg, rich, t, tn } from "../i18n/index.js";
 import { I } from "../icons.jsx";
-import { generationDownloadSize } from "../data/generationCatalog.js";
+import { generationDownloadSize } from "../components/GenerationPipeline.jsx";
 import { DeviceReadout, UNCHECKED_DEVICE, browserLabel, deviceFromProbe, memoryText } from "../components/DeviceFacts.jsx";
-import { askConfirm } from "../components/ConfirmDialog.jsx";
 import InstallProgress from "../components/InstallProgress.jsx";
 import {
   friendlyTarget,
@@ -31,7 +28,7 @@ import {
 } from "../services/appSettings.js";
 import { listGenerators } from "../services/generation.js";
 import {
-  activeModelInstalls, installAssets, probeHardware, removeModelDownloads, scanModelSetup, subscribeModelInstallEvents,
+  installAssets, probeHardware, removeModelDownloads, scanModelSetup, subscribeModelInstallEvents,
 } from "../services/modelSetup.js";
 import { NOTICE_LINKS, openNotice } from "../services/notices.js";
 import { SITE_LINKS } from "../data/siteLinks.js";
@@ -54,21 +51,25 @@ const EMPTY_SETTINGS = {
 };
 
 const FOLDER_ROWS = [
-  { key: "cloneHeroLibraryFolder", title: msg("Clone Hero / YARG songs"), choose: chooseCloneHeroLibraryFolder },
-  { key: "projectsFolder", title: msg("Projects"), choose: chooseProjectsFolder },
-  { key: "cacheFolder", title: msg("Cache"), choose: chooseCacheFolder },
-  { key: "modelsFolder", title: msg("Model files"), choose: chooseModelsFolder },
+  { key: "cloneHeroLibraryFolder", title: "Clone Hero / YARG songs", choose: chooseCloneHeroLibraryFolder },
+  { key: "projectsFolder", title: "Projects", choose: chooseProjectsFolder },
+  { key: "cacheFolder", title: "Cache", choose: chooseCacheFolder },
+  { key: "modelsFolder", title: "Model files", choose: chooseModelsFolder },
 ];
 
-const KEEP_STEMS_HELP = msg("Charts only need a few MB from each separation, so the separated stems (hundreds of MB a song) are deleted afterwards. Turn this on to keep them. Playing stems separates the song again when they're gone.");
+const KEEP_STEMS_HELP =
+  "Charts only need a few MB from each separation, so the separated stems (hundreds of MB a song) are "
+  + "deleted afterwards. Turn this on to keep them. Playing stems separates the song again when they're gone.";
 
-const FILL_IN_DRAFTS_HELP = msg("Inpaint normally redoes the bars you pick. Turn this on to also use it in Generate to write a whole chart, and to pick it for new projects. It's still experimental.");
+const FILL_IN_DRAFTS_HELP =
+  "Fill-in normally redoes the bars you pick in Inpaint. Turn this on to also use it in Generate to write "
+  + "a whole chart, and to pick it for new projects. It's still experimental.";
 
 const NOTICE_BUTTONS = [
-  { key: "releaseNotes", label: msg("Release notes") },
-  { key: "thirdParty", label: msg("Licenses") },
-  { key: "ffmpegLicense", label: msg("FFmpeg license") },
-  { key: "privacy", label: msg("Privacy") },
+  { key: "releaseNotes", label: "Release notes" },
+  { key: "thirdParty", label: "Licenses" },
+  { key: "ffmpegLicense", label: "FFmpeg license" },
+  { key: "privacy", label: "Privacy" },
 ];
 
 // Last values the page saw. Revisits render these immediately and refresh them
@@ -89,21 +90,21 @@ function gpuName(hardware) {
 }
 
 function performanceSummary(hardware, unsupported) {
-  if (unsupported) return t("{platform} is unsupported.", { platform: friendlyTarget(hardware) });
-  if (!hardware) return t("Checking hardware…");
+  if (unsupported) return `${friendlyTarget(hardware)} is unsupported.`;
+  if (!hardware) return "Checking hardware…";
   const device = hardware.selectedMode === "cpu" ? hardware.cpu : gpuName(hardware);
-  const mode = hardware.selectedModeLabel;
-  return device ? t("Using {mode} · {device}", { mode, device }) : t("Using {mode}", { mode });
+  return `Using ${hardware.selectedModeLabel}${device ? ` · ${device}` : ""}`;
 }
 
 const EXPORT_FORMATS = [
-  { value: "sng", label: msg("One file (.sng)"), help: msg("Goes straight into your Clone Hero or YARG songs folder.") },
-  { value: "zip", label: msg("Folder (.zip)"), help: msg("Unzips into a song folder you can edit by hand.") },
+  { value: "sng", label: "One file (.sng)", help: "Goes straight into your Clone Hero or YARG songs folder." },
+  { value: "zip", label: "Folder (.zip)", help: "Unzips into a song folder you can edit by hand." },
 ];
-const USAGE_COUNTS_HELP = msg(
-  "Counts like charts made, which model, and what failed, so we can see what works. Never your songs, files or anything that identifies you. Do Not Track turns it off too.");
+const USAGE_COUNTS_HELP =
+  "Counts like charts made, which model, and what failed, so we can see what works. Never your songs, files or anything that identifies you. Do Not Track turns it off too.";
 
-const UPDATE_CHECK_HELP = msg("Once a day, Autochart checks GitHub for a newer version. Nothing about you or your songs is sent.");
+const UPDATE_CHECK_HELP =
+  "Once a day, Autochart checks GitHub for a newer version. Nothing about you or your songs is sent.";
 
 // One status for a family's generators: ready, missing, partial (some files),
 // or repair (a file failed verification).
@@ -134,7 +135,7 @@ function formatSize(bytes) {
 
 function StatusPill({ status, label = "" }) {
   const value = status || "missing";
-  return <span className={`setup-status ${value}`}>{label ? t(label) : humanizeStatus(value)}</span>;
+  return <span className={`setup-status ${value}`}>{label || humanizeStatus(value)}</span>;
 }
 
 // The browser's models count as usable before they're downloaded (they
@@ -142,24 +143,9 @@ function StatusPill({ status, label = "" }) {
 function webModelFilesPill(setup) {
   if (!setup) return { status: "checking" };
   const statuses = Object.values(setup.generatorReadiness || {});
-  if (statuses.some((status) => status.downloaded)) return { status: "ready", label: msg("Downloaded") };
-  if (statuses.some((status) => status.status === "partial")) return { status: "partial", label: msg("Partly downloaded") };
-  return { status: "missing", label: msg("Not downloaded") };
-}
-
-// A model's status line. The main process words it in English, so model
-// statuses are said again here in the current language.
-const MODEL_STATUS_TEXT = {
-  ready: msg("{model} is ready."),
-  missing: msg("{model} is missing."),
-  corrupt: msg("{model} needs repair."),
-  unsupported: msg("{model} is not supported on this platform."),
-  partial: msg("{model} is partly installed."),
-};
-
-function componentMessage(component) {
-  const text = component.kind === "chart-model" && MODEL_STATUS_TEXT[component.status];
-  return text ? t(text, { model: component.label }) : component.message || component.kind;
+  if (statuses.some((status) => status.downloaded)) return { status: "ready", label: "Downloaded" };
+  if (statuses.some((status) => status.status === "partial")) return { status: "partial", label: "Partly downloaded" };
+  return { status: "missing", label: "Not downloaded" };
 }
 
 function ComponentCard({ component }) {
@@ -169,7 +155,7 @@ function ComponentCard({ component }) {
       <div className="setup-component-main">
         <div>
           <h3>{component.label}</h3>
-          <p>{componentMessage(component)}</p>
+          <p>{component.message || component.kind}</p>
         </div>
         <StatusPill status={component.status} />
       </div>
@@ -180,7 +166,7 @@ function ComponentCard({ component }) {
       </div>
       {files.length > 0 && (
         <details className="setup-details">
-          <summary>{t("Exact files")}</summary>
+          <summary>Exact files</summary>
           <div className="setup-file-list">
             {files.map((file, index) => (
               <div key={`${file.path}-${index}`} className="setup-file-row">
@@ -199,18 +185,18 @@ function ComponentCard({ component }) {
 // processor, and some don't name the graphics card.
 function WebHardwareDetails({ hardware }) {
   const webgpu = hardware.webgpuAvailable
-    ? hardware.selectedMode === "webgpu" ? t("Available") : t("Available, set to processor")
-    : t("Not available");
-  const gpu = hardware.webgpuAvailable ? hardware.gpuDetails || t("Not named by this browser") : t("Not reachable");
-  const threads = hardware.cpuCount ? tn(hardware.cpuCount, "{count} thread", "{count} threads") : t("Not reported");
+    ? hardware.selectedMode === "webgpu" ? "Available" : "Available, set to processor"
+    : "Not available";
+  const gpu = hardware.webgpuAvailable ? hardware.gpuDetails || "Not named by this browser" : "Not reachable";
+  const threads = hardware.cpuCount ? `${hardware.cpuCount} threads` : "Not reported";
   return (
     <div className="hardware-details">
-      <div><span>{t("Browser")}</span><b>{browserLabel()}</b></div>
+      <div><span>Browser</span><b>{browserLabel()}</b></div>
       <div><span>WebGPU</span><b>{webgpu}</b></div>
       <div><span>GPU</span><b>{gpu}</b></div>
-      <div><span>CPU</span><b>{hardware.crossOriginIsolated ? threads : t("{threads}, one used (page not isolated)", { threads })}</b></div>
-      <div><span>{t("Memory")}</span><b>{memoryText(hardware.totalMemoryMb ? hardware.totalMemoryMb / 1024 : null)}</b></div>
-      <div><span>{t("Runtime")}</span><b>{humanizeRuntime(hardware.selectedRuntimePack)}</b></div>
+      <div><span>CPU</span><b>{threads}{hardware.crossOriginIsolated ? "" : ", one used (page not isolated)"}</b></div>
+      <div><span>Memory</span><b>{memoryText(hardware.totalMemoryMb ? hardware.totalMemoryMb / 1024 : null)}</b></div>
+      <div><span>Runtime</span><b>{humanizeRuntime(hardware.selectedRuntimePack)}</b></div>
     </div>
   );
 }
@@ -232,18 +218,18 @@ function DiagnosticsSheet({ setup, hardware, busy, onCheck, onClose }) {
   return (
     <>
       <div className="settings-sheet-scrim" onClick={onClose} aria-hidden="true" />
-      <section className="settings-sheet" role="dialog" aria-label={t("Diagnostics")}>
+      <section className="settings-sheet" role="dialog" aria-label="Diagnostics">
         <header className="ms-head">
-          <h2>{t("Diagnostics")}</h2>
-          <button type="button" className="ms-close" onClick={onClose} aria-label={t("Close diagnostics")} title={t("Close (Esc)")}>
+          <h2>Diagnostics</h2>
+          <button type="button" className="ms-close" onClick={onClose} aria-label="Close diagnostics" title="Close (Esc)">
             <I.plus />
           </button>
         </header>
         <div className="settings-sheet-body">
           <div className="advanced-row">
             <div>
-              <b>{t("Model files")}</b>
-              <small>{isWebApp() ? t("Checks which model files this browser has.") : t("Checks every installed file against its checksum.")}</small>
+              <b>Model files</b>
+              <small>{isWebApp() ? "Checks which model files this browser has." : "Checks every installed file against its checksum."}</small>
             </div>
             <div className="advanced-row-actions">
               {isWebApp()
@@ -253,9 +239,9 @@ function DiagnosticsSheet({ setup, hardware, busy, onCheck, onClose }) {
                 className="settings-secondary"
                 onClick={onCheck}
                 disabled={Boolean(busy)}
-                title={busy ? t("Wait for the current settings operation to finish.") : t("Check the model files again")}
+                title={busy ? "Wait for the current settings operation to finish." : "Check the model files again"}
               >
-                <I.spark /> {busy === "loading" ? t("Checking…") : t("Check files")}
+                <I.spark /> {busy === "loading" ? "Checking…" : "Check files"}
               </button>
             </div>
           </div>
@@ -265,17 +251,17 @@ function DiagnosticsSheet({ setup, hardware, busy, onCheck, onClose }) {
           {hardware && isWebApp() && <WebHardwareDetails hardware={hardware} />}
           {hardware && !isWebApp() && (
             <div className="hardware-details">
-              <div><span>{t("Platform")}</span><b>{friendlyTarget(hardware)}</b></div>
-              {hardware.supportLabel && <div><span>{t("Support")}</span><b>{humanizeSupportLabel(hardware.supportLabel)}</b></div>}
-              <div><span>CPU</span><b>{hardware.cpu || t("Unknown")}</b></div>
-              <div><span>GPU</span><b>{hardware.nvidia?.detected ? hardware.nvidia.gpus.map((gpu) => gpu.name).join(", ") : t("Not detected")}</b></div>
-              <div><span>{t("Runtime")}</span><b>{humanizeRuntime(hardware.selectedRuntimePack)}</b></div>
-              <div><span>{t("Provider")}</span><b>{humanizeStatus(hardware.providerStatus)}</b></div>
+              <div><span>Platform</span><b>{friendlyTarget(hardware)}</b></div>
+              {hardware.supportLabel && <div><span>Support</span><b>{humanizeSupportLabel(hardware.supportLabel)}</b></div>}
+              <div><span>CPU</span><b>{hardware.cpu || "Unknown"}</b></div>
+              <div><span>GPU</span><b>{hardware.nvidia?.detected ? hardware.nvidia.gpus.map((gpu) => gpu.name).join(", ") : "Not detected"}</b></div>
+              <div><span>Runtime</span><b>{humanizeRuntime(hardware.selectedRuntimePack)}</b></div>
+              <div><span>Provider</span><b>{humanizeStatus(hardware.providerStatus)}</b></div>
             </div>
           )}
           {setup?.sourceRoots?.length > 0 && (
             <div className="setup-file-list">
-              <b className="settings-sheet-label">{t("Folders checked")}</b>
+              <b className="settings-sheet-label">Folders checked</b>
               {setup.sourceRoots.map((root) => (
                 <div className="setup-file-row" key={root}>
                   <span>{root}</span>
@@ -330,7 +316,7 @@ export default function Settings() {
       // After the scan so a fresh check's digests are reused here.
       setManifest(await listGenerators());
     } catch (err) {
-      setMessage({ text: err.message || t("Could not load settings."), tone: "error" });
+      setMessage({ text: err.message || "Could not load settings.", tone: "error" });
     } finally {
       if (fresh) setBusy("");
     }
@@ -363,26 +349,22 @@ export default function Settings() {
         result?.canceled || label === "opening"
           ? ""
           : label === "clear-cache"
-            ? t("Cache cleared.")
-            : t("Settings updated.")
+            ? "Cache cleared."
+            : "Settings updated."
       );
     } catch (err) {
-      setMessage({ text: err.message || t("Settings action failed."), tone: "error" });
+      setMessage({ text: err.message || "Settings action failed.", tone: "error" });
     } finally {
       setBusy("");
     }
   };
 
-  const confirmAndClearCache = async () => {
+  const confirmAndClearCache = () => {
     const cachePath = settings.cacheFolder;
     if (!cachePath) return;
-    const confirmed = await askConfirm({
-      title: t("Clear the cache?"),
-      body: t("This deletes Autochart's separations and analysis for good. Your projects stay."),
-      detail: cachePath,
-      confirmLabel: t("Clear cache"),
-      danger: true,
-    });
+    const confirmed = window.confirm(
+      `Clear Autochart cache?\n\nThis permanently deletes only Autochart's owned cache directory:\n${cachePath}\n\nThis cannot be undone.`
+    );
     if (confirmed) {
       void runAction("clear-cache", () => clearCacheFolder(cachePath));
     }
@@ -407,7 +389,7 @@ export default function Settings() {
     } catch (err) {
       if (seq !== hardwareModeSeq.current) return;
       setSettings(previous);
-      setMessage({ text: err.message || t("Could not update hardware mode."), tone: "error" });
+      setMessage({ text: err.message || "Could not update hardware mode.", tone: "error" });
     }
   };
 
@@ -420,41 +402,33 @@ export default function Settings() {
       setSettings({ ...EMPTY_SETTINGS, ...next });
     } catch (err) {
       setSettings(previous);
-      setMessage({ text: err.message || t("Could not save the model setting."), tone: "error" });
+      setMessage({ text: err.message || "Could not save the model setting.", tone: "error" });
     }
   };
 
   const installModels = async (family) => {
     setBusy(`installing-${family.id}`);
     setMessage("");
-    setInstallProgress({ phase: "starting", percent: 0, message: t("Preparing download.") });
+    setInstallProgress({ phase: "starting", percent: 0, message: "Preparing download." });
     try {
       const result = await installAssets(family.packId);
       if (result?.settings) setSettings({ ...EMPTY_SETTINGS, ...result.settings });
       if (result?.setup) setSetup(result.setup);
       await refreshModels();
       setInstallProgress((current) => ({ ...(current || {}), phase: "complete", percent: 100 }));
-      setMessage(t("Model installed."));
+      setMessage("Model installed.");
     } catch (err) {
       setInstallProgress((current) => ({ ...(current || {}), phase: "failed" }));
-      setMessage({ text: err.message || t("Could not install the model."), tone: "error" });
+      setMessage({ text: err.message || "Could not install the model.", tone: "error" });
     } finally {
       setBusy("");
     }
   };
 
-  // A download started on another screen shows its progress here instead of
-  // offering the same download again.
-  useEffect(() => {
-    const family = MODEL_FAMILIES.find((item) => activeModelInstalls().includes(item.packId));
-    if (family) void installModels(family);
-  }, []);
-
   // Browser version: models and separations live in the browser's storage, which
   // phones run short of, so they can be removed here.
   const removeDownloads = async (request, question) => {
-    const confirmed = await askConfirm({ title: t("Remove downloads?"), body: question, confirmLabel: t("Remove"), danger: true });
-    if (!confirmed) return;
+    if (!window.confirm(question)) return;
     setBusy(request.all ? "removing-all" : `removing-${request.packId}`);
     setMessage("");
     try {
@@ -462,9 +436,9 @@ export default function Settings() {
       if (result?.setup) setSetup(result.setup);
       await refreshModels();
       setInstallProgress(null);
-      setMessage(t("Removed."));
+      setMessage("Removed.");
     } catch (err) {
-      setMessage({ text: err.message || t("Could not remove the models."), tone: "error" });
+      setMessage({ text: err.message || "Could not remove the models.", tone: "error" });
     } finally {
       setBusy("");
     }
@@ -476,9 +450,7 @@ export default function Settings() {
       .reduce((sum, id) => sum + (generatorsById.get(id)?.setup?.bytes || 0), 0);
     void removeDownloads(
       { packId: family.packId },
-      bytes
-        ? t("{model} leaves this browser, freeing {size}. It downloads again the next time you use it.", { model: family.label, size: formatSize(bytes) })
-        : t("{model} leaves this browser. It downloads again the next time you use it.", { model: family.label })
+      `Remove ${family.label} from this browser?${bytes ? ` This frees ${formatSize(bytes)}.` : ""}\n\nIt downloads again the next time you use it.`
     );
   };
 
@@ -488,14 +460,12 @@ export default function Settings() {
 
   const removeAll = () => {
     const parts = [
-      setup?.cachedBytes >= 1e6 ? t("models {size}", { size: formatSize(setup.cachedBytes) }) : "",
-      setup?.stemBytes >= 1e6 ? t("separations {size}", { size: formatSize(setup.stemBytes) }) : "",
+      setup?.cachedBytes >= 1e6 ? `models ${formatSize(setup.cachedBytes)}` : "",
+      setup?.stemBytes >= 1e6 ? `separations ${formatSize(setup.stemBytes)}` : "",
     ].filter(Boolean).join(", ");
     void removeDownloads(
       { all: true },
-      parts
-        ? t("Models and separations leave this browser ({sizes}). They come back the next time you generate. Your songs and charts stay.", { sizes: parts })
-        : t("Models and separations leave this browser. They come back the next time you generate. Your songs and charts stay.")
+      `Remove all models and separations from this browser?${parts ? ` (${parts})` : ""}\n\nModels download again, and songs separate again, the next time you generate. Your songs and charts stay.`
     );
   };
 
@@ -503,10 +473,10 @@ export default function Settings() {
     try {
       const opened = await openNotice(key);
       if (!opened) {
-        setMessage({ text: t("Notices are available in the desktop app."), tone: "info" });
+        setMessage({ text: "Notices are available in the desktop app.", tone: "info" });
       }
     } catch (err) {
-      setMessage({ text: err.message || t("Could not open the notice."), tone: "error" });
+      setMessage({ text: err.message || "Could not open the notice.", tone: "error" });
     }
   };
 
@@ -525,11 +495,11 @@ export default function Settings() {
     <>
       {NOTICE_BUTTONS.map((notice) => (
         <button key={notice.key} className="settings-secondary" onClick={() => openBundledNotice(notice.key)}>
-          {t(notice.label)}
+          {notice.label}
         </button>
       ))}
       <a className="settings-secondary" href={NOTICE_LINKS.ffmpeg} target="_blank" rel="noreferrer">
-        {t("FFmpeg legal")}
+        FFmpeg legal
       </a>
     </>
   );
@@ -554,8 +524,8 @@ export default function Settings() {
             className="settings-secondary model-remove"
             onClick={() => removeFamily(family)}
             disabled={Boolean(busy)}
-            aria-label={t("Remove {model}", { model: family.label })}
-            title={t("Remove {model} from this browser", { model: family.label })}
+            aria-label={`Remove ${family.label}`}
+            title={`Remove ${family.label} from this browser`}
           >
             <I.trash />
           </button>
@@ -567,18 +537,18 @@ export default function Settings() {
     const installing = busy === `installing-${family.id}`;
     const spaceShort = web && generatorsById.get(family.generatorId)?.setup?.spaceShort;
     const label = installing
-      ? t("Installing…")
+      ? "Installing…"
       : spaceShort
-        ? t("Not enough space")
+        ? "Not enough space"
         : status === "missing"
-          ? size ? t("Download · {size}", { size }) : t("Download")
-          : t("Repair");
+          ? `Download${size ? ` · ${size}` : ""}`
+          : "Repair";
     const reason = spaceShort
-      ? t("Needs {needed} MB, about {free} MB is free on this device.", { needed: spaceShort.neededMb, free: spaceShort.freeMb })
+      ? `Needs ${spaceShort.neededMb} MB, about ${spaceShort.freeMb} MB is free on this device.`
       : !downloadable
-        ? t("Not available to download yet.")
+        ? "Not available to download yet."
         : busy && !installing
-          ? t("Wait for the current settings operation to finish.")
+          ? "Wait for the current settings operation to finish."
           : "";
     return (
       <>
@@ -587,7 +557,7 @@ export default function Settings() {
           onClick={() => installModels(family)}
           disabled={!downloadable || Boolean(spaceShort) || Boolean(busy)}
           aria-describedby={`settings-install-reason-${family.id}`}
-          title={reason || t("Download {model}", { model: family.label })}
+          title={reason || `Download ${family.label}`}
         >
           {label}
         </button>
@@ -603,7 +573,7 @@ export default function Settings() {
     ...family,
     action: familyAction(family),
     pickable: isReady(family.generatorId),
-    reason: t("Download {model} first", { model: family.label }),
+    reason: `Download ${family.label} first`,
   });
   const families = MODEL_FAMILIES.filter((family) => !(web && family.desktopOnly));
   const modelRows = [
@@ -617,9 +587,9 @@ export default function Settings() {
         // In the browser it downloads the first time Inpaint runs.
         action: downloaded
           ? <StatusPill status="ready" />
-          : installed ? null : <span className="model-row-note">{t("With {model}", { model: family.label })}</span>,
+          : installed ? null : <span className="model-row-note">With {family.label}</span>,
         pickable: installed && settings.fillInDrafts,
-        reason: installed ? t("Turn on Write whole charts first") : t("Download {model} first", { model: family.label }),
+        reason: installed ? "Turn on Write whole charts first" : `Download ${family.label} first`,
       };
     }),
     ...families.filter((family) => family.experimental).map(familyRow),
@@ -638,21 +608,18 @@ export default function Settings() {
     <div className="ac-body settings-page">
       <main className="settings-main">
         <header className="page-head settings-head">
-          <h1 className="page-title">{t("Settings")}</h1>
-          <div className="settings-head-actions">
-            <LanguagePicker />
-            <button className="settings-secondary" onClick={() => setDiagnosticsOpen(true)} title={t("Model files and hardware")}>
-              <I.info /> {t("Diagnostics")}
-            </button>
-          </div>
+          <h1 className="page-title">Settings</h1>
+          <button className="settings-secondary" onClick={() => setDiagnosticsOpen(true)} title="Model files and hardware">
+            <I.info /> Diagnostics
+          </button>
         </header>
 
         {settings.settingsRecovery && (
           <section className="settings-card settings-recovery" role="status">
             <div>
-              <h2 className="settings-card-title">{t("Your settings were reset")}</h2>
+              <h2 className="settings-card-title">Your settings were reset</h2>
               <p className="settings-card-sub">
-                {rich("The old settings file couldn't be read. It's saved at <code>{path}</code>.", { code: (text) => <code>{text}</code> }, { path: settings.settingsRecovery.backupPath })}
+                The old settings file couldn't be read. It's saved at <code>{settings.settingsRecovery.backupPath}</code>.
               </p>
             </div>
             <button
@@ -660,7 +627,7 @@ export default function Settings() {
               disabled={Boolean(busy)}
               onClick={() => runAction("dismiss-recovery", dismissSettingsRecoveryNotice)}
             >
-              {t("Dismiss")}
+              Dismiss
             </button>
           </section>
         )}
@@ -668,8 +635,8 @@ export default function Settings() {
         <div className={"settings-grid" + (isWebApp() ? " is-web" : "")}>
           <section className="settings-card settings-models" aria-labelledby="settings-models-title">
             <div className="settings-card-head">
-              <h2 className="settings-card-title" id="settings-models-title">{t("Models")}</h2>
-              <span className="settings-card-hint" id="settings-models-pick">{t("Pick the one new projects start with")}</span>
+              <h2 className="settings-card-title" id="settings-models-title">Models</h2>
+              <span className="settings-card-hint" id="settings-models-pick">Pick the one new projects start with</span>
             </div>
 
             <div
@@ -692,28 +659,28 @@ export default function Settings() {
                       className="model-pick"
                       onClick={() => updateModelPreference({ defaultGeneratorId: row.generatorId })}
                       disabled={!row.pickable}
-                      title={row.pickable ? t("Start new projects with {model}", { model: row.label }) : row.reason}
+                      title={row.pickable ? `Start new projects with ${row.label}` : row.reason}
                     />
                     <span className="model-radio" aria-hidden="true" />
                     <span className={`model-badge ${row.id}`} aria-hidden="true">{row.badge}</span>
                     <div className="model-row-copy">
                       <div className="model-row-name">
                         <b>{row.label}</b>
-                        {row.recommended && <span className="model-tag recommended">{t("Recommended")}</span>}
-                        {row.experimental && <span className="model-tag beta">{t("Experimental")}</span>}
+                        {row.recommended && <span className="model-tag recommended">Recommended</span>}
+                        {row.experimental && <span className="model-tag beta">Experimental</span>}
                       </div>
                       <small>{row.about}</small>
                     </div>
                     <div className="model-row-action">
                       {isBetaGenerator(row.generatorId) && (
                         <div className="model-row-option">
-                          <span id="settings-fill-in-drafts">{t("Write whole charts")}</span>
-                          <span className="model-tag beta">{t("Beta")}</span>
+                          <span id="settings-fill-in-drafts">Write whole charts</span>
+                          <span className="model-tag beta">Beta</span>
                           <i
                             className="ms-info"
                             role="img"
-                            aria-label={t(FILL_IN_DRAFTS_HELP)}
-                            title={t(FILL_IN_DRAFTS_HELP)}
+                            aria-label={FILL_IN_DRAFTS_HELP}
+                            title={FILL_IN_DRAFTS_HELP}
                           >
                             <I.info />
                           </i>
@@ -740,15 +707,15 @@ export default function Settings() {
 
             {web && (
               <div className="model-storage">
-                <span>{storedBytes ? t("{size} on this device", { size: formatSize(storedBytes) }) : t("Nothing downloaded yet")}</span>
+                <span>{storedBytes ? `${formatSize(storedBytes)} on this device` : "Nothing downloaded yet"}</span>
                 <button
                   type="button"
                   className="settings-secondary"
                   onClick={removeAll}
                   disabled={Boolean(busy) || !storedBytes}
-                  title={t("Remove every model and separated stem from this browser")}
+                  title="Remove every model and separated stem from this browser"
                 >
-                  <I.trash /> {t("Remove all")}
+                  <I.trash /> Remove all
                 </button>
               </div>
             )}
@@ -757,7 +724,7 @@ export default function Settings() {
           {/* The browser keeps its files in its own storage: no folders to pick. */}
           {!isWebApp() && <section className="settings-card settings-folders" aria-labelledby="settings-folders-title">
             <div className="settings-card-head">
-              <h2 className="settings-card-title" id="settings-folders-title">{t("Folders")}</h2>
+              <h2 className="settings-card-title" id="settings-folders-title">Folders</h2>
             </div>
             <div className="folder-list">
               {FOLDER_ROWS.map((row) => {
@@ -766,51 +733,53 @@ export default function Settings() {
                 return (
                   <div className="folder-row" key={row.key}>
                     <div className="folder-row-copy">
-                      <b>{t(row.title)}</b>
-                      <button
-                        type="button"
-                        className={"folder-path" + (value ? "" : " empty")}
-                        onClick={() => runAction("opening", () => openSettingsPath(row.key))}
-                        disabled={Boolean(busy) || !value}
-                        title={value ? t("Open {path}", { path: value }) : ""}
-                      >
-                        {value ? shortPath(value, home) : t("Not set")}
-                      </button>
+                      <b>{row.title}</b>
+                      <span className={"folder-path" + (value ? "" : " empty")} title={value || ""}>
+                        {value ? shortPath(value, home) : "Not set"}
+                      </span>
                     </div>
                     <div className="folder-row-actions">
-                      {row.key === "cacheFolder" && (
-                        <button
-                          className="folder-link"
-                          onClick={confirmAndClearCache}
-                          disabled={Boolean(busy) || !value}
-                          title={t("Delete separations and analysis")}
-                        >
-                          {t("Clear")}
-                        </button>
-                      )}
                       <button
-                        className="folder-link"
-                        onClick={() => runAction(`reset-${row.key}`, () => resetSettingsPath(row.key))}
-                        disabled={Boolean(busy) || atDefault}
-                        title={atDefault ? t("Already the default") : t("Go back to the default folder")}
+                        className="settings-secondary"
+                        onClick={() => runAction("opening", () => openSettingsPath(row.key))}
+                        disabled={Boolean(busy) || !value}
+                        title="Open folder"
                       >
-                        {t("Reset")}
+                        <I.open /> Open
                       </button>
                       <button
                         className="settings-secondary"
                         onClick={() => runAction(row.key, row.choose)}
                         disabled={Boolean(busy)}
-                        title={t("Choose another folder")}
+                        title="Choose another folder"
                       >
-                        {t("Change")}
+                        <I.inbox /> Change
                       </button>
+                      <button
+                        className="settings-secondary"
+                        onClick={() => runAction(`reset-${row.key}`, () => resetSettingsPath(row.key))}
+                        disabled={Boolean(busy) || atDefault}
+                        title={atDefault ? "Already the default" : "Go back to the default folder"}
+                      >
+                        <I.undo /> Reset
+                      </button>
+                      {row.key === "cacheFolder" && (
+                        <button
+                          className="settings-secondary"
+                          onClick={confirmAndClearCache}
+                          disabled={Boolean(busy) || !value}
+                          title="Delete separations and analysis"
+                        >
+                          <I.trash /> Clear
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
               })}
               <div className="folder-option">
-                <span id="settings-keep-stems">{t("Keep separated stems")}</span>
-                <i className="ms-info" role="img" aria-label={t(KEEP_STEMS_HELP)} title={t(KEEP_STEMS_HELP)}>
+                <span id="settings-keep-stems">Keep separated stems</span>
+                <i className="ms-info" role="img" aria-label={KEEP_STEMS_HELP} title={KEEP_STEMS_HELP}>
                   <I.info />
                 </i>
                 <button
@@ -829,7 +798,7 @@ export default function Settings() {
 
           <section className="settings-card settings-perf" aria-labelledby="settings-perf-title">
             <div className="settings-card-head">
-              <h2 className="settings-card-title" id="settings-perf-title">{t("Performance")}</h2>
+              <h2 className="settings-card-title" id="settings-perf-title">Performance</h2>
               {!isWebApp() && (
                 <span className="settings-card-hint" title={hardwareModeCaveat(settings.hardwareMode, targetPlatform)}>
                   {performanceSummary(hardware, unsupported)}
@@ -864,8 +833,8 @@ export default function Settings() {
           {isWebApp() && (
             <section className="settings-card settings-export" aria-labelledby="settings-export-title">
               <div className="settings-card-head">
-                <h2 className="settings-card-title" id="settings-export-title">{t("Export")}</h2>
-                <span className="settings-card-hint">{t("What Export downloads")}</span>
+                <h2 className="settings-card-title" id="settings-export-title">Export</h2>
+                <span className="settings-card-hint">What Export downloads</span>
               </div>
               <div
                 className="perf-modes"
@@ -882,9 +851,9 @@ export default function Settings() {
                       aria-checked={selected}
                       className={selected ? "active" : ""}
                       onClick={() => void updateModelPreference({ exportFormat: format.value })}
-                      title={t(format.help)}
+                      title={format.help}
                     >
-                      {t(format.label)}
+                      {format.label}
                     </button>
                   );
                 })}
@@ -892,31 +861,15 @@ export default function Settings() {
             </section>
           )}
 
-        {/* About is quiet text, not a card that looks like a setting. */}
-        <footer className="settings-about-foot" aria-label={t("About")}>
-          <div className="about-line">
-          <span>{web ? t("Your songs and charts stay in this browser.") : t("Everything stays on this computer. No telemetry.")}</span>
-          {web ? (
-            <div className="folder-option">
-              <span id="settings-usage-counts">{t("Share usage counts")}</span>
-              <i className="ms-info" role="img" aria-label={t(USAGE_COUNTS_HELP)} title={t(USAGE_COUNTS_HELP)}>
-                <I.info />
-              </i>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={settings.shareUsageCounts !== false}
-                aria-labelledby="settings-usage-counts"
-                className={"model-switch" + (settings.shareUsageCounts !== false ? " on" : "")}
-                onClick={() => void updateModelPreference({ shareUsageCounts: settings.shareUsageCounts === false })}
-              >
-                <span className="model-switch-knob" aria-hidden="true" />
-              </button>
+          {!isWebApp() && (
+          <section className="settings-card settings-about" aria-labelledby="settings-about-title">
+            <div className="settings-card-head">
+              <h2 className="settings-card-title" id="settings-about-title">About</h2>
+              <span className="settings-card-hint">Everything stays on this computer. No telemetry.</span>
             </div>
-          ) : (
             <div className="folder-option">
-              <span id="settings-check-updates">{t("Check for updates")}</span>
-              <i className="ms-info" role="img" aria-label={t(UPDATE_CHECK_HELP)} title={t(UPDATE_CHECK_HELP)}>
+              <span id="settings-check-updates">Check for updates</span>
+              <i className="ms-info" role="img" aria-label={UPDATE_CHECK_HELP} title={UPDATE_CHECK_HELP}>
                 <I.info />
               </i>
               <button
@@ -930,14 +883,38 @@ export default function Settings() {
                 <span className="model-switch-knob" aria-hidden="true" />
               </button>
             </div>
+            <div className="about-links">{aboutLinks}</div>
+          </section>
           )}
-          </div>
-          <div className="about-links">
-            <a className="settings-secondary" href={SITE_LINKS.repo} target="_blank" rel="noreferrer">GitHub</a>
-            {aboutLinks}
-          </div>
-        </footer>
         </div>
+
+        {/* The browser version has nothing to set here, so About is a footer,
+            not a card that looks like a setting. */}
+        {isWebApp() && (
+          <footer className="settings-about-foot" aria-label="About">
+            <span>Your songs and charts stay in this browser.</span>
+            <div className="folder-option">
+              <span id="settings-usage-counts">Share usage counts</span>
+              <i className="ms-info" role="img" aria-label={USAGE_COUNTS_HELP} title={USAGE_COUNTS_HELP}>
+                <I.info />
+              </i>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.shareUsageCounts !== false}
+                aria-labelledby="settings-usage-counts"
+                className={"model-switch" + (settings.shareUsageCounts !== false ? " on" : "")}
+                onClick={() => void updateModelPreference({ shareUsageCounts: settings.shareUsageCounts === false })}
+              >
+                <span className="model-switch-knob" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="about-links">
+              <a className="settings-secondary" href={SITE_LINKS.repo} target="_blank" rel="noreferrer">GitHub</a>
+              {aboutLinks}
+            </div>
+          </footer>
+        )}
 
         {diagnosticsOpen && (
           <DiagnosticsSheet

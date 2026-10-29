@@ -1,0 +1,587 @@
+// Beat-diffusion charting (model format beat_diffusion_v1): the chart is
+// written a beat at a time but not left to right. A causal writer lays down
+// the structure lane (sections, solos, star power), then every beat's notes
+// are drafted together by confidence-ordered unmasking, and the weakest bars
+// are re-masked and redrawn. Port of the reference decode loop over the same
+// six graphs: same steps, same batches, the same float32 rounding (fround),
+// stable sorts. Greedy decoding (temperature 0, gumbel 0) is the CPU parity
+// bar; sampling uses the app's RNG.
+
+import { createSession, tensor, runSession, graphPath, loadTables } from "./runtime.mjs";
+import { PAD_TOKEN, BOS_TOKEN, EOS_TOKEN } from "./chartEventStream.mjs";
+import { joinStream, mergeLanes, barSpans, noteContent, roundHalfEven } from "./beatLanes.mjs";
+import { disposeGpuTensor } from "./transcribe.mjs";
+
+export const BEAT_DIFFUSION_FORMAT = "beat_diffusion_v1";
+const BEAT_END_TOKEN = EOS_TOKEN;
+const LANE_NOTES = 0;
+const LANE_STRUCTURE = 1;
+const fround = Math.fround;
+
+export const BEAT_DIFFUSION_ROLES = {
+  audio: "beat-diffusion-audio-encoder",
+  content: "beat-diffusion-content-encoder",
+  states: "beat-diffusion-beat-transformer",
+  head: "beat-diffusion-head-step",
+  writerMemory: "beat-diffusion-writer-memory",
+  writerStep: "beat-diffusion-writer-step",
+};
+
+// On WebGPU the per-song tensors and the self-attention caches stay on the
+// device; logits, beat states and content vectors are read on the CPU.
+const GPU_OUTPUTS = {
+  audio: { audio_states: "gpu-buffer" },
+  content: null,
+  states: null,
+  head: { present_k: "gpu-buffer", present_v: "gpu-buffer" },
+  writerMemory: { writer_base: "gpu-buffer", cross_k: "gpu-buffer", cross_v: "gpu-buffer" },
+  writerStep: { present_k: "gpu-buffer", present_v: "gpu-buffer" },
+};
+
+export const SAMPLER_DEFAULTS = {
+  structureOrder: "first",
+  draftSteps: 24,
+  reviseRounds: 2,
+  reviseFraction: 0.1,
+  reviseSteps: 8,
+  gumbelScale: 1.0,
+};
+
+export function beatDiffusionStage(manifest) {
+  const stage = manifest?.stages?.transcriber;
+  return stage && stage.format === BEAT_DIFFUSION_FORMAT ? stage : null;
+}
+
+export async function loadBeatDiffusion(manifest, device = "cpu", log = null) {
+  const stage = beatDiffusionStage(manifest);
+  if (!stage) throw new Error("not a beat-diffusion model manifest");
+  const sessions = {};
+  for (const [key, role] of Object.entries(BEAT_DIFFUSION_ROLES)) {
+    const options = { device, log };
+    if (GPU_OUTPUTS[key]) options.preferredOutputLocation = GPU_OUTPUTS[key];
+    sessions[key] = await createSession(graphPath(manifest, role), options);
+  }
+  const tables = await loadTables(manifest, stage.tables.file);
+  return { sessions, tables, config: stage.modelConfig };
+}
+
+function isTensorLike(v) {
+  return v != null && typeof v === "object" && typeof v.location === "string" && typeof v.getData === "function";
+}
+
+async function cpuData(t) {
+  return t.location === "cpu" || !t.location ? t.data : t.getData(true);
+}
+
+function int64(values, dims) {
+  const arr = new BigInt64Array(values.length);
+  for (let i = 0; i < values.length; i += 1) arr[i] = BigInt(values[i]);
+  return tensor("int64", arr, dims);
+}
+
+function tableRow(tables, name) {
+  const entry = tables.get(name);
+  if (!entry) throw new Error(`beat diffusion tables: ${name} missing`);
+  return entry.data;
+}
+
+// PAD-filled (n, width) tokens, width = longest (at least 1, at most maxLen), and lengths.
+function padRows(beats, maxLen) {
+  let width = 1;
+  for (const b of beats) width = Math.max(width, b.length);
+  width = Math.min(maxLen, width);
+  const tokens = new Array(beats.length * width).fill(PAD_TOKEN);
+  const lengths = beats.map((b, i) => {
+    const n = Math.min(b.length, width);
+    for (let j = 0; j < n; j += 1) tokens[i * width + j] = b[j];
+    return n;
+  });
+  return { tokens, lengths, width };
+}
+
+// float32 log-softmax in the reference's recipe: exp and a left-to-right sum
+// in float64, the sum and its log rounded to float32. Blocked (-Infinity)
+// entries add exact zeros, so they are skipped.
+function logSoftmaxInto(row, out) {
+  let max = -Infinity;
+  for (let i = 0; i < row.length; i += 1) if (row[i] > max) max = row[i];
+  let total = 0;
+  for (let i = 0; i < row.length; i += 1) {
+    const s = fround(row[i] - max);
+    out[i] = s;
+    if (s !== -Infinity) total += Math.exp(s);
+  }
+  const lse = fround(Math.log(fround(total)));
+  for (let i = 0; i < row.length; i += 1) out[i] = fround(out[i] - lse);
+  return out;
+}
+
+function argmax(row) {
+  let best = 0;
+  let bestVal = -Infinity;
+  for (let i = 0; i < row.length; i += 1) {
+    if (row[i] > bestVal) {
+      bestVal = row[i];
+      best = i;
+    }
+  }
+  return best;
+}
+
+function stableOrder(values, descending) {
+  const idx = Array.from(values, (_, i) => i);
+  idx.sort((a, b) => {
+    if (values[a] !== values[b]) return descending ? values[b] - values[a] : values[a] - values[b];
+    return a - b;
+  });
+  return idx;
+}
+
+// Temperature + top-p sampling over one row (blocked = -Infinity).
+function sampleRow(row, temperature, topP, rng) {
+  const t = Math.max(temperature, 1e-8);
+  let max = -Infinity;
+  for (let i = 0; i < row.length; i += 1) if (row[i] > max) max = row[i];
+  const probs = new Float64Array(row.length);
+  let sum = 0;
+  for (let i = 0; i < row.length; i += 1) {
+    if (row[i] === -Infinity) continue;
+    probs[i] = Math.exp((row[i] - max) / t);
+    sum += probs[i];
+  }
+  for (let i = 0; i < probs.length; i += 1) probs[i] /= sum;
+  let indices = null;
+  if (topP > 0 && topP < 1) {
+    const order = stableOrder(probs, true);
+    indices = [];
+    let cum = 0;
+    for (let k = 0; k < order.length; k += 1) {
+      const p = probs[order[k]];
+      if (k > 0 && !(cum < topP)) break;
+      if (p <= 0 && k > 0) break;
+      indices.push(order[k]);
+      cum += p;
+    }
+  } else {
+    indices = [];
+    for (let i = 0; i < probs.length; i += 1) if (probs[i] > 0) indices.push(i);
+  }
+  let keptSum = 0;
+  for (const i of indices) keptSum += probs[i];
+  let r = rng.nextFloat() * keptSum;
+  for (const i of indices) {
+    r -= probs[i];
+    if (r < 0) return i;
+  }
+  return indices[indices.length - 1];
+}
+
+export class BeatDiffusionDecoder {
+  constructor({ sessions, tables, config }) {
+    this.s = sessions;
+    this.d = Number(config.dModel);
+    this.nhead = Number(config.nhead);
+    this.headDim = Number(config.headDim);
+    this.headLayers = Number(config.headLayers);
+    this.writerLayers = Number(config.writerLayers);
+    this.maxBeatTokens = Number(config.maxBeatTokens);
+    this.maxLaneTokens = Number(config.maxLaneTokens);
+    this.vocab = Number(config.vocabSize);
+    this.maskEmbedding = tableRow(tables, "mask_embedding");
+    this.laneMaskEmbedding = tableRow(tables, "lane_mask_embedding");
+    this.writerBos = tableRow(tables, "writer_bos");
+    const allowedNotes = tableRow(tables, "allowed_notes");
+    const allowedStructure = tableRow(tables, "allowed_structure");
+    this.blocked = {
+      [LANE_NOTES]: Uint8Array.from(allowedNotes, (v) => (v > 0 ? 0 : 1)),
+      [LANE_STRUCTURE]: Uint8Array.from(allowedStructure, (v) => (v > 0 ? 0 : 1)),
+    };
+    this.contentCache = { [LANE_NOTES]: new Map(), [LANE_STRUCTURE]: new Map() };
+    this.calls = { content: 0, states: 0, head: 0, writer: 0 };
+  }
+
+  // ----- graph helpers ----------------------------------------------
+  async contents(beats, lane) {
+    const cache = this.contentCache[lane];
+    const missing = [];
+    const seen = new Set();
+    for (const beat of beats) {
+      const key = beat.join(",");
+      if (!cache.has(key) && !seen.has(key)) {
+        seen.add(key);
+        missing.push(beat);
+      }
+    }
+    if (missing.length) {
+      const { tokens, width } = padRows(missing, lane === LANE_STRUCTURE ? this.maxLaneTokens : this.maxBeatTokens);
+      const out = await runSession(this.s.content, {
+        tokens: int64(tokens, [missing.length, width]),
+        lane: int64(new Array(missing.length).fill(lane), [missing.length]),
+      });
+      this.calls.content += 1;
+      const data = await cpuData(out.content);
+      missing.forEach((beat, i) => cache.set(beat.join(","), data.slice(i * this.d, (i + 1) * this.d)));
+    }
+    return beats.map((beat) => cache.get(beat.join(",")));
+  }
+
+  // (1, N, d): each beat's note content (or the mask) + its lane content (or the lane mask).
+  async contentRows(beats, lanes) {
+    const n = beats.length;
+    const d = this.d;
+    const notes = new Float32Array(n * d);
+    const lane = new Float32Array(n * d);
+    for (let i = 0; i < n; i += 1) {
+      notes.set(this.maskEmbedding, i * d);
+      lane.set(this.laneMaskEmbedding, i * d);
+    }
+    let shown = beats.map((b, i) => (b ? i : -1)).filter((i) => i >= 0);
+    let vecs = await this.contents(shown.map((i) => beats[i]), LANE_NOTES);
+    shown.forEach((i, k) => notes.set(vecs[k], i * d));
+    shown = lanes.map((b, i) => (b ? i : -1)).filter((i) => i >= 0);
+    vecs = await this.contents(shown.map((i) => lanes[i]), LANE_STRUCTURE);
+    shown.forEach((i, k) => lane.set(vecs[k], i * d));
+    for (let i = 0; i < notes.length; i += 1) notes[i] = fround(notes[i] + lane[i]);
+    return tensor("float32", notes, [1, n, d]);
+  }
+
+  // Float32Array (B * R, d): cond rows, then uncond rows.
+  async beatStates(audio, beats, lanes, prefixes, rows) {
+    const out = await runSession(this.s.states, {
+      audio_states: audio,
+      content: await this.contentRows(beats, lanes),
+      prefix: prefixes,
+      rows: int64(rows, [rows.length]),
+    });
+    this.calls.states += 1;
+    return Float32Array.from(await cpuData(out.states));
+  }
+
+  emptyCache(layers, rows) {
+    return tensor("float32", new Float32Array(0), [layers, rows, this.nhead, 0, this.headDim]);
+  }
+
+  // Row r's logits at one position, guided when there are uncond rows.
+  guidedRow(logits, r, nRows, rowsTotal, pos, positions, guidance, out) {
+    const V = this.vocab;
+    const cond = (r * positions + pos) * V;
+    if (rowsTotal === nRows) {
+      for (let i = 0; i < V; i += 1) out[i] = logits[cond + i];
+    } else {
+      const uncond = ((r + nRows) * positions + pos) * V;
+      const w = fround(guidance);
+      for (let i = 0; i < V; i += 1) {
+        const u = logits[uncond + i];
+        out[i] = fround(u + fround(w * fround(logits[cond + i] - u)));
+      }
+    }
+    return out;
+  }
+
+  // One beat per state row (rows or 2 x rows with guidance), all in `lane`.
+  // Returns the token lists and each beat's mean log-prob (END included)
+  // under the guided, untempered distribution.
+  async sampleBeats(states, rowsTotal, lane, { temperature, topP, rng, guidance }) {
+    const nRows = guidance === 1.0 ? rowsTotal : rowsTotal / 2;
+    const rowMax = lane === LANE_STRUCTURE ? this.maxLaneTokens : this.maxBeatTokens;
+    const blocked = this.blocked[lane];
+    const V = this.vocab;
+    const stateT = tensor("float32", states, [rowsTotal, this.d]);
+    const laneT = int64(new Array(rowsTotal).fill(lane), [rowsTotal]);
+    let pastK = this.emptyCache(this.headLayers, rowsTotal);
+    let pastV = this.emptyCache(this.headLayers, rowsTotal);
+    const beats = Array.from({ length: nRows }, () => []);
+    const done = new Uint8Array(nRows);
+    const logprob = new Float32Array(nRows);
+    const count = new Float32Array(nRows);
+    const feed = new BigInt64Array(rowsTotal).fill(BigInt(PAD_TOKEN));
+    const row = new Float32Array(V);
+    const lp = new Float32Array(V);
+    const greedy = !(temperature > 0);
+    try {
+      for (let step = 0; step <= rowMax; step += 1) {
+        const out = await runSession(this.s.head, {
+          state: stateT,
+          lane: laneT,
+          tokens: tensor("int64", feed, [rowsTotal, 1]),
+          past_k: pastK,
+          past_v: pastV,
+        });
+        this.calls.head += 1;
+        disposeGpuTensor(pastK);
+        disposeGpuTensor(pastV);
+        pastK = out.present_k;
+        pastV = out.present_v;
+        const logits = await cpuData(out.logits);
+        let allDone = true;
+        for (let r = 0; r < nRows; r += 1) {
+          if (done[r]) {
+            feed[r] = BigInt(PAD_TOKEN);
+            if (rowsTotal !== nRows) feed[r + nRows] = BigInt(PAD_TOKEN);
+            continue;
+          }
+          this.guidedRow(logits, r, nRows, rowsTotal, 0, 1, guidance, row);
+          for (let i = 0; i < V; i += 1) if (blocked[i]) row[i] = -Infinity;
+          if (step >= rowMax) {
+            row.fill(-Infinity);
+            row[BEAT_END_TOKEN] = 0;
+          }
+          logSoftmaxInto(row, lp);
+          const choice = greedy ? argmax(row) : sampleRow(row, temperature, topP, rng);
+          logprob[r] = fround(logprob[r] + lp[choice]);
+          count[r] = fround(count[r] + 1);
+          if (choice === BEAT_END_TOKEN) done[r] = 1;
+          else {
+            beats[r].push(choice);
+            allDone = false;
+          }
+          feed[r] = BigInt(choice);
+          if (rowsTotal !== nRows) feed[r + nRows] = BigInt(choice);
+        }
+        if (allDone) break;
+      }
+    } finally {
+      disposeGpuTensor(pastK);
+      disposeGpuTensor(pastV);
+    }
+    const confidence = new Float32Array(nRows);
+    for (let r = 0; r < nRows; r += 1) confidence[r] = fround(logprob[r] / Math.max(count[r], 1));
+    return { beats, confidence };
+  }
+
+  // ----- the passes --------------------------------------------------
+  async writeStructure(audio, beats, prefixes, batch, kw) {
+    const n = beats.length;
+    const d = this.d;
+    const rows = Array.from({ length: n }, (_, i) => i);
+    const states = await this.beatStates(audio, beats, new Array(n).fill(null), prefixes, rows);
+    const mem = await runSession(this.s.writerMemory, { states: tensor("float32", states, [batch, n, d]) });
+    let pastK = this.emptyCache(this.writerLayers, batch);
+    let pastV = this.emptyCache(this.writerLayers, batch);
+    let prev = new Float32Array(batch * d);
+    for (let b = 0; b < batch; b += 1) prev.set(this.writerBos, b * d);
+    const lanes = [];
+    try {
+      for (let t = 0; t < n; t += 1) {
+        const out = await runSession(this.s.writerStep, {
+          writer_base: mem.writer_base,
+          prev: tensor("float32", prev, [batch, d]),
+          cross_k: mem.cross_k,
+          cross_v: mem.cross_v,
+          past_k: pastK,
+          past_v: pastV,
+        });
+        this.calls.writer += 1;
+        disposeGpuTensor(pastK);
+        disposeGpuTensor(pastV);
+        pastK = out.present_k;
+        pastV = out.present_v;
+        const ws = Float32Array.from(await cpuData(out.writer_state));
+        const { beats: sampled } = await this.sampleBeats(ws, batch, LANE_STRUCTURE, kw);
+        lanes.push(sampled[0]);
+        const [content] = await this.contents([sampled[0]], LANE_STRUCTURE);
+        prev = new Float32Array(batch * d);
+        for (let b = 0; b < batch; b += 1) prev.set(content, b * d);
+        if (kw.onStep) kw.onStep(t + 1, n, lanes);
+      }
+    } finally {
+      disposeGpuTensor(pastK);
+      disposeGpuTensor(pastV);
+      disposeGpuTensor(mem.writer_base);
+      disposeGpuTensor(mem.cross_k);
+      disposeGpuTensor(mem.cross_v);
+    }
+    return lanes;
+  }
+
+  async fill(audio, beatsIn, lanes, prefixes, batch, { steps, gumbelScale, ...kw }) {
+    const beats = beatsIn.slice();
+    const total = beats.filter((b) => b == null).length;
+    const nSteps = Math.max(1, steps);
+    for (let step = 0; step < nSteps; step += 1) {
+      const hidden = [];
+      beats.forEach((b, i) => { if (b == null) hidden.push(i); });
+      if (!hidden.length) break;
+      const keepHidden = Math.floor(total * Math.cos(Math.PI / 2 * (step + 1) / nSteps));
+      const nCommit = Math.max(1, hidden.length - keepHidden);
+      const states = await this.beatStates(audio, beats, lanes, prefixes, hidden);
+      const { beats: sampled, confidence } = await this.sampleBeats(states, hidden.length * batch, LANE_NOTES, kw);
+      const noiseScale = gumbelScale * (1.0 - (step + 1) / nSteps);
+      if (noiseScale > 0 && nCommit < hidden.length) {
+        const w = fround(noiseScale);
+        for (let k = 0; k < hidden.length; k += 1) {
+          const u = Math.min(Math.max(kw.rng.nextFloat(), 1e-9), 1 - 1e-9);
+          confidence[k] = fround(confidence[k] + fround(w * fround(-Math.log(-Math.log(u)))));
+        }
+      }
+      for (const k of stableOrder(confidence, true).slice(0, nCommit)) beats[hidden[k]] = sampled[k];
+      if (kw.onStep) kw.onStep(step + 1, nSteps, beats);
+    }
+    return beats.map((b) => (b == null ? [] : b));
+  }
+
+  async scoreBeats(audio, beats, lanes, prefixes, batch, guidance, stride = 8) {
+    const n = beats.length;
+    const V = this.vocab;
+    const { tokens: tokensAll, lengths, width } = padRows(beats, this.maxBeatTokens);
+    const scores = new Float32Array(n);
+    const blocked = this.blocked[LANE_NOTES];
+    const row = new Float32Array(V);
+    const lp = new Float32Array(V);
+    const positions = width + 1;
+    for (let offset = 0; offset < stride; offset += 1) {
+      const rows = [];
+      for (let i = offset; i < n; i += stride) rows.push(i);
+      if (!rows.length) continue;
+      const shown = beats.map((b, i) => (i % stride === offset ? null : b));
+      const states = await this.beatStates(audio, shown, lanes, prefixes, rows);
+      const R = rows.length;
+      const rowsTotal = R * batch;
+      const feed = new BigInt64Array(rowsTotal * positions).fill(BigInt(PAD_TOKEN));
+      for (let copy = 0; copy < batch; copy += 1) {
+        rows.forEach((beat, r) => {
+          for (let j = 0; j < width; j += 1) feed[(copy * R + r) * positions + 1 + j] = BigInt(tokensAll[beat * width + j]);
+        });
+      }
+      const empty = this.emptyCache(this.headLayers, rowsTotal);
+      const out = await runSession(this.s.head, {
+        state: tensor("float32", states, [rowsTotal, this.d]),
+        lane: int64(new Array(rowsTotal).fill(LANE_NOTES), [rowsTotal]),
+        tokens: tensor("int64", feed, [rowsTotal, positions]),
+        past_k: empty,
+        past_v: this.emptyCache(this.headLayers, rowsTotal),
+      });
+      this.calls.head += 1;
+      disposeGpuTensor(out.present_k);
+      disposeGpuTensor(out.present_v);
+      const logits = await cpuData(out.logits);
+      rows.forEach((beat, r) => {
+        const len = lengths[beat];
+        let sum = 0;
+        for (let p = 0; p <= len; p += 1) {
+          const target = p < len ? tokensAll[beat * width + p] : BEAT_END_TOKEN;
+          this.guidedRow(logits, r, R, rowsTotal, p, positions, guidance, row);
+          for (let i = 0; i < V; i += 1) if (blocked[i]) row[i] = -Infinity;
+          logSoftmaxInto(row, lp);
+          sum = fround(sum + lp[target]);
+        }
+        scores[beat] = fround(sum / fround(len + 1));
+      });
+    }
+    return scores;
+  }
+
+  // prefix: [DIFF, knobs..., flags] without BOS. Returns the chart event stream.
+  async generate({
+    audioStates, nBeats, prefix, uncondPrefix = null, guidanceScale = 1.0,
+    temperature = 0.95, topP = 0.98, rng = null, barStarts = null,
+    structureOrder = SAMPLER_DEFAULTS.structureOrder,
+    draftSteps = SAMPLER_DEFAULTS.draftSteps,
+    reviseRounds = SAMPLER_DEFAULTS.reviseRounds,
+    reviseFraction = SAMPLER_DEFAULTS.reviseFraction,
+    reviseSteps = SAMPLER_DEFAULTS.reviseSteps,
+    gumbelScale = SAMPLER_DEFAULTS.gumbelScale,
+    laneTemperature = null, laneTopP = null,
+    onProgress = null, trace = null,
+  }) {
+    const cond = prefix.filter((t) => t !== BOS_TOKEN);
+    const guidance = uncondPrefix && guidanceScale !== 1.0 ? Number(guidanceScale) : 1.0;
+    const prefixRows = guidance === 1.0 ? [cond] : [cond, uncondPrefix.filter((t) => t !== BOS_TOKEN)];
+    if (new Set(prefixRows.map((r) => r.length)).size !== 1) {
+      throw new Error("the cond and uncond prefixes must have the same length");
+    }
+    const batch = prefixRows.length;
+    const prefixes = int64(prefixRows.flat(), [batch, cond.length]);
+    const greedy = !(temperature > 0) && !(gumbelScale > 0);
+    if (!greedy && !rng) throw new Error("beat diffusion: sampling needs an rng");
+    const n = nBeats;
+    const bars = barSpans(
+      barStarts && barStarts.length ? barStarts : Array.from({ length: Math.ceil(n / 4) }, (_, i) => i * 4), n,
+    );
+    // progress: the writer's beats, the draft steps, each revision's scoring and refill
+    const units = { structure: n, draft: draftSteps * Math.max(1, n / 8), revise: reviseRounds * (8 + reviseSteps) * Math.max(1, n / 16) };
+    const totalUnits = units.structure + units.draft + units.revise;
+    const report = (phase, before, frac, beats) => {
+      if (onProgress) onProgress({ phase, fraction: Math.min(1, (before + frac) / totalUnits), beats });
+    };
+    const kw = { temperature, topP, rng, guidance };
+    const laneKw = {
+      ...kw,
+      temperature: laneTemperature == null ? temperature : laneTemperature,
+      topP: laneTopP == null ? topP : laneTopP,
+    };
+    const empty = new Array(n).fill(null);
+    let beats;
+    let lanes;
+    if (structureOrder === "first") {
+      lanes = await this.writeStructure(audioStates, empty, prefixes, batch, {
+        ...laneKw, onStep: (t) => { if (t % 16 === 0 || t === n) report("structure", 0, t, null); },
+      });
+      beats = await this.fill(audioStates, empty, lanes, prefixes, batch, {
+        ...kw, steps: draftSteps, gumbelScale,
+        onStep: (s, total, current) => report("draft", units.structure, (units.draft * s) / total, current),
+      });
+    } else if (structureOrder === "notes_first") {
+      beats = await this.fill(audioStates, empty, empty, prefixes, batch, {
+        ...kw, steps: draftSteps, gumbelScale,
+        onStep: (s, total, current) => report("draft", 0, (units.draft * s) / total, current),
+      });
+      lanes = await this.writeStructure(audioStates, beats, prefixes, batch, {
+        ...laneKw, onStep: (t) => { if (t % 16 === 0 || t === n) report("structure", units.draft, t, beats); },
+      });
+    } else {
+      throw new Error("structure-writer models draft in order first or notes_first");
+    }
+    if (trace) {
+      trace.draft = joinStream(cond, mergeLanes(beats, lanes));
+      trace.revisedBars = [];
+    }
+    const roundUnits = units.revise / Math.max(1, reviseRounds);
+    for (let round = 0; round < reviseRounds; round += 1) {
+      const before = units.structure + units.draft + round * roundUnits;
+      const fraction = reviseFraction / 2 ** round;
+      const scores = await this.scoreBeats(audioStates, beats, lanes, prefixes, batch, guidance);
+      const barScores = new Float32Array(bars.length);
+      bars.forEach(([s, e], i) => {
+        let sum = 0;
+        for (let b = s; b < e; b += 1) sum = fround(sum + scores[b]);
+        barScores[i] = fround(sum / fround(e - s));
+      });
+      report("revise", before, roundUnits / 2, beats);
+      const nPick = Math.max(1, roundHalfEven(fraction * bars.length));
+      const picked = new Set(stableOrder(barScores, false).slice(0, nPick));
+      // exact repeats of a picked bar are re-masked with it, so the copies are charted together
+      const byContent = new Map();
+      bars.forEach(([s, e], i) => {
+        const { key, hasNotes } = noteContent(beats, s, e);
+        if (!hasNotes) return;
+        if (!byContent.has(key)) byContent.set(key, []);
+        byContent.get(key).push(i);
+      });
+      for (const group of byContent.values()) {
+        if (group.some((i) => picked.has(i))) for (const i of group) picked.add(i);
+      }
+      const hidden = beats.slice();
+      for (const i of picked) {
+        const [s, e] = bars[i];
+        for (let b = s; b < e; b += 1) hidden[b] = null;
+      }
+      if (trace) trace.revisedBars.push([...picked].map((i) => bars[i]).sort((a, b) => a[0] - b[0] || a[1] - b[1]));
+      beats = await this.fill(audioStates, hidden, lanes, prefixes, batch, {
+        ...kw, steps: reviseSteps, gumbelScale: 0,
+        onStep: (s, total, current) => report("revise", before + roundUnits / 2, (roundUnits / 2) * (s / total), current),
+      });
+    }
+    return joinStream(cond, mergeLanes(beats, lanes));
+  }
+}
+
+// The audio states for a song's beat_mel [1, nBeats, C, 80, 32] (caller disposes).
+export async function encodeAudio(sessions, beatMel, nBeats, channels) {
+  const out = await runSession(sessions.audio, {
+    beat_mel: tensor("float32", beatMel, [1, nBeats, channels, 80, 32]),
+  });
+  return out.audio_states;
+}
+
+export { isTensorLike };

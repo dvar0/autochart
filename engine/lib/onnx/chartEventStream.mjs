@@ -159,11 +159,13 @@ function decodeTokens(tokens) {
 // structurePrefixTokens: the flags a structure-marker model (manifest
 // stages.transcriber.structure) takes after the knob tokens, in both CFG
 // streams. The section flag is always on: the model was trained almost only
-// with it, and turning it off makes the notes worse.
+// with it, and turning it off makes the notes worse. Star power models take
+// STAR_FLAG_ON last.
 function structurePrefixTokens(structure, { solos = true } = {}) {
   if (!structure) return [];
   const tokens = [Number(solos ? structure.SOLO_FLAG_ON : structure.SOLO_FLAG_OFF)];
   if (structure.mode === "solo_sections") tokens.push(Number(structure.SECTION_FLAG_ON));
+  if (structure.STAR_FLAG_ON != null) tokens.push(Number(structure.STAR_FLAG_ON));
   return tokens;
 }
 

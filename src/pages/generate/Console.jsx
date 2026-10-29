@@ -4,13 +4,11 @@ import {
   GENERATION_PRESETS,
 } from "../../data/generationSettings.js";
 import { I } from "../../icons.jsx";
-import ProgressRing from "../../components/ProgressRing.jsx";
 import GenerationProgress from "./GenerationProgress.jsx";
 import StyleFader, { KNOB_COLORS } from "./StyleFader.jsx";
 import { changedSettingsSummary } from "./MoreSettings.jsx";
 import WorkTabs from "./WorkTabs.jsx";
 import { BETA_MODELS, MODEL_FAMILIES, isBetaGenerator } from "../../data/modelFamilies.js";
-import { t } from "../../i18n/index.js";
 
 // The right rail: what to make (model, difficulty), how loose (sampling, style,
 // seed), lead-in, then a one-line summary of everything else, which lives in
@@ -26,8 +24,6 @@ export default function Console({ project }) {
     selectedGenerator,
     selectedGeneratorSetup,
     selectedGeneratorLabel,
-    modelDownload,
-    downloadSelectedModel,
     selectableGenerators,
     selectGenerator,
     supportedDifficultyIds,
@@ -77,20 +73,18 @@ export default function Console({ project }) {
   const spaceShort = selectedGeneratorSetup?.spaceShort || null;
   const generateDisabledReason = runActive
     ? stopping
-      ? t("Stopping the current generation.")
-      : t("Stop the current generation.")
+      ? "Stopping the current generation."
+      : "Stop the current generation."
     : busy
-      ? t("Wait for the current generation operation to finish.")
-      : modelDownload
-        ? modelDownload.waiting ? t("Another model is downloading.") : ""
+      ? "Wait for the current generation operation to finish."
       : !sourceAudioFile
-        ? t("Choose a media file first.")
+        ? "Choose a media file first."
         : !generatorId
-          ? t("The chart generation engine is unavailable.")
+          ? "The chart generation engine is unavailable."
           : selectedGeneratorSetup?.ready === false
-            ? selectedGeneratorSetup.message || t("Download the model in Settings.")
+            ? selectedGeneratorSetup.message || "Open Setup to install the chart generation package."
             : spaceShort
-              ? t("Not enough space on this device: the model needs {needed} MB, about {free} MB is free.", { needed: spaceShort.neededMb, free: spaceShort.freeMb })
+              ? `Not enough space on this device: the model needs ${spaceShort.neededMb} MB, about ${spaceShort.freeMb} MB is free.`
               : "";
 
   return (
@@ -102,22 +96,22 @@ export default function Console({ project }) {
             <li className="console-step">
               <span className="step-num">1</span>
               <div>
-                <b>{t("Add media")}</b>
-                <small>{t("Drop a song, video or song folder on the stage.")}</small>
+                <b>Add media</b>
+                <small>Drop a song, video or song folder on the stage.</small>
               </div>
             </li>
             <li className="console-step">
               <span className="step-num">2</span>
               <div>
-                <b>{t("Pick settings")}</b>
-                <small>{t("Model, difficulty, and style.")}</small>
+                <b>Pick settings</b>
+                <small>Model, difficulty, and style.</small>
               </div>
             </li>
             <li className="console-step">
               <span className="step-num">3</span>
               <div>
-                <b>{t("Generate")}</b>
-                <small>{t("Takes appear below.")}</small>
+                <b>Generate</b>
+                <small>Takes land in the deck below the preview.</small>
               </div>
             </li>
           </ol>
@@ -132,11 +126,11 @@ export default function Console({ project }) {
                       value={selectedGenerator?.id || ""}
                       onChange={(e) => selectGenerator(e.target.value)}
                       disabled={busy}
-                      aria-label={t("Chart model")}
+                      aria-label="Chart model"
                     >
                       {generatorChoices.map((generator) => (
                         <option key={generator.id} value={generator.id}>
-                          {generator.label}{isBetaGenerator(generator.id) ? ` · ${t("Beta")}` : ""}
+                          {generator.label}{isBetaGenerator(generator.id) ? " · Beta" : ""}
                         </option>
                       ))}
                     </select>
@@ -147,16 +141,16 @@ export default function Console({ project }) {
                 )}
               </div>
               {selectedGeneratorSetup && !selectedGeneratorSetup.ready && (
-                <div className="model-plate-warning">{modelDownload?.message || selectedGeneratorSetup.message}</div>
+                <div className="model-plate-warning">{selectedGeneratorSetup.message}</div>
               )}
             </div>
 
             <div className="variant-field generation-field">
               <div className="field-line">
-                <label>{t("Difficulty")}</label>
-                {visibleDifficulties.length === 1 && <small>{t("Set by this model")}</small>}
+                <label>Difficulty</label>
+                {visibleDifficulties.length === 1 && <small>fixed by this model</small>}
               </div>
-              <div className="difficulty-segments" role="radiogroup" aria-label={t("Chart difficulty")}>
+              <div className="difficulty-segments" role="radiogroup" aria-label="Chart difficulty">
                 {visibleDifficulties.map((option) => (
                   <button
                     key={option.id}
@@ -169,7 +163,7 @@ export default function Console({ project }) {
                     role="radio"
                     aria-checked={generationControls.difficulty === option.id}
                   >
-                    {t(option.name)}
+                    {option.name}
                   </button>
                 ))}
               </div>
@@ -177,8 +171,8 @@ export default function Console({ project }) {
 
             <div className="variant-field generation-field">
               <div className="field-line">
-                <label>{t("Sampling")}</label>
-                <small>{t(selectedPreset.summary)}</small>
+                <label>Sampling</label>
+                <small>{selectedPreset.summary}</small>
               </div>
               <div className="preset-grid">
                 {GENERATION_PRESETS.map((preset) => (
@@ -188,7 +182,7 @@ export default function Console({ project }) {
                     onClick={() => applyGenerationPreset(preset.id)}
                     disabled={busy}
                   >
-                    <b>{t(preset.name)}</b>
+                    <b>{preset.name}</b>
                   </button>
                 ))}
               </div>
@@ -196,7 +190,9 @@ export default function Console({ project }) {
 
             <div className={"variant-field generation-field style-field" + (hasKnobs ? "" : " is-off")}>
               <div className="field-line">
-                <label>{t("Style")}</label>
+                <label>
+                  Style <span className="field-aside">auto = model picks</span>
+                </label>
                 {hasKnobs ? (
                   <button
                     type="button"
@@ -209,10 +205,10 @@ export default function Console({ project }) {
                     }
                     disabled={busy || allKnobsAuto}
                   >
-                    {t("All auto")}
+                    All auto
                   </button>
                 ) : (
-                  <small>{t("Not on this model")}</small>
+                  <small>not on this model</small>
                 )}
               </div>
               <div className="style-faders" style={{ "--knob-count": styleKnobs.length }}>
@@ -231,7 +227,7 @@ export default function Console({ project }) {
 
             <div className="variant-field generation-field">
               <div className="field-line">
-                <label>{t("Seed")}</label>
+                <label>Seed</label>
               </div>
               <div className="seed-row">
                 <div className="seed-mode">
@@ -240,7 +236,7 @@ export default function Console({ project }) {
                     onClick={() => setGenerationControls((current) => ({ ...current, seedMode: "random", seed: "" }))}
                     disabled={busy}
                   >
-                    {t("Random")}
+                    Random
                   </button>
                   <button
                     className={generationControls.seedMode === "fixed" ? "active" : ""}
@@ -253,16 +249,16 @@ export default function Console({ project }) {
                     }
                     disabled={busy}
                   >
-                    {t("Fixed")}
+                    Fixed
                   </button>
                 </div>
                 <input
                   inputMode="numeric"
                   value={generationControls.seed}
-                  placeholder={generationControls.seedMode === "random" ? t("random") : t("Seed")}
+                  placeholder={generationControls.seedMode === "random" ? "random" : "Seed"}
                   disabled={busy || generationControls.seedMode === "random"}
                   onChange={(e) => updateGenerationControl("seed", e.target.value.replace(/[^\d-]/g, ""))}
-                  aria-label={t("Variation seed")}
+                  aria-label="Variation seed"
                 />
                 <button
                   className="seed-spark"
@@ -274,8 +270,8 @@ export default function Console({ project }) {
                     }))
                   }
                   disabled={busy}
-                  title={t("Pick fixed seed")}
-                  aria-label={t("Pick fixed seed")}
+                  title="Pick fixed seed"
+                  aria-label="Pick fixed seed"
                 >
                   <I.spark />
                 </button>
@@ -284,10 +280,11 @@ export default function Console({ project }) {
 
             <div className="variant-field generation-field lead-in-field">
               <div className="lead-in-label">
-                <label>{t("Lead-in silence")}</label>
-                <small>{usesSourceChartSync ? t("Set by the imported chart") : t("Added before the song")}</small>
+                <label>Lead-in silence</label>
+                <small>{usesSourceChartSync ? "fixed by the imported chart" : "silence added before the song"}</small>
               </div>
               <div className="lead-in-row">
+                <span>sec</span>
                 <input
                   type="number"
                   inputMode="decimal"
@@ -298,9 +295,8 @@ export default function Console({ project }) {
                   placeholder="0"
                   disabled={busy || usesSourceChartSync}
                   onChange={(e) => updateAdvancedNumberControl("leadInSilenceSeconds", e.target.value)}
-                  aria-label={t("Lead-in silence seconds")}
+                  aria-label="Lead-in silence seconds"
                 />
-                <span>s</span>
               </div>
             </div>
 
@@ -312,8 +308,8 @@ export default function Console({ project }) {
             >
               <I.gear />
               <span className="more-settings-text">
-                <b>{t("More settings")}</b>
-                <small title={changed.join(" · ")}>{changed.length ? changed.join(" · ") : t("Timing, solos, sampling")}</small>
+                <b>More settings</b>
+                <small title={changed.join(" · ")}>{changed.length ? changed.join(" · ") : "Separation, timing, solos, sampling"}</small>
               </span>
               <I.chevRight />
             </button>
@@ -322,47 +318,35 @@ export default function Console({ project }) {
               <button
                 className={
                   "gen-cta" +
-                  (!sourceAudioFile && !runActive && !modelDownload ? " needs-input" : "") +
-                  (runActive ? " is-stop" : "")
+                  (!sourceAudioFile && !runActive ? " needs-input" : "") +
+                  (runActive && stopping ? " is-busy" : "")
                 }
-                onClick={runActive ? handleStopGenerate : modelDownload ? downloadSelectedModel : handleGenerate}
+                onClick={runActive ? handleStopGenerate : handleGenerate}
                 disabled={
                   runActive
                     ? stopping
-                    : modelDownload
-                      ? busy || modelDownload.installing || modelDownload.waiting
-                      : busy || !sourceAudioFile || !generatorId || selectedGeneratorSetup?.ready === false || Boolean(spaceShort)
+                    : busy || !sourceAudioFile || !generatorId || selectedGeneratorSetup?.ready === false || Boolean(spaceShort)
                 }
                 aria-describedby="generate-cta-reason"
-                title={generateDisabledReason || (modelDownload ? modelDownload.action : t("Generate a chart"))}
+                title={generateDisabledReason || "Generate a chart"}
               >
                 {!generatorId && !runActive ? (
-                  t("Engine unavailable")
-                ) : modelDownload?.installing && !runActive ? (
-                  <>
-                    <ProgressRing value={modelDownload.percent} /> {modelDownload.percent != null ? t("Downloading {percent}%", { percent: modelDownload.percent }) : t("Downloading…")}
-                  </>
-                ) : modelDownload && !runActive ? (
-                  <>
-                    <I.download /> {modelDownload.action}{modelDownload.size ? ` · ${modelDownload.size}` : ""}
-                  </>
+                  "Engine unavailable"
                 ) : selectedGeneratorSetup?.ready === false && !runActive ? (
-                  t("Setup required")
+                  "Setup required"
                 ) : stopping ? (
                   <>
-                    <span className="cta-spinner" aria-hidden="true" /> {t("Stopping…")}
+                    <span className="cta-spinner" aria-hidden="true" /> Stopping…
                   </>
                 ) : runActive ? (
-                  <>
-                    <I.close /> {t("Stop")}
-                  </>
+                  "Stop"
                 ) : pendingDownloadMb != null ? (
                   <>
-                    <I.boltFill /> {t("Download and generate")}{pendingDownloadMb ? ` · ${pendingDownloadMb} MB` : ""}
+                    Download and generate{pendingDownloadMb ? ` · ${pendingDownloadMb} MB` : ""} <I.boltFill />
                   </>
                 ) : (
                   <>
-                    <I.boltFill /> {t("Generate chart")}
+                    Generate chart <I.boltFill />
                   </>
                 )}
               </button>
@@ -370,16 +354,15 @@ export default function Console({ project }) {
               <div className={"reused-line" + (reusedFrom || spaceShort ? "" : " is-empty")} aria-live="polite">
                 {!reusedFrom && spaceShort && !runActive && (
                   <span className="reused-name is-warn" title={generateDisabledReason}>
-                    <I.download /> {t("Needs {needed} MB, about {free} MB free. Remove models in Settings.", { needed: spaceShort.neededMb, free: spaceShort.freeMb })}
+                    <I.download /> Needs {spaceShort.neededMb} MB, about {spaceShort.freeMb} MB free. Remove models in Settings.
                   </span>
                 )}
                 {reusedFrom && (
                   <>
                     <span className="version-badge">{reusedFrom.badge}</span>
                     <span className="reused-name" title={reusedFrom.name}>
-                      {reusedSettingsMatch
-                        ? t("Same settings as {take}", { take: reusedFrom.name })
-                        : t("Based on {take}", { take: reusedFrom.name })}
+                      {reusedSettingsMatch ? "Same settings as " : "Based on "}
+                      {reusedFrom.name}
                     </span>
                   </>
                 )}
@@ -400,8 +383,8 @@ export default function Console({ project }) {
           />
           {project.canRetryUsingCpu && (
             <div className="rail-toast" role="alert">
-              <p>{t("Hardware acceleration failed. Try the same song and options using CPU.")}</p>
-              <button type="button" className="btn" onClick={project.handleRetryUsingCpu}>{t("Retry using CPU")}</button>
+              <p>Hardware acceleration failed. Try the same song and options using CPU.</p>
+              <button type="button" className="btn" onClick={project.handleRetryUsingCpu}>Retry using CPU</button>
             </div>
           )}
         </section>

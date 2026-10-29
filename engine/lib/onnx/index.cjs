@@ -17,7 +17,7 @@ module.exports = {
   ...require("./forceSolo.mjs"),
   ...require("./chartTokens.mjs"),
   ...require("./inpaint.mjs"),
+  ...require("./beatDiffusion.mjs"),
   ...require("./resample.mjs"),
-  ...require("./songMap.mjs"),
   ...require("./pipeline.mjs"),
 };
