@@ -1136,6 +1136,8 @@ async function generateOnnx(job, jobPath, { lifecycle = createGenerationLifecycl
         songName: job.title || (job.metadata && job.metadata.title) || "Autochart",
         ...partial,
       }),
+      // beat-diffusion models: every step, for the live score
+      onDiffusion: (detail) => emit({ type: "beat_diffusion", stage: "transcription", ...detail }),
     });
     const { tokens, structure, forceSolo, forcedSolo, syncLines, nBeats, descNames, bins, useCfg } = transcription;
     const decoderSettings = {

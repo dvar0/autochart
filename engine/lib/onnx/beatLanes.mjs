@@ -14,6 +14,10 @@ import {
   OPEN_TOKEN,
   INTENSITY_BASE,
   TICKS_PER_BEAT,
+  MOD_HOPO_TOKEN,
+  MOD_TAP_TOKEN,
+  SUS_BASE,
+  SUSTAIN_BUCKET_TICKS,
 } from "./chartEventStream.mjs";
 
 export const SOLO_START_TOKEN = 152;
@@ -59,6 +63,38 @@ export function joinStream(prefix, beats) {
 
 export function hasNotes(beat) {
   return beat.some((t) => POS_BASE <= t && t < INTENSITY_BASE);
+}
+
+// One beat's notes for the live score: [position (48ths of the beat), fret
+// bitmap (0 = open), sustain (48ths), flags (1 HOPO, 2 tap)] per note event.
+export function beatNotes(beat) {
+  const out = [];
+  let pos = null;
+  let flags = 0;
+  for (const t of beat) {
+    if (POS_BASE <= t && t < NOTE_BASE) pos = t - POS_BASE;
+    else if (t === MOD_HOPO_TOKEN) flags |= 1;
+    else if (t === MOD_TAP_TOKEN) flags |= 2;
+    else if (NOTE_BASE <= t && t <= OPEN_TOKEN) {
+      if (pos == null) continue;
+      out.push([pos, t === OPEN_TOKEN ? 0 : t - NOTE_BASE + 1, 0, flags]);
+      pos = null;
+      flags = 0;
+    } else if (SUS_BASE <= t && t < INTENSITY_BASE && out.length && !out[out.length - 1][2]) {
+      out[out.length - 1][2] = SUSTAIN_BUCKET_TICKS[t - SUS_BASE];
+    }
+  }
+  return out;
+}
+
+// One beat's structure lane for the live score: [section label (index into
+// the model's section types, -1 for none), 1 if a section starts here, 1 if
+// in a solo, 1 if in star power].
+export function laneMarks(lane) {
+  const label = lane.length && LANE_SECTION_BASE <= lane[0] && lane[0] < LANE_SECTION_START ? lane[0] - LANE_SECTION_BASE : -1;
+  const solo = lane.includes(LANE_SOLO_IN) || lane.includes(LANE_SOLO_START);
+  const star = lane.includes(LANE_STAR_IN) || firstIn(lane, LANE_STAR_START, LANE_STAR_START + LANE_STAR_SKIPS) != null;
+  return [label, lane.includes(LANE_SECTION_START) ? 1 : 0, solo ? 1 : 0, star ? 1 : 0];
 }
 
 // A bar's note content (markers left out) as a key for exact-repeat

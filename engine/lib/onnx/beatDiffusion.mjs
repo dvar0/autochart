@@ -406,6 +406,7 @@ export class BeatDiffusionDecoder {
       const nCommit = Math.max(1, hidden.length - keepHidden);
       const states = await this.beatStates(audio, beats, lanes, prefixes, hidden);
       const { beats: sampled, confidence } = await this.sampleBeats(states, hidden.length * batch, LANE_NOTES, kw);
+      const raw = kw.onStep ? Float32Array.from(confidence) : null;
       const noiseScale = gumbelScale * (1.0 - (step + 1) / nSteps);
       if (noiseScale > 0 && nCommit < hidden.length) {
         const w = fround(noiseScale);
@@ -414,8 +415,11 @@ export class BeatDiffusionDecoder {
           confidence[k] = fround(confidence[k] + fround(w * fround(-Math.log(-Math.log(u)))));
         }
       }
-      for (const k of stableOrder(confidence, true).slice(0, nCommit)) beats[hidden[k]] = sampled[k];
-      if (kw.onStep) kw.onStep(step + 1, nSteps, beats);
+      const chosen = stableOrder(confidence, true).slice(0, nCommit);
+      for (const k of chosen) beats[hidden[k]] = sampled[k];
+      // detail for the live score: every hidden beat's proposal and its
+      // confidence before the noise, and the beats committed this step
+      if (kw.onStep) kw.onStep(step + 1, nSteps, beats, { hidden, sampled, confidence: raw, committed: chosen.map((k) => hidden[k]) });
     }
     return beats.map((b) => (b == null ? [] : b));
   }
@@ -482,7 +486,7 @@ export class BeatDiffusionDecoder {
     reviseSteps = SAMPLER_DEFAULTS.reviseSteps,
     gumbelScale = SAMPLER_DEFAULTS.gumbelScale,
     laneTemperature = null, laneTopP = null,
-    onProgress = null, trace = null,
+    onProgress = null, onDetail = null, trace = null,
   }) {
     const cond = prefix.filter((t) => t !== BOS_TOKEN);
     const guidance = uncondPrefix && guidanceScale !== 1.0 ? Number(guidanceScale) : 1.0;
@@ -504,6 +508,18 @@ export class BeatDiffusionDecoder {
     const report = (phase, before, frac, beats) => {
       if (onProgress) onProgress({ phase, fraction: Math.min(1, (before + frac) / totalUnits), beats });
     };
+    // onDetail gets each step as it happens, for the live score:
+    // layout {written, lanes}, step {round, step, total, hidden, sampled,
+    // confidence, committed}, check {round}, redraw {round, picked, repeats}
+    const detail = (event) => { if (onDetail) onDetail(event); };
+    const writerStep = (before, beatsNow) => (t, total, lanesNow) => {
+      if (t % 16 === 0 || t === n) report("structure", before, t, beatsNow);
+      detail({ kind: "layout", written: t, total, lanes: lanesNow });
+    };
+    const fillStep = (round, onReport) => (s, total, current, info) => {
+      onReport(s, total, current);
+      detail({ kind: "step", round, step: s, total, ...info });
+    };
     const kw = { temperature, topP, rng, guidance };
     const laneKw = {
       ...kw,
@@ -515,19 +531,19 @@ export class BeatDiffusionDecoder {
     let lanes;
     if (structureOrder === "first") {
       lanes = await this.writeStructure(audioStates, empty, prefixes, batch, {
-        ...laneKw, onStep: (t) => { if (t % 16 === 0 || t === n) report("structure", 0, t, null); },
+        ...laneKw, onStep: writerStep(0, null),
       });
       beats = await this.fill(audioStates, empty, lanes, prefixes, batch, {
         ...kw, steps: draftSteps, gumbelScale,
-        onStep: (s, total, current) => report("draft", units.structure, (units.draft * s) / total, current),
+        onStep: fillStep(0, (s, total, current) => report("draft", units.structure, (units.draft * s) / total, current)),
       });
     } else if (structureOrder === "notes_first") {
       beats = await this.fill(audioStates, empty, empty, prefixes, batch, {
         ...kw, steps: draftSteps, gumbelScale,
-        onStep: (s, total, current) => report("draft", 0, (units.draft * s) / total, current),
+        onStep: fillStep(0, (s, total, current) => report("draft", 0, (units.draft * s) / total, current)),
       });
       lanes = await this.writeStructure(audioStates, beats, prefixes, batch, {
-        ...laneKw, onStep: (t) => { if (t % 16 === 0 || t === n) report("structure", units.draft, t, beats); },
+        ...laneKw, onStep: writerStep(units.draft, beats),
       });
     } else {
       throw new Error("structure-writer models draft in order first or notes_first");
@@ -540,6 +556,7 @@ export class BeatDiffusionDecoder {
     for (let round = 0; round < reviseRounds; round += 1) {
       const before = units.structure + units.draft + round * roundUnits;
       const fraction = reviseFraction / 2 ** round;
+      detail({ kind: "check", round: round + 1 });
       const scores = await this.scoreBeats(audioStates, beats, lanes, prefixes, batch, guidance);
       const barScores = new Float32Array(bars.length);
       bars.forEach(([s, e], i) => {
@@ -550,6 +567,7 @@ export class BeatDiffusionDecoder {
       report("revise", before, roundUnits / 2, beats);
       const nPick = Math.max(1, roundHalfEven(fraction * bars.length));
       const picked = new Set(stableOrder(barScores, false).slice(0, nPick));
+      const weakest = new Set(picked);
       // exact repeats of a picked bar are re-masked with it, so the copies are charted together
       const byContent = new Map();
       bars.forEach(([s, e], i) => {
@@ -566,10 +584,16 @@ export class BeatDiffusionDecoder {
         const [s, e] = bars[i];
         for (let b = s; b < e; b += 1) hidden[b] = null;
       }
+      detail({
+        kind: "redraw",
+        round: round + 1,
+        picked: [...weakest].sort((a, b) => a - b).map((i) => bars[i]),
+        repeats: [...picked].filter((i) => !weakest.has(i)).sort((a, b) => a - b).map((i) => bars[i]),
+      });
       if (trace) trace.revisedBars.push([...picked].map((i) => bars[i]).sort((a, b) => a[0] - b[0] || a[1] - b[1]));
       beats = await this.fill(audioStates, hidden, lanes, prefixes, batch, {
         ...kw, steps: reviseSteps, gumbelScale: 0,
-        onStep: (s, total, current) => report("revise", before + roundUnits / 2, (roundUnits / 2) * (s / total), current),
+        onStep: fillStep(round + 1, (s, total, current) => report("revise", before + roundUnits / 2, (roundUnits / 2) * (s / total), current)),
       });
     }
     return joinStream(cond, mergeLanes(beats, lanes));

@@ -14,7 +14,7 @@ import { loadEncoderSessions, loadDecoderSession, generate, makeRng } from "./tr
 import { generateWithForcedSolo } from "./forceSolo.mjs";
 import * as stream from "./chartEventStream.mjs";
 import { BeatDiffusionDecoder, beatDiffusionStage, encodeAudio, loadBeatDiffusion } from "./beatDiffusion.mjs";
-import { LANE_VOCAB_KEYS, barStartBeats, decodeStarPower, joinStream, starPowerChartLines } from "./beatLanes.mjs";
+import { LANE_VOCAB_KEYS, barStartBeats, beatNotes, decodeStarPower, joinStream, laneMarks, laneStarPhrases, starPowerChartLines } from "./beatLanes.mjs";
 import { disposeGpuTensor } from "./transcribe.mjs";
 
 const VOCAB_KEYS = ["DIFF_BASE", "DESC_BASE", "N_DESCRIPTORS", "DESCRIPTOR_BIN_COUNT", "VOCAB_SIZE"];
@@ -134,12 +134,12 @@ export async function transcribe({
   manifest, device, settings, knobNames,
   fullMono, stemMonos = null, melTables = null, audioDuration,
   beatTimes, resolution, offset = 0, syncLines = null,
-  log = null, onDevice = null, onPartial = null,
+  log = null, onDevice = null, onPartial = null, onDiffusion = null,
 }) {
   if (beatDiffusionStage(manifest)) {
     return transcribeBeatDiffusion({
       manifest, device, settings, knobNames, fullMono, stemMonos, melTables, audioDuration,
-      beatTimes, resolution, offset, syncLines, log, onDevice, onPartial,
+      beatTimes, resolution, offset, syncLines, log, onDevice, onPartial, onDiffusion,
     });
   }
   const transcriberStage = transcriberStageOf(manifest);
@@ -322,11 +322,12 @@ export async function transcribe({
 // features as the transcriber, then the structure writer, the note draft and
 // the revisions instead of the autoregressive decode. Same result shape as
 // transcribe. Partial charts show the beats committed so far, wherever they are.
+// onDiffusion gets every step for the live score (diffusionEvents below).
 async function transcribeBeatDiffusion({
   manifest, device, settings, knobNames,
   fullMono, stemMonos = null, melTables = null, audioDuration,
   beatTimes, resolution, offset = 0, syncLines = null,
-  log = null, onDevice = null, onPartial = null,
+  log = null, onDevice = null, onPartial = null, onDiffusion = null,
 }) {
   const stage = transcriberStageOf(manifest);
   const modelConfig = stage.modelConfig || {};
@@ -371,6 +372,9 @@ async function transcribeBeatDiffusion({
     log,
   });
   const beatMelShape = [1, nBeats, channelOrder.length, 80, 32];
+  const barStarts = barStartBeats(finalSyncLines, resolution, nBeats);
+  const live = diffusionEvents(onDiffusion, stage.structure);
+  live.plan(nBeats, beatTimes, barStarts);
 
   const knobs = settings.knobs || {};
   const bins = descNames.map((name) => {
@@ -395,7 +399,6 @@ async function transcribeBeatDiffusion({
     ? "cpu" : sessionDevice(model.sessions.head, device) || device;
   if (onDevice) onDevice(executionProvider);
   const sampler = { ...(stage.sampler || {}) };
-  const barStarts = barStartBeats(finalSyncLines, resolution, nBeats);
   const greedy = settings.temperature <= 0;
   if (log) {
     log(`transcription: beat diffusion (device=${executionProvider}, ${greedy ? "greedy" : "sampled"}, T=${settings.temperature}, top_p=${settings.topP}, seed=${settings.seed}, ${useCfg ? `CFG w=${settings.guidanceScale}` : "no CFG"}, draft ${sampler.draftSteps} steps, ${sampler.reviseRounds} revisions, ${barStarts.length} bars)`);
@@ -451,10 +454,12 @@ async function transcribeBeatDiffusion({
       ...sampler,
       gumbelScale: greedy ? 0 : sampler.gumbelScale,
       onProgress: (progress) => emitPartial(progress),
+      onDetail: live.detail,
     });
   } finally {
     disposeGpuTensor(audioStates);
   }
+  live.done();
   const elapsed = Math.round((Date.now() - t0) / 10) / 100;
   if (log) log(`transcription: ${tokens.length} tokens in ${elapsed}s (graph calls ${JSON.stringify(decoder.calls)})`);
   emitPartial({ phase: "done", fraction: 1, beats: null }, true);
@@ -473,6 +478,56 @@ async function transcribeBeatDiffusion({
     useCfg,
     prefix: { cond: prefixTokens, uncond: uncondPrefixTokens },
     featureBuild: { refDb, nFramesFinal, nBeats, maxBeats, channelOrder, beatMelShape },
+  };
+}
+
+// The live score's events, small enough to stream: the beat grid first, then
+// the structure as it is written (batched), every draft and redraw step (the
+// beats committed, and every still-hidden beat's proposal with its
+// confidence), and each revision's check and picked bars.
+function diffusionEvents(onDiffusion, structure) {
+  if (!onDiffusion) return { plan() {}, detail: null, done() {} };
+  let sent = 0;
+  let lastLayoutAt = 0;
+  const round2 = (x) => Math.round(x * 100) / 100;
+  return {
+    plan(nBeats, beatTimes, barStarts) {
+      onDiffusion({
+        kind: "plan",
+        nBeats,
+        beatTimes: Array.from(beatTimes.slice(0, nBeats + 1), (t) => Math.round(t * 1000) / 1000),
+        bars: barStarts,
+        sectionTypes: Array.isArray(structure?.SECTION_TYPES) ? structure.SECTION_TYPES.map(String) : null,
+      });
+    },
+    detail(event) {
+      if (event.kind === "layout") {
+        const now = Date.now();
+        if (event.written < event.total && now - lastLayoutAt < 90) return;
+        lastLayoutAt = now;
+        onDiffusion({
+          kind: "layout",
+          from: sent,
+          marks: event.lanes.slice(sent, event.written).map(laneMarks),
+          stars: laneStarPhrases(event.lanes.slice(0, event.written)).map(([first, , lastBeat]) => [first, lastBeat + 1]),
+        });
+        sent = event.written;
+      } else if (event.kind === "step") {
+        const committed = new Set(event.committed);
+        const set = [];
+        const ghosts = [];
+        event.hidden.forEach((beat, k) => {
+          if (committed.has(beat)) set.push([beat, beatNotes(event.sampled[k])]);
+          else ghosts.push([beat, beatNotes(event.sampled[k]), round2(event.confidence[k])]);
+        });
+        onDiffusion({ kind: "step", round: event.round, step: event.step, total: event.total, set, ghosts });
+      } else {
+        onDiffusion(event);
+      }
+    },
+    done() {
+      onDiffusion({ kind: "done" });
+    },
   };
 }
 
