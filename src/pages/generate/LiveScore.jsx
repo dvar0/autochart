@@ -331,26 +331,15 @@ function drawBase(ctx, L, grid, theme, wave) {
     ctx.beginPath();
     ctx.roundRect(x0, row.y + 2, w, SECTION_H - 5, 4);
     ctx.fill();
-    for (let lane = 0; lane < 5; lane += 1) {
-      const y = row.laneY + lane * laneH;
-      ctx.fillStyle = lane % 2 === 0
-        ? (theme.dark ? "rgba(255,255,255,0.018)" : "rgba(255,255,255,0.22)")
-        : (theme.dark ? "rgba(255,255,255,0.045)" : "rgba(74,69,133,0.035)");
-      ctx.fillRect(x0, y, w, laneH);
-    }
+    // the lanes: one soft panel; at this size the notes' colors mark the lanes
+    ctx.fillStyle = theme.dark ? "rgba(255,255,255,0.035)" : "rgba(255,255,255,0.55)";
+    ctx.beginPath();
+    ctx.roundRect(x0, row.laneY, w, laneH * 5, 5);
+    ctx.fill();
     if (wave) {
       const strength = grid.real ? (theme.dark ? 0.16 : 0.13) : (theme.dark ? 0.06 : 0.05);
       drawWave(ctx, L, row, wave, alpha(theme.textDim, strength));
     }
-    ctx.strokeStyle = alpha(theme.borderSoft, theme.dark ? 0.6 : 0.75);
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let lane = 1; lane < 5; lane += 1) {
-      const y = Math.round(row.laneY + lane * laneH) - 0.5;
-      ctx.moveTo(x0, y);
-      ctx.lineTo(x1, y);
-    }
-    ctx.stroke();
     // time and, once the beat is known, the bar number in the gutter
     ctx.textAlign = "right";
     ctx.textBaseline = "top";
@@ -369,11 +358,11 @@ function drawBase(ctx, L, grid, theme, wave) {
       }
       ctx.stroke();
     }
-    ctx.strokeStyle = alpha(theme.purple, theme.dark ? 0.42 : 0.28);
+    ctx.strokeStyle = alpha(theme.purple, theme.dark ? 0.3 : 0.2);
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    for (let b = row.start; b <= row.end; b += 1) {
-      if (!barStart[b] && b !== row.end) continue;
+    for (let b = row.start + 1; b < row.end; b += 1) {
+      if (!barStart[b]) continue;
       const x = Math.round(beatX(L, row, b)) + 0.5;
       ctx.moveTo(x, row.laneY);
       ctx.lineTo(x, row.stripY);
@@ -482,7 +471,7 @@ function drawFrame(ctx, L, score, theme, base, sprites, t, dpr) {
   }
 
   // beats not settled yet are slightly dimmed
-  const dimAlpha = 0.3;
+  const dimAlpha = 0.25;
   const fillLanes = (row, x0, x1) => ctx.fillRect(x0, row.laneY, x1 - x0, laneH * 5);
   for (let b = 0; b < score.nBeats;) {
     if (score.notes[b] == null) {
@@ -601,7 +590,8 @@ function drawFrame(ctx, L, score, theme, base, sprites, t, dpr) {
   for (let b = 0; b < score.nBeats; b += 1) {
     if (score.prev[b]?.length) drawNotes(b, score.prev[b], 0.22, 1, false);
   }
-  const ghostIn = Math.min(1, (t - score.ghostAt) / GHOST_FADE_MS);
+  // proposals change every step; they fade in once, when a pass starts
+  const ghostIn = Math.min(1, (t - score.phaseAt) / GHOST_FADE_MS);
   for (let b = 0; b < score.nBeats; b += 1) {
     const ghost = score.ghosts[b];
     if (!ghost || !ghost[0].length || score.notes[b]) continue;
