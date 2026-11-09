@@ -4,12 +4,19 @@
 // before running a stage; stages reach the runtime only through these calls.
 //
 // A host provides:
-//   createSession(source, { device, preferredOutputLocation, log }) -> session
+//   createSession(source, { device, preferredOutputLocation, cpuGraph, gpuGraph, log }) -> session
+//     (cpuGraph { name, rewrite(bytes) }: a CPU session loads rewrite's graph
+//     when it returns one; gpuGraph { name, rewrite(bytes), preferredOutputLocation }
+//     the same for a WebGPU session, where the host supports it)
 //   createRawSession(source, sessionOptions) -> session, with no device policy
 //   tensor(type, data, dims) -> ort.Tensor
 //   sessionDevice(session, fallback) -> "cpu" | "webgpu" | ...
 //   graphSource(manifest, role) -> what createSession loads for that graph
 //   loadTables(manifest, file) -> Map of the npz's arrays (see parseNpz)
+// and may provide:
+//   hardwareThreads() -> logical CPU count
+//   startStftWorkers(count) -> worker adapters (see workerPool.mjs), or null
+//     where workers can't start; each runs stftTasks.mjs
 
 let host = null;
 
@@ -34,8 +41,10 @@ export function tensor(type, data, dims) {
   return current().tensor(type, data, dims);
 }
 
-export function runSession(session, inputs) {
-  return session.run(inputs);
+// fetches (optional): output tensors to write into, by name (null lets the
+// session allocate that output).
+export function runSession(session, inputs, fetches = null) {
+  return fetches ? session.run(inputs, fetches) : session.run(inputs);
 }
 
 export function sessionDevice(session, fallback = null) {
@@ -48,4 +57,20 @@ export function graphPath(manifest, role) {
 
 export function loadTables(manifest, file) {
   return current().loadTables(manifest, file);
+}
+
+export function hardwareThreads() {
+  const h = current();
+  return h.hardwareThreads ? h.hardwareThreads() : 1;
+}
+
+// Null when the host has no workers: the caller stays on its own thread.
+export function startStftWorkers(count) {
+  const h = current();
+  if (!h.startStftWorkers || !(count > 0)) return null;
+  try {
+    return h.startStftWorkers(count) || null;
+  } catch {
+    return null;
+  }
 }

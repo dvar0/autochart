@@ -9,6 +9,7 @@ import {
 } from "react";
 import { GameEngine } from "./GameEngine.js";
 import { HighwayRenderer } from "./HighwayRenderer.js";
+import { t } from "../i18n/index.js";
 import HighwayBackground from "./HighwayBackground.jsx";
 import { annotateNotes, markStarNotes, resolveStarPhrases } from "./noteFlags.js";
 import { hasElectronLibrary } from "../services/runtimeBridge.js";
@@ -34,9 +35,9 @@ function computeBeats(tempoMap, resolution, endTime) {
   const beats = [];
   if (!tempoMap || !resolution) return beats;
   for (let tick = 0; ; tick += resolution) {
-    const t = tempoMap.tickToSeconds(tick);
-    if (t > endTime + 2) break;
-    beats.push(t);
+    const seconds = tempoMap.tickToSeconds(tick);
+    if (seconds > endTime + 2) break;
+    beats.push(seconds);
     if (beats.length > 200000) break;
   }
   return beats;
@@ -197,6 +198,8 @@ function createJoinedRendererAdapter(getStates, getEngine) {
 function JoinedHighwayCompare(
   {
     charts = [],
+    // "side": all highways in one row. "grid": two per row, tiled.
+    layout = "side",
     audioBuffer,
     background,
     muted = false,
@@ -283,15 +286,20 @@ function JoinedHighwayCompare(
   const syncVideo = useCallback((time, play) => {
     const video = videoRef.current;
     if (!video) return;
-    const mediaTime = Math.max(0, time - resolvedVideoOffset);
-    if (Math.abs(video.currentTime - mediaTime) > 0.3) {
+    // The song clock is chart time (the chart's Offset taken off the audio's);
+    // the video goes with the audio.
+    const audioTime = time + (Number(engineRef.current?.chartOffset) || 0);
+    const mediaTime = Math.max(0, audioTime - resolvedVideoOffset);
+    // Playing, a little drift is fine and seeking would stutter. Paused, the
+    // frame should be the one at the playhead.
+    if (Math.abs(video.currentTime - mediaTime) > (play ? 0.3 : 0.05)) {
       try {
         video.currentTime = mediaTime;
       } catch {
         // Metadata may not be ready yet.
       }
     }
-    if (play && time >= resolvedVideoOffset) video.play().catch(() => {});
+    if (play && audioTime >= resolvedVideoOffset) video.play().catch(() => {});
     else video.pause();
   }, [resolvedVideoOffset]);
 
@@ -381,7 +389,7 @@ function JoinedHighwayCompare(
     };
 
     if (!audioBuffer) {
-      setError("Audio is not loaded for this project.");
+      setError(t("Audio is not loaded for this project."));
       return () => {
         cancelled = true;
       };
@@ -416,7 +424,7 @@ function JoinedHighwayCompare(
           .map((chart, index) => prepareRenderState(chart, canvasRefs.current[index], index))
           .filter(Boolean);
         statesRef.current = states;
-        if (!states.length) throw new Error("No chart lanes are available for joined compare.");
+        if (!states.length) throw new Error(t("No chart lanes are available for joined compare."));
 
         motionMq = window.matchMedia("(prefers-reduced-motion: reduce)");
         adapter.setReduceMotion(motionMq.matches);
@@ -468,6 +476,13 @@ function JoinedHighwayCompare(
     };
   }, [redrawCurrent]);
 
+  // Switching layout keeps the engine and playback; only the canvases change
+  // size, which the stage's ResizeObserver doesn't see.
+  useEffect(() => {
+    const rafId = requestAnimationFrame(redrawCurrent);
+    return () => cancelAnimationFrame(rafId);
+  }, [layout, redrawCurrent]);
+
   useEffect(() => {
     const engine = engineRef.current;
     if (background?.type === "video" && engine) syncVideo(engine.songTime, playing);
@@ -480,7 +495,7 @@ function JoinedHighwayCompare(
       <div className="highway-wrap preview-stage joined-compare-stage" ref={stageRef}>
         <HighwayBackground background={background} videoRef={videoRef} onVideoReady={() => syncVideo(engineRef.current?.songTime || 0, Boolean(engineRef.current?.running))} />
         <div
-          className={`joined-highway-grid joined-highway-grid-${visibleCharts.length || 1}`}
+          className={`joined-highway-grid joined-highway-grid-${visibleCharts.length || 1} is-${layout === "grid" ? "grid" : "side"}`}
           style={{ "--joined-count": visibleCharts.length || 1 }}
         >
           {visibleCharts.map((chart, index) => (
@@ -493,16 +508,16 @@ function JoinedHighwayCompare(
               />
               <div className="joined-highway-label">
                 <span className="compare-badge">{chart.badge || index + 1}</span>
-                <span className="joined-highway-name" title={chart.name || "Chart"}>
-                  {chart.name || "Chart"}
+                <span className="joined-highway-name" title={chart.name || t("Chart")}>
+                  {chart.name || t("Chart")}
                 </span>
               </div>
             </div>
           ))}
         </div>
-        {!visibleCharts.length && <div className="highway-empty">Choose two chart versions to compare.</div>}
+        {!visibleCharts.length && <div className="highway-empty">{t("Choose two chart versions to compare.")}</div>}
         {visibleCharts.length > 0 && !ready && !error && (
-          <div className="highway-empty highway-loading">Loading joined compare…</div>
+          <div className="highway-empty highway-loading">{t("Loading compare…")}</div>
         )}
         {error && <div className="highway-empty play-error">{error}</div>}
       </div>

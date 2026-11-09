@@ -11,8 +11,9 @@
   "generators": [
     {
       "id": "autochart.fretformer.v1-onnx",
-      "label": "Fretformer",
+      "label": "Fretformer 1",
       "titleTag": "Fretformer",
+      "availability": "installed",
       "description": "Fully-local ONNX chart engine (Demucs separation -> Beat This detection -> transcriber) running entirely on onnxruntime-node. GPU-accelerated via WebGPU with automatic CPU fallback; no Python at runtime.",
       "status": "stable",
       "platforms": [
@@ -52,7 +53,7 @@
       "label": "Fretformer 2",
       "titleTag": "Fretformer 2",
       "badge": "New",
-      "description": "Six-stem separation, style knobs, and solo and section markers. Comes with Fill-in.",
+      "description": "Six-stem separation, style knobs, and solo and section markers. Comes with Inpaint.",
       "status": "stable",
       "platforms": [
         "linux",
@@ -145,7 +146,7 @@
       "label": "Fretformer 2 Lite",
       "titleTag": "Fretformer 2 Lite",
       "badge": "Lite",
-      "description": "For slower computers: skips stem separation, so it follows the melody less closely. Has its own Fill-in.",
+      "description": "For slower computers: skips stem separation, so it follows the melody less closely. Has its own Inpaint model.",
       "status": "experimental",
       "availability": "installed",
       "platforms": [

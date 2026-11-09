@@ -33,10 +33,11 @@ const DEFAULT_SETTINGS = {
   hardwareMode: "auto",
   updateChannel: "stable",
   theme: "system",
-  assetBaseUrl: "",
+  // "system" follows the computer's language; or "en", "es", "pt-BR".
+  language: "system",
   // Generator new projects start on; empty follows the catalog default.
   defaultGeneratorId: "",
-  // Lists beta generators (drafting with the fill-in model) in the model picker.
+  // Lists beta generators (drafting with the Inpaint model) in the model picker.
   fillInDrafts: false,
   // "Keep going" on the slow-separation offer: don't offer Fretformer 2 Lite again.
   liteOfferDeclined: false,
@@ -94,7 +95,10 @@ function normalizeSettings(settings = {}, defaults = {}) {
     ? next.updateChannel
     : DEFAULT_SETTINGS.updateChannel;
   next.theme = ["system", "light", "dark"].includes(next.theme) ? next.theme : DEFAULT_SETTINGS.theme;
-  next.assetBaseUrl = String(next.assetBaseUrl || "").trim();
+  next.language = ["system", "en", "es", "pt-BR"].includes(next.language) ? next.language : DEFAULT_SETTINGS.language;
+  // Older versions saved their model download source here, which would keep
+  // them on that revision's files after an update.
+  delete next.assetBaseUrl;
   next.defaultGeneratorId = String(next.defaultGeneratorId || "").trim();
   next.fillInDrafts = next.fillInDrafts === true;
   next.liteOfferDeclined = next.liteOfferDeclined === true;

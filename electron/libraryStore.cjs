@@ -798,13 +798,16 @@ async function listSongs(context) {
 // would otherwise cross IPC on every visit. Projects are read in full when
 // opened, exported or saved.
 async function listSongSummaries(context) {
+  const { chartTimingKey } = await import("../shared/timingSignature.js");
   return (await listSongs(context)).map((record) => ({
     ...record,
-    versions: Array.isArray(record.versions) ? record.versions.map(versionSummary) : record.versions,
+    versions: Array.isArray(record.versions)
+      ? record.versions.map((version) => versionSummary(version, chartTimingKey))
+      : record.versions,
   }));
 }
 
-function versionSummary({ chart, provenance, ...version }) {
+function versionSummary({ chart, provenance, ...version }, chartTimingKey) {
   // An imported chart keeps its text: the Library reads which difficulties it
   // ships to fill the final chart (shared/finalSlots.js importedFinalSlotSeed).
   if (version.source === "imported-chart") {
@@ -813,7 +816,8 @@ function versionSummary({ chart, provenance, ...version }) {
   const { text, ...chartRest } = chart || {};
   return {
     ...version,
-    chart: { ...chartRest, hasText: Boolean(text) },
+    // The timing key lets the Library tell when takes can't share a final chart.
+    chart: { ...chartRest, hasText: Boolean(text), timingKey: chartTimingKey(text || "") },
     ...(provenance?.sourceTransform ? { provenance: { sourceTransform: provenance.sourceTransform } } : {}),
   };
 }
@@ -1544,6 +1548,17 @@ async function saveSongToCloneHeroLibrary(userDataPath, songId, cloneHeroLibrary
   return exportSongToFolder(userDataPath, songId, destDir, options);
 }
 
+// Export all: a song folder inside the picked folder. `taken` holds the names
+// already used, so two projects with the same name both come out.
+async function exportSongIntoFolder(userDataPath, songId, folder, taken, options = {}) {
+  const song = await getSong(userDataPath, songId);
+  const base = cloneHeroSongFolderName(song);
+  let name = base;
+  for (let n = 2; taken.has(name.toLowerCase()); n += 1) name = `${base} (${n})`;
+  taken.add(name.toLowerCase());
+  return exportSongToFolder(userDataPath, songId, path.join(folder, name), options);
+}
+
 module.exports = {
   updateSong,
   patchSong,
@@ -1560,5 +1575,6 @@ module.exports = {
   getMediaAssetSource,
   exportSongToFolder,
   saveSongToCloneHeroLibrary,
+  exportSongIntoFolder,
   __test: { atomicCopySelected, assertSelectedSource },
 };

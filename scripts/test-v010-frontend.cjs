@@ -75,10 +75,39 @@ function assert(condition, message) {
     assert(typeof runtimeBridge.electronWindow()?.setFullscreen === "function", "Electron-shaped window bridge missing");
     if (browserWindow === undefined) delete global.window;
     else global.window = browserWindow;
-    const generationPipeline = await bundle("src/components/GenerationPipeline.jsx", temp);
+    const generationCatalog = await bundle("src/data/generationCatalog.js", temp);
     const shippedCatalog = require("../engine/catalog.json");
     const standardPack = shippedCatalog.packs.find((pack) => pack.id === shippedCatalog.defaults.packId);
-    assert(generationPipeline.generationDownloadSize() === generationPipeline.generationDownloadSize(standardPack), "download size fallback drifted from catalog");
+    assert(generationCatalog.generationDownloadSize() === generationCatalog.generationDownloadSize(standardPack), "download size fallback drifted from catalog");
+    const modelFamilies = await bundle("src/data/modelFamilies.js", temp);
+    const shippedManifest = require("../engine/manifest.json");
+    const installed = (...names) => shippedManifest.generators.map((generator) => ({
+      ...generator,
+      setup: { ready: names.includes(generator.id) },
+    }));
+    const V1_ID = "autochart.fretformer.v1-onnx";
+    const V2_ID = "autochart.fretformer.v2-onnx";
+    const freshInstall = installed(V2_ID, "autochart.fretformer.v2-inpaint-onnx");
+    assert(
+      modelFamilies.selectableGeneratorsFrom(freshInstall).map((generator) => generator.id).join() === V2_ID,
+      "a fresh install offers models it hasn't downloaded"
+    );
+    assert(modelFamilies.defaultGeneratorIdFrom(freshInstall) === V2_ID, "a fresh install doesn't start on Fretformer 2");
+    const upgraded = installed(V1_ID);
+    assert(modelFamilies.defaultGeneratorIdFrom(upgraded) === V2_ID, "an update with only Fretformer v1 doesn't start new projects on Fretformer 2");
+    assert(
+      modelFamilies.defaultGeneratorIdFrom(upgraded, { defaultGeneratorId: V1_ID }) === V1_ID,
+      "new projects ignored the model picked in Settings"
+    );
+    assert(
+      modelFamilies.defaultGeneratorIdFrom(upgraded.map((generator) =>
+        generator.id === V2_ID ? { ...generator, setup: { ready: false, status: "unsupported" } } : generator)) === V1_ID,
+      "new projects start on a model this computer can't run"
+    );
+    assert(modelFamilies.selectableGeneratorsFrom(upgraded).some((generator) => generator.id === V2_ID), "an update with only Fretformer v1 can't reach Fretformer 2");
+    assert(modelFamilies.savedGeneratorChoice({ generatorId: V1_ID }) === "", "a project from 0.1.0 stays on Fretformer 1");
+    assert(modelFamilies.savedGeneratorChoice({ generatorId: V1_ID, modelPicked: true }) === V1_ID, "a picked Fretformer 1 didn't stick");
+    assert(modelFamilies.savedGeneratorChoice({ generatorId: V2_ID }) === V2_ID, "a project on Fretformer 2 lost its model");
     const generationGate = await bundle("src/pages/generate/generationGate.js", temp);
     const unsupportedState = await bundle("src/pages/generate/UnsupportedGenerationState.jsx", temp);
     const unsupportedPairs = [
@@ -124,6 +153,22 @@ function assert(condition, message) {
 
     const separating = { startedAt: 3, stages: { demucs: { status: "running" } } };
     assert(progress.runIsSeparating(separating), "running Demucs stage was not reported as separation");
+
+    // The step track: a run that ended early marks the step it ended in.
+    const trackOf = (run) => progress.runSteps(run).map((step) => step.status).join(",");
+    const reachedStems = { queued: { status: "completed" }, audio: { status: "completed" }, demucs: { status: "running" } };
+    assert(
+      trackOf({ startedAt: 4, finishedAt: 5, error: "boom", stages: reachedStems }) === "completed,failed,pending,pending,pending",
+      "a failed run does not mark the step it failed in"
+    );
+    assert(
+      trackOf({ startedAt: 6, finishedAt: 7, canceled: true, stages: reachedStems }) === "completed,stopped,pending,pending,pending",
+      "a stopped run does not mark the step it stopped in"
+    );
+    assert(
+      trackOf({ startedAt: 8, finishedAt: 9, ok: true, stages: {} }) === "completed,completed,completed,completed,completed",
+      "a finished run leaves steps unfinished"
+    );
 
     // A project that ships a human-charted notes.chart reuses its sync track by
     // default; a project built from bare audio detects timing instead.
@@ -172,7 +217,7 @@ function assert(condition, message) {
       librarySource,
       hookSource,
     ] = await Promise.all([
-      fs.readFile(path.join(ROOT, "src/pages/SetupWizard.jsx"), "utf8"),
+      fs.readFile(path.join(ROOT, "src/pages/Setup.jsx"), "utf8"),
       fs.readFile(path.join(ROOT, "src/pages/Settings.jsx"), "utf8"),
       fs.readFile(path.join(ROOT, "src/pages/generate/ProjectBar.jsx"), "utf8"),
       fs.readFile(path.join(ROOT, "src/styles.css"), "utf8"),
@@ -187,10 +232,11 @@ function assert(condition, message) {
       fs.readFile(path.join(ROOT, "src/pages/Library.jsx"), "utf8"),
       fs.readFile(path.join(ROOT, "src/pages/generate/useGenerateProject.js"), "utf8"),
     ]);
-    assert(/role=\{message\.tone === "ok" \? "status" : "alert"\}/.test(setupSource), "setup messages lack semantic status roles");
-    assert(/aria-live=\{message\.tone === "ok" \? "polite" : "assertive"\}/.test(setupSource), "setup messages are not announced");
-    assert(setupSource.includes("Scan Again") && settingsSource.includes("Check files"), "model file scan actions are missing");
-    assert(setupSource.includes("Save Source") && !settingsSource.includes("Save Source"), "download-source field belongs to setup only");
+    assert(/role=\{warned \? "alert" : "status"\}/.test(setupSource), "setup messages lack semantic status roles");
+    assert(/aria-live=\{warned \? "assertive" : "polite"\}/.test(setupSource), "setup messages are not announced");
+    assert(settingsSource.includes("Check files"), "model file scan action is missing");
+    assert(!/\.(filePath|fileIndex|totalFiles)\b/.test(setupSource), "setup shows individual model files");
+    assert(!setupSource.includes("Save Source") && !settingsSource.includes("Save Source"), "the download source is set through AUTOCHART_ASSETS_BASE_URL, not a field");
     assert(projectBarSource.includes("Start new project with this media"), "source replacement does not explain that it creates a project");
     assert(!projectBarSource.includes('"Replace media"'), "misleading source-replacement label remains");
     assert(/\.setup-status\.checking\s*\{[^}]*var\(--text-dim\)[^}]*var\(--surface-2\)/.test(styles), "checking status is not neutral");
@@ -201,11 +247,11 @@ function assert(condition, message) {
     assert(JSON.stringify(targets.map((target) => target.key).sort()) === JSON.stringify(["darwin-arm64", "linux-x64", "win32-x64"]), "shared target matrix is incomplete");
     assert(appSource.includes("mainRef.current?.focus"), "page navigation does not restore focus");
     assert(railSource.includes('aria-current={page === it.id ? "page" : undefined}'), "navigation lacks current-page semantics");
-    assert(progressSource.includes('aria-label="Chart generation completion"') && progressSource.includes("aria-valuetext"), "progress bar lacks accessible value text");
+    assert(progressSource.includes('aria-label={t("Chart generation completion")}') && progressSource.includes("aria-valuetext"), "progress bar lacks accessible value text");
     assert(progressSource.includes('aria-controls="generation-pipeline-details"'), "pipeline toggle does not expose its controlled region");
-    assert(settingsSource.includes("settings-install-reason") && setupSource.includes("setup-finish-reason"), "disabled setup controls lack reasons");
+    assert(settingsSource.includes("settings-install-reason") && setupSource.includes("setup-action-reason"), "disabled setup controls lack reasons");
     assert(consoleSource.includes("generate-cta-reason"), "Generate CTA lacks a disabled reason");
-    assert(labelsSource.includes('"Fretformer"') && labelsSource.includes('"FFmpeg media support"'), "shared human label catalog is incomplete");
+    assert(labelsSource.includes('"Fretformer 1"') && labelsSource.includes('"FFmpeg media support"'), "shared human label catalog is incomplete");
     assert(!generationSource.includes("Mock chart generated") && !generationSource.includes("Mock export"), "stale browser mock wording remains");
     assert(!librarySource.includes('useState("inok")'), "stale library selection id remains");
     assert(!hookSource.includes("draftVersionId: editorDraftVersionId") && !hookSource.includes("sourceVersionId: editorSourceVersionId"), "dead editor ids remain in project return");

@@ -3,11 +3,11 @@ import HighwayPreview from "../../highway/HighwayPreview.jsx";
 import useSpaceToPlay from "../../hooks/useSpaceToPlay.js";
 import LiveNoteStrip from "./LiveNoteStrip.jsx";
 import LiveScore from "./LiveScore.jsx";
-import { scoreStatus } from "./liveScore.js";
 import { StageSignal } from "./StageAnimations.jsx";
-import { describeRunStage, megabytesOf, runDownload, runProgressPercent, runIsStreaming, runIsSeparating } from "./GenerationProgress.jsx";
+import { describeRunStage, runDownload, runHeadline, runProgressPercent, runIsStreaming, runIsSeparating } from "./GenerationProgress.jsx";
 import { BETA_MODELS, MODEL_FAMILIES } from "../../data/modelFamilies.js";
 import { I } from "../../icons.jsx";
+import { t, tn } from "../../i18n/index.js";
 
 // The live stage and take-card both share runProgressPercent as the single
 // canonical percent source. They MUST NOT read the raw live.percent — that
@@ -20,11 +20,11 @@ function livePercent(project) {
 
 function beatLabel(live) {
   if (!live?.totalBeats) return "";
-  return `${Math.round(live.committedBeats || 0)} / ${Math.round(live.totalBeats)} beats`;
+  return t("{done} / {total} beats", { done: Math.round(live.committedBeats || 0), total: Math.round(live.totalBeats) });
 }
 
 function statusLabel(project) {
-  return describeRunStage(project.genRun) || "Starting engine…";
+  return describeRunStage(project.genRun) || t("Starting engine…");
 }
 
 // Until a model stage reports in, the engine is still reading the audio.
@@ -44,13 +44,10 @@ function liveBoardPhase(project) {
   return "warming";
 }
 
+const SCORE_FADE_MS = 450;
+
 function signalMode(phase) {
   return phase === "separating" ? "split" : phase === "preparing" ? "prep" : "beat";
-}
-
-function modelLabel(generatorId) {
-  return (MODEL_FAMILIES.find((family) => family.generatorId === generatorId)
-    || BETA_MODELS.find((model) => model.generatorId === generatorId))?.label || "the model";
 }
 
 function downloadPercent(download) {
@@ -86,14 +83,23 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
   const live = project.liveGeneration;
   const phase = liveBoardPhase(project);
   const pct = livePercent(project);
-  const title = project.details?.title || "Live transcription";
   const separating = phase === "separating";
   const download = phase === "downloading" ? runDownload(project.genRun) : null;
   const hasSelectedTrack = Boolean(project.track);
   const setLiveStageFocused = project.setLiveStageFocused;
-  // Beat-diffusion models show the whole song as a live score instead of
-  // the chase cam, from the start of the run.
-  const score = isLive && !download ? project.genRun?.score || null : null;
+
+  // Until notes stream the board shows the song itself, then fades into the
+  // highway. A first download keeps its own signal.
+  const scoreOn = isLive && phase !== "notes" && !download;
+  const [scoreShown, setScoreShown] = useState(scoreOn);
+  useEffect(() => {
+    if (scoreOn) {
+      setScoreShown(true);
+      return undefined;
+    }
+    const timer = setTimeout(() => setScoreShown(false), SCORE_FADE_MS);
+    return () => clearTimeout(timer);
+  }, [scoreOn]);
 
   // Interactive playback mode: the explicit "Play" click both switches the
   // board out of chase-cam AND starts audio from the top (the click IS the
@@ -192,31 +198,7 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
   return (
     <div className={isLive ? "live-gen-stage" : "single-chart-shell"}>
       <div className={isLive ? "live-stage-board" : "single-chart-shell"}>
-        {score && !livePlaying ? (
-          <>
-            <LiveScore score={score} audioBuffer={liveAudioBuffer} audioOffset={liveCompareOffset(project, liveAudioLead)} />
-            {phase === "notes" && (
-              <button
-                type="button"
-                className="live-play-affordance live-score-play"
-                onClick={enterInteractive}
-                title="Play the notes written so far on the highway"
-              >
-                <I.play /> Play
-              </button>
-            )}
-            {hasSelectedTrack && (
-              <button
-                type="button"
-                className="live-play-affordance live-chart-affordance"
-                onClick={dismissToChart}
-                title="Back to the selected chart"
-              >
-                ✕ Chart
-              </button>
-            )}
-          </>
-        ) : !isLive || phase === "notes" ? (
+        {!isLive || phase === "notes" ? (
           <>
             <HighwayPreview
               ref={highwayRef}
@@ -240,67 +222,50 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
               hideControls={isLive}
               visualOnly={isLive && !livePlaying}
             />
-            {isLive && (!livePlaying ? (
+            {isLive && !livePlaying && (
               <button
                 type="button"
                 className="live-play-affordance"
                 onClick={enterInteractive}
-                title="Switch the live board to interactive playback"
+                title={t("Switch the live board to interactive playback")}
               >
-                <I.play /> Play
+                <I.play /> {t("Play")}
               </button>
-            ) : (
-              <button
-                type="button"
-                className="live-play-affordance live-back-affordance"
-                onClick={exitInteractive}
-                title={score ? "Back to the live score" : "Back to live follow mode"}
-              >
-                ● Live
-              </button>
-            ))}
-            {isLive && hasSelectedTrack && (
+            )}
+          </>
+        ) : download ? (
+          <StageSignal mode={signalMode(phase)} />
+        ) : null}
+        {scoreShown && <LiveScore map={project.genRun?.map || null} leaving={!scoreOn} />}
+        {isLive && (
+          // The step and how far the whole run is, the same words and number
+          // as the progress panel. The board lays its rows out below it.
+          <div className="live-stage-head">
+            {phase === "notes" && hasSelectedTrack && (
               <button
                 type="button"
                 className="live-play-affordance live-chart-affordance"
                 onClick={dismissToChart}
-                title="Back to the selected chart"
+                title={t("Back to the selected chart")}
               >
-                ✕ Chart
+                <I.close /> {t("Chart")}
               </button>
             )}
-          </>
-        ) : (
-          // One mounted signal for every wait, so each stage eases into the next.
-          <>
-            <StageSignal mode={signalMode(phase)} />
-          </>
+            <span className="live-stage-step" aria-hidden="true">{runHeadline(project.genRun) || t("Starting engine…")}</span>
+            <span className="live-stage-pct" aria-hidden="true">{Math.round(pct)}%</span>
+            {phase === "notes" && livePlaying && (
+              <button
+                type="button"
+                className="live-play-affordance live-back-affordance"
+                onClick={exitInteractive}
+                title={t("Back to live follow mode")}
+              >
+                ● {t("Live")}
+              </button>
+            )}
+          </div>
         )}
       </div>
-      {isLive && <div className="live-stage-status">
-        <div className="live-stage-status-row">
-          <span className={"live-rec" + (download ? " is-download" : "")}>
-            <i aria-hidden="true" />{download ? "DOWNLOAD" : separating ? "SPLIT" : "REC"}
-          </span>
-          <div className="live-stage-status-main">
-            <b>{title}</b>
-            <small>
-              {download
-                ? `Downloading ${modelLabel(project.genRun?.generatorId)} · ${megabytesOf(download.loaded)} of ${megabytesOf(download.total)} MB`
-                : score
-                  ? scoreStatus(score)
-                  : separating
-                    ? "Separating stems"
-                    : [statusLabel(project), beatLabel(live)].filter(Boolean).join(" · ")}
-            </small>
-          </div>
-          {!separating && !download && <span className="live-stage-notes">{live?.noteCount || 0} notes</span>}
-          {!separating && <span className="live-stage-pct">{Math.round(download ? downloadPercent(download) : pct)}%</span>}
-        </div>
-        <div className="gen-progressbar sm" aria-hidden="true">
-          {separating ? <i className="indeterminate" /> : <i style={{ width: `${download ? downloadPercent(download) : pct}%` }} />}
-        </div>
-      </div>}
     </div>
   );
 }
@@ -335,17 +300,15 @@ export function LiveGenerationTakeCard({ project, selected = false, onClick }) {
       role={clickable ? "button" : undefined}
       aria-pressed={clickable ? selected : undefined}
       tabIndex={clickable ? 0 : undefined}
-      title={clickable ? "Show live generation board" : undefined}
-      aria-label={clickable ? "Show live generation board" : undefined}
+      title={clickable ? t("Show live generation board") : undefined}
+      aria-label={clickable ? t("Show live generation board") : undefined}
     >
       <div className="take-card-top">
-        <span className={"live-rec-badge" + (separating ? " split" : "")}>
-          <i />{separating ? "SPLIT" : "REC"}
-        </span>
+        <span className="live-dot" aria-hidden="true"><i /></span>
         <span className="take-name">
           {download
-            ? `Downloading the model · ${Math.round(downloadPercent(download))}%`
-            : separating ? "Separating stems…" : `Generating take · ${Math.round(pct)}%`}
+            ? t("Downloading the model · {percent}%", { percent: Math.round(downloadPercent(download)) })
+            : separating ? t("Separating stems…") : t("Generating take · {percent}%", { percent: Math.round(pct) })}
         </span>
       </div>
       <div className="live-take-viewport">
@@ -360,12 +323,11 @@ export function LiveGenerationTakeCard({ project, selected = false, onClick }) {
       </div>
       <div className="take-meta">
         {separating
-          ? "Vocals, guitar, bass, drums"
-          : [beatLabel(live), `${live?.noteCount || 0} notes`].filter(Boolean).join(" · ")}
+          ? t("Vocals, guitar, bass, drums")
+          : [beatLabel(live), tn(live?.noteCount || 0, "{count} note", "{count} notes")].filter(Boolean).join(" · ")}
       </div>
       {!separating && (
         <div className="take-tags">
-          <span className="take-tag primary">live</span>
           <span className="take-tag mod">{statusLabel(project)}</span>
         </div>
       )}

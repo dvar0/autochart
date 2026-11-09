@@ -23,6 +23,11 @@ case "$(uname -s)" in
   Linux) export CC=cc; vpx_target=x86_64-linux-gcc ;;
   *) echo 'Unsupported build host' >&2; exit 1 ;;
 esac
+# libvpx reads its assembly includes with perl. On Windows it has to be MSYS2's
+# own: another perl on PATH (Git for Windows, Strawberry) mangles the arguments.
+case "$(uname -s)" in
+  MINGW*|MSYS*|UCRT*) [[ "$(command -v perl)" == /usr/bin/perl ]] || { echo 'Install MSYS2 perl (pacman -S perl)' >&2; exit 1; } ;;
+esac
 cd "$work"
 tar -xf "$sources/libogg-1.3.6.tar.xz"
 tar -xf "$sources/libvorbis-1.3.7.tar.xz"
@@ -56,7 +61,22 @@ cd "$work/libvpx-1.16.0"
 # portable across CPUs; never use -march=native for distributed binaries.
 # Apple Silicon uses its ARM/NEON implementation, without an x86 assembler.
 # libvpx's unversioned arm64-darwin target selects iOS; darwin20 selects macOS.
-./configure --prefix="$prefix" --target="$vpx_target" --enable-runtime-cpu-detect --disable-shared \
+# It also asks xcrun for the newest macOS SDK, ignoring SDKROOT; when a build
+# picks an SDK, a wrapper answers with that one.
+vpx_path="$PATH"
+if [[ "$(uname -s)" == Darwin && -n "${SDKROOT:-}" ]]; then
+  mkdir -p "$work/sdk-xcrun"
+  printf '%s\n' '#!/bin/sh' \
+    '[ "$1" = --sdk ] && [ "$2" = macosx ] && { shift 2; exec /usr/bin/xcrun --sdk "$SDKROOT" "$@"; }' \
+    'exec /usr/bin/xcrun "$@"' > "$work/sdk-xcrun/xcrun"
+  chmod +x "$work/sdk-xcrun/xcrun"
+  vpx_path="$work/sdk-xcrun:$PATH"
+fi
+# On x64, use the NASM the build requires: libvpx prefers any yasm on PATH, and
+# some hosts carry one whose dependency output breaks the build.
+vpx_as=()
+[[ "$vpx_target" == x86_64-* ]] && vpx_as=(--as=nasm)
+PATH="$vpx_path" ./configure --prefix="$prefix" --target="$vpx_target" ${vpx_as[@]+"${vpx_as[@]}"} --enable-runtime-cpu-detect --disable-shared \
   --enable-static --enable-pic --disable-examples --disable-tools \
   --disable-docs --disable-unit-tests --disable-vp9 --disable-vp8-decoder
 make -j"$jobs"

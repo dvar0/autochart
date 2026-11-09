@@ -2,6 +2,7 @@ const crypto = require("crypto");
 const fs = require("fs/promises");
 const fsSync = require("fs");
 const path = require("path");
+const { spawn } = require("child_process");
 
 // Each GitHub release carries a signed update.json naming its version and
 // downloads. Only the signature is trusted, so the feed can move hosts without
@@ -34,6 +35,24 @@ function parseVersion(value) {
   return { core: match.slice(1, 4).map(Number), pre: match[4] || "" };
 }
 
+// Prerelease identifiers in semver order: numbers by value and before words,
+// words by ASCII, and a longer list after its own prefix (beta.2 < beta.10).
+function comparePrerelease(left, right) {
+  const a = left.split(".");
+  const b = right.split(".");
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    if (a[i] === undefined) return -1;
+    if (b[i] === undefined) return 1;
+    if (a[i] === b[i]) continue;
+    const numA = /^\d+$/.test(a[i]);
+    const numB = /^\d+$/.test(b[i]);
+    if (numA && numB) return Number(a[i]) < Number(b[i]) ? -1 : 1;
+    if (numA !== numB) return numA ? -1 : 1;
+    return a[i] < b[i] ? -1 : 1;
+  }
+  return 0;
+}
+
 // Release order; a prerelease sorts before its release.
 function compareVersions(left, right) {
   const a = parseVersion(left);
@@ -45,7 +64,7 @@ function compareVersions(left, right) {
   if (a.pre === b.pre) return 0;
   if (!a.pre) return 1;
   if (!b.pre) return -1;
-  return a.pre < b.pre ? -1 : 1;
+  return comparePrerelease(a.pre, b.pre);
 }
 
 function httpsUrl(value, label) {
@@ -432,11 +451,50 @@ async function replaceAppImage(downloadedPath, appImagePath) {
   }
 }
 
+// The running AppImage's environment without what it added for itself, so the
+// next one doesn't inherit paths into a mount that's about to go away.
+function freshAppImageEnv(env) {
+  const fresh = { ...env };
+  for (const name of ["APPDIR", "APPIMAGE", "ARGV0", "OWD"]) delete fresh[name];
+  if (!env.APPDIR) return fresh;
+  for (const name of ["PATH", "LD_LIBRARY_PATH", "XDG_DATA_DIRS", "GSETTINGS_SCHEMA_DIR"]) {
+    if (fresh[name] === undefined) continue;
+    const kept = fresh[name].split(":").filter((entry) => entry !== env.APPDIR && !entry.startsWith(`${env.APPDIR}/`));
+    if (kept.length) fresh[name] = kept.join(":");
+    else delete fresh[name];
+  }
+  return fresh;
+}
+
+// Opens the AppImage again once this process has exited and freed the
+// single-instance lock. app.relaunch can't do this: Electron starts it with
+// no_new_privs, and an AppImage needs setuid fusermount to mount itself.
+// Chromium leaves some files open across exec, so they're closed first;
+// otherwise the new app would hold the old mount (and old file) until it quits.
+// Bash can close any inherited file; a plain sh like dash only handles fds
+// 0-9 (and exits on the rest), so there the loop stops at 9.
+function relaunchAppImage(appImagePath, args = [], {
+  pid = process.pid, env = process.env, start = spawn, shell = fsSync.existsSync("/bin/bash") ? "/bin/bash" : "/bin/sh",
+} = {}) {
+  const waitThenOpen = [
+    'for fd in /proc/self/fd/*; do fd=${fd##*/}; [ "$fd" -gt 2 ] 2>/dev/null && { [ -n "$BASH_VERSION" ] || [ "$fd" -le 9 ]; } && eval "exec $fd>&-"; done',
+    'i=0; while [ "$i" -lt 100 ] && kill -0 "$0" 2>/dev/null; do i=$((i+1)); sleep 0.1; done',
+    'exec "$@"',
+  ].join("\n");
+  const child = start(shell, ["-c", waitThenOpen, String(pid), appImagePath, ...args], {
+    detached: true,
+    stdio: "ignore",
+    env: freshAppImageEnv(env),
+  });
+  child.unref();
+}
+
 module.exports = {
   FEED_URL,
   compareVersions,
   createAppUpdates,
   detectInstallMode,
+  relaunchAppImage,
   replaceAppImage,
   verifyFeed,
 };

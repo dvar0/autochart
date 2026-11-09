@@ -19,5 +19,6 @@ module.exports = {
   ...require("./inpaint.mjs"),
   ...require("./beatDiffusion.mjs"),
   ...require("./resample.mjs"),
+  ...require("./songMap.mjs"),
   ...require("./pipeline.mjs"),
 };

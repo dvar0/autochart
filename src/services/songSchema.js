@@ -20,7 +20,9 @@ function normalizeVersion(raw, fallback = {}) {
     difficulty: settings.difficulty || fallback.settings?.difficulty || "expert",
     model: settings.model || fallback.settings?.model || "",
   };
-  const generation = settings.generation || fallback.settings?.generation;
+  // A stored take keeps only its own run settings; borrowing the project's
+  // latest run would label imported takes with someone else's style.
+  const generation = raw ? raw.settings?.generation : fallback.settings?.generation;
   if (generation) normalizedSettings.generation = generation;
   const version = {
     id: raw?.id || fallback.id || newVersionId("ver"),
@@ -38,8 +40,12 @@ function normalizeVersion(raw, fallback = {}) {
     },
     chart: { text: chartText },
   };
-  // Library listings say whether a take has a chart instead of carrying it.
-  if (!chartText && raw?.chart?.hasText) version.chart.hasText = true;
+  // Library listings say whether a take has a chart instead of carrying it,
+  // plus its beat grid's key.
+  if (!chartText && raw?.chart?.hasText) {
+    version.chart.hasText = true;
+    if (raw.chart.timingKey) version.chart.timingKey = raw.chart.timingKey;
+  }
   if (raw?.provenance || fallback.provenance) {
     version.provenance = raw?.provenance || fallback.provenance;
   }
@@ -99,7 +105,6 @@ function importedVersionFromRecord(record) {
     settings: {
       difficulty: settings.difficulty || meta.difficulty || "expert",
       model: "",
-      ...(settings.generation ? { generation: settings.generation } : {}),
     },
     meta: {
       noteCount: meta.noteCount ?? 0,
@@ -124,6 +129,11 @@ export function normalizeVersions(record) {
           id: "generated",
           name: record.settings?.model || "Generated Chart",
           source: "generated",
+          // A project's only chart was its run's, so the run's settings are its.
+          settings: {
+            ...imported.settings,
+            ...(record.settings?.generation ? { generation: record.settings.generation } : {}),
+          },
         });
       }
     } else {

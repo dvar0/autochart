@@ -1,805 +1,468 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { FRET_COLORS, OPEN_NOTE_COLOR } from "../../data/notePalette.js";
-import { sectionKind } from "./edit/editRegions.js";
-import { progressAt } from "./liveScore.js";
+import { useEffect, useRef } from "react";
+import { FRET_COLORS } from "../../data/notePalette.js";
+import { progressAt, STEM_LANES } from "./liveScore.js";
 
-// The live score of a beat-diffusion run (liveScore.js): the whole song as
-// rows of bars, read like a page, drawn in the piano roll's style (lanes
-// green to orange from the top). Until the beat is found the rows are cut by
-// time: the waveform lights up as the stems are separated, and a caret
-// follows the beat finder; then the rows settle into bars. Beats the model
-// hasn't settled are dimmed; each pass's proposals show faintly in them, and
-// committed notes pop in wherever they land. While the song is planned,
-// sections, solos and star power grow behind a caret; a revision's bars get
-// the Fill-in sweep. Everything moves at the real speed of the run;
-// animations only ease what already happened. Draws at most 30 times a
-// second and stops when idle.
+// The song while a run gets ready (liveScore.js): rows of time, read like a
+// page. The mix starts as one grey waveform; as the separation gets through
+// it, each bar springs apart into five colored lanes, the real stems. Then the
+// beat finder makes a pass and leaves its beats under the rows. Everything
+// moves at the real speed of the run; animations only ease what already
+// happened. Draws at most 60 times a second, 30 where a frame is costly, and
+// stops when idle: on a slow device the board shares the CPU with the run.
 
-const SP_COLOR = "#36c5f0";
-const SOLO_COLOR = "#9a6bff";
-const FORCE_OUTLINE = "rgba(255,255,255,0.96)";
-const FRAME_MS = 1000 / 30;
-const POP_MS = 260;
-const FADE_MS = 220;
-const GHOST_FADE_MS = 160;
-const GRID_FADE_MS = 450;
-const PREP_BEAT_S = 0.5;
-const SECTION_H = 15;
-const ROW_GAP = 9;
-const GUTTER = 46;
-// room above the rows for the board's buttons
-const TOP_INSET = 44;
-
-function hexToRgb(color) {
-  const hex = String(color || "").trim();
-  const full = hex.length === 4 ? `#${hex[1]}${hex[1]}${hex[2]}${hex[2]}${hex[3]}${hex[3]}` : hex;
-  const n = full.startsWith("#") ? Number.parseInt(full.slice(1), 16) : NaN;
-  if (!Number.isFinite(n)) return [255, 255, 255];
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+const [GREEN, RED, YELLOW, BLUE, ORANGE] = FRET_COLORS;
+const STEM_COLORS = { vocals: RED, guitar: ORANGE, other: YELLOW, bass: GREEN, drums: BLUE };
+// Each lane's mark, on a 24 unit square: filled shapes, rounded lines, and thin
+// lines for what only holds the rest up.
+const STEM_ICONS = {
+  vocals: {
+    fill: "M12 1.5a4.5 4.5 0 0 1 4.5 4.5v5.5a4.5 4.5 0 0 1-9 0V6A4.5 4.5 0 0 1 12 1.5z",
+    line: "M4.8 11a7.2 7.2 0 0 0 14.4 0M12 18.5v3.2M8.2 22h7.6",
+  },
+  guitar: {
+    fill: "M14.03 10.55C13.74 10.34 13.32 10.17 12.96 10.15L12.81 10.14C12.45 10.12 11.95 10.16 11.56 10.26L11.41 10.3C11.02 10.4 10.63 10.78 10.45 11.25L9.81 12.87C9.41 13.86 8.53 14.87 7.59 15.38L0.26 19.47C-0.7 20 -0.64 20.57 0.42 20.88L11.63 24.15C12.48 24.4 13.2 24 13.42 23.13L14.5 18.91C14.68 18.23 15.14 17.45 15.67 16.97L20.1 12.89C20.73 12.32 20.58 11.98 19.73 12.02L16.85 12.22C16.23 12.25 15.71 12.13 15.56 11.92L15.33 11.61C15.27 11.53 15.19 11.45 15.12 11.39ZM8.34 19.64L10.86 15.28C10.86 15.28 10.86 15.28 10.86 15.28L12.81 16.4C12.81 16.4 12.81 16.4 12.81 16.4L10.29 20.77C10.29 20.77 10.29 20.77 10.29 20.77L8.34 19.64C8.34 19.64 8.34 19.64 8.34 19.64ZM18.34 3.47C18.25 3.45 18.19 3.38 18.18 3.28L18.08 1.89C18.05 1.62 18.22 1.36 18.48 1.26L22.54 -0.2C23.11 -0.4 23.76 -0.34 24.16 -0.02L24.3 0.1C24.7 0.4 24.68 0.83 24.25 1.14L22.04 2.78C21.67 3.07 21.21 3.37 20.88 3.53L20.35 3.82C20.27 3.86 20.16 3.88 20.07 3.86Z",
+    line: "M13.71 12.21L19.37 2.94",
+  },
+  other: {
+    fill: "M3.15 19.84C2.53 18.12 3.79 16.09 5.97 15.3C8.15 14.51 10.42 15.25 11.05 16.96C11.67 18.68 10.41 20.71 8.23 21.5C6.05 22.29 3.78 21.55 3.15 19.84Z",
+    line: "M9.95 17.4L9.95 2.6C10.4 6 16.6 6.8 16.6 11.6",
+  },
+  bass: {
+    fill: "M14.94 10.71C14.42 9.1 14.39 7.27 15.34 5.49C17.09 6.92 17.63 8.29 18.04 9.65C18.59 10.9 20.95 9.93 23.25 12.48C25.84 15.36 25.04 18.97 22.81 20.99C20.57 23 16.89 23.42 14.3 20.54C12 17.98 13.5 16.05 12.23 14.89C11.52 14.37 10.74 14.26 9.83 13C11.08 12.33 12.45 11.8 13.41 12.09ZM15.2 17.42L20.06 13.05L21.67 14.84L16.81 19.21ZM2.5 -0.54L3.52 -1.46C3.94 -1.84 4.6 -1.8 4.98 -1.38L6.59 0.41C6.97 0.83 6.94 1.48 6.51 1.86L5.49 2.78C5.07 3.16 4.41 3.13 4.03 2.71L2.42 0.92C2.04 0.5 2.08 -0.16 2.5 -0.54Z",
+    line: "M14.18 11.4L4.97 1.17",
+  },
+  drums: {
+    fill: "M5.5 16.6C5.5 13.010050000000001 8.41005 10.100000000000001 12 10.100000000000001C15.58995 10.100000000000001 18.5 13.010050000000001 18.5 16.6C18.5 20.189950000000003 15.58995 23.1 12 23.1C8.41005 23.1 5.5 20.189950000000003 5.5 16.6ZM7.0 16.6C7.0 13.838500000000002 9.2385 11.600000000000001 12 11.600000000000001C14.7615 11.600000000000001 17.0 13.838500000000002 17.0 16.6C17.0 19.3615 14.7615 21.6 12 21.6C9.2385 21.6 7.0 19.3615 7.0 16.6ZM8.1 16.6C8.1 14.44603 9.846029999999999 12.700000000000001 12 12.700000000000001C14.153970000000001 12.700000000000001 15.9 14.44603 15.9 16.6C15.9 18.753970000000002 14.153970000000001 20.5 12 20.5C9.846029999999999 20.5 8.1 18.753970000000002 8.1 16.6ZM5.09 6.75L8.9 4.97C9.54 4.67 10.32 4.95 10.62 5.6L11.34 7.14C11.64 7.79 11.36 8.57 10.71 8.87L6.91 10.64C6.26 10.95 5.48 10.66 5.18 10.02L4.46 8.48C4.16 7.83 4.44 7.05 5.09 6.75ZM18.91 6.75L15.1 4.97C14.46 4.67 13.68 4.95 13.38 5.6L12.66 7.14C12.36 7.79 12.64 8.57 13.29 8.87L17.09 10.64C17.74 10.95 18.52 10.66 18.82 10.02L19.54 8.48C19.84 7.83 19.56 7.05 18.91 6.75ZM-0.77 3.79C-1.11 3.84 -1.19 3.3 -0.85 3.2C0.68 2.58 1.56 1.65 2.55 1.51C3.54 1.37 4.64 2.02 6.28 2.2C6.63 2.2 6.71 2.74 6.36 2.79ZM24.77 3.79C25.11 3.84 25.19 3.3 24.85 3.2C23.32 2.58 22.44 1.65 21.45 1.51C20.46 1.37 19.36 2.02 17.72 2.2C17.37 2.2 17.29 2.74 17.64 2.79Z",
+    line: "",
+    thin: "M2.7 3L2.7 19.6M2.7 19.6L0.9 23M2.7 19.6L4.5 23M21.3 3L21.3 19.6M21.3 19.6L23.1 23M21.3 19.6L19.5 23",
+  },
+};
+const iconPaths = {};
+function stemIcon(name) {
+  const icon = STEM_ICONS[name];
+  iconPaths[name] ||= { fill: new Path2D(icon.fill), line: new Path2D(icon.line), thin: icon.thin && new Path2D(icon.thin) };
+  return iconPaths[name];
 }
 
-function alpha(color, amount) {
-  const [r, g, b] = hexToRgb(color);
-  return `rgba(${r},${g},${b},${amount})`;
-}
+const INK = "#e8ecfa";
+const MIX_COLOR = "rgba(149,160,187,0.42)";
+const TIME_COLOR = "#8893b0";
+const PANEL_COLOR = "rgba(255,255,255,0.035)";
 
-function mixWithWhite(color, amount) {
-  const [r, g, b] = hexToRgb(color);
-  const mix = (value) => Math.round(value + (255 - value) * amount).toString(16).padStart(2, "0");
-  return `#${mix(r)}${mix(g)}${mix(b)}`;
-}
+const FRAME_MS = 1000 / 60;
+const SLOW_FRAME_MS = 1000 / 30;
+const COSTLY_DRAW_MS = 3;
+const POP_MS = 380;
+const TICK_POP_MS = 300;
+const MIX_FADE_MS = 300;
+// The stage's top bar (.live-stage-head, 48px) and a little air under it.
+const TOP = 54;
+const BOTTOM = 14;
+const RAIL = 9;
+const ICON_PITCH = 11;
+
+const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
+const lerp = (a, b, k) => a + (b - a) * k;
+const easeOut = (x) => 1 - (1 - x) ** 3;
+const easeOutBack = (x) => {
+  const k = x - 1;
+  return 1 + 2.2 * k * k * k + 1.2 * k * k;
+};
 
 function fmtTime(seconds) {
-  const s = Math.max(0, Math.floor(seconds || 0));
+  const s = Math.max(0, Math.round(seconds));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-function sectionTitle(type) {
-  const name = String(type || "section").replace(/_/g, " ");
-  return name.charAt(0).toUpperCase() + name.slice(1);
-}
-
-const easeOut = (x) => 1 - (1 - x) ** 3;
-
-const ENV_RATE = 100;
-
-// The song's loudness every 10 ms.
-function envelopeOf(buffer) {
-  const channels = [];
-  for (let c = 0; c < Math.min(2, buffer.numberOfChannels); c += 1) channels.push(buffer.getChannelData(c));
-  const length = channels[0]?.length || 0;
-  const hop = buffer.sampleRate / ENV_RATE;
-  const rms = new Float32Array(Math.ceil(length / hop));
-  for (let f = 0; f < rms.length; f += 1) {
-    const s0 = Math.floor(f * hop);
-    const s1 = Math.min(length, Math.floor((f + 1) * hop));
-    const stride = Math.max(1, Math.floor((s1 - s0) / 48));
-    let sum = 0;
-    let count = 0;
-    for (let i = s0; i < s1; i += stride) {
-      let v = 0;
-      for (const data of channels) v += data[i];
-      v /= channels.length;
-      sum += v * v;
-      count += 1;
-    }
-    rms[f] = Math.sqrt(sum / Math.max(1, count));
-  }
-  return { rate: ENV_RATE, rms, duration: buffer.duration };
-}
-
-// The board gets the song as encoded file bytes (the highway decodes its own
-// copy); decode each file once, as the stem waveforms do, and keep only its
-// loudness.
-const envelopes = new WeakMap();
-function songEnvelope(data) {
-  if (!data || typeof data !== "object") return Promise.resolve(null);
-  if (typeof data.getChannelData === "function") return Promise.resolve(envelopeOf(data));
-  if (envelopes.has(data)) return envelopes.get(data);
-  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-  if (!AudioContextClass || typeof data.slice !== "function") return Promise.resolve(null);
-  const ctx = new AudioContextClass();
-  const promise = ctx.decodeAudioData(data.slice(0))
-    .then(envelopeOf)
-    .catch(() => null)
-    .finally(() => ctx.close?.().catch?.(() => {}));
-  envelopes.set(data, promise);
-  return promise;
-}
-
-// The song's loudness per beat (6 bins a beat), 0..1, for the faint waveform
-// behind the lanes. `offset` moves beat times into the audio's timeline.
-function beatWave(env, beatTimes, nBeats, offset) {
-  if (!env || !beatTimes?.length || !nBeats) return null;
-  const BINS = 6;
-  const { rate, rms } = env;
-  const out = new Float32Array(nBeats * BINS);
-  for (let b = 0; b < nBeats; b += 1) {
-    const t0 = beatTimes[b] + offset;
-    const t1 = (beatTimes[b + 1] ?? beatTimes[b] + 0.5) + offset;
-    for (let k = 0; k < BINS; k += 1) {
-      const f0 = Math.max(0, Math.floor((t0 + ((t1 - t0) * k) / BINS) * rate));
-      const f1 = Math.min(rms.length, Math.max(f0 + 1, Math.floor((t0 + ((t1 - t0) * (k + 1)) / BINS) * rate)));
-      if (f1 <= f0) continue;
-      let sum = 0;
-      for (let f = f0; f < f1; f += 1) sum += rms[f] * rms[f];
-      out[b * BINS + k] = Math.sqrt(sum / (f1 - f0));
-    }
-  }
-  const sorted = Array.from(out).sort((a, b) => a - b);
-  const peak = sorted[Math.floor(sorted.length * 0.98)] || 1;
-  for (let i = 0; i < out.length; i += 1) out[i] = Math.min(1, out[i] / peak) ** 0.75;
-  return { bins: BINS, data: out };
-}
-
-// Before the beat is found the rows are cut by time: even half-second steps
-// in groups of four, so they come out about as long as the bars will be.
-function prepGrid(duration) {
-  const nBeats = Math.max(1, Math.ceil(duration / PREP_BEAT_S));
-  const beatTimes = Array.from({ length: nBeats + 1 }, (_, i) => i * PREP_BEAT_S);
-  const bars = [];
-  for (let s = 0; s < nBeats; s += 4) bars.push([s, Math.min(nBeats, s + 4)]);
-  return { nBeats, beatTimes, bars, real: false };
-}
-
-// Rows of K bars, K picked so lanes and beats both get as much room as the
-// board allows.
-function layoutScore(score, W, H) {
-  const bars = score.bars;
-  const n = score.nBeats;
-  const padT = TOP_INSET;
-  const padB = 12;
-  const padR = 14;
+// As many rows as make both the lanes and the time as roomy as they can be.
+function layoutRows(seconds, W, H) {
+  const narrow = W < 560;
+  const gutter = narrow ? 46 : 52;
+  const padR = narrow ? 10 : 16;
+  const gap = narrow ? 10 : 14;
+  const rowW = W - gutter - padR;
+  const room = H - TOP - BOTTOM + gap;
   let best = null;
-  for (const K of [1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32]) {
-    const rows = [];
-    for (let i = 0; i < bars.length; i += K) rows.push({ start: bars[i][0], end: bars[Math.min(bars.length, i + K) - 1][1], bar0: i });
-    const maxBeats = Math.max(1, ...rows.map((row) => row.end - row.start));
-    const ppb = (W - GUTTER - padR) / maxBeats;
-    const pitch = (H - padT - padB + ROW_GAP) / rows.length;
-    const laneH = Math.min(24, (pitch - SECTION_H - ROW_GAP) / 5.9);
-    const fit = Math.min(laneH, ppb * 0.6);
-    if (laneH >= 3 && (!best || fit > best.fit)) best = { rows, ppb, laneH, fit };
-    if (K >= bars.length) break;
+  for (let count = 1; count <= 16; count += 1) {
+    const laneH = Math.min(26, (room / count - gap - RAIL) / 5);
+    if (laneH < 4) break;
+    const fit = Math.min(laneH / 16, (rowW * count) / seconds / 16);
+    if (!best || fit > best.fit) best = { count, laneH, fit };
   }
-  if (!best) {
-    const rows = [{ start: 0, end: n, bar0: 0 }];
-    best = { rows, ppb: (W - GUTTER - padR) / Math.max(1, n), laneH: 3, fit: 0 };
-  }
-  const laneH = best.laneH;
-  const stripH = Math.max(6, Math.min(14, Math.round(laneH * 0.9)));
-  const pitch = SECTION_H + laneH * 5 + stripH + ROW_GAP;
-  const rowOf = new Int32Array(Math.max(1, n));
-  best.rows.forEach((row, i) => {
-    row.index = i;
-    row.y = padT + i * pitch;
-    row.laneY = row.y + SECTION_H;
-    row.stripY = row.laneY + laneH * 5;
-    for (let b = row.start; b < row.end; b += 1) rowOf[b] = i;
-  });
-  const headH = Math.max(2.5, Math.round(laneH * 0.78 * 2) / 2);
-  const noteW = Math.max(2, Math.round(Math.min(laneH * 0.56, best.ppb * 0.22) * 2) / 2);
-  return { W, H, n, rows: best.rows, rowOf, ppb: best.ppb, laneH, stripH, headH, noteW, x0: GUTTER };
-}
-
-const beatX = (L, row, beat) => L.x0 + (beat - row.start) * L.ppb;
-
-// Calls fn(row, x0, x1) for each row a beat range [a, b) crosses.
-function eachSegment(L, a, b, fn) {
-  if (!(b > a)) return;
-  let r = L.rowOf[Math.max(0, Math.min(L.n - 1, Math.floor(a)))];
-  while (r < L.rows.length && a < b) {
-    const row = L.rows[r];
-    const e = Math.min(b, row.end);
-    if (e > a) fn(row, beatX(L, row, a), beatX(L, row, e));
-    a = Math.max(a, row.end);
-    r += 1;
-  }
-}
-
-function themeOf(canvas) {
-  const app = canvas.closest(".ac-app");
-  const dark = (app?.dataset.theme || "dark") === "dark";
-  const vars = getComputedStyle(app || document.documentElement);
-  const v = (name, fallback) => vars.getPropertyValue(name).trim() || fallback;
+  const { count, laneH } = best || { count: 1, laneH: 4 };
+  const pitchWanted = narrow ? 4 : 5;
+  const barsPerRow = Math.max(4, Math.floor(rowW / pitchWanted));
+  const pitch = rowW / barsPerRow;
+  const rowH = laneH * 5 + RAIL + gap;
+  const top = TOP + Math.max(0, (room - rowH * count) / 2);
+  const rows = Array.from({ length: count }, (_, i) => ({ index: i, y: top + i * rowH, stripY: top + i * rowH + laneH * 5 }));
   return {
-    dark,
-    key: app?.dataset.theme || "dark",
-    surface: v("--surface", dark ? "#313a52" : "#f7f7ff"),
-    surface2: v("--surface-2", dark ? "#3d4761" : "#e3e7f4"),
-    borderSoft: v("--border-soft", dark ? "#404b66" : "#c7cfe7"),
-    textDim: v("--text-dim", dark ? "#95a0bb" : "#535a7c"),
-    textFaint: v("--text-faint", dark ? "#8893b0" : "#5e6589"),
-    purple: v("--purple", dark ? "#b4befe" : "#4a4585"),
-    purpleBri: v("--purple-bri", dark ? "#c6cffe" : "#6860b5"),
-    orange: v("--orange", "#ea76cb"),
-    font: v("--font-ui", "system-ui, sans-serif"),
-    top: dark ? "#252d40" : v("--surface", "#f7f7ff"),
-    ink: dark ? "#e8ecfa" : "#2b2f4d",
-    tapOutline: dark ? "#8af3ff" : "#0f92b3",
+    W, H, gutter, rowW, rows, laneH, pitch, barsPerRow,
+    barW: Math.max(2, Math.round(pitch * 0.62)),
+    nBars: barsPerRow * count,
+    rowSeconds: seconds / count,
+    barSeconds: seconds / (barsPerRow * count),
   };
 }
 
-// The piano roll's note head, pre-drawn once per color and kind.
-function headSprite(cache, color, kind, L, theme, dpr) {
-  const key = `${color}|${kind}`;
-  if (cache.has(key)) return cache.get(key);
-  const w = L.noteW;
-  const h = L.headH;
-  const pad = 3;
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.ceil((w + pad * 2) * dpr);
-  canvas.height = Math.ceil((h + pad * 2) * dpr);
-  const ctx = canvas.getContext("2d");
+const barRow = (L, bar) => L.rows[Math.floor(bar / L.barsPerRow)];
+const barX = (L, bar) => L.gutter + ((bar % L.barsPerRow) + 0.5) * L.pitch;
+
+// A bar's level, 0..1: the loudest of the frames it covers mixed with their mean.
+function barLevel(levels, rate, t0, t1) {
+  if (!levels) return 0;
+  const f0 = Math.floor(t0 * rate);
+  const f1 = Math.max(f0 + 1, Math.ceil(t1 * rate));
+  let sum = 0;
+  let peak = 0;
+  let count = 0;
+  for (let f = f0; f < f1 && f < levels.length; f += 1) {
+    const v = levels[f] / 255;
+    sum += v;
+    if (v > peak) peak = v;
+    count += 1;
+  }
+  return count ? (sum / count + peak) / 2 : 0;
+}
+
+function capsule(ctx, x, y, h, w) {
+  const height = Math.max(w, h);
+  ctx.roundRect(x - w / 2, y - height / 2, w, height, w / 2);
+}
+
+function newLayer(canvas, dpr) {
+  const layer = document.createElement("canvas");
+  layer.width = canvas.width;
+  layer.height = canvas.height;
+  const ctx = layer.getContext("2d");
   ctx.scale(dpr, dpr);
-  const tap = kind === "tap";
-  const force = kind === "hopo";
-  const fill = force ? mixWithWhite(color, 0.38) : color;
-  const r = Math.min(6, w / 2, h / 2);
-  const grad = ctx.createLinearGradient(0, pad, 0, pad + h);
-  grad.addColorStop(0, alpha(fill, tap ? 0.68 : 0.98));
-  grad.addColorStop(1, alpha(fill, tap ? 0.38 : 0.72));
-  ctx.fillStyle = grad;
-  ctx.beginPath();
-  ctx.roundRect(pad, pad, w, h, r);
-  ctx.fill();
-  // small heads keep the outline thin, or a HOPO reads as a ring
-  const small = w < 7;
-  ctx.strokeStyle = tap ? theme.tapOutline : force ? (small ? "rgba(255,255,255,0.6)" : FORCE_OUTLINE) : "rgba(0,0,0,0.28)";
-  ctx.lineWidth = tap || force ? (small ? 1 : 2.2) : 1;
-  ctx.stroke();
-  if (w >= 7 && h >= 9) {
-    ctx.fillStyle = tap ? "rgba(255,255,255,0.12)" : force ? "rgba(255,255,255,0.34)" : "rgba(255,255,255,0.22)";
-    ctx.beginPath();
-    ctx.roundRect(pad + 2, pad + 2, w - 4, Math.min(3, h * 0.18), 2);
-    ctx.fill();
-  }
-  const sprite = { canvas, w: w + pad * 2, h: h + pad * 2 };
-  cache.set(key, sprite);
-  return sprite;
+  return { canvas: layer, ctx };
 }
 
-// A soft cyan glow behind star power notes, like the highway's star notes.
-function glowSprite(cache, L, dpr) {
-  if (cache.has("glow")) return cache.get("glow");
-  const size = Math.max(L.headH, L.noteW) * 1.7;
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.ceil(size * dpr);
-  canvas.height = Math.ceil(size * dpr);
-  const ctx = canvas.getContext("2d");
-  ctx.scale(dpr, dpr);
-  const grad = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
-  grad.addColorStop(0, alpha(SP_COLOR, 0.42));
-  grad.addColorStop(0.5, alpha(SP_COLOR, 0.12));
-  grad.addColorStop(1, alpha(SP_COLOR, 0));
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
-  const sprite = { canvas, w: size, h: size };
-  cache.set("glow", sprite);
-  return sprite;
-}
-
-function drawWave(ctx, L, row, wave, fill) {
-  const { laneH } = L;
-  const x0 = beatX(L, row, row.start);
-  const x1 = beatX(L, row, row.end);
-  const mid = row.laneY + laneH * 2.5;
-  const amp = laneH * 2.3;
-  const step = L.ppb / wave.bins;
-  ctx.fillStyle = fill;
-  ctx.beginPath();
-  ctx.moveTo(x0, mid);
-  for (let b = row.start; b < row.end; b += 1) {
-    for (let k = 0; k < wave.bins; k += 1) ctx.lineTo(beatX(L, row, b) + (k + 0.5) * step, mid - wave.data[b * wave.bins + k] * amp);
-  }
-  ctx.lineTo(x1, mid);
-  for (let b = row.end - 1; b >= row.start; b -= 1) {
-    for (let k = wave.bins - 1; k >= 0; k -= 1) ctx.lineTo(beatX(L, row, b) + (k + 0.5) * step, mid + wave.data[b * wave.bins + k] * amp);
-  }
-  ctx.closePath();
-  ctx.fill();
-}
-
-// The waveform as it looks once the stems are separated (as it stays), on its
-// own layer.
-function drawLitWave(ctx, L, theme, wave) {
-  if (!wave) return;
-  for (const row of L.rows) drawWave(ctx, L, row, wave, alpha(theme.textDim, theme.dark ? 0.16 : 0.13));
-}
-
-// Lanes, grid, waveform and row labels: everything that doesn't change while
-// the run goes. A time grid (before the beat is found) has no beat lines.
-function drawBackground(ctx, W, H, theme) {
-  const bg = ctx.createLinearGradient(0, 0, 0, H);
-  bg.addColorStop(0, theme.top);
-  bg.addColorStop(1, theme.surface2);
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, W, H);
-}
-
-function drawBase(ctx, L, grid, theme, wave) {
-  const { W, H, laneH } = L;
-  drawBackground(ctx, W, H, theme);
-  const barStart = new Uint8Array(L.n + 1);
-  for (const [s] of grid.bars) barStart[s] = 1;
+function drawBase(ctx, L, font) {
   for (const row of L.rows) {
-    const x0 = beatX(L, row, row.start);
-    const x1 = beatX(L, row, row.end);
-    const w = x1 - x0;
-    // the section track and the star power / solo rails
-    ctx.fillStyle = alpha(theme.borderSoft, theme.dark ? 0.32 : 0.45);
+    ctx.fillStyle = PANEL_COLOR;
     ctx.beginPath();
-    ctx.roundRect(x0, row.y + 2, w, SECTION_H - 5, 4);
+    ctx.roundRect(L.gutter - 4, row.y, L.rowW + 8, L.laneH * 5, 8);
     ctx.fill();
-    // the lanes: one soft panel; at this size the notes' colors mark the lanes
-    ctx.fillStyle = theme.dark ? "rgba(255,255,255,0.035)" : "rgba(255,255,255,0.55)";
-    ctx.beginPath();
-    ctx.roundRect(x0, row.laneY, w, laneH * 5, 5);
-    ctx.fill();
-    if (wave) {
-      const strength = grid.real ? (theme.dark ? 0.16 : 0.13) : (theme.dark ? 0.06 : 0.05);
-      drawWave(ctx, L, row, wave, alpha(theme.textDim, strength));
-    }
-    // time and, once the beat is known, the bar number in the gutter
-    ctx.textAlign = "right";
-    ctx.textBaseline = "top";
-    ctx.fillStyle = theme.textDim;
-    ctx.font = `600 10.5px ${theme.font}`;
-    ctx.fillText(fmtTime(grid.beatTimes[row.start]), GUTTER - 8, row.laneY);
-    if (!grid.real) continue;
-    if (L.ppb >= 6) {
-      ctx.strokeStyle = theme.dark ? "rgba(255,255,255,0.075)" : "rgba(74,69,133,0.065)";
-      ctx.beginPath();
-      for (let b = row.start + 1; b < row.end; b += 1) {
-        if (barStart[b]) continue;
-        const x = Math.round(beatX(L, row, b)) + 0.5;
-        ctx.moveTo(x, row.laneY);
-        ctx.lineTo(x, row.stripY);
+    if (row.index) drawTime(ctx, L, row, font);
+  }
+}
+
+function drawTime(ctx, L, row, font) {
+  ctx.fillStyle = TIME_COLOR;
+  ctx.font = `600 10.5px ${font}`;
+  ctx.textAlign = "right";
+  ctx.textBaseline = "top";
+  ctx.fillText(fmtTime(row.index * L.rowSeconds), L.gutter - 10, row.y + 1);
+}
+
+// The first row's gutter: its time until the lanes split, then each lane's
+// icon, which springs out with the first bar. On a cramped board they keep a
+// readable spacing and let their color say which lane is whose.
+function drawFirstGutter(ctx, L, font, k) {
+  const row = L.rows[0];
+  if (k < 1) {
+    ctx.globalAlpha = 1 - clamp01(k * 3);
+    drawTime(ctx, L, row, font);
+  }
+  if (k > 0) {
+    const mid = row.y + L.laneH * 2.5;
+    const out = easeOutBack(k);
+    const pitch = Math.max(L.laneH, ICON_PITCH);
+    const size = Math.min(18, pitch - 1.5);
+    ctx.globalAlpha = clamp01(k * 4);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    STEM_LANES.forEach((name, lane) => {
+      const icon = stemIcon(name);
+      ctx.save();
+      ctx.translate(L.gutter - 10 - size, lerp(mid, mid + (lane - 2) * pitch, out) - size / 2);
+      ctx.scale(size / 24, size / 24);
+      ctx.fillStyle = STEM_COLORS[name] || INK;
+      ctx.strokeStyle = ctx.fillStyle;
+      if (icon.thin) {
+        ctx.lineWidth = 1.7;
+        ctx.stroke(icon.thin);
       }
-      ctx.stroke();
-    }
-    ctx.strokeStyle = alpha(theme.purple, theme.dark ? 0.3 : 0.2);
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    for (let b = row.start + 1; b < row.end; b += 1) {
-      if (!barStart[b]) continue;
-      const x = Math.round(beatX(L, row, b)) + 0.5;
-      ctx.moveTo(x, row.laneY);
-      ctx.lineTo(x, row.stripY);
-    }
-    ctx.stroke();
-    if (laneH * 5 >= 26) {
-      ctx.fillStyle = alpha(theme.textFaint, 0.8);
-      ctx.font = `500 9.5px ${theme.font}`;
-      ctx.fillText(`bar ${row.bar0 + 1}`, GUTTER - 8, row.laneY + 13);
-    }
-  }
-}
-
-// Section spans [start, end, type, count] from the written structure lane.
-function sectionSpans(score, upTo) {
-  const spans = [];
-  const counts = {};
-  let prev = -1;
-  for (let b = 0; b < Math.min(upTo, score.marks.length); b += 1) {
-    const [label, start] = score.marks[b];
-    if (label >= 0 && (start || label !== prev)) {
-      if (spans.length) spans[spans.length - 1][1] = b;
-      const type = score.sectionTypes[label] || "section";
-      counts[type] = (counts[type] || 0) + 1;
-      spans.push([b, upTo, type, counts[type]]);
-    }
-    prev = label;
-  }
-  return spans;
-}
-
-function soloSpans(score, upTo) {
-  const spans = [];
-  let open = -1;
-  const end = Math.min(upTo, score.marks.length);
-  for (let b = 0; b < end; b += 1) {
-    const solo = score.marks[b][2];
-    if (solo && open < 0) open = b;
-    if (!solo && open >= 0) { spans.push([open, b]); open = -1; }
-  }
-  if (open >= 0) spans.push([open, upTo]);
-  return spans;
-}
-
-function drawFrame(ctx, L, score, theme, base, sprites, t, dpr) {
-  const { laneH } = L;
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.drawImage(base, 0, 0);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const phase = score.phase;
-  const layingOut = phase === "layout" || phase === "loading";
-  // the writer's caret, eased between batches at the rate it has been going
-  const caret = layingOut
-    ? Math.min(score.nBeats, score.written + Math.min(8, Math.max(0, (t - score.writtenAt) * score.layoutRate)))
-    : score.written;
-  const shownTo = phase === "loading" ? 0 : Math.max(score.written, Math.floor(caret));
-
-  // solo and star power: a tint over the lanes and a pill on the rails, as on the roll
-  const solos = soloSpans(score, shownTo);
-  const stars = (score.stars || []).map(([a, b]) => [a, Math.min(b, Math.max(shownTo, a))]).filter(([a, b]) => b > a);
-  const railH = (L.stripH - 3) / 2;
-  const drawRange = (spans, color, rail) => {
-    for (const [a, b] of spans) {
-      eachSegment(L, a, b, (row, x0, x1) => {
-        ctx.fillStyle = alpha(color, theme.dark ? 0.1 : 0.08);
-        ctx.fillRect(x0, row.laneY, x1 - x0, laneH * 5);
-        const y = row.stripY + 1.5 + rail * (railH + 1);
-        const grad = ctx.createLinearGradient(0, y, 0, y + railH);
-        grad.addColorStop(0, alpha(color, 0.9));
-        grad.addColorStop(1, alpha(color, 0.6));
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.roundRect(x0 + 0.5, y, Math.max(1, x1 - x0 - 1), railH, railH / 2);
-        ctx.fill();
-      });
-    }
-  };
-  drawRange(solos, SOLO_COLOR, 1);
-  drawRange(stars, SP_COLOR, 0);
-  const inStar = new Uint8Array(score.nBeats);
-  for (const [a, b] of stars) for (let i = a; i < b; i += 1) inStar[i] = 1;
-
-  // sections, filled in up to the caret
-  ctx.textBaseline = "middle";
-  ctx.textAlign = "left";
-  for (const [a, b, type, count] of sectionSpans(score, layingOut ? caret : score.nBeats)) {
-    const color = sectionKind(type).color;
-    let first = true;
-    eachSegment(L, a, b, (row, x0, x1) => {
-      ctx.fillStyle = alpha(color, theme.dark ? 0.42 : 0.34);
-      ctx.beginPath();
-      ctx.roundRect(x0 + 1, row.y + 2, Math.max(1, x1 - x0 - 2), SECTION_H - 5, 4);
-      ctx.fill();
-      if (x1 - x0 > 30) {
-        ctx.fillStyle = first ? theme.ink : alpha(theme.ink, 0.55);
-        ctx.font = `700 9.5px ${theme.font}`;
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(x0, row.y, x1 - x0 - 3, SECTION_H);
-        ctx.clip();
-        ctx.fillText(`${sectionTitle(type)}${count > 1 ? ` ${count}` : ""}`, x0 + 6, row.y + SECTION_H / 2 - 0.5);
-        ctx.restore();
-      }
-      first = false;
+      ctx.fill(icon.fill, "evenodd");
+      ctx.lineWidth = 2.5;
+      ctx.stroke(icon.line);
+      ctx.restore();
     });
   }
-
-  // beats not settled yet are slightly dimmed
-  const dimAlpha = 0.25;
-  const fillLanes = (row, x0, x1) => ctx.fillRect(x0, row.laneY, x1 - x0, laneH * 5);
-  for (let b = 0; b < score.nBeats;) {
-    if (score.notes[b] == null) {
-      let e = b + 1;
-      while (e < score.nBeats && score.notes[e] == null) e += 1;
-      ctx.fillStyle = alpha(theme.top, dimAlpha);
-      eachSegment(L, b, e, fillLanes);
-      b = e;
-    } else {
-      // a beat that just settled clears over a moment
-      const age = t - score.setAt[b];
-      if (age < FADE_MS) {
-        ctx.fillStyle = alpha(theme.top, dimAlpha * (1 - Math.max(0, age) / FADE_MS));
-        eachSegment(L, b, b + 1, fillLanes);
-      }
-      b += 1;
-    }
-  }
-  // every bar being checked: one pass of light across the rows
-  if (phase === "check" && t - score.phaseAt < 900) {
-    const p = (t - score.phaseAt) / 900;
-    for (const row of L.rows) {
-      const x0 = beatX(L, row, row.start);
-      const x1 = beatX(L, row, row.end);
-      const sweep = x0 + p * (x1 - x0);
-      const grad = ctx.createLinearGradient(sweep - 60, 0, sweep + 60, 0);
-      grad.addColorStop(0, alpha(theme.purpleBri, 0));
-      grad.addColorStop(0.5, alpha(theme.purpleBri, theme.dark ? 0.16 : 0.12));
-      grad.addColorStop(1, alpha(theme.purpleBri, 0));
-      ctx.fillStyle = grad;
-      ctx.fillRect(Math.max(x0, sweep - 60), row.laneY, Math.min(120, x1 - Math.max(x0, sweep - 60)), laneH * 5);
-    }
-  }
-
-  // a revision's bars: the Fill-in sweep in the app's accent
-  const redraw = score.redraw;
-  if (redraw) {
-    const a = easeOut(Math.min(1, (t - redraw.at) / 200));
-    const band = (spans, dashed) => {
-      for (const [s, e] of spans) {
-        eachSegment(L, s, e, (row, x0, x1) => {
-          const w = x1 - x0;
-          ctx.fillStyle = alpha(theme.orange, (theme.dark ? 0.12 : 0.1) * a);
-          ctx.fillRect(x0, row.laneY, w, laneH * 5);
-          if (dashed) {
-            ctx.strokeStyle = alpha(theme.orange, 0.85 * a);
-            ctx.lineWidth = 1.5;
-            ctx.setLineDash([5, 4]);
-            ctx.strokeRect(Math.round(x0) + 1.5, row.laneY + 1.5, Math.round(w) - 3, laneH * 5 - 3);
-            ctx.setLineDash([]);
-          } else {
-            ctx.fillStyle = alpha(theme.orange, 0.9 * a);
-            ctx.fillRect(x0, row.laneY, 2, laneH * 5);
-            ctx.fillRect(x1 - 2, row.laneY, 2, laneH * 5);
-          }
-          const sweep = x0 + (((t - redraw.at) / 900) % 1) * w;
-          const grad = ctx.createLinearGradient(sweep - 50, 0, sweep + 50, 0);
-          grad.addColorStop(0, alpha(theme.orange, 0));
-          grad.addColorStop(0.5, alpha(theme.orange, (theme.dark ? 0.24 : 0.18) * a));
-          grad.addColorStop(1, alpha(theme.orange, 0));
-          ctx.fillStyle = grad;
-          const gx = Math.max(x0, sweep - 50);
-          ctx.fillRect(gx, row.laneY, Math.max(0, Math.min(sweep + 50, x1) - gx), laneH * 5);
-        });
-      }
-    };
-    band(redraw.picked, false);
-    band(redraw.repeats, true);
-  }
-
-  // notes: what a revision took away, this pass's proposals, the settled notes
-  const tailH = Math.max(1.5, laneH * 0.22);
-  const laneY = (row, lane) => row.laneY + lane * laneH + laneH / 2;
-  const drawNotes = (beat, notes, opacity, scale, glow) => {
-    const row = L.rows[L.rowOf[beat]];
-    const bx = beatX(L, row, beat);
-    for (const [pos, mask, sustain, flags] of notes) {
-      const x = bx + (pos / 48) * L.ppb;
-      const kind = flags & 2 ? "tap" : flags & 1 ? "hopo" : "plain";
-      ctx.globalAlpha = opacity;
-      if (mask === 0) {
-        const barW = Math.max(2, Math.round(L.noteW * 0.5));
-        if (sustain > 0) {
-          ctx.fillStyle = alpha(OPEN_NOTE_COLOR, 0.22);
-          eachSegment(L, beat + pos / 48, beat + (pos + sustain) / 48, (r, x0, x1) => ctx.fillRect(x0, r.laneY + 2, x1 - x0, laneH * 5 - 4));
-        }
-        ctx.fillStyle = alpha(OPEN_NOTE_COLOR, 0.9);
-        ctx.beginPath();
-        const h = (laneH * 5 - 4) * scale;
-        ctx.roundRect(x - (barW * scale) / 2, row.laneY + laneH * 2.5 - h / 2, barW * scale, h, (barW * scale) / 2);
-        ctx.fill();
-        continue;
-      }
-      for (let lane = 0; lane < 5; lane += 1) {
-        if (!(mask & (1 << lane))) continue;
-        const color = FRET_COLORS[lane];
-        if (sustain > 0) {
-          ctx.fillStyle = alpha(color, 0.45);
-          eachSegment(L, beat + pos / 48, beat + (pos + sustain) / 48, (r, x0, x1) => {
-            ctx.beginPath();
-            ctx.roundRect(x0, laneY(r, lane) - tailH / 2, x1 - x0, tailH, tailH / 2);
-            ctx.fill();
-          });
-        }
-        const cy = laneY(row, lane);
-        if (glow) {
-          const g = sprites.glow;
-          ctx.drawImage(g.canvas, x - g.w / 2, cy - g.h / 2, g.w, g.h);
-        }
-        const s = headSprite(sprites.heads, color, kind, L, theme, dpr);
-        ctx.drawImage(s.canvas, x - (s.w * scale) / 2, cy - (s.h * scale) / 2, s.w * scale, s.h * scale);
-      }
-    }
-    ctx.globalAlpha = 1;
-  };
-  for (let b = 0; b < score.nBeats; b += 1) {
-    if (score.prev[b]?.length) drawNotes(b, score.prev[b], 0.22, 1, false);
-  }
-  // proposals change every step; they fade in once, when a pass starts
-  const ghostIn = Math.min(1, (t - score.phaseAt) / GHOST_FADE_MS);
-  for (let b = 0; b < score.nBeats; b += 1) {
-    const ghost = score.ghosts[b];
-    if (!ghost || !ghost[0].length || score.notes[b]) continue;
-    drawNotes(b, ghost[0], (0.14 + 0.26 * Math.exp(Math.max(-4, ghost[1]))) * ghostIn, 0.9, false);
-  }
-  for (let b = 0; b < score.nBeats; b += 1) {
-    const notes = score.notes[b];
-    if (!notes?.length) continue;
-    const age = t - score.setAt[b];
-    if (age < POP_MS) {
-      const p = Math.max(0, age) / POP_MS;
-      drawNotes(b, notes, Math.min(1, p * 3), 1 + 0.45 * (1 - easeOut(p)), inStar[b] === 1);
-    } else {
-      drawNotes(b, notes, 1, 1, inStar[b] === 1);
-    }
-  }
-
-  // the writer's caret while the song is planned
-  if (layingOut && phase === "layout" && caret < score.nBeats) drawCaret(ctx, L, caret, theme);
+  ctx.globalAlpha = 1;
 }
 
-// A caret at a song position: the layout writer, the separation, the beat finder.
-function drawCaret(ctx, L, pos, theme) {
-  const row = L.rows[L.rowOf[Math.max(0, Math.min(L.n - 1, Math.floor(pos)))]];
-  const x = beatX(L, row, Math.min(pos, row.end));
-  const left = beatX(L, row, row.start);
-  const glow = ctx.createLinearGradient(x - 24, 0, x, 0);
-  glow.addColorStop(0, alpha(theme.purpleBri, 0));
-  glow.addColorStop(1, alpha(theme.purpleBri, theme.dark ? 0.22 : 0.16));
-  ctx.fillStyle = glow;
-  ctx.fillRect(Math.max(left, x - 24), row.y, Math.min(24, x - left), row.stripY + L.stripH - row.y);
-  ctx.fillStyle = theme.purpleBri;
-  ctx.fillRect(x - 1, row.y, 2, row.stripY + L.stripH - row.y);
+function drawMix(ctx, L, levels, rate) {
+  ctx.fillStyle = MIX_COLOR;
   ctx.beginPath();
-  ctx.roundRect(x - 4, row.y, 8, SECTION_H - 3, 4);
+  const room = L.laneH * 5 - 6;
+  for (let bar = 0; bar < L.nBars; bar += 1) {
+    const level = barLevel(levels, rate, bar * L.barSeconds, (bar + 1) * L.barSeconds);
+    capsule(ctx, barX(L, bar), barRow(L, bar).y + L.laneH * 2.5, room * level, L.barW);
+  }
   ctx.fill();
 }
 
-// Before the beat is found: the waveform lights up as far as the separation
-// has got, and a caret follows whichever stage is working through the song.
-function drawPrepFrame(ctx, L, score, base, lit, t, dpr, theme) {
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.drawImage(base, 0, 0);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const split = progressAt(score.split, t) * L.n;
-  if (lit && split > 0) {
-    eachSegment(L, 0, split, (row, x0, x1) => {
-      const h = L.laneH * 5;
-      ctx.drawImage(lit, x0 * dpr, row.laneY * dpr, (x1 - x0) * dpr, h * dpr, x0, row.laneY, x1 - x0, h);
-    });
-  }
-  if (score.prep === "split" && score.split && split < L.n) drawCaret(ctx, L, split, theme);
-  if (score.prep === "beat" && score.beat) {
-    const found = progressAt(score.beat, t) * L.n;
-    if (found < L.n) drawCaret(ctx, L, found, theme);
-  }
+// One stem's piece of a bar, `k` of the way out of the mix (1 = settled).
+function drawStemBar(ctx, L, stems, rate, bar, k, startH) {
+  const row = barRow(L, bar);
+  const x = barX(L, bar);
+  const mid = row.y + L.laneH * 2.5;
+  const out = easeOutBack(k);
+  const grow = easeOut(k);
+  STEM_LANES.forEach((name, lane) => {
+    const level = barLevel(stems[name], rate, bar * L.barSeconds, (bar + 1) * L.barSeconds);
+    const laneMid = row.y + (lane + 0.5) * L.laneH;
+    const quiet = level < 0.06;
+    ctx.globalAlpha = (quiet ? 0.28 : 0.72 + 0.28 * level) * clamp01(k * 4);
+    ctx.fillStyle = STEM_COLORS[name] || INK;
+    ctx.beginPath();
+    capsule(ctx, x, lerp(mid, laneMid, out), lerp(startH, (L.laneH - 2) * level, grow), L.barW);
+    ctx.fill();
+  });
+  ctx.globalAlpha = 1;
 }
 
-const easing = (progress, t) => Boolean(progress) && t - progress.at < progress.dur;
-
-// Whether a frame drawn now would differ from the last one.
-function animating(score, t) {
-  if (!score) return false;
-  if (score.phase === "prep") return easing(score.split, t) || easing(score.beat, t);
-  if (score.phase !== "done") return true;
-  return t - score.updatedAt < POP_MS + FADE_MS;
+function drawTick(ctx, L, tick, scale) {
+  const r = Math.min(L.rows.length - 1, Math.floor(tick.t / L.rowSeconds));
+  const row = L.rows[r];
+  const x = L.gutter + ((tick.t - r * L.rowSeconds) / L.rowSeconds) * L.rowW;
+  const y = row.stripY + RAIL / 2 + 0.5;
+  ctx.fillStyle = tick.down ? INK : "rgba(232,236,250,0.42)";
+  ctx.beginPath();
+  if (tick.down) {
+    const w = 3 * scale;
+    const h = 7 * scale;
+    ctx.roundRect(x - w / 2, y - h / 2, w, h, w / 2);
+  } else {
+    ctx.arc(x, y, 1.5 * scale, 0, Math.PI * 2);
+  }
+  ctx.fill();
 }
 
-export default function LiveScore({ score, audioBuffer = null, audioOffset = 0 }) {
+// The working position: a chunky line down the row.
+function drawCaret(ctx, L, pos) {
+  const bars = pos * L.nBars;
+  const r = Math.min(L.rows.length - 1, Math.floor(bars / L.barsPerRow));
+  const row = L.rows[r];
+  const x = L.gutter + (bars / L.barsPerRow - r) * L.rowW;
+  ctx.fillStyle = INK;
+  ctx.beginPath();
+  ctx.roundRect(x - 1.5, row.y - 4, 3, L.laneH * 5 + 8, 1.5);
+  ctx.fill();
+}
+
+export default function LiveScore({ map, leaving = false }) {
   const wrapRef = useRef(null);
   const canvasRef = useRef(null);
-  const scoreRef = useRef(score);
-  scoreRef.current = score;
-  // The song's loudness and the offset that goes with that audio: the board
-  // keeps the last one while a new file decodes.
-  const [audio, setAudio] = useState(null);
-  useEffect(() => {
-    let live = true;
-    songEnvelope(audioBuffer).then((env) => { if (live && env) setAudio({ env, offset: audioOffset }); });
-    return () => { live = false; };
-  }, [audioBuffer, audioOffset]);
-  // Before the beat is found, rows of time over the song's length (half
-  // seconds, so a rebuild only comes with a real change).
-  const prepSeconds = score?.nBeats
-    ? 0
-    : Math.round(2 * (score?.duration || (audio ? Math.max(0, audio.env.duration - audio.offset) : 0))) / 2;
-  const grid = useMemo(() => {
-    if (score?.nBeats) return { nBeats: score.nBeats, beatTimes: score.beatTimes, bars: score.bars, real: true };
-    return prepSeconds > 0 ? prepGrid(prepSeconds) : null;
-  }, [score?.nBeats, score?.beatTimes, score?.bars, prepSeconds]);
-  const wave = useMemo(
-    () => beatWave(audio?.env, grid?.beatTimes, grid?.nBeats, audio?.offset || 0),
-    [audio, grid]
-  );
-  const viewRef = useRef({ grid, wave });
-  viewRef.current = { grid, wave };
-  const stateRef = useRef({ dirty: true });
-  stateRef.current.dirty = true;
+  const mapRef = useRef(map);
+  mapRef.current = map;
 
   useEffect(() => {
     const wrap = wrapRef.current;
     const canvas = canvasRef.current;
     if (!wrap || !canvas) return undefined;
-    const st = stateRef.current;
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const font = getComputedStyle(wrap).getPropertyValue("--font-mono").trim() || "monospace";
     let frame = 0;
-    let last = -Infinity;
+    let last = { t: -Infinity, updatedAt: -1 };
+    let dirty = true;
+    let drawCost = 0;
+    let key = "";
+    let L = null;
     let base = null;
-    let lit = null;
-    let baseKey = "";
-    let layout = null;
-    let theme = null;
-    let sprites = null;
-    // the time rows fade into bars when the beat is found
-    let fade = null;
+    let mix = null;
+    let bars = null;
+    let ticksLayer = null;
+    let mixOf = null;
+    // What has been shown so far: bars settled or springing, beats likewise.
+    let barsShown = 0;
+    let barsActive = [];
+    let ticks = [];
+    let ticksOf = null;
+    let ticksShown = 0;
+    let ticksActive = [];
+    let namesAt = null;
+    let namesSettled = false;
+
+    const rebuild = (current, W, H, dpr) => {
+      key = `${W}|${H}|${dpr}|${current.seconds}`;
+      canvas.width = Math.floor(W * dpr);
+      canvas.height = Math.floor(H * dpr);
+      canvas.style.width = `${W}px`;
+      canvas.style.height = `${H}px`;
+      L = layoutRows(current.seconds, W, H);
+      base = newLayer(canvas, dpr);
+      drawBase(base.ctx, L, font);
+      mix = newLayer(canvas, dpr);
+      drawMix(mix.ctx, L, current.mix, current.rate);
+      mixOf = current.mix;
+      bars = newLayer(canvas, dpr);
+      ticksLayer = newLayer(canvas, dpr);
+      barsShown = 0;
+      barsActive = [];
+      ticksOf = null;
+      namesAt = null;
+      namesSettled = false;
+    };
+
+    const readTicks = (current) => {
+      if (ticksOf === current.beats) return;
+      ticksOf = current.beats;
+      // Each downbeat marks the beat it falls on.
+      ticks = current.beats.map((t) => ({ t, down: false }));
+      let at = 0;
+      for (const t of current.downbeats) {
+        while (at + 1 < ticks.length && Math.abs(ticks[at + 1].t - t) <= Math.abs(ticks[at].t - t)) at += 1;
+        if (ticks.length) ticks[at].down = true;
+      }
+      // Spaced too tightly to tell apart, only the downbeats show.
+      const gap = ticks.length > 1 ? (ticks[ticks.length - 1].t - ticks[0].t) / (ticks.length - 1) : 1;
+      if ((gap / L.rowSeconds) * L.rowW < 4) ticks = ticks.filter((tick) => tick.down);
+      // The final grid replaces the rough beats: what the pass has reached stays shown.
+      const ctx = ticksLayer.ctx;
+      ctx.clearRect(0, 0, L.W, L.H);
+      ticksShown = 0;
+      ticksActive = [];
+      const reached = progressAt(current.beat, performance.now()) * current.seconds;
+      while (ticksShown < ticks.length && ticks[ticksShown].t <= reached) {
+        drawTick(ctx, L, ticks[ticksShown], 1);
+        ticksShown += 1;
+      }
+    };
+
     const tick = (t) => {
       frame = requestAnimationFrame(tick);
-      const current = scoreRef.current;
-      const { grid: g, wave: w } = viewRef.current;
-      if (!current) return;
-      const fading = fade && t - fade.at < GRID_FADE_MS;
-      if (!st.dirty && !fading && !animating(current, t)) return;
-      if (t - last < FRAME_MS - 2) return;
-      last = t;
-      st.dirty = false;
+      const current = mapRef.current;
+      if (!current || !current.seconds) return;
+      const splitting = t - (current.split?.at ?? -1e9) < (current.split?.dur ?? 0) + 60;
+      const beating = t - (current.beat?.at ?? -1e9) < (current.beat?.dur ?? 0) + 60;
+      const fadingIn = t - (current.mixAt ?? -1e9) < MIX_FADE_MS;
+      const warm = current.phase === "warm" && !reduced;
+      if (!dirty && !splitting && !beating && !fadingIn && !warm && !barsActive.length && !ticksActive.length && current.updatedAt === last.updatedAt) return;
+      if (t - last.t < (drawCost > COSTLY_DRAW_MS ? SLOW_FRAME_MS : FRAME_MS) - 2) return;
+      const drawStart = performance.now();
+      last = { t, updatedAt: current.updatedAt };
+      dirty = false;
       const W = wrap.clientWidth;
       const H = wrap.clientHeight;
       if (W < 40 || H < 40) return;
       const dpr = window.devicePixelRatio || 1;
-      const app = canvas.closest(".ac-app");
-      const key = `${W}|${H}|${dpr}|${app?.dataset.theme || ""}`;
-      if (!g) {
-        // the song's length isn't known yet: just the board
-        canvas.width = Math.floor(W * dpr);
-        canvas.height = Math.floor(H * dpr);
-        canvas.style.width = `${W}px`;
-        canvas.style.height = `${H}px`;
-        const ctx = canvas.getContext("2d");
-        ctx.scale(dpr, dpr);
-        drawBackground(ctx, W, H, themeOf(canvas));
-        base = null;
-        return;
+      // A board that opens mid-run or resizes shows what has happened, without replaying it.
+      const instant = reduced || !L || key !== `${W}|${H}|${dpr}|${current.seconds}`;
+      if (key !== `${W}|${H}|${dpr}|${current.seconds}`) rebuild(current, W, H, dpr);
+      if (mixOf !== current.mix) {
+        mix.ctx.clearRect(0, 0, L.W, L.H);
+        drawMix(mix.ctx, L, current.mix, current.rate);
+        mixOf = current.mix;
       }
-      if (key !== baseKey || !base || base.__wave !== w || base.__grid !== g) {
-        if (base && !base.__grid.real && g.real && key === baseKey) {
-          const from = document.createElement("canvas");
-          from.width = canvas.width;
-          from.height = canvas.height;
-          from.getContext("2d").drawImage(canvas, 0, 0);
-          fade = { from, at: t };
-        }
-        baseKey = key;
-        theme = themeOf(canvas);
-        layout = layoutScore(g, W, H);
-        canvas.width = Math.floor(W * dpr);
-        canvas.height = Math.floor(H * dpr);
-        canvas.style.width = `${W}px`;
-        canvas.style.height = `${H}px`;
-        base = document.createElement("canvas");
-        base.width = canvas.width;
-        base.height = canvas.height;
-        base.__wave = w;
-        base.__grid = g;
-        const bctx = base.getContext("2d");
-        bctx.scale(dpr, dpr);
-        drawBase(bctx, layout, g, theme, w);
-        lit = null;
-        if (!g.real && w) {
-          lit = document.createElement("canvas");
-          lit.width = canvas.width;
-          lit.height = canvas.height;
-          const lctx = lit.getContext("2d");
-          lctx.scale(dpr, dpr);
-          drawLitWave(lctx, layout, theme, w);
-        }
-        sprites = { heads: new Map(), glow: null };
-        sprites.glow = glowSprite(new Map(), layout, dpr);
+
+      const splitPos = current.stems ? progressAt(current.split, t) : 0;
+      const available = Math.min(L.nBars, Math.floor(current.stemFrames / current.rate / L.barSeconds));
+      const reachedBars = Math.min(available, Math.floor(splitPos * L.nBars));
+      const startH = L.laneH * 1.2;
+      while (barsShown < reachedBars) {
+        if (!instant) barsActive.push({ bar: barsShown, at: t });
+        else drawStemBar(bars.ctx, L, current.stems, current.rate, barsShown, 1, 0);
+        barsShown += 1;
       }
+      if (namesAt === null && barsShown > 0) namesAt = instant ? t - POP_MS : t;
+
+      readTicks(current);
+      const beatPos = progressAt(current.beat, t);
+      const reachedTime = beatPos * current.seconds;
+      while (ticksShown < ticks.length && ticks[ticksShown].t <= reachedTime) {
+        if (reduced) drawTick(ticksLayer.ctx, L, ticks[ticksShown], 1);
+        else ticksActive.push({ tick: ticks[ticksShown], at: t });
+        ticksShown += 1;
+      }
+
       const ctx = canvas.getContext("2d");
-      if (g.real) drawFrame(ctx, layout, current, theme, base, sprites, t, dpr);
-      else drawPrepFrame(ctx, layout, current, base, lit, t, dpr, theme);
-      if (fade) {
-        const p = (t - fade.at) / GRID_FADE_MS;
-        if (p >= 1) fade = null;
-        else {
-          ctx.setTransform(1, 0, 0, 1, 0, 0);
-          ctx.globalAlpha = 1 - easeOut(p);
-          ctx.drawImage(fade.from, 0, 0);
-          ctx.globalAlpha = 1;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+      const px = (fn) => {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        fn();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      };
+      if (!namesSettled) {
+        const k = namesAt === null ? 0 : clamp01((t - namesAt) / POP_MS);
+        if (k >= 1) {
+          drawFirstGutter(base.ctx, L, font, 1);
+          namesSettled = true;
+        } else {
+          drawFirstGutter(ctx, L, font, k);
         }
       }
+      px(() => ctx.drawImage(base.canvas, 0, 0));
+      // The grey mix, only where the stems haven't reached yet.
+      ctx.globalAlpha = clamp01((t - (current.mixAt ?? 0)) / MIX_FADE_MS);
+      const shownW = (barsShown / L.barsPerRow);
+      for (const row of L.rows) {
+        const done = clamp01(shownW - row.index);
+        if (done >= 1) continue;
+        const x = L.gutter + done * L.rowW;
+        const w = L.W - x;
+        ctx.drawImage(mix.canvas, x * dpr, (row.y - 2) * dpr, w * dpr, (L.laneH * 5 + 4) * dpr, x, row.y - 2, w, L.laneH * 5 + 4);
+      }
+      ctx.globalAlpha = 1;
+      px(() => {
+        ctx.drawImage(bars.canvas, 0, 0);
+        ctx.drawImage(ticksLayer.canvas, 0, 0);
+      });
+
+      barsActive = barsActive.filter((item) => {
+        const k = clamp01((t - item.at) / POP_MS);
+        if (k >= 1) {
+          drawStemBar(bars.ctx, L, current.stems, current.rate, item.bar, 1, 0);
+          drawStemBar(ctx, L, current.stems, current.rate, item.bar, 1, 0);
+          return false;
+        }
+        drawStemBar(ctx, L, current.stems, current.rate, item.bar, k, startH);
+        return true;
+      });
+      ticksActive = ticksActive.filter((item) => {
+        const k = clamp01((t - item.at) / TICK_POP_MS);
+        if (k >= 1) {
+          drawTick(ticksLayer.ctx, L, item.tick, 1);
+          drawTick(ctx, L, item.tick, 1);
+          return false;
+        }
+        drawTick(ctx, L, item.tick, 1 + 1.4 * (1 - easeOut(k)));
+        return true;
+      });
+
+      if (current.phase === "split" && current.split && splitPos < 1) drawCaret(ctx, L, splitPos);
+      if (current.phase === "beat" && current.beat && beatPos < 1) drawCaret(ctx, L, beatPos);
+      // Waiting on the model: the beats count along at the song's own speed.
+      if (warm && ticks.length > 1) {
+        const song = ((t - current.phaseAt) / 1000 + ticks[0].t) % current.seconds;
+        let lo = 0;
+        let hi = ticks.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi + 1) >> 1;
+          if (ticks[mid].t <= song) lo = mid;
+          else hi = mid - 1;
+        }
+        const since = song - ticks[lo].t;
+        drawTick(ctx, L, { t: ticks[lo].t, down: true }, 1 + 0.9 * (1 - clamp01(since / 0.28)));
+      }
+      drawCost = drawCost * 0.9 + (performance.now() - drawStart) * 0.1;
     };
+
     frame = requestAnimationFrame(tick);
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => { st.dirty = true; });
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => { dirty = true; });
     observer?.observe(wrap);
-    const app = canvas.closest(".ac-app");
-    const themeObserver = app && typeof MutationObserver !== "undefined"
-      ? new MutationObserver(() => { baseKey = ""; st.dirty = true; })
-      : null;
-    themeObserver?.observe(app, { attributes: true, attributeFilter: ["data-theme"] });
     return () => {
       cancelAnimationFrame(frame);
       observer?.disconnect();
-      themeObserver?.disconnect();
     };
   }, []);
 
   return (
-    <div className="live-score" ref={wrapRef}>
+    <div className={"live-score" + (leaving ? " is-leaving" : "")} ref={wrapRef}>
       <canvas ref={canvasRef} aria-hidden="true" />
     </div>
   );

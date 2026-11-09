@@ -16,11 +16,13 @@ import * as stream from "./chartEventStream.mjs";
 import { BeatDiffusionDecoder, beatDiffusionStage, encodeAudio, loadBeatDiffusion } from "./beatDiffusion.mjs";
 import { LANE_VOCAB_KEYS, barStartBeats, beatNotes, decodeStarPower, joinStream, laneMarks, laneStarPhrases, starPowerChartLines } from "./beatLanes.mjs";
 import { disposeGpuTensor } from "./transcribe.mjs";
+import { stemLevels } from "./songMap.mjs";
 
 const VOCAB_KEYS = ["DIFF_BASE", "DESC_BASE", "N_DESCRIPTORS", "DESCRIPTOR_BIN_COUNT", "VOCAB_SIZE"];
 
 // Demucs over stereo audio at orch.sampleRate. Returns the folded stems.
-export async function separateStems({ manifest, device, left, right, log = null, onDevice = null, onProgress = null }) {
+// onStems gets each finished stretch's stem levels (songMap.mjs).
+export async function separateStems({ manifest, device, left, right, log = null, onDevice = null, onProgress = null, onStems = null }) {
   const orch = demucsOrchestration(manifest);
   const length = left.length;
   if (log) log("loading separation models");
@@ -33,20 +35,24 @@ export async function separateStems({ manifest, device, left, right, log = null,
   planar.set(left, 0);
   planar.set(right, length);
   if (log) log(`running ${orch.sources.length}-stem separation`);
-  const sourceStems = await separate(planar, length, sessions, orch, { log, onProgress });
+  const sourceStems = await separate(planar, length, sessions, orch, {
+    log,
+    onProgress,
+    onPower: onStems && (({ first, power }) => onStems({ from: first, levels: stemLevels(power, orch) })),
+  });
   return { stems: foldStems(sourceStems, orch), device: executionProvider, model: orch.model, sampleRate: orch.sampleRate };
 }
 
 // Beat This over mono audio at the beat stage's rate (22.05 kHz).
 export async function detectTiming({
-  manifest, device, mono, smooth, log = null, onDevice = null, onSmoothingStart = null, onSmoothingError = null, onProgress = null,
+  manifest, device, mono, smooth, log = null, onDevice = null, onSmoothingStart = null, onSmoothingError = null, onChunk = null,
 }) {
   const orch = beatOrchestration(manifest);
   const sessions = await loadBeatSessions(manifest, device);
   const executionProvider = sessions.device || device;
   if (onDevice) onDevice(executionProvider);
   const detected = await detectBeats(mono, manifest, sessions, orch, {
-    log, smooth, onSmoothingStart, onSmoothingError, onProgress,
+    log, smooth, onSmoothingStart, onSmoothingError, onChunk,
   });
   const activeBeatTimes = smooth ? detected.beatTimes : detected.rawBeatTimes;
   const timingMode = smooth ? "smoothed" : "raw";
@@ -166,6 +172,11 @@ export async function transcribe({
   }
   const descriptorTrained = Boolean(transcriberStage && transcriberStage.prefixConditioning);
 
+  // Silence, or a clip shorter than a beat, leaves nothing to chart.
+  const wholeBeats = beatTimes.findIndex((time) => time > audioDuration);
+  if ((wholeBeats < 0 ? beatTimes.length : wholeBeats) < 2) {
+    throw new Error("No beat was found in this audio, so there's nothing to chart. It may be silent or too short.");
+  }
   const melSession = await loadMelSession(manifest, device);
   if (onDevice) onDevice(sessionDevice(melSession, device));
   const finalSyncLines = Array.isArray(syncLines) && syncLines.length
@@ -528,6 +539,30 @@ function diffusionEvents(onDiffusion, structure) {
     done() {
       onDiffusion({ kind: "done" });
     },
+  };
+}
+
+// Where a chart stops short of the song: the model reads at most maxBeats
+// beats and writes at most maxTokens tokens. Returns the warnings for the
+// take's chart validation (none when the whole song was charted) and, when
+// short, the audio second the chart ends at.
+export function chartLengthWarnings({ manifest, tokens, nBeats, beatTimes, audioDuration }) {
+  const maxTokens = Number(transcriberStageOf(manifest).modelConfig?.maxTokens || 8192);
+  const beatsInAudio = beatTimes.findIndex((time) => time > audioDuration);
+  const songBeats = (beatsInAudio < 0 ? beatTimes.length : beatsInAudio) - 1;
+  let decodedBeats = 0;
+  for (const token of tokens) if (token === stream.BEAT_TOKEN) decodedBeats += 1;
+  const outOfTokens = tokens.length >= maxTokens && tokens[tokens.length - 1] !== stream.EOS_TOKEN && decodedBeats < nBeats;
+  const chartedBeats = outOfTokens ? decodedBeats : nBeats;
+  if (!(chartedBeats < songBeats)) return { warnings: [], chartedUntil: null };
+  const chartedUntil = beatTimes[chartedBeats];
+  const clock = `${Math.floor(chartedUntil / 60)}:${String(Math.floor(chartedUntil % 60)).padStart(2, "0")}`;
+  return {
+    warnings: [
+      `Only the first ${chartedBeats} of ${songBeats} beats were charted (to ${clock}): ` +
+      (outOfTokens ? `the model writes at most ${maxTokens} tokens.` : `the model reads at most ${nBeats} beats.`),
+    ],
+    chartedUntil,
   };
 }
 

@@ -436,7 +436,8 @@ async function onnxSeparate(job, jobPath, { command, generator = null }) {
         cacheHit: true,
         requestedDevice,
       });
-      return { ...prepareOutput, melTables, demucsModel: orch.model };
+      const songMapShown = await emitStoredSongMap(onnxLib, stemDir);
+      return { ...prepareOutput, melTables, demucsModel: orch.model, songMapShown };
     }
   }
 
@@ -464,6 +465,13 @@ async function onnxSeparate(job, jobPath, { command, generator = null }) {
   }
   const length = decoded.length;
   emit({ type: "log", stage: "demucs", stream: "stdout", message: `decoded ${length} samples (${(length / orch.sampleRate).toFixed(1)}s)` });
+  const songMap = {
+    rate: onnxLib.MAP_RATE,
+    seconds: length / orch.sampleRate,
+    mix: onnxLib.mixLevels([decoded.left, decoded.right], orch.sampleRate),
+    stems: Object.fromEntries(orch.stems.map((name) => [name, []])),
+  };
+  emit({ type: "song_map", kind: "mix", rate: songMap.rate, seconds: songMap.seconds, levels: songMap.mix });
 
   const { stems, device: executionProvider } = await onnxLib.separateStems({
     manifest,
@@ -488,23 +496,38 @@ async function onnxSeparate(job, jobPath, { command, generator = null }) {
       });
       emit({ type: "stage", stage: "demucs", status: "running", progress: total ? index / total : 0, audioSeconds: length / orch.sampleRate });
     },
+    onStems: ({ from, levels }) => {
+      for (const [name, values] of Object.entries(levels)) songMap.stems[name].push(...values);
+      emit({ type: "song_map", kind: "stems", from, levels });
+    },
   });
 
-  let stemsMap = {};
-  const stemArrays = {};
+  // The stems go to disk only when they're kept. The mel tables read the
+  // same WAV bytes from memory either way.
+  const stemsMap = {};
+  const stemWavs = {};
+  const { channelOrder } = onnxLib.melTableSpec(manifest);
   for (const stem of stems) {
+    const tableStem = !storedTables && channelOrder.includes(stem.name);
+    if (!keepStems && !tableStem) continue;
+    const wav = onnxLib.stereoWavBuffer(stem.left, stem.right, orch.sampleRate, { bits: 32 });
+    if (tableStem) stemWavs[stem.name] = { wav };
+    if (!keepStems) continue;
     const outPath = path.join(stemDir, `${stem.name}.wav`);
     await demucsWorkspaceSafety.ensureContainedDirectory(cacheDir, stemDir, { create: false });
     await demucsWorkspaceSafety.assertSafeLeaf(stemDir, outPath);
-    await onnxLib.writeStereoWav(outPath, stem.left, stem.right, orch.sampleRate, { bits: 32, rootDirectory: cacheDir });
+    await writeVerifiedAtomic(outPath, wav, { rootDirectory: cacheDir, label: "Demucs WAV" });
     const writtenStem = await readVerifiedFile(outPath, { label: `Demucs ${stem.name} stem` });
     stemsMap[stem.name] = { path: outPath, identity: writtenStem.identity, format: "wav", mime: "audio/wav" };
-    stemArrays[stem.name] = { left: stem.left, right: stem.right, sampleRate: orch.sampleRate };
   }
   // Stored tables stay as they were (separating again only to play the stems),
   // so later charts match earlier ones.
-  const melTables = storedTables || await writeMelTables(onnxLib, manifest, job, cacheDir, tablesPath, stemsMap);
-  if (!keepStems) stemsMap = await removeStems(cacheDir, stemsMap);
+  const melTables = storedTables || await writeMelTables(onnxLib, manifest, job, cacheDir, tablesPath, stemWavs);
+  // Later runs of this song show the same map without separating again.
+  await writeVerifiedAtomic(path.join(stemDir, onnxLib.MAP_FILE), JSON.stringify(songMap), {
+    rootDirectory: cacheDir,
+    label: "Song map",
+  });
 
   const prepareOutput = {
     detail: "onnx-runtime",
@@ -535,7 +558,21 @@ async function onnxSeparate(job, jobPath, { command, generator = null }) {
     device: executionProvider,
     requestedDevice,
   });
-  return { ...prepareOutput, stemArrays, melTables, demucsModel: orch.model };
+  return { ...prepareOutput, melTables, demucsModel: orch.model, songMapShown: true };
+}
+
+// A separation's stored map, for a run that reuses it. False when it has none
+// (separated before maps were kept).
+async function emitStoredSongMap(onnxLib, stemDir) {
+  let stored;
+  try {
+    stored = JSON.parse(await fs.readFile(path.join(stemDir, onnxLib.MAP_FILE), "utf8"));
+  } catch {
+    return false;
+  }
+  emit({ type: "song_map", kind: "mix", rate: stored.rate, seconds: stored.seconds, levels: stored.mix });
+  emit({ type: "song_map", kind: "stems", from: 0, levels: stored.stems });
+  return true;
 }
 
 async function prepareDemucsOnnx(job, jobPath, { lifecycle = createGenerationLifecycle({ emit }) } = {}) {
@@ -919,13 +956,10 @@ async function onnxDetectBeats(job, jobPath, opts = {}) {
     }),
     onSmoothingStart: () => opts.lifecycle?.enter("smoothing"),
     onSmoothingError: (error) => opts.lifecycle?.fail(error, "smoothing"),
-    onProgress: ({ index, total }) => emit({
-      type: "stage",
-      stage: "timing",
-      status: "running",
-      progress: total ? index / total : 0,
-      audioSeconds: mono.length / orch.sampleRate,
-    }),
+    onChunk: ({ index, total, beats: found, downbeats }) => {
+      emit({ type: "song_map", kind: "beats", from: index, beats: onnxLib.roundTimes(found), downbeats: onnxLib.roundTimes(downbeats) });
+      emit({ type: "stage", stage: "timing", status: "running", progress: total ? index / total : 0, audioSeconds: mono.length / orch.sampleRate });
+    },
   });
 
   const payload = {
@@ -984,31 +1018,35 @@ async function decodeFullMono(onnxLib, audioPath) {
   return fullMono;
 }
 
-// Each stem the transcriber reads, as mono 22.05 kHz.
-async function decodeStemMonos(onnxLib, stems, channelOrder) {
-  const stemMonos = {};
-  for (const name of channelOrder.filter((channel) => channel !== "full")) {
-    const stemPathObj = stems && stems[name];
-    if (!stemPathObj || !stemPathObj.path) throw new Error(`mel tables: missing ${name} stem`);
-    const verifiedStem = await readVerifiedFile(stemPathObj.path, {
-      expectedIdentity: stemPathObj.identity,
+// One stem as the transcriber reads it, mono 22.05 kHz. stem is its WAV bytes
+// ({ wav }) or a stored stem ({ path, identity }).
+async function decodeStemMono(onnxLib, name, stem) {
+  let wav = stem && stem.wav;
+  if (!wav) {
+    if (!stem || !stem.path) throw new Error(`mel tables: missing ${name} stem`);
+    wav = (await readVerifiedFile(stem.path, {
+      expectedIdentity: stem.identity,
       label: `Demucs ${name} stem`,
       maxBytes: 2 * 1024 * 1024 * 1024,
-    });
-    const s = await onnxLib.decodeStereoF32Buffer(verifiedStem.data, { sampleRate: 22050 });
-    const mono = new Float32Array(s.length);
-    for (let i = 0; i < s.length; i += 1) mono[i] = 0.5 * (s.left[i] + s.right[i]);
-    stemMonos[name] = mono;
+    })).data;
   }
-  return stemMonos;
+  const s = await onnxLib.decodeStereoF32Buffer(wav, { sampleRate: 22050 });
+  const mono = new Float32Array(s.length);
+  for (let i = 0; i < s.length; i += 1) mono[i] = 0.5 * (s.left[i] + s.right[i]);
+  return mono;
 }
 
-// Makes a separation's mel tables from its stems and stores them in its stem folder.
+// Makes a separation's mel tables from its stems and stores them in its stem
+// folder. The mix and the stems go through FFmpeg side by side.
 async function writeMelTables(onnxLib, manifest, job, cacheDir, tablesPath, stems) {
   const log = (message) => emit({ type: "log", stage: "demucs", stream: "stdout", message });
   const { channelOrder } = onnxLib.melTableSpec(manifest);
-  const fullMono = await decodeFullMono(onnxLib, path.resolve(job.audioPath));
-  const stemMonos = await decodeStemMonos(onnxLib, stems, channelOrder);
+  const names = channelOrder.filter((channel) => channel !== "full");
+  const [fullMono, ...monos] = await Promise.all([
+    decodeFullMono(onnxLib, path.resolve(job.audioPath)),
+    ...names.map((name) => decodeStemMono(onnxLib, name, stems && stems[name])),
+  ]);
+  const stemMonos = Object.fromEntries(names.map((name, i) => [name, monos[i]]));
   const tables = await onnxLib.makeMelTables({ manifest, fullMono, stemMonos, log });
   const bytes = await onnxLib.encodeMelTables(tables);
   await demucsWorkspaceSafety.assertSafeLeaf(path.dirname(tablesPath), tablesPath);
@@ -1070,10 +1108,24 @@ async function generateOnnx(job, jobPath, { lifecycle = createGenerationLifecycl
     demucsStage = await lifecycle.runStage("demucs", () =>
       onnxSeparate(job, jobPath, { command: "generate", generator })
     );
+    // A model that reads only the mix, or a separation from before maps were
+    // kept: the transcription needs this decode anyway, so it reuses it.
+    let decodedMix = null;
+    if (!demucsStage.songMapShown) {
+      decodedMix = await decodeFullMono(onnxLib, audioPath);
+      emit({ type: "song_map", kind: "mix", rate: onnxLib.MAP_RATE, seconds: decodedMix.length / 22050, levels: onnxLib.mixLevels([decodedMix], 22050) });
+    }
     activeGenerationStage = "timing";
     beatStage = await lifecycle.runStage("timing", () =>
       onnxDetectBeats(job, jobPath, { command: "generate", generator, settings, lifecycle })
     );
+    emit({
+      type: "song_map",
+      kind: "beats",
+      final: true,
+      beats: onnxLib.roundTimes(beatStage.beats.beatTimes),
+      downbeats: onnxLib.roundTimes(beatStage.beats.downbeatTimes || []),
+    });
     const timingOutputPath = path.join(outputDir, "timing.json");
     const timingRead = await readVerifiedFile(beatStage.beatsJsonPath, {
       label: "Demucs timing cache",
@@ -1103,7 +1155,7 @@ async function generateOnnx(job, jobPath, { lifecycle = createGenerationLifecycl
       requestedDevice: transcriberDevice,
     });
     emit({ type: "log", stage: "transcription", stream: "stdout", message: "transcription: decoding the mix to mono 22050 (stems come from the separation's mel tables)" });
-    const fullMono = await decodeFullMono(onnxLib, audioPath);
+    const fullMono = decodedMix || await decodeFullMono(onnxLib, audioPath);
     const audioDuration = fullMono.length / 22050;
     const beatTimes = Float64Array.from(beatStage.beats.beatTimes);
     const resolution = beatStage.beats.resolution || CHART_OUTPUT_RESOLUTION;
@@ -1147,6 +1199,12 @@ async function generateOnnx(job, jobPath, { lifecycle = createGenerationLifecycl
       onDiffusion: (detail) => emit({ type: "beat_diffusion", stage: "transcription", ...detail }),
     });
     const { tokens, structure, forceSolo, forcedSolo, syncLines, nBeats, descNames, bins, useCfg } = transcription;
+    // A song longer than the model reads, or denser than it writes, gets a
+    // chart that stops short; the take's chart validation says so.
+    const { warnings: chartWarnings, chartedUntil } = onnxLib.chartLengthWarnings({
+      manifest, tokens, nBeats, beatTimes, audioDuration,
+    });
+    for (const message of chartWarnings) emit({ type: "log", stage: "transcription", stream: "stderr", message: `warning: ${message}` });
     const decoderSettings = {
       difficulty: settings.difficulty,
       temperature: settings.temperature,
@@ -1242,6 +1300,7 @@ async function generateOnnx(job, jobPath, { lifecycle = createGenerationLifecycl
         chart_path: chartPath,
         note_line_count: noteLineCount,
         event_count: events.length,
+        ...(chartWarnings.length ? { warnings: chartWarnings, charted_until_seconds: chartedUntil } : {}),
       },
       timing: {
         detector: beatStage.beats.detector || "beat_this_ft_v4_onnx",

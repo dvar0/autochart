@@ -3,6 +3,8 @@
 
 import { createSession, createRawSession, tensor, runSession, graphPath } from "./runtime.mjs";
 import { KV_CACHE_SLICE_ONNX_BASE64 } from "./kvCacheSliceGraph.mjs";
+import { inPlaceDecoderGraph } from "./decoderInPlace.mjs";
+import { layerKvDecoderGraph, layerKvResizeGraph } from "./decoderLayerKv.mjs";
 import {
   PAD_TOKEN,
   BOS_TOKEN,
@@ -138,12 +140,19 @@ async function loadEncoderSessions(manifest, device = "cpu") {
 }
 async function loadDecoderSession(manifest, device = "cpu") {
   // logits and mem_invalid intentionally unpinned (read on CPU every step).
+  // On the CPU the graph is rewritten to read its cache in place; on WebGPU
+  // to write a cache per layer in place (decoderLayerKv.mjs). Its present_*
+  // outputs must stay unpinned: onnxruntime-node only writes into the cache
+  // tensors passed as fetches for outputs it doesn't pin, and allocates new
+  // ones (leaving the cache empty) for those it does.
   return createSession(graphPath(manifest, "transcriber-decoder-step"), {
     device,
     preferredOutputLocation: {
       present_self_k: "gpu-buffer",
       present_self_v: "gpu-buffer",
     },
+    cpuGraph: { name: "inplace-kv", rewrite: inPlaceDecoderGraph },
+    gpuGraph: { name: "layer-kv", rewrite: layerKvDecoderGraph, preferredOutputLocation: {} },
   });
 }
 
@@ -157,7 +166,236 @@ function isTensorLike(v) {
   return v != null && typeof v === "object" && typeof v.location === "string" && typeof v.getData === "function";
 }
 
+// In-place self-attention cache, for decoder graphs that read each layer's
+// cache as past_k_<i>/past_v_<i> [batch, heads, cap, headDim] (see
+// decoderInPlace.mjs). The cache keeps spare rows past `length`; self_mask
+// hides them, and each call writes only its own rows (new_self_k/new_self_v).
+// The old graph instead copies the whole cache in and out on every token.
+const KV_GROW = 256;
+
+function isInPlaceKv(v) {
+  return v != null && v.inPlace === true;
+}
+
+function inPlaceDecoder(sess) {
+  return Boolean(sess && Array.isArray(sess.inputNames) && sess.inputNames.includes("past_k_0"));
+}
+
+function newKv(ctx, batch, cap = KV_GROW) {
+  const { nLayers, nHead, headDim } = ctx;
+  const size = nLayers * batch * nHead * cap * headDim;
+  return {
+    inPlace: true, batch, cap, length: 0,
+    k: new Float32Array(size), v: new Float32Array(size),
+    mask: new Float32Array(cap).fill(NEG_INF),
+  };
+}
+
+// A copy of kv's first `keep` rows with room for `cap`.
+function copyKv(ctx, kv, keep, cap) {
+  const { nLayers, nHead, headDim } = ctx;
+  const out = newKv(ctx, kv.batch, cap);
+  const rows = nLayers * kv.batch * nHead;
+  const n = keep * headDim;
+  for (let r = 0; r < rows; r += 1) {
+    out.k.set(kv.k.subarray(r * kv.cap * headDim, r * kv.cap * headDim + n), r * cap * headDim);
+    out.v.set(kv.v.subarray(r * kv.cap * headDim, r * kv.cap * headDim + n), r * cap * headDim);
+  }
+  out.mask.fill(0, 0, keep);
+  out.length = keep;
+  return out;
+}
+
+// The cache feeds for a call that adds n rows (growing the cache first if needed).
+function kvFeeds(ctx, kv, n) {
+  const { nLayers, nHead, headDim } = ctx;
+  if (kv.length + n > kv.cap) {
+    Object.assign(kv, copyKv(ctx, kv, kv.length, Math.ceil((kv.length + n) / KV_GROW) * KV_GROW + KV_GROW));
+  }
+  const feeds = { self_mask: tensor("float32", kv.mask, [kv.cap]) };
+  const layerSize = kv.batch * nHead * kv.cap * headDim;
+  const dims = [kv.batch, nHead, kv.cap, headDim];
+  for (let i = 0; i < nLayers; i += 1) {
+    feeds[`past_k_${i}`] = tensor("float32", kv.k.subarray(i * layerSize, (i + 1) * layerSize), dims);
+    feeds[`past_v_${i}`] = tensor("float32", kv.v.subarray(i * layerSize, (i + 1) * layerSize), dims);
+  }
+  return feeds;
+}
+
+// Writes a call's new rows ([layers, batch, heads, n, headDim]) after the cache's.
+async function appendKv(ctx, kv, out, n) {
+  const { nLayers, nHead, headDim } = ctx;
+  const newK = await out.new_self_k.getData();
+  const newV = await out.new_self_v.getData();
+  const rows = nLayers * kv.batch * nHead;
+  const size = n * headDim;
+  const at = kv.length * headDim;
+  for (let r = 0; r < rows; r += 1) {
+    kv.k.set(newK.subarray(r * size, (r + 1) * size), r * kv.cap * headDim + at);
+    kv.v.set(newV.subarray(r * size, (r + 1) * size), r * kv.cap * headDim + at);
+  }
+  kv.mask.fill(0, kv.length, kv.length + n);
+  kv.length += n;
+}
+
+// Per-layer cache on WebGPU, for decoder graphs that take each layer's cache
+// as past_key_<i>/past_value_<i> [batch, heads, cap, headDim] with the first
+// seqlens_k rows filled, and write the new row into those same tensors
+// (passed again as the present_key_<i>/present_value_<i> outputs; see
+// decoderLayerKv.mjs). A call may add several rows (the fill-in decoder).
+// The buffers stay on the device and keep spare rows; a full cache is copied
+// into a bigger one.
+const LAYER_KV_GROW = 1024;
+
+function isLayerKv(v) {
+  return v != null && v.layerKv === true;
+}
+
+function layerKvDecoder(sess) {
+  return Boolean(sess && Array.isArray(sess.inputNames) && sess.inputNames.includes("past_key_0") && sess.inputNames.includes("seqlens_k"));
+}
+
+let layerResizeSession = null;
+// Each layer's first `keep` rows in new buffers with room for `cap`.
+async function resizeLayers(k, v, keep, cap) {
+  if (!layerResizeSession) {
+    layerResizeSession = createRawSession(layerKvResizeGraph(), {
+      executionProviders: ["webgpu"],
+      preferredOutputLocation: { k_out: "gpu-buffer", v_out: "gpu-buffer" },
+    });
+  }
+  const session = await layerResizeSession;
+  const keepT = tensor("int64", BigInt64Array.from([BigInt(keep)]), [1]);
+  const extraT = tensor("int64", BigInt64Array.from([BigInt(cap - keep)]), [1]);
+  const out = { k: [], v: [] };
+  for (let i = 0; i < k.length; i += 1) {
+    const r = await runSession(session, { k: k[i], v: v[i], keep: keepT, extra: extraT });
+    out.k.push(r.k_out);
+    out.v.push(r.v_out);
+  }
+  return out;
+}
+
+async function newLayerKv(ctx, batch, cap = LAYER_KV_GROW) {
+  const { nLayers, nHead, headDim } = ctx;
+  const empty = Array(nLayers).fill(tensor("float32", new Float32Array(0), [batch, nHead, 0, headDim]));
+  return { layerKv: true, batch, cap, length: 0, ...(await resizeLayers(empty, empty, 0, cap)) };
+}
+
+// A copy of kv's first `keep` rows with room for `cap`.
+async function copyLayerKv(kv, keep, cap) {
+  return { layerKv: true, batch: kv.batch, cap, length: keep, ...(await resizeLayers(kv.k, kv.v, keep, cap)) };
+}
+
+function disposeLayerKv(kv) {
+  if (!kv.k) return;
+  for (const t of [...kv.k, ...kv.v]) disposeGpuTensor(t);
+  kv.k = kv.v = null;
+}
+
+// Frees any kind of cache: per-layer, a gpu-buffer tensor, or nothing to do.
+function freeCache(v) {
+  if (isLayerKv(v)) disposeLayerKv(v);
+  else disposeGpuTensor(v);
+}
+
+// Runs a per-layer-cache graph on feeds that add n rows to kv (growing it
+// first when they don't fit). Returns the outputs; kv now holds the rows.
+async function runLayerKv(sess, feeds, kv, n) {
+  if (kv.length + n > kv.cap) {
+    const old = { k: kv.k, v: kv.v };
+    Object.assign(kv, await copyLayerKv(kv, kv.length, Math.ceil((kv.length + n) / LAYER_KV_GROW) * LAYER_KV_GROW));
+    disposeLayerKv(old);
+  }
+  const all = {
+    ...feeds,
+    seqlens_k: tensor("int32", new Int32Array(kv.batch).fill(kv.length + n - 1), [kv.batch]),
+    total_sequence_length: tensor("int32", Int32Array.from([kv.length + n]), []),
+  };
+  const fetches = { logits: null };
+  for (let i = 0; i < kv.k.length; i += 1) {
+    all[`past_key_${i}`] = fetches[`present_key_${i}`] = kv.k[i];
+    all[`past_value_${i}`] = fetches[`present_value_${i}`] = kv.v[i];
+  }
+  const out = await runSession(sess, all, fetches);
+  kv.length += n;
+  return out;
+}
+
+async function runLayerKvStep(sess, tokenIds, stepId, beatIdx, ctx, prefixBias, kv) {
+  const batch = tokenIds.length;
+  if (!isLayerKv(kv)) {
+    const length = isTensorLike(kv) ? kv.dims[3] : kv ? kv.length : 0;
+    if (length) throw new Error("decoder: this graph needs a per-layer cache");
+    kv = await newLayerKv(ctx, batch);
+  }
+  const out = await runLayerKv(sess, {
+    token_id: tensor("int64", BigInt64Array.from(tokenIds, BigInt), [batch]),
+    step_id: tensor("int64", new BigInt64Array(batch).fill(BigInt(stepId)), [batch]),
+    beat_idx: tensor("int64", new BigInt64Array(batch).fill(BigInt(beatIdx)), [batch]),
+    aligned_memory: ctx.alignedMemory,
+    prefix_bias: tensor("float32", prefixBias, [batch, prefixBias.length / batch]),
+    cross_k: ctx.crossK,
+    cross_v: ctx.crossV,
+    mem_invalid: ctx.memInvalid,
+  }, kv, 1);
+  return { logits: Float32Array.from(await out.logits.getData()), kv };
+}
+
+// The encoder's cross keys/values as per-layer views (cross_k_<i>, cross_v_<i>).
+const crossLayerFeeds = new WeakMap();
+function crossLayers(ctx) {
+  let feeds = crossLayerFeeds.get(ctx.crossK);
+  if (feeds) return feeds;
+  const { nLayers } = ctx;
+  feeds = {};
+  for (const [name, t] of [["cross_k", ctx.crossK], ["cross_v", ctx.crossV]]) {
+    const [, heads, nBeats, headDim] = t.dims;
+    const size = heads * nBeats * headDim;
+    for (let i = 0; i < nLayers; i += 1) {
+      feeds[`${name}_${i}`] = tensor("float32", t.data.subarray(i * size, (i + 1) * size), [heads, nBeats, headDim]);
+    }
+  }
+  crossLayerFeeds.set(ctx.crossK, feeds);
+  return feeds;
+}
+
+// An in-place cache holding a plain [layers, batch, heads, length, headDim] one.
+function kvFromCache(ctx, batch, k, v) {
+  const { nLayers, nHead, headDim } = ctx;
+  const kData = isTensorLike(k) ? k.data : k;
+  const vData = isTensorLike(v) ? v.data : v;
+  const length = kData.length / (nLayers * batch * nHead * headDim);
+  return copyKv(ctx, { batch, cap: length, k: kData, v: vData }, length, length + KV_GROW);
+}
+
+async function runInPlaceStep(sess, tokenIds, stepId, beatIdx, ctx, prefixBias, kv) {
+  const batch = tokenIds.length;
+  const feeds = {
+    token_id: tensor("int64", BigInt64Array.from(tokenIds, BigInt), [batch]),
+    step_id: tensor("int64", new BigInt64Array(batch).fill(BigInt(stepId)), [batch]),
+    beat_idx: tensor("int64", new BigInt64Array(batch).fill(BigInt(beatIdx)), [batch]),
+    aligned_memory: ctx.alignedMemory,
+    prefix_bias: tensor("float32", prefixBias, [batch, prefixBias.length / batch]),
+    mem_invalid: ctx.memInvalid,
+    ...kvFeeds(ctx, kv, 1),
+    ...crossLayers(ctx),
+  };
+  const out = await runSession(sess, feeds);
+  await appendKv(ctx, kv, out, 1);
+  return Float32Array.from(await out.logits.getData());
+}
+
 async function runDecoderStep(sess, tokenId, stepId, beatIdx, ctx, prefixBias, pastK, pastV) {
+  if (layerKvDecoder(sess)) {
+    const { logits, kv } = await runLayerKvStep(sess, [tokenId], stepId, beatIdx, ctx, prefixBias, pastK);
+    return { logits, presentK: kv, presentV: kv };
+  }
+  if (!isInPlaceKv(pastK) && inPlaceDecoder(sess)) pastK = kvFromCache(ctx, 1, pastK, pastV);
+  if (isInPlaceKv(pastK)) {
+    const logits = await runInPlaceStep(sess, [tokenId], stepId, beatIdx, ctx, prefixBias, pastK);
+    return { logits, presentK: pastK, presentV: pastK };
+  }
   const { nLayers, nHead, headDim } = ctx;
   let pastKTensor, pastVTensor;
   if (isTensorLike(pastK)) {
@@ -202,6 +440,20 @@ async function runDecoderStep(sess, tokenId, stepId, beatIdx, ctx, prefixBias, p
 // in gpu-buffer just like the single-stream path.
 async function runDecoderBatchStep(sess, tokenIds, stepId, beatIdx, ctx, condPrefixBias, uncondPrefixBias, pastK, pastV) {
   const { nLayers, nHead, headDim } = ctx;
+  const prefixBias = new Float32Array(condPrefixBias.length + uncondPrefixBias.length);
+  prefixBias.set(condPrefixBias, 0);
+  prefixBias.set(uncondPrefixBias, condPrefixBias.length);
+  if (layerKvDecoder(sess)) {
+    const { logits, kv } = await runLayerKvStep(sess, tokenIds, stepId, beatIdx, ctx, prefixBias, pastK);
+    const vocab = logits.length / 2;
+    return { condLogits: logits.slice(0, vocab), uncondLogits: logits.slice(vocab), presentK: kv, presentV: kv };
+  }
+  if (!isInPlaceKv(pastK) && inPlaceDecoder(sess)) pastK = kvFromCache(ctx, 2, pastK, pastV);
+  if (isInPlaceKv(pastK)) {
+    const logits = await runInPlaceStep(sess, tokenIds, stepId, beatIdx, ctx, prefixBias, pastK);
+    const vocab = logits.length / 2;
+    return { condLogits: logits.slice(0, vocab), uncondLogits: logits.slice(vocab), presentK: pastK, presentV: pastK };
+  }
   let pastKTensor, pastVTensor;
   if (isTensorLike(pastK)) {
     pastKTensor = pastK;
@@ -212,9 +464,6 @@ async function runDecoderBatchStep(sess, tokenIds, stepId, beatIdx, ctx, condPre
     pastKTensor = tensor("float32", pastK, pastKDims);
     pastVTensor = tensor("float32", pastV, pastKDims);
   }
-  const prefixBias = new Float32Array(condPrefixBias.length + uncondPrefixBias.length);
-  prefixBias.set(condPrefixBias, 0);
-  prefixBias.set(uncondPrefixBias, condPrefixBias.length);
   const tokenIdArr = new BigInt64Array([BigInt(tokenIds[0]), BigInt(tokenIds[1])]);
   const stepIdArr = new BigInt64Array([BigInt(stepId), BigInt(stepId)]);
   const beatIdxArr = new BigInt64Array([BigInt(beatIdx), BigInt(beatIdx)]);
@@ -321,21 +570,23 @@ async function generate({
       throw new Error("generate: initialCache must hold part of the prefix");
     }
   }
-  if (guidanceEnabled) {
-    if (cfgTwoCall) {
-      condPastK = new Float32Array(emptyPastK.length);
-      condPastV = new Float32Array(emptyPastK.length);
-      uncondPastK = new Float32Array(emptyPastK.length);
-      uncondPastV = new Float32Array(emptyPastK.length);
-    } else {
-      batchedPastK = new Float32Array(0);
-      batchedPastV = new Float32Array(0);
-    }
-  }
+  const inPlace = inPlaceDecoder(decoderSession);
+  const layered = layerKvDecoder(decoderSession);
+  // An empty cache: K and V are one object for the in-place and per-layer kinds.
+  const pair = async (batch) => {
+    if (inPlace) return Array(2).fill(newKv(ctx, batch));
+    if (layered) return Array(2).fill(await newLayerKv(ctx, batch));
+    return [new Float32Array(emptyPastK.length), new Float32Array(emptyPastK.length)];
+  };
   let singlePastK = null, singlePastV = null;
-  if (!guidanceEnabled) {
-    singlePastK = new Float32Array(emptyPastK.length);
-    singlePastV = new Float32Array(emptyPastK.length);
+  if (!initialCache) {
+    if (!guidanceEnabled) [singlePastK, singlePastV] = await pair(1);
+    else if (cfgTwoCall) {
+      [condPastK, condPastV] = await pair(1);
+      [uncondPastK, uncondPastV] = await pair(1);
+    } else {
+      [batchedPastK, batchedPastV] = await pair(2);
+    }
   }
   if (initialCache) {
     if (cacheMode === "single") ({ k: singlePastK, v: singlePastV } = initialCache);
@@ -473,14 +724,14 @@ async function generate({
     }
   } finally {
     // Encoder outputs owned here unless encoderCtx was passed (parity isolation).
-    disposeGpuTensor(condPastK);
-    disposeGpuTensor(condPastV);
-    disposeGpuTensor(uncondPastK);
-    disposeGpuTensor(uncondPastV);
-    disposeGpuTensor(batchedPastK);
-    disposeGpuTensor(batchedPastV);
-    disposeGpuTensor(singlePastK);
-    disposeGpuTensor(singlePastV);
+    freeCache(condPastK);
+    freeCache(condPastV);
+    freeCache(uncondPastK);
+    freeCache(uncondPastV);
+    freeCache(batchedPastK);
+    freeCache(batchedPastV);
+    freeCache(singlePastK);
+    freeCache(singlePastV);
     if (!encoderCtx) {
       disposeGpuTensor(ctx.alignedMemory);
       disposeGpuTensor(ctx.crossK);
@@ -510,7 +761,11 @@ async function sliceCache(cache, keep) {
   for (const [kKey, vKey] of CACHE_PAIRS[cache.mode]) {
     const k = cache[kKey];
     const v = cache[vKey];
-    if (isTensorLike(k) && k.location === "gpu-buffer") {
+    if (isInPlaceKv(k)) {
+      sliced[kKey] = sliced[vKey] = copyKv(cache, k, keep, k.cap);
+    } else if (isLayerKv(k)) {
+      sliced[kKey] = sliced[vKey] = await copyLayerKv(k, keep, k.cap);
+    } else if (isTensorLike(k) && k.location === "gpu-buffer") {
       ({ k: sliced[kKey], v: sliced[vKey] } = await sliceGpuCache(k, v, keep));
     } else {
       sliced[kKey] = sliceCacheData(cache, isTensorLike(k) ? k.data : k, keep);
@@ -549,7 +804,7 @@ async function sliceGpuCache(k, v, keep) {
 // Free a returned or sliced cache's GPU buffers.
 function disposeCache(cache) {
   if (!cache) return;
-  for (const key of ["k", "v", "condK", "condV", "uncondK", "uncondV"]) disposeGpuTensor(cache[key]);
+  for (const key of ["k", "v", "condK", "condV", "uncondK", "uncondV"]) freeCache(cache[key]);
 }
 
 // mulberry32; not bit-compatible with numpy PCG64.
@@ -567,11 +822,15 @@ function makeRng(seed) {
     choice(probs) {
       let r = this.nextFloat();
       let acc = 0;
+      // When rounding leaves the sum just under r, the last token that can be
+      // drawn, never a masked (zero-probability) one.
+      let last = probs.length - 1;
       for (let i = 0; i < probs.length; i += 1) {
+        if (probs[i] > 0) last = i;
         acc += probs[i];
         if (r < acc) return i;
       }
-      return probs.length - 1;
+      return last;
     },
     choiceFromIndices(keptIndices, probs) {
       let r = this.nextFloat();
@@ -609,6 +868,17 @@ async function runEncoder(encoderSession, beatMel, beatMask, nBeats) {
 }
 
 export {
+  inPlaceDecoder,
+  layerKvDecoder,
+  newLayerKv,
+  copyLayerKv,
+  disposeLayerKv,
+  runLayerKv,
+  newKv,
+  copyKv,
+  kvFeeds,
+  appendKv,
+  crossLayers,
   loadEncoderSessions,
   loadDecoderSession,
   generate,
