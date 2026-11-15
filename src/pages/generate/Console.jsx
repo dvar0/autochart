@@ -1,7 +1,13 @@
 import {
   descriptorKnobsForGenerator,
+  formatNps,
+  generatorHasNps,
   GENERATION_DIFFICULTIES,
   GENERATION_PRESETS,
+  NPS_MAX,
+  NPS_MIN,
+  NPS_STEP,
+  resolveNpsControl,
 } from "../../data/generationSettings.js";
 import { I } from "../../icons.jsx";
 import ProgressRing from "../../components/ProgressRing.jsx";
@@ -11,6 +17,70 @@ import { changedSettingsSummary } from "./MoreSettings.jsx";
 import WorkTabs from "./WorkTabs.jsx";
 import { BETA_MODELS, MODEL_FAMILIES, isBetaGenerator } from "../../data/modelFamilies.js";
 import { t } from "../../i18n/index.js";
+
+// Where the NPS stepper starts from auto: about what charts of each
+// difficulty average.
+const NPS_START = { easy: 2, medium: 3, hard: 4.5, expert: 6 };
+
+// Notes-per-second target: Auto (the model decides) or a number the stepper
+// moves in the model's 0.5 steps. Typing any number in 1-12 works too.
+function NpsField({ generator, value, difficulty, disabled, onChange }) {
+  const on = generatorHasNps(generator);
+  const target = resolveNpsControl(value);
+  const auto = target == null;
+  const step = (direction) => {
+    const from = auto ? NPS_START[difficulty] ?? 6 : target;
+    const next = auto ? from : Math.round((from + direction * NPS_STEP) / NPS_STEP) * NPS_STEP;
+    onChange(formatNps(Math.max(NPS_MIN, Math.min(NPS_MAX, next))));
+  };
+  return (
+    <div className={"variant-field generation-field lead-in-field nps-field" + (on ? "" : " is-off")}>
+      <div className="lead-in-label">
+        <label htmlFor="nps-target">{t("Notes per second")}</label>
+        <small>{!on ? t("Not on this model") : auto ? t("The model decides") : t("Chart average")}</small>
+      </div>
+      <div className="nps-control">
+        <button
+          type="button"
+          className={"nps-auto" + (auto && on ? " active" : "")}
+          onClick={() => onChange("auto")}
+          disabled={disabled || !on}
+          aria-pressed={auto && on}
+        >
+          {t("Auto")}
+        </button>
+        <div className={"nps-stepper" + (auto || !on ? " is-auto" : "")}>
+          <button
+            type="button"
+            onClick={() => step(-1)}
+            disabled={disabled || !on || (!auto && target <= NPS_MIN)}
+            aria-label={t("Fewer notes per second")}
+          >
+            −
+          </button>
+          <input
+            id="nps-target"
+            inputMode="decimal"
+            value={on && !auto ? value : ""}
+            placeholder="–"
+            disabled={disabled || !on}
+            onChange={(e) => onChange(e.target.value.replace(/[^\d.]/g, "") || "auto")}
+            onBlur={() => onChange(auto ? "auto" : formatNps(target))}
+            aria-label={t("Notes per second target")}
+          />
+          <button
+            type="button"
+            onClick={() => step(1)}
+            disabled={disabled || !on || (!auto && target >= NPS_MAX)}
+            aria-label={t("More notes per second")}
+          >
+            +
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 // The right rail: what to make (model, difficulty), how loose (sampling, style,
 // seed), lead-in, then a one-line summary of everything else, which lives in
@@ -228,6 +298,14 @@ export default function Console({ project }) {
                 ))}
               </div>
             </div>
+
+            <NpsField
+              generator={selectedGenerator}
+              value={generationControls.nps}
+              difficulty={generationControls.difficulty}
+              disabled={busy}
+              onChange={(value) => updateGenerationControl("nps", value)}
+            />
 
             <div className="variant-field generation-field">
               <div className="field-line">

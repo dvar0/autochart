@@ -17,6 +17,7 @@ import {
 } from "./edit/chartEditor.js";
 import { isUnsupportedGenerationTarget } from "./generationGate.js";
 import { canRetryUsingCpu } from "./hardwareRecovery.js";
+import { mergeScoreEvent } from "./liveDiffusion.js";
 import { mergeSongMap } from "./liveScore.js";
 import {
   beginExclusiveMediaTransaction,
@@ -525,6 +526,11 @@ export function runAfterEvent(run, event) {
   if (event.type === "partial_chart") {
     return { ...run, live: mergePartialChartEvent(run.live, event) };
   }
+  // Beat-diffusion models stream every step for the live board. The queue
+  // keeps one event per kind, so a watched run doesn't replay them.
+  if (event.type === "beat_diffusion") {
+    return run.writer ? { ...run, score: mergeScoreEvent(run.score, event) } : run;
+  }
   if (event.type === "analysis_audio") {
     // The engine cached the run's analysis audio (padded when the run uses
     // lead-in silence). The live board plays this instead of the unpadded
@@ -610,6 +616,7 @@ function stemDisplayName(stem, stemSetId = "htdemucs") {
   const names = {
     guitar: msg("Guitar stem"),
     other: msg("Guitar / other stem"),
+    piano: msg("Piano stem"),
     drums: msg("Drums stem"),
     bass: msg("Bass stem"),
     vocals: msg("Vocals stem"),
@@ -1863,6 +1870,9 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         stages: {},
         logs: [],
         live: null,
+        score: null,
+        // Models that write on the live board keep it for the whole run.
+        writer: Boolean(selectedGenerator?.capabilities?.liveScore),
         runtimeFallback: null,
         hardwareMode: hardwareMode === "cpu" ? "cpu" : "auto",
         waitingForQueue: queueSongRunning(),

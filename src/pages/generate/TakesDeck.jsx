@@ -9,10 +9,13 @@ import {
 } from "../../data/gameLibrary.js";
 import {
   ALL_DESCRIPTOR_KNOBS,
+  chartNps,
   DEFAULT_TIMING_DETECTOR_ID,
+  formatNps,
   GENERATION_DIFFICULTIES,
   GENERATION_PRESETS,
   getGenerationPreset,
+  resolveNpsControl,
   timingDetectorLabel,
   timingDetectorOptionFromResolved,
   timingSmoothingEnabledFromGeneration,
@@ -131,6 +134,11 @@ function takeRecipe(version, generators = []) {
       color: KNOB_COLORS[index % KNOB_COLORS.length],
     };
   });
+  // The notes-per-second target, on models that take one, sits with the style.
+  const npsTarget = resolveNpsControl(controls.nps ?? resolved.nps);
+  if (npsTarget != null) {
+    knobs.push({ name: t("Notes per second"), compact: "NPS", value: formatNps(npsTarget), color: "var(--purple)" });
+  }
   const setKnobs = knobs.filter((knob) => knob.value != null);
   const guidance = settingNumber(resolved.guidanceScale ?? controls.guidanceScale);
   const styleTitle = knobs.length
@@ -641,6 +649,7 @@ export default function TakesDeck({ project }) {
               const inCompare = compareSelection.includes(v.id);
               const isSelected = !showingLiveStage && previewMode === "single" && selectedSingleVersion?.id === v.id;
               const sparkNotes = v.track?.notes || [];
+              const nps = chartNps(sparkNotes);
               // Older takes saved a zero duration; their last note stands in.
               const sparkDuration = v.meta?.durationSec || fallbackDuration
                 || (sparkNotes.length ? sparkNotes[sparkNotes.length - 1].endTime || sparkNotes[sparkNotes.length - 1].time : 0);
@@ -726,30 +735,36 @@ export default function TakesDeck({ project }) {
                         {model.text}
                       </span>
                     )}
-                    <span className="take-notes">{v.noteCount ? tn(v.noteCount, "{count} note", "{count} notes") : t("-- notes")}</span>
+                    <span className="take-notes">
+                      <span>{v.noteCount ? tn(v.noteCount, "{count} note", "{count} notes") : t("-- notes")}</span>
+                      {nps != null && (
+                        <span className="take-nps" title={t("Average notes per second, first note to last, chords count once")}>
+                          {t("{value} NPS", { value: formatNps(nps) })}
+                        </span>
+                      )}
+                    </span>
                   </div>
-                  {recipe ? (
-                    <dl className="take-recipe">
-                      {recipe.map((row) => (
-                        <div
-                          key={row.key}
-                          className={
-                            `recipe-row recipe-${row.key}` +
-                            (row.full ? " full" : "") +
-                            (differingKeys.has(row.key) ? " is-diff" : "") +
-                            (row.mod ? " mod" : "") +
-                            (row.faint ? " faint" : "") +
-                            (row.chips?.length ? " has-chips" : "") +
-                            (row.tone ? ` tone-${row.tone}` : "")
-                          }
-                          title={row.title}
-                        >
-                          <dt>{row.label}</dt>
-                          <dd><RecipeValue row={row} /></dd>
-                        </div>
-                      ))}
-                    </dl>
-                  ) : (
+                  <dl className="take-recipe">
+                    {recipe?.map((row) => (
+                      <div
+                        key={row.key}
+                        className={
+                          `recipe-row recipe-${row.key}` +
+                          (row.full ? " full" : "") +
+                          (differingKeys.has(row.key) ? " is-diff" : "") +
+                          (row.mod ? " mod" : "") +
+                          (row.faint ? " faint" : "") +
+                          (row.chips?.length ? " has-chips" : "") +
+                          (row.tone ? ` tone-${row.tone}` : "")
+                        }
+                        title={row.title}
+                      >
+                        <dt>{row.label}</dt>
+                        <dd><RecipeValue row={row} /></dd>
+                      </div>
+                    ))}
+                  </dl>
+                  {!recipe && (
                     <p className="take-recipe-none">
                       {v.source === "imported-chart" ? t("From the imported chart") : t("Made outside Autochart")}
                     </p>

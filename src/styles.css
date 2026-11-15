@@ -3069,7 +3069,8 @@ video.bg-layer {
 .live-stage-highway .highway-empty {
   display: none;
 }
-/* The song while a run gets ready: fades into the highway when notes start. */
+/* The song on the live board: fades into the highway when notes start, or
+   stays for a model that writes on it. */
 .live-score {
   position: absolute;
   inset: 0;
@@ -3152,6 +3153,10 @@ video.bg-layer {
   position: static;
   pointer-events: auto;
   text-shadow: none;
+}
+.live-stage-head .live-play-affordance:disabled {
+  opacity: .4;
+  cursor: default;
 }
 .live-stage-step {
   flex: 1;
@@ -4006,6 +4011,69 @@ video.bg-layer {
   text-transform: uppercase;
   letter-spacing: .04em;
 }
+.nps-control {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.nps-auto {
+  min-height: 36px;
+  padding: 0 10px;
+  border: var(--bw) solid transparent;
+  border-radius: var(--r-box);
+  background: var(--surface-2);
+  color: var(--text-dim);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  cursor: pointer;
+}
+.nps-auto.active {
+  border-color: var(--purple-bd);
+  background: var(--purple-bg);
+  color: var(--purple);
+}
+.nps-auto:hover:not(:disabled):not(.active) { color: var(--text); }
+.nps-stepper {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-box);
+  background: var(--surface);
+  overflow: hidden;
+}
+.nps-stepper:focus-within { border-color: var(--purple-bd); }
+.nps-stepper.is-auto { background: var(--surface-2); border-color: transparent; }
+.nps-stepper button {
+  width: 28px;
+  min-height: 34px;
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: var(--fs-lg);
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+}
+.nps-stepper button:hover:not(:disabled) { color: var(--purple); }
+.nps-stepper input {
+  width: 44px;
+  min-height: 34px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  text-align: center;
+  padding: 0;
+  outline: none;
+}
+.nps-stepper input::placeholder { color: var(--text-faint); font-family: var(--font-ui); font-weight: 600; }
+.nps-control button:disabled,
+.nps-stepper input:disabled { cursor: not-allowed; opacity: .55; }
+.nps-field.is-off { opacity: .7; }
 .seed-mode {
   min-width: 0;
   display: grid;
@@ -6858,6 +6926,18 @@ a.release-link svg { width: 12px; height: 12px; }
   .seed-mode { grid-template-columns: auto auto; }
   .seed-mode button { padding: 0 var(--sp-2); }
   .seed-row input { padding-inline: var(--sp-2); font-size: var(--fs-sm); }
+}
+
+/* More settings: a two-way choice in a row's control slot. */
+.ms-segmented { display: inline-flex; }
+.ms-segmented button { padding: 0 10px; font-size: var(--fs-xs); font-weight: 700; }
+.ms-row.is-off .ms-segmented { opacity: .7; }
+/* take card: note count and notes per second side by side, the NPS brighter. */
+.take-meta-line .take-notes { display: inline-flex; align-items: baseline; gap: 5px; }
+.take-nps {
+  color: var(--text);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Separation stage: every stem's mel graph stacked, the heard one grown.

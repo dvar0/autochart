@@ -1,8 +1,13 @@
 import { useEffect, useRef } from "react";
 import {
+  BEAT_FINDERS,
   DEFAULT_GENERATION_CONTROLS,
   descriptorKnobsForGenerator,
+  effectiveBeatFinder,
+  generatorHasMdTiming,
+  generatorHasNps,
   generatorMarksSolos,
+  resolveNpsControl,
   TIMING_DETECTOR_OPTIONS,
   timingDetectorLabel,
 } from "../../data/generationSettings.js";
@@ -32,6 +37,9 @@ export function changedSettingsSummary(project) {
   if (projectDefaultTimingDetector && c.timingDetector !== projectDefaultTimingDetector) {
     items.push(timingDetectorLabel(c.timingDetector, { short: true }));
   }
+  if (!usesSourceChartSync && generatorHasMdTiming(selectedGenerator) && c.beatFinder === "standard") {
+    items.push(t("Standard beat finder"));
+  }
   if (!usesSourceChartSync && c.timingSmoothing === false) items.push(t("Raw beats"));
   if (generatorMarksSolos(selectedGenerator)) {
     if (c.solos === false) items.push(t("No solos"));
@@ -39,8 +47,9 @@ export function changedSettingsSummary(project) {
   }
   if (!sameNumber(c.temperature, selectedPreset.temperature)) items.push(t("Temp {value}", { value: c.temperature }));
   if (!sameNumber(c.topP, selectedPreset.topP)) items.push(t("Top-p {value}", { value: c.topP }));
-  const knobsSet = selectedGenerator?.capabilities?.descriptorKnobs
-    && descriptorKnobsForGenerator(selectedGenerator).some((knob) => (c[knob.key] ?? "auto") !== "auto");
+  const knobsSet = (selectedGenerator?.capabilities?.descriptorKnobs
+    && descriptorKnobsForGenerator(selectedGenerator).some((knob) => (c[knob.key] ?? "auto") !== "auto"))
+    || (generatorHasNps(selectedGenerator) && resolveNpsControl(c.nps) != null);
   if (knobsSet && !sameNumber(c.guidanceScale, Number(DEFAULT_GENERATION_CONTROLS.guidanceScale))) {
     items.push(t("Strength {value}", { value: c.guidanceScale }));
   }
@@ -119,9 +128,13 @@ export default function MoreSettings({ project }) {
 
   const marksSolos = generatorMarksSolos(selectedGenerator);
   const hasKnobs = Boolean(selectedGenerator?.capabilities?.descriptorKnobs);
-  const knobsSet = hasKnobs
-    && descriptorKnobsForGenerator(selectedGenerator).some((knob) => (c[knob.key] ?? "auto") !== "auto");
-  const timingOptions = TIMING_DETECTOR_OPTIONS.filter((option) => !option.sourceChart || hasSourceChartSync);
+  const npsSet = generatorHasNps(selectedGenerator) && resolveNpsControl(c.nps) != null;
+  const knobsSet = npsSet || (hasKnobs
+    && descriptorKnobsForGenerator(selectedGenerator).some((knob) => (c[knob.key] ?? "auto") !== "auto"));
+  // Beat finder picks the automatic one; the Diffusion detector isn't a beat map of its own.
+  const timingOptions = TIMING_DETECTOR_OPTIONS.filter((option) => !option.beatFinder && (!option.sourceChart || hasSourceChartSync));
+  const hasMd = generatorHasMdTiming(selectedGenerator);
+  const beatFinder = effectiveBeatFinder(c, selectedGenerator);
   const smoothingOn = c.timingSmoothing !== false;
   const changed = changedSettingsSummary(project);
 
@@ -133,6 +146,7 @@ export default function MoreSettings({ project }) {
       guidanceScale: DEFAULT_GENERATION_CONTROLS.guidanceScale,
       timingDetector: projectDefaultTimingDetector,
       timingSmoothing: DEFAULT_GENERATION_CONTROLS.timingSmoothing,
+      beatFinder: DEFAULT_GENERATION_CONTROLS.beatFinder,
       solos: DEFAULT_GENERATION_CONTROLS.solos,
       forceSolo: DEFAULT_GENERATION_CONTROLS.forceSolo,
     }));
@@ -163,6 +177,31 @@ export default function MoreSettings({ project }) {
                 <option key={option.id} value={option.id}>{t(option.name)}</option>
               ))}
             </select>
+          </Row>
+          <Row
+            label={t("Beat finder")}
+            hint={!hasMd
+              ? t("Diffusion isn't on this model")
+              : usesSourceChartSync
+                ? t("Not used with the imported chart")
+                : beatFinder === "diffusion" ? t("Newer, slower on a CPU") : t("Faster, the one older models use")}
+            disabled={!hasMd || usesSourceChartSync}
+          >
+            <div className="segmented ms-segmented" role="radiogroup" aria-label={t("Beat finder")}>
+              {BEAT_FINDERS.map((finder) => (
+                <button
+                  key={finder.id}
+                  type="button"
+                  role="radio"
+                  className={beatFinder === finder.id ? "active" : ""}
+                  aria-checked={beatFinder === finder.id}
+                  onClick={() => updateGenerationControl("beatFinder", finder.id)}
+                  disabled={busy || !hasMd || usesSourceChartSync}
+                >
+                  {t(finder.name)}
+                </button>
+              ))}
+            </div>
           </Row>
           <Row
             label={t("Smoothing")}
@@ -226,7 +265,7 @@ export default function MoreSettings({ project }) {
           </Row>
           <Row
             label={t("Style strength")}
-            hint={!hasKnobs ? t("This model has no style") : knobsSet ? t("How hard style is pushed") : t("Set a style first")}
+            hint={!hasKnobs && !generatorHasNps(selectedGenerator) ? t("This model has no style") : knobsSet ? t("How hard style is pushed") : t("Set a style first")}
             disabled={!knobsSet}
           >
             <input

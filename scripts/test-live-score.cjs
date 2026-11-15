@@ -2,8 +2,9 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { framePower, mixLevels, stemLevels, roundTimes } = require("../engine/lib/onnx/songMap.mjs");
+const { beatsMapEvent, framePower, mixLevels, stemLevels, roundTimes } = require("../engine/lib/onnx/songMap.mjs");
 const { mergeSongMap, progressAt } = require("../src/pages/generate/liveScore.js");
+const { mergeScoreEvent, nextCommitCount, scoreStatus } = require("../src/pages/generate/liveDiffusion.js");
 
 const RATE = 100;
 const sine = (length, amp) => Float32Array.from({ length }, (_, i) => amp * Math.sin(i * 0.3));
@@ -126,6 +127,33 @@ assert.equal(mergeSongMap(null, stage("demucs", { downloading: true }), 0).phase
   assert.deepEqual(map.beats, [1.1, 2.1]);
 }
 
+// The diffusion beat finder: each step shows its window's beats so far without
+// settling them; a finished window adds its beats and marks how far is settled.
+{
+  const step = (from, n, beats) => beatsMapEvent({ index: from, total: 2, window: from === 1 ? [0, 5] : [5, 10], partial: true, step: n, steps: 8, beats, downbeats: [] });
+  let map = mergeSongMap(null, mix, 0);
+  const first = step(1, 1, [2.5]);
+  assert.equal(first.progress, 1 / 16);
+  map = mergeSongMap(map, first.event, 1);
+  assert.equal(map.windowed, true);
+  assert.deepEqual(map.beats, []);
+  assert.deepEqual(map.beatWindow.beats, [2.5]);
+  map = mergeSongMap(map, step(1, 2, [0.5, 2.5, 4]).event, 2);
+  assert.equal(map.beatWindow.at, 1, "the same window keeps when it lit up");
+  const done = beatsMapEvent({ index: 1, total: 2, window: [0, 5], beats: [0.5, 1.5, 2.5, 4], downbeats: [0.5] });
+  assert.equal(done.progress, 1 / 2);
+  map = mergeSongMap(map, done.event, 3);
+  assert.deepEqual(map.beats, [0.5, 1.5, 2.5, 4]);
+  assert.equal(map.beatReached, 5);
+  assert.equal(map.beatWindow.settled, true);
+  map = mergeSongMap(map, step(2, 1, [7]).event, 4);
+  assert.equal(map.beatWindow.index, 2);
+  assert.equal(map.beatWindow.settled, false);
+  assert.equal(map.beatWindow.at, 4);
+  // The standard finder's events carry no window and keep the plain pass.
+  assert.equal(mergeSongMap(null, { type: "song_map", kind: "beats", from: 1, beats: [1], downbeats: [] }, 0).windowed, false);
+}
+
 // Stages move the phase; other events leave the map alone.
 {
   let map = mergeSongMap(null, stage("timing", { progress: 0.5 }), 0);
@@ -134,6 +162,50 @@ assert.equal(mergeSongMap(null, stage("demucs", { downloading: true }), 0).phase
   assert.equal(map.phase, "warm");
   assert.equal(mergeSongMap(map, { type: "log", message: "x" }, 2), map);
 }
+
+// A diffusion run: the plan starts the score, a step sets notes and ghosts, a
+// redraw hands bars back with their old notes kept, done clears the working state.
+{
+  assert.equal(mergeScoreEvent(null, { kind: "step" }, 0), null);
+  const beatTimes = Array.from({ length: 9 }, (_, i) => i / 2);
+  let score = mergeScoreEvent(null, { kind: "plan", nBeats: 8, beatTimes, bars: [0, 4], sectionTypes: ["verse"] }, 0);
+  assert.equal(score.phase, "loading");
+  assert.deepEqual(score.bars, [[0, 4], [4, 8]]);
+  score = mergeScoreEvent(score, { kind: "layout", from: 0, marks: [[0, 1, 0, 0], [0, 0, 0, 0]], stars: [[0, 2]] }, 1);
+  assert.equal(score.written, 2);
+  assert.deepEqual(scoreStatus(score), ["Planning the song · bar {bar} of {bars}", { bar: 1, bars: 2 }]);
+  const note = [0, 1, 0, 0];
+  score = mergeScoreEvent(score, { kind: "step", round: 0, step: 1, total: 2, set: [[0, [note]]], ghosts: [[1, [note], -1]] }, 2);
+  assert.deepEqual(score.notes[0], [note]);
+  assert.equal(score.ghosts[1][1], -1);
+  assert.deepEqual(scoreStatus(score), ["Writing notes · {done} of {total} beats · {notes} notes", { done: 1, total: 8, notes: 1 }]);
+  assert.deepEqual(score.next, [1], "the surest proposal is the next one set");
+  score = mergeScoreEvent(score, { kind: "redraw", round: 1, picked: [[0, 4]], repeats: [] }, 3);
+  assert.equal(score.notes[0], null);
+  assert.deepEqual(score.prev[0], [note]);
+  assert.equal(scoreStatus(score)[0], "Rewriting 1 bar · {notes} notes");
+  assert.deepEqual(score.next, []);
+  const other = [0, 2, 0, 0];
+  score = mergeScoreEvent(score, { kind: "step", round: 1, step: 1, total: 2, set: [[0, [other]], [2, [note]]], ghosts: [[1, [note], -0.5], [3, [note], -2]] }, 4);
+  assert.equal(score.rewritten[0], true, "a rewrite that differs is marked");
+  assert.equal(score.sureness[0], 0);
+  score = mergeScoreEvent(score, { kind: "step", round: 1, step: 2, total: 2, set: [], ghosts: [[1, [other], -0.5], [3, [note], -2]] }, 5);
+  assert.equal(score.ghostChangedAt[1], 5, "a changed proposal is marked");
+  assert.equal(score.ghostChangedAt[3], -1);
+  assert.equal(score.pace, 1);
+  assert.deepEqual(score.next, [1, 3], "the last step sets everything left");
+  score = mergeScoreEvent(score, { kind: "done" }, 6);
+  assert.equal(score.phase, "done");
+  assert.equal(score.redraw, null);
+  assert.equal(score.prev[0], null);
+}
+
+// The next step sets what the cosine schedule frees, at least one, and the last sets the rest.
+assert.equal(nextCommitCount(100, 4, 1, 92), 92 - Math.floor(100 * Math.cos(Math.PI / 4)));
+assert.equal(nextCommitCount(100, 4, 3, 10), 10);
+assert.equal(nextCommitCount(100, 4, 4, 5), 5);
+assert.equal(nextCommitCount(100, 100, 1, 100), 1);
+assert.equal(nextCommitCount(100, 4, 1, 0), 0);
 
 // The browser's real job path sends the board's data too, not only the desktop engine.
 {

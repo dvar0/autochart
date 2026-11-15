@@ -39,10 +39,59 @@ export const ALL_DESCRIPTOR_KNOBS = [...DESCRIPTOR_KNOBS, ...V2_ONLY_DESCRIPTOR_
 
 // The knobs a generator was trained with, in its order. Generators that only
 // flag descriptorKnobs: true have v1's set.
+// Knobs listed in capabilities.autoKnobs were always auto in training (the
+// notes-per-second models read density from their NPS target instead), so
+// the console leaves them out.
 export function descriptorKnobsForGenerator(generator = null) {
   const ids = generator?.capabilities?.descriptorKnobs;
   if (!Array.isArray(ids)) return DESCRIPTOR_KNOBS;
-  return ids.map((id) => ALL_DESCRIPTOR_KNOBS.find((knob) => knob.id === id)).filter(Boolean);
+  const fixedAuto = new Set(generator?.capabilities?.autoKnobs || []);
+  return ids
+    .filter((id) => !fixedAuto.has(id))
+    .map((id) => ALL_DESCRIPTOR_KNOBS.find((knob) => knob.id === id))
+    .filter(Boolean);
+}
+
+// Notes-per-second target (capabilities.npsKnob): the chart's average NPS,
+// chords as one note, first note to last, the number chart sites show. The
+// model reads it in 0.5 steps from 1 to 12.
+export const NPS_MIN = 1;
+export const NPS_MAX = 12;
+export const NPS_STEP = 0.5;
+
+export function generatorHasNps(generator = null) {
+  return Boolean(generator?.capabilities?.npsKnob);
+}
+
+// "auto"/empty -> null, else a number kept to the model's range.
+export function resolveNpsControl(value) {
+  if (value == null) return null;
+  const text = String(value).trim();
+  if (text === "" || text === "auto") return null;
+  const number = Number(text);
+  if (!Number.isFinite(number)) return null;
+  return Math.max(NPS_MIN, Math.min(NPS_MAX, number));
+}
+
+// A chart's average NPS as chart sites count it: note groups (a chord is one)
+// over first note start to last note start. Parsed tracks already hold one
+// note per tick. null when there are fewer than two notes.
+export function chartNps(notes = []) {
+  if (!Array.isArray(notes) || notes.length < 2) return null;
+  let first = Infinity;
+  let last = -Infinity;
+  for (const note of notes) {
+    const time = Number(note?.time);
+    if (!Number.isFinite(time)) continue;
+    if (time < first) first = time;
+    if (time > last) last = time;
+  }
+  const span = last - first;
+  return span > 0 ? notes.length / span : null;
+}
+
+export function formatNps(value) {
+  return Number.isFinite(value) ? (Math.round(value * 10) / 10).toFixed(1) : "";
 }
 
 export const DESCRIPTOR_KNOB_MAX = 6;
@@ -65,6 +114,8 @@ const RAW_TIMING_SMOOTHING = {
   enabled: false,
 };
 
+export const MD_TIMING_DETECTOR_ID = "md_beat_this";
+
 export const TIMING_DETECTOR_OPTIONS = [
   {
     id: SOURCE_CHART_TIMING_DETECTOR_ID,
@@ -83,7 +134,34 @@ export const TIMING_DETECTOR_OPTIONS = [
     raw: true,
     smoothing: DEFAULT_TIMING_SMOOTHING,
   },
+  {
+    // Automatic timing found by the masked-diffusion beat finder
+    // (capabilities.mdTiming). The console sets it through Beat finder.
+    id: MD_TIMING_DETECTOR_ID,
+    name: msg("Diffusion timing"),
+    shortName: msg("Diffusion"),
+    detector: MD_TIMING_DETECTOR_ID,
+    raw: true,
+    beatFinder: "diffusion",
+    smoothing: DEFAULT_TIMING_SMOOTHING,
+  },
 ];
+
+// Which model finds the beats when the beat map comes from the audio.
+// "auto" follows the model: Diffusion where it has it.
+export const BEAT_FINDERS = [
+  { id: "standard", name: msg("Standard") },
+  { id: "diffusion", name: msg("Diffusion") },
+];
+
+export function generatorHasMdTiming(generator = null) {
+  return Boolean(generator?.capabilities?.mdTiming);
+}
+
+export function effectiveBeatFinder(controls = {}, generator = null) {
+  if (!generatorHasMdTiming(generator)) return "standard";
+  return controls.beatFinder === "standard" ? "standard" : "diffusion";
+}
 
 export const DEFAULT_TIMING_DETECTOR_ID = "beat_this_custom_timing";
 
@@ -144,6 +222,8 @@ export const DEFAULT_GENERATION_CONTROLS = {
   knobRepetition: "auto",
   knobHopos: "auto",
   knobTaps: "auto",
+  nps: "auto",
+  beatFinder: "auto",
   guidanceScale: "2",
   solos: true,
   forceSolo: false,
@@ -288,7 +368,14 @@ export function controlsFromSavedGeneration(
     || (resolved.timingDetector || resolved.timingDetectorId || resolved.detector
       ? timingDetectorOptionFromResolved(resolved)
       : "");
-  const timingDetector = savedTimingDetector || fallbackTimingDetector;
+  const savedDetector = savedTimingDetector || fallbackTimingDetector;
+  // The Diffusion beat finder is saved as its own detector; the console
+  // shows it as automatic timing with Beat finder on Diffusion.
+  const timingDetector = savedDetector === MD_TIMING_DETECTOR_ID ? DEFAULT_TIMING_DETECTOR_ID : savedDetector;
+  const beatFinder = savedDetector === MD_TIMING_DETECTOR_ID
+    ? "diffusion"
+    : savedTimingDetector === DEFAULT_TIMING_DETECTOR_ID ? "standard" : "auto";
+  const savedNps = resolveNpsControl(controls.nps ?? resolved.nps);
   const savedKnobs = plainSavedKnobs(controls.knobs);
   return {
     ...DEFAULT_GENERATION_CONTROLS,
@@ -297,6 +384,8 @@ export function controlsFromSavedGeneration(
     temperature: temperature == null ? preset.temperature.toFixed(2) : String(temperature),
     topP: topP == null ? preset.topP.toFixed(2) : String(topP),
     timingDetector,
+    beatFinder,
+    nps: savedNps == null ? "auto" : String(savedNps),
     timingSmoothing: timingSmoothingEnabledFromGeneration({ controls, resolved }),
     leadInSilenceSeconds: String(
       normalizeLeadInSilenceSeconds(
@@ -332,7 +421,14 @@ function plainSavedKnobs(value) {
 
 export function resolveGenerationSettings(controls = DEFAULT_GENERATION_CONTROLS, generator = null) {
   const preset = getGenerationPreset(controls.presetId);
-  const timingOption = getTimingDetectorOption(controls.timingDetector);
+  // Automatic timing runs the Diffusion beat finder on models that have it
+  // (unless Beat finder is on Standard); other models never get it.
+  const requestedOption = getTimingDetectorOption(controls.timingDetector);
+  const timingOption = requestedOption.sourceChart
+    ? requestedOption
+    : getTimingDetectorOption(
+      effectiveBeatFinder(controls, generator) === "diffusion" ? MD_TIMING_DETECTOR_ID : DEFAULT_TIMING_DETECTOR_ID
+    );
   const temperature = Number.parseFloat(String(controls.temperature ?? "").trim());
   const topP = Number.parseFloat(String(controls.topP ?? "").trim());
   const sourceChartTiming = Boolean(timingOption.sourceChart);
@@ -352,6 +448,7 @@ export function resolveGenerationSettings(controls = DEFAULT_GENERATION_CONTROLS
   const knobs = resolveDescriptorKnobs(controls, generator);
   const knobsActive = Object.values(knobs).some((value) => value != null);
   const guidanceScale = resolveGuidanceScaleValue(controls.guidanceScale);
+  const nps = generatorHasNps(generator) ? resolveNpsControl(controls.nps) : null;
   // Sustains are a hard project rule for "never-strip" generators (e.g. the
   // ONNX Fretformer): the UI hides the toggle and the resolved value is forced
   // off so a stale stored control can never reach the engine.
@@ -373,6 +470,7 @@ export function resolveGenerationSettings(controls = DEFAULT_GENERATION_CONTROLS
     seed: normalizeGenerationSeed(controls),
     knobs,
     knobsActive,
+    nps,
     guidanceScale,
     // Only models that mark solos (capabilities.structureMarkers) get these.
     ...resolveSoloSettings(controls, generator),
@@ -395,8 +493,11 @@ export function generatorMarksSolos(generator = null) {
 export function isGenerationModified(
   controls = DEFAULT_GENERATION_CONTROLS,
   generator = null,
-  { defaultTimingDetector = DEFAULT_TIMING_DETECTOR_ID } = {}
+  { defaultTimingDetector: projectDefault = DEFAULT_TIMING_DETECTOR_ID } = {}
 ) {
+  const defaultTimingDetector = projectDefault === DEFAULT_TIMING_DETECTOR_ID && generatorHasMdTiming(generator)
+    ? MD_TIMING_DETECTOR_ID
+    : projectDefault;
   const preset = getGenerationPreset(controls.presetId);
   const resolved = resolveGenerationSettings(controls, generator);
   const seed = normalizeGenerationSeed(controls);
@@ -415,6 +516,7 @@ export function isGenerationModified(
     controls.seedMode !== DEFAULT_GENERATION_CONTROLS.seedMode ||
     seed !== defaultSeed ||
     resolved.knobsActive ||
+    resolved.nps != null ||
     resolved.solos === false ||
     resolved.forceSolo === true
   );
@@ -446,6 +548,7 @@ export function buildGenerationSettings({
         seed: resolved.seed,
         stripSustains: resolved.stripSustains,
         knobs: resolved.knobs,
+        ...(generatorHasNps(generator) ? { nps: resolved.nps } : {}),
         guidanceScale: resolved.guidanceScale,
         ...(resolved.solos != null ? { solos: resolved.solos, forceSolo: resolved.forceSolo } : {}),
       },
@@ -484,7 +587,8 @@ function generationDisplayParts(generation, { compact = false } = {}) {
   if (generation.presetName !== "Standard" || preset.id !== "standard") {
     parts.push(t(generation.presetName || preset.name));
   }
-  if (timingDetector !== DEFAULT_TIMING_DETECTOR_ID) {
+  // Either beat finder is automatic timing; the take's recipe says which.
+  if (timingDetector !== DEFAULT_TIMING_DETECTOR_ID && timingDetector !== MD_TIMING_DETECTOR_ID) {
     parts.push(timingDetectorLabel(timingDetector, { short: compact }));
   }
   if (timingDetector !== SOURCE_CHART_TIMING_DETECTOR_ID && !timingSmoothingEnabledFromGeneration(generation)) {
@@ -505,7 +609,11 @@ function generationDisplayParts(generation, { compact = false } = {}) {
     if (value == null) continue;
     parts.push(compact ? `${knob.compact}${value}` : `${t(knob.name)} ${value}`);
   }
-  const knobsActiveHere = ALL_DESCRIPTOR_KNOBS.some((knob) => knobValues[knob.id] != null);
+  const npsTarget = resolveNpsControl(controls.nps ?? resolved.nps);
+  if (npsTarget != null) {
+    parts.push(compact ? `NPS${formatNps(npsTarget)}` : t("{value} notes per second", { value: formatNps(npsTarget) }));
+  }
+  const knobsActiveHere = ALL_DESCRIPTOR_KNOBS.some((knob) => knobValues[knob.id] != null) || npsTarget != null;
   const knobGuidance =
     resolved.guidanceScale != null ? Number(resolved.guidanceScale) : Number(controls.guidanceScale);
   if (knobsActiveHere && Number.isFinite(knobGuidance) && knobGuidance > 1) {

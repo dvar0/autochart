@@ -4,10 +4,17 @@ import useSpaceToPlay from "../../hooks/useSpaceToPlay.js";
 import LiveNoteStrip from "./LiveNoteStrip.jsx";
 import LiveScore from "./LiveScore.jsx";
 import { StageSignal } from "./StageAnimations.jsx";
+import { scoreStatus } from "./liveDiffusion.js";
 import { describeRunStage, runDownload, runHeadline, runProgressPercent, runIsStreaming, runIsSeparating } from "./GenerationProgress.jsx";
 import { BETA_MODELS, MODEL_FAMILIES } from "../../data/modelFamilies.js";
 import { I } from "../../icons.jsx";
 import { t, tn } from "../../i18n/index.js";
+
+// The diffusion board's status line, translated (liveDiffusion.scoreStatus).
+function scoreLine(score) {
+  const status = scoreStatus(score);
+  return status ? t(status[0], status[1]) : "";
+}
 
 // The live stage and take-card both share runProgressPercent as the single
 // canonical percent source. They MUST NOT read the raw live.percent — that
@@ -88,9 +95,23 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
   const hasSelectedTrack = Boolean(project.track);
   const setLiveStageFocused = project.setLiveStageFocused;
 
+  // A beat-diffusion model writes its notes on the board itself
+  // (liveDiffusion.js), so the board stays for the whole run.
+  const writer = Boolean(project.genRun?.writer);
+  const score = isLive && !download ? project.genRun?.score || null : null;
+
+  // Interactive playback mode: the explicit "Play" click both switches the
+  // board out of chase-cam AND starts audio from the top (the click IS the
+  // user gesture — the no-autoplay rule is about starting without one). While
+  // true the board behaves like the normal single-take preview: transport
+  // visible, partial chart updates preserve the playhead. The "Live" button
+  // drops back into chase-cam follow mode without forcing a stop on pause.
+  const [livePlaying, setLivePlaying] = useState(false);
+
   // Until notes stream the board shows the song itself, then fades into the
-  // highway. A first download keeps its own signal.
-  const scoreOn = isLive && phase !== "notes" && !download;
+  // highway; a writer's board stays until Play. A first download keeps its
+  // own signal.
+  const scoreOn = isLive && !download && (writer ? !livePlaying : phase !== "notes");
   const [scoreShown, setScoreShown] = useState(scoreOn);
   useEffect(() => {
     if (scoreOn) {
@@ -100,14 +121,6 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
     const timer = setTimeout(() => setScoreShown(false), SCORE_FADE_MS);
     return () => clearTimeout(timer);
   }, [scoreOn]);
-
-  // Interactive playback mode: the explicit "Play" click both switches the
-  // board out of chase-cam AND starts audio from the top (the click IS the
-  // user gesture — the no-autoplay rule is about starting without one). While
-  // true the board behaves like the normal single-take preview: transport
-  // visible, partial chart updates preserve the playhead. The "Live" button
-  // drops back into chase-cam follow mode without forcing a stop on pause.
-  const [livePlaying, setLivePlaying] = useState(false);
   const ownHighwayRef = useRef(null);
   const highwayRef = sharedHighwayRef || ownHighwayRef;
   const editing = Boolean(editTrack);
@@ -198,7 +211,7 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
   return (
     <div className={isLive ? "live-gen-stage" : "single-chart-shell"}>
       <div className={isLive ? "live-stage-board" : "single-chart-shell"}>
-        {!isLive || phase === "notes" ? (
+        {!isLive || (phase === "notes" && !(writer && !livePlaying)) ? (
           <>
             <HighwayPreview
               ref={highwayRef}
@@ -236,7 +249,7 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
         ) : download ? (
           <StageSignal mode={signalMode(phase)} />
         ) : null}
-        {scoreShown && <LiveScore map={project.genRun?.map || null} leaving={!scoreOn} />}
+        {scoreShown && <LiveScore map={project.genRun?.map || null} score={score} writer={writer} leaving={!scoreOn} />}
         {isLive && (
           // The step and how far the whole run is, the same words and number
           // as the progress panel. The board lays its rows out below it.
@@ -251,14 +264,25 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
                 <I.close /> {t("Chart")}
               </button>
             )}
-            <span className="live-stage-step" aria-hidden="true">{runHeadline(project.genRun) || t("Starting engine…")}</span>
+            <span className="live-stage-step" aria-hidden="true">{scoreLine(score) || runHeadline(project.genRun) || t("Starting engine…")}</span>
             <span className="live-stage-pct" aria-hidden="true">{Math.round(pct)}%</span>
+            {writer && !livePlaying && (
+              <button
+                type="button"
+                className="live-play-affordance live-score-play"
+                onClick={enterInteractive}
+                disabled={!live?.noteCount}
+                title={t("Play the notes written so far on the highway")}
+              >
+                <I.play /> {t("Play")}
+              </button>
+            )}
             {phase === "notes" && livePlaying && (
               <button
                 type="button"
                 className="live-play-affordance live-back-affordance"
                 onClick={exitInteractive}
-                title={t("Back to live follow mode")}
+                title={writer ? t("Back to the live board") : t("Back to live follow mode")}
               >
                 ● {t("Live")}
               </button>

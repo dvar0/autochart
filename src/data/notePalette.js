@@ -18,5 +18,6 @@ export const STEM_COLORS = Object.freeze({
   other: FRET_COLORS[2],
   bass: FRET_COLORS[0],
   drums: FRET_COLORS[3],
+  piano: OPEN_NOTE_COLOR,
 });
 export const MIX_GRAPH_COLOR = "#c3cbe6";

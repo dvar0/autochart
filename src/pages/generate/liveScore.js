@@ -1,9 +1,12 @@
 // What the live board knows about the song while a run gets ready: the mix's
 // loudness, each stem's as the separation finishes it, and the beats as they
 // are found (the engine's `song_map` events, engine/lib/onnx/songMap.mjs). The
-// separation and the beat finder both work through the song in order, so their
-// `stage` progress is a position in the song. Times are performance.now(), so
-// the board can animate what just changed.
+// separation and the standard beat finder work through the song in order, so
+// their `stage` progress is a position in the song. The diffusion beat finder
+// works window by window, left to right, but inside a window it commits beats
+// anywhere, the surest first: its events carry the window and the beats so far
+// (beatWindow). Times are performance.now(), so the board can animate what
+// just changed.
 
 const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
 const easeOut = (x) => 1 - (1 - x) ** 3;
@@ -59,6 +62,9 @@ function startMap(at) {
     beat: null,
     beats: [],
     downbeats: [],
+    windowed: false,
+    beatWindow: null,
+    beatReached: 0,
     updatedAt: at,
   };
 }
@@ -110,12 +116,38 @@ function beatsEvent(map, event, at) {
     };
   }
   if (map.gridFinal) return map;
+  const window = Array.isArray(event.window) && event.window.length === 2 ? event.window : null;
+  // A diffusion step: the beats committed so far in the window it works on.
+  if (event.partial && window) {
+    const same = map.beatWindow && map.beatWindow.index === event.from;
+    return {
+      ...map,
+      windowed: true,
+      beatWindow: {
+        index: event.from,
+        from: window[0],
+        to: window[1],
+        beats: event.beats || [],
+        downbeats: event.downbeats || [],
+        at: same ? map.beatWindow.at : at,
+        settled: false,
+      },
+    };
+  }
   // The last chunk overlaps the one before it.
   const after = (list, more) => {
     const last = list.length ? list[list.length - 1] : -1;
     return list.concat((more || []).filter((t) => t > last + 0.05));
   };
-  return { ...map, beats: after(map.beats, event.beats), downbeats: after(map.downbeats, event.downbeats) };
+  const next = { ...map, beats: after(map.beats, event.beats), downbeats: after(map.downbeats, event.downbeats) };
+  if (!window) return next;
+  // A window done: its beats join the song's, and it stays lit until the next.
+  return {
+    ...next,
+    windowed: true,
+    beatReached: window[1],
+    beatWindow: map.beatWindow && map.beatWindow.index === event.from ? { ...map.beatWindow, settled: true } : null,
+  };
 }
 
 export function mergeSongMap(map, event, at = now()) {
