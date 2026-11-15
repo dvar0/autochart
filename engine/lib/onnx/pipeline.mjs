@@ -6,9 +6,10 @@
 import { demucsOrchestration } from "./manifest.mjs";
 import { loadTables, sessionDevice } from "./runtime.mjs";
 import { loadDemucsSessions, separate, foldStems } from "./demucsSeparate.mjs";
-import { beatOrchestration, loadBeatSessions, detectBeats, medianBpm } from "./beatDetect.mjs";
-import { CHANNEL_ORDER, DEFAULT_REF_ONLY_MIXES, loadMelSession, buildBeatMel, stemMelTables } from "./buildBeatMel.mjs";
-import { melRecipe, tableChannels } from "./melTables.mjs";
+import { beatOrchestration, loadBeatSessions, detectBeats, finishBeats, medianBpm } from "./beatDetect.mjs";
+import { mdStage, loadMdBeatSessions, detectMdBeats } from "./mdBeat.mjs";
+import { CHANNEL_ORDER, DEFAULT_REF_ONLY_MIXES, loadMelSession, runMelGraph, buildBeatMel, stemMelTables } from "./buildBeatMel.mjs";
+import { melRecipe, tableChannels, roundMelTables } from "./melTables.mjs";
 import { computePrefixBias } from "./prefixTables.mjs";
 import { loadEncoderSessions, loadDecoderSession, generate, makeRng } from "./transcribe.mjs";
 import { generateWithForcedSolo } from "./forceSolo.mjs";
@@ -16,7 +17,10 @@ import * as stream from "./chartEventStream.mjs";
 import { BeatDiffusionDecoder, beatDiffusionStage, encodeAudio, loadBeatDiffusion } from "./beatDiffusion.mjs";
 import { LANE_VOCAB_KEYS, barStartBeats, beatNotes, decodeStarPower, joinStream, laneMarks, laneStarPhrases, starPowerChartLines } from "./beatLanes.mjs";
 import { disposeGpuTensor } from "./transcribe.mjs";
-import { stemLevels } from "./songMap.mjs";
+import { stemLevels, framePower, melStemLevels } from "./songMap.mjs";
+import { separateMelStudent, studentRecipe, loadStudentSession, usesMelStudent } from "./stemStudent.mjs";
+import { averageMono } from "./resample.mjs";
+import { NPS_BIN_COUNT, npsBin } from "../transcriberSettings.mjs";
 
 const VOCAB_KEYS = ["DIFF_BASE", "DESC_BASE", "N_DESCRIPTORS", "DESCRIPTOR_BIN_COUNT", "VOCAB_SIZE"];
 
@@ -43,10 +47,67 @@ export async function separateStems({ manifest, device, left, right, log = null,
   return { stems: foldStems(sourceStems, orch), device: executionProvider, model: orch.model, sampleRate: orch.sampleRate };
 }
 
-// Beat This over mono audio at the beat stage's rate (22.05 kHz).
-export async function detectTiming({
-  manifest, device, mono, smooth, log = null, onDevice = null, onSmoothingStart = null, onSmoothingError = null, onChunk = null,
+// A mel student over stereo audio at its rate (22.05 kHz): no stem audio, the
+// stem mel tables straight away (stemStudent.mjs). onStems gets the song map's
+// stem levels as windows settle; onProgress({ index, total }) after each window.
+export async function separateWithMelStudent({
+  manifest, device, left, right, log = null, onDevice = null, onProgress = null, onStems = null,
 }) {
+  const recipe = studentRecipe(manifest);
+  const fullMono = averageMono(left, right);
+  const melSession = await loadMelSession(manifest, "cpu");
+  const fullMel = await runMelGraph(melSession, fullMono);
+  const spec = melTableSpec(manifest);
+  if (log) log(`loading the ${recipe.model} stem model`);
+  const t0 = Date.now();
+  const session = await loadStudentSession(manifest, device, log);
+  const executionProvider = sessionDevice(session, device);
+  if (log) log(`stem model loaded on ${executionProvider} in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+  if (onDevice) onDevice(executionProvider);
+  const mixPower = onStems ? framePower([left, right], recipe.sampleRate, 0, left.length).power : null;
+  let mapFrom = 0;
+  const { mels } = await separateMelStudent({
+    manifest,
+    session,
+    device,
+    left,
+    right,
+    fullMel,
+    channels: spec.channels,
+    log,
+    onWindow: ({ index, total, to, stems, frames }) => {
+      if (onProgress) onProgress({ index, total });
+      if (!onStems) return;
+      const shown = Object.fromEntries(recipe.stems.map((name) => [name, stems[name]]));
+      const step = melStemLevels({
+        stems: shown, fullDb: fullMel.mel, nMels: fullMel.nMels, nFrames: frames,
+        melRate: recipe.sampleRate / recipe.hop, mixPower, from: mapFrom, settled: to,
+      });
+      if (step.next > mapFrom) onStems({ from: mapFrom, levels: step.levels });
+      mapFrom = step.next;
+    },
+  });
+  const melTables = roundMelTables(mels, { recipe: spec.recipe, channels: spec.channels, samples: fullMono.length });
+  return { melTables, fullMel, fullMono, device: executionProvider, model: recipe.model, sampleRate: recipe.sampleRate, stems: recipe.stems };
+}
+
+// The beat detector a run uses: "md" (masked-diffusion Beat This) when asked
+// for and the model folder has it, else the fine-tuned Beat This.
+export function beatDetectorFor(manifest, requested = null) {
+  const want = requested || manifest?.stages?.beat?.detector || "beat_this";
+  return want === "md" && mdStage(manifest) ? "md" : "beat_this";
+}
+
+export const BEAT_DETECTOR_IDS = Object.freeze({ beat_this: "beat_this_ft_v4_onnx", md: "md_beat_this_v1_onnx" });
+
+// Beat This over mono audio at the beat stage's rate (22.05 kHz).
+// detector: "beat_this" or "md" (see beatDetectorFor).
+export async function detectTiming({
+  manifest, device, mono, smooth, detector = "beat_this", log = null, onDevice = null, onSmoothingStart = null, onSmoothingError = null, onChunk = null,
+}) {
+  if (detector === "md") {
+    return detectMdTiming({ manifest, device, mono, smooth, log, onDevice, onSmoothingStart, onSmoothingError, onChunk });
+  }
   const orch = beatOrchestration(manifest);
   const sessions = await loadBeatSessions(manifest, device);
   const executionProvider = sessions.device || device;
@@ -71,8 +132,37 @@ export async function detectTiming({
   return { beats, device: executionProvider, orch };
 }
 
+async function detectMdTiming({ manifest, device, mono, smooth, log, onDevice, onSmoothingStart, onSmoothingError, onChunk }) {
+  const orch = beatOrchestration(manifest);
+  const sessions = await loadMdBeatSessions(manifest, device, log);
+  if (onDevice) onDevice(sessions.device);
+  const raw = await detectMdBeats(mono, manifest, sessions, { log, onChunk });
+  const detected = await finishBeats(raw.beatTimes, raw.downbeatTimes, orch, { log, smooth, onSmoothingStart, onSmoothingError });
+  const activeBeatTimes = smooth ? detected.beatTimes : detected.rawBeatTimes;
+  const timingMode = smooth ? "smoothed" : "raw";
+  const beats = {
+    beatTimes: Float64Array.from(activeBeatTimes),
+    downbeatTimes: Float64Array.from(detected.downbeatTimes),
+    rawBeatTimes: Float64Array.from(detected.rawBeatTimes),
+    smoothedBeatTimes: smooth ? Float64Array.from(detected.beatTimes) : new Float64Array(0),
+    nLeadIn: smooth ? detected.nLeadIn : 0,
+    tempoBpm: medianBpm(activeBeatTimes),
+    timingMode,
+    detector: BEAT_DETECTOR_IDS.md,
+    syncLines: null,
+  };
+  if (log) log(`beat (md): using ${timingMode} timing grid (${beats.beatTimes.length} beats)`);
+  return { beats, device: sessions.device, orch };
+}
+
 function transcriberStageOf(manifest) {
   return manifest.stages && manifest.stages.transcriber ? manifest.stages.transcriber : {};
+}
+
+// The token format the model writes notes in: "v2" (explicit HOPO kind,
+// sustains to the next note; chartEventStream.mjs) or "v1".
+export function chartFormatOf(manifest) {
+  return transcriberStageOf(manifest).modelConfig?.chartFormat === "v2" ? "v2" : "v1";
 }
 
 // The channels the transcriber reads, in order: "full" is the mix, the rest are stems.
@@ -89,14 +179,27 @@ function transcriberRefMixes(manifest) {
 }
 
 // The mel tables a model reads (see melTables.mjs): its mel recipe over these channels.
+// A mel student's tables carry its name, so a new student's songs separate again.
+// A student's stems the model doesn't read (folded into another channel, like
+// piano into other) are stored after them, to see and hear on the Separation tab.
 export function melTableSpec(manifest) {
   const channelOrder = transcriberChannels(manifest);
   const refOnlyMixes = transcriberRefMixes(manifest);
+  const read = tableChannels(channelOrder, refOnlyMixes);
+  const recipe = usesMelStudent(manifest) ? studentRecipe(manifest) : null;
+  const listenOnly = recipe ? recipe.stems.filter((name) => !read.includes(name)) : [];
+  // A folded channel (other = other + piano) is not the stem of that name, so
+  // folded tables never stand in for a model that reads the stems apart.
+  const folds = recipe
+    ? Object.entries(recipe.stemFold).filter(([name, parts]) => read.includes(name) && parts.join(",") !== name)
+    : [];
+  const foldTag = folds.map(([name, parts]) => `+${name}=${parts.join("&")}`).join("");
   return {
     channelOrder,
     refOnlyMixes,
-    recipe: melRecipe(transcriberStageOf(manifest)),
-    channels: tableChannels(channelOrder, refOnlyMixes),
+    recipe: melRecipe(transcriberStageOf(manifest)) + (recipe ? `+${recipe.model}${foldTag}` : ""),
+    channels: [...read, ...listenOnly],
+    listenOnly,
   };
 }
 
@@ -363,6 +466,11 @@ async function transcribeBeatDiffusion({
   if (descNames.join(",") !== knobNames.join(",")) {
     throw new Error(`transcription: model knobs (${descNames.join(", ")}) do not match generator knobs (${knobNames.join(", ")})`);
   }
+  // Models trained with the NPS knob read it as the prefix's last token.
+  const npsBase = vocab.NPS_BASE != null ? Number(vocab.NPS_BASE) : null;
+  if (npsBase != null && vocab.NPS_AUTO_BIN != null && Number(vocab.NPS_AUTO_BIN) !== NPS_BIN_COUNT) {
+    throw new Error(`transcription: model NPS bins (${vocab.NPS_AUTO_BIN}) do not match the engine (${NPS_BIN_COUNT})`);
+  }
 
   const melSession = await loadMelSession(manifest, device);
   if (onDevice) onDevice(sessionDevice(melSession, device));
@@ -386,6 +494,7 @@ async function transcribeBeatDiffusion({
   const barStarts = barStartBeats(finalSyncLines, resolution, nBeats);
   const live = diffusionEvents(onDiffusion, stage.structure);
   live.plan(nBeats, beatTimes, barStarts);
+  const chartFormat = chartFormatOf(manifest);
 
   const knobs = settings.knobs || {};
   const bins = descNames.map((name) => {
@@ -396,12 +505,15 @@ async function transcribeBeatDiffusion({
   });
   const structure = stage.structure || null;
   const flags = stream.structurePrefixTokens(structure, { solos: settings.solos });
+  const nps = npsBase != null ? settings.nps ?? null : null;
+  if (settings.nps != null && npsBase == null && log) log("transcription: this model has no NPS knob; ignored");
+  const npsTokens = (value) => (npsBase != null ? [npsBase + npsBin(value)] : []);
   // The model's prefix has no BOS; the stream it returns starts with one.
-  const prefixTokens = [stream.difficultyToken(settings.difficulty), ...bins.map((b, k) => stream.descriptorToken(k, b)), ...flags];
+  const prefixTokens = [stream.difficultyToken(settings.difficulty), ...bins.map((b, k) => stream.descriptorToken(k, b)), ...flags, ...npsTokens(nps)];
   // With every knob on auto the two rows are the same, so guidance is skipped.
-  const useCfg = settings.guidanceScale > 1.0 && bins.some((b) => b !== stream.DESC_AUTO_BIN);
+  const useCfg = settings.guidanceScale > 1.0 && (bins.some((b) => b !== stream.DESC_AUTO_BIN) || nps != null);
   const uncondPrefixTokens = useCfg
-    ? [stream.difficultyToken(settings.difficulty), ...descNames.map((_, k) => stream.descriptorToken(k, stream.DESC_AUTO_BIN)), ...flags]
+    ? [stream.difficultyToken(settings.difficulty), ...descNames.map((_, k) => stream.descriptorToken(k, stream.DESC_AUTO_BIN)), ...flags, ...npsTokens(null)]
     : null;
   if (settings.forceSolo && log) log("transcription: force-a-solo is not available for this model; ignored");
 
@@ -412,7 +524,7 @@ async function transcribeBeatDiffusion({
   const sampler = { ...(stage.sampler || {}) };
   const greedy = settings.temperature <= 0;
   if (log) {
-    log(`transcription: beat diffusion (device=${executionProvider}, ${greedy ? "greedy" : "sampled"}, T=${settings.temperature}, top_p=${settings.topP}, seed=${settings.seed}, ${useCfg ? `CFG w=${settings.guidanceScale}` : "no CFG"}, draft ${sampler.draftSteps} steps, ${sampler.reviseRounds} revisions, ${barStarts.length} bars)`);
+    log(`transcription: beat diffusion (device=${executionProvider}, ${greedy ? "greedy" : "sampled"}, T=${settings.temperature}, top_p=${settings.topP}, seed=${settings.seed}, ${useCfg ? `CFG w=${settings.guidanceScale}` : "no CFG"}${npsBase != null ? `, NPS ${nps ?? "auto"}` : ""}, draft ${sampler.draftSteps} steps, ${sampler.reviseRounds} revisions, ${barStarts.length} bars)`);
   }
 
   let sequence = 0;
@@ -423,7 +535,7 @@ async function transcribeBeatDiffusion({
     if (!done && now - lastPartialAt < 400) return;
     lastPartialAt = now;
     const shown = beats ? beats.map((b) => b || []) : new Array(nBeats).fill([]);
-    const { events, issues } = stream.decodeTokens(joinStream(prefixTokens, shown));
+    const { events, issues } = stream.decodeTokens(joinStream(prefixTokens, shown), { chartFormat });
     const noteLines = stream.flattenNoteLines(stream.eventsToChartNotes(events, resolution));
     sequence += 1;
     onPartial({
@@ -567,8 +679,9 @@ export function chartLengthWarnings({ manifest, tokens, nBeats, beatTimes, audio
 }
 
 // Tokens -> .chart text on the transcription's tempo map.
-export function chartFromTokens({ tokens, structure, nBeats, resolution, syncLines, offset = 0, metadata, difficulty }) {
-  const { events, issues } = stream.decodeTokens(tokens);
+// chartFormat: the model's (chartFormatOf).
+export function chartFromTokens({ tokens, structure, nBeats, resolution, syncLines, offset = 0, metadata, difficulty, chartFormat = "v1" }) {
+  const { events, issues } = stream.decodeTokens(tokens, { chartFormat });
   const rows = stream.eventsToChartNotes(events, resolution);
   const structureMarks = stream.decodeStructure(tokens, structure);
   const { trackEvents, globalEvents } = stream.structureChartLines(structureMarks, resolution, nBeats);

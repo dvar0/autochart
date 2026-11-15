@@ -232,6 +232,53 @@
           "win32": { "demucs": "cpu" }
         }
       }
+    },
+    {
+      "id": "autochart.fretformer.v3-draft-onnx",
+      "label": "Fretformer 3",
+      "titleTag": "Fretformer 3",
+      "badge": "3",
+      "description": "Fretformer 3 charting on the fast stem model (stem mels instead of Demucs), the Diffusion beat finder and a notes-per-second target.",
+      "status": "experimental",
+      "availability": "installed",
+      "platforms": [
+        "linux",
+        "darwin",
+        "win32"
+      ],
+      "capabilities": {
+        "difficulties": [
+          "easy",
+          "medium",
+          "hard",
+          "expert"
+        ],
+        "sustains": "never-strip",
+        "triples": true,
+        "requiresGpu": false,
+        "usesTimingCache": true,
+        "usesStemCache": true,
+        "descriptorKnobs": ["speed", "chords", "hopos", "taps", "movement"],
+        "npsKnob": true,
+        "autoKnobs": ["speed"],
+        "mdTiming": true,
+        "structureMarkers": ["solos", "sections"],
+        "starPower": true,
+        "liveScore": true
+      },
+      "separation": {
+        "model": "mel-student",
+        "stemSet": "mel_student",
+        "cacheSubdir": "stems_mel_student",
+        "stems": ["drums", "bass", "vocals", "guitar", "other", "piano"]
+      },
+      "models": {
+        "onnxFolder": "fretformer-v3"
+      },
+      "runtime": {
+        "backend": "onnxruntime-node",
+        "executionProvider": "cpu"
+      }
     }
   ]
 }

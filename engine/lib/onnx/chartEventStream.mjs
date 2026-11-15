@@ -37,6 +37,72 @@ const DESCRIPTOR_NAMES = ["speed", "chords", "technique", "movement", "repetitio
 const DESC_PREFIX_SCAN = 8;
 const DESC_AUTO_BIN = DESCRIPTOR_BIN_COUNT - 1;
 
+// Chart format v2 (models whose modelConfig.chartFormat is "v2"), appended
+// after every other token block (NPS ends at 805). It states what the player
+// sees instead of the .chart N5 flip and rounded sustain buckets:
+//   KIND_HOPO     the next note is a HOPO (no token: strum, or tap with MOD_TAP);
+//                 the N5 flip is worked out from the natural-HOPO rule when rendering;
+//   SUS_NEXT_g    hold until the next onset minus a gap of g/48 beat (capped at 8 beats);
+//   SUS_ABS_k     an absolute length from a finer ladder.
+// decodeTokens resolves them into plain events (is_hopo = the N5 flip,
+// sustain_ticks), so everything after decoding is the same for both formats.
+const KIND_HOPO_TOKEN = 806;
+const SUS_NEXT_GAPS = [6, 8, 10, 12, 16, 24];
+const SUS_NEXT_BASE = KIND_HOPO_TOKEN + 1; // 807..812
+const SUS_ABS_TICKS = [12, 18, 24, 30, 36, 42, 48, 60, 72, 84, 96, 120, 144, 168, 192, 240, 288, 336, 384, 480, 576, 672, 768];
+const SUS_ABS_BASE = SUS_NEXT_BASE + SUS_NEXT_GAPS.length; // 813..835
+const V2_VOCAB_SIZE = SUS_ABS_BASE + SUS_ABS_TICKS.length; // 836
+const SUS_NEXT_CAP_TICKS = 8 * TICKS_PER_BEAT;
+const SUS_MIN_TICKS = SUS_ABS_TICKS[0];
+const HOPO_THRESHOLD_GRID = (65 * TICKS_PER_BEAT) / 192; // Moonscraper / YARG default
+
+// POS, NOTE, OPEN, modifiers and sustains of either chart format.
+function isNoteLevelToken(token) {
+  return (POS_BASE <= token && token < INTENSITY_BASE) || (KIND_HOPO_TOKEN <= token && token < V2_VOCAB_SIZE);
+}
+
+function fretCount(bitmap) {
+  let n = 0;
+  for (let b = bitmap; b; b >>= 1) n += b & 1;
+  return n;
+}
+
+// Moonscraper / YARG natural HOPO: a single note within the threshold after
+// a chord or a different note; chords never.
+function naturalHopo(prev, event) {
+  if (!prev || (!event.is_open && fretCount(event.bitmap) >= 2)) return false;
+  const prevChord = !prev.is_open && fretCount(prev.bitmap) >= 2;
+  const different = prevChord || prev.is_open !== event.is_open || prev.bitmap !== event.bitmap;
+  return different && gridTick(event) - gridTick(prev) <= HOPO_THRESHOLD_GRID;
+}
+
+// Decoded v2 events -> plain events: N5 flips from the effective HOPO kind,
+// SUS_NEXT lengths against the final notes.
+function resolveEventsV2(events) {
+  const ordered = events.slice().sort((a, b) => a.beat - b.beat || a.tick - b.tick);
+  const ticks = ordered.map(gridTick);
+  const out = [];
+  let prev = null;
+  ordered.forEach((e, i) => {
+    let flip = e.is_hopo;
+    if (e.hopo_kind != null) flip = Boolean(e.hopo_kind) !== naturalHopo(prev, e) && !e.is_tap;
+    prev = e;
+    let sustain = e.sustain_ticks;
+    if (e.sus_next_gap) {
+      const g = ticks[i];
+      let next = null;
+      for (let j = i + 1; j < ticks.length; j += 1) if (ticks[j] > g) { next = ticks[j]; break; }
+      const span = next == null ? SUS_NEXT_CAP_TICKS : Math.min(next - g, SUS_NEXT_CAP_TICKS);
+      sustain = span - e.sus_next_gap;
+      if (sustain < SUS_MIN_TICKS) sustain = 0;
+    }
+    out.push({
+      beat: e.beat, tick: e.tick, bitmap: e.bitmap, is_open: e.is_open, is_hopo: flip, is_tap: e.is_tap, sustain_ticks: sustain,
+    });
+  });
+  return out;
+}
+
 function difficultyToken(name) {
   const idx = DIFFICULTY_NAMES.indexOf(String(name).toLowerCase());
   if (idx < 0) throw new Error(`difficulty_token: unknown difficulty ${name}`);
@@ -71,16 +137,22 @@ function newIssues() {
 }
 
 // decode_tokens: tolerant state machine.
+// chartFormat "v2" (or any v2 token in the stream) resolves v2 events into
+// plain ones (resolveEventsV2); pass it for a v2 model so a take with no HOPO
+// or sustain tokens still renders right.
 // Returns { events: StreamEvent[], issues }.
-function decodeTokens(tokens) {
+function decodeTokens(tokens, { chartFormat = null } = {}) {
   const issues = newIssues();
   const events = [];
   let beat = -1;
   let pendingPos = null;
   let pendingHopo = false;
   let pendingTap = false;
+  let pendingV2 = false;
+  let sawV2 = false;
 
   function dropPending(reason) {
+    pendingV2 = false;
     if (pendingPos !== null) {
       issues.orphan_positions += 1;
       issues.details.push(reason);
@@ -95,6 +167,20 @@ function decodeTokens(tokens) {
   for (const raw of tokens) {
     const token = Number(raw) | 0;
     if (token === PAD_TOKEN || token === BOS_TOKEN || (DIFF_BASE <= token && token < POS_BASE)) {
+      continue;
+    }
+    if (token === KIND_HOPO_TOKEN) {
+      pendingHopo = true;
+      pendingV2 = true;
+      continue;
+    }
+    if (SUS_NEXT_BASE <= token && token < V2_VOCAB_SIZE) {
+      const last = events[events.length - 1];
+      if (last && !last.sustain_ticks && !last.sus_next_gap) {
+        if (token < SUS_ABS_BASE) last.sus_next_gap = SUS_NEXT_GAPS[token - SUS_NEXT_BASE];
+        else last.sustain_ticks = SUS_ABS_TICKS[token - SUS_ABS_BASE];
+        sawV2 = true;
+      }
       continue;
     }
     if (token >= INTENSITY_BASE) {
@@ -131,18 +217,22 @@ function decodeTokens(tokens) {
         continue;
       }
       const isOpen = token === OPEN_TOKEN;
-      events.push({
+      const event = {
         beat: Math.max(beat, 0),
         tick: pendingPos,
         bitmap: isOpen ? 0 : token - NOTE_BASE + 1,
         is_open: isOpen,
-        is_hopo: pendingHopo,
+        is_hopo: pendingHopo && !pendingV2,
         is_tap: pendingTap,
         sustain_ticks: 0,
-      });
+      };
+      if (pendingV2) event.hopo_kind = pendingHopo;
+      events.push(event);
+      sawV2 = sawV2 || pendingV2;
       pendingPos = null;
       pendingHopo = false;
       pendingTap = false;
+      pendingV2 = false;
       continue;
     }
     if (SUS_BASE <= token && token < INTENSITY_BASE) {
@@ -153,6 +243,11 @@ function decodeTokens(tokens) {
     }
   }
   dropPending("position open at end of stream");
+  if (sawV2 || chartFormat === "v2") {
+    // a v2 stream: every note's HOPO state is explicit (no KIND_HOPO = strum or tap)
+    for (const event of events) if (event.hopo_kind == null) event.hopo_kind = false;
+    return { events: resolveEventsV2(events), issues };
+  }
   return { events, issues };
 }
 
@@ -335,6 +430,15 @@ export {
   DESCRIPTOR_NAMES,
   DESC_PREFIX_SCAN,
   DESC_AUTO_BIN,
+  KIND_HOPO_TOKEN,
+  SUS_NEXT_BASE,
+  SUS_NEXT_GAPS,
+  SUS_ABS_BASE,
+  SUS_ABS_TICKS,
+  V2_VOCAB_SIZE,
+  isNoteLevelToken,
+  naturalHopo,
+  resolveEventsV2,
   difficultyToken,
   intensityToken,
   descriptorToken,

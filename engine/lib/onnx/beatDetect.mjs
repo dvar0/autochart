@@ -627,7 +627,15 @@ async function detectBeats(signalMono22050, manifest, sessions, orch, {
   const rawDownbeatTimes = postproc.downbeatTimes;
   if (log) log(`beat: postproc -> ${rawBeatTimes.length} raw beats, ${rawDownbeatTimes.length} downbeats`);
 
-  // 6) Smoother (production call order), unless the caller requested raw timing.
+  return finishBeats(rawBeatTimes, rawDownbeatTimes, resolved, { log, smooth, onSmoothingStart, onSmoothingEnd, onSmoothingError });
+}
+
+// Raw beat and downbeat times -> detectBeats' result: the smoothed grid with
+// its lead-in, unless smooth is false. Shared by every beat detector.
+async function finishBeats(rawBeatTimes, rawDownbeatTimes, resolved, {
+  log = null, smooth = true, onSmoothingStart = null, onSmoothingEnd = null, onSmoothingError = null,
+} = {}) {
+  // Smoother (production call order), unless the caller requested raw timing.
   if (rawBeatTimes.length < 2) {
     if (log) log("beat: too few beats to smooth; returning raw");
     return {
@@ -682,6 +690,7 @@ export {
   beatOrchestration,
   loadBeatSessions,
   detectBeats,
+  finishBeats,
   splitPiece,
   aggregatePrediction,
   peakPick,

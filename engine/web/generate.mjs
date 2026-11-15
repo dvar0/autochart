@@ -4,10 +4,10 @@
 
 import { demucsOrchestration } from "../lib/onnx/manifest.mjs";
 import { beatOrchestration } from "../lib/onnx/beatDetect.mjs";
-import { separateStems, detectTiming, transcribe, transcriberChannels, needsStems, chartFromTokens } from "../lib/onnx/pipeline.mjs";
+import { separateStems, detectTiming, transcribe, transcriberChannels, needsStems, chartFromTokens, chartFormatOf } from "../lib/onnx/pipeline.mjs";
 import { releaseSessions } from "./host.mjs";
 import { stereoAt, ffmpegMonoAt, averageMonoAt } from "./audio.mjs";
-import { MAP_RATE, mixLevels, roundTimes } from "../lib/onnx/songMap.mjs";
+import { MAP_RATE, beatsMapEvent, mixLevels, roundTimes } from "../lib/onnx/songMap.mjs";
 
 const TRANSCRIBER_RATE = 22050;
 const CHART_RESOLUTION = 192;
@@ -55,9 +55,10 @@ export async function generateChart({ manifest, audio, settings, knobNames, devi
       smooth: Boolean(settings.smoothing?.enabled),
       log: log("timing"),
       onDevice: stageDevice("timing"),
-      onChunk: ({ index, total, beats, downbeats }) => {
-        onEvent({ type: "song_map", kind: "beats", from: index, beats: roundTimes(beats), downbeats: roundTimes(downbeats) });
-        onEvent({ type: "stage", stage: "timing", status: "running", progress: total ? index / total : 0 });
+      onChunk: (chunk) => {
+        const { event, progress } = beatsMapEvent(chunk);
+        onEvent(event);
+        onEvent({ type: "stage", stage: "timing", status: "running", progress });
       },
     });
     await releaseSessions();
@@ -99,6 +100,7 @@ export async function generateChart({ manifest, audio, settings, knobNames, devi
       charter: metadata.charter || "Autochart",
     },
     difficulty: settings.difficulty,
+    chartFormat: chartFormatOf(manifest),
   });
 
   return {

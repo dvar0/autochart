@@ -6,7 +6,7 @@
 import { demucsOrchestration } from "../lib/onnx/manifest.mjs";
 import { beatOrchestration, medianBpm } from "../lib/onnx/beatDetect.mjs";
 import {
-  separateStems, detectTiming, transcribe, transcriberChannels, needsStems, chartFromTokens, prefixBiasMaker,
+  separateStems, detectTiming, transcribe, transcriberChannels, needsStems, chartFromTokens, chartFormatOf, prefixBiasMaker,
   makeMelTables, melTableSpec, chartLengthWarnings,
 } from "../lib/onnx/pipeline.mjs";
 import { encodeMelTables, decodeMelTables, tablesMatch } from "../lib/onnx/melTables.mjs";
@@ -25,7 +25,7 @@ import { loadManifest, releaseSessions, transcriberDevice as pickTranscriberDevi
 import { checkStorageRoom, ensureModelFiles, missingModelFiles, separationFiles } from "./modelStore.mjs";
 import { stemKey, loadStems, saveStems, loadMelTables, saveMelTables, loadSongMap, saveSongMap } from "./stemStore.mjs";
 import { stereoAt, ffmpegMonoAt, averageMonoAt } from "./audio.mjs";
-import { MAP_RATE, mixLevels, roundTimes } from "../lib/onnx/songMap.mjs";
+import { MAP_RATE, beatsMapEvent, mixLevels, roundTimes } from "../lib/onnx/songMap.mjs";
 
 const TRANSCRIBER_RATE = 22050;
 const CHART_OUTPUT_RESOLUTION = 192;
@@ -255,9 +255,10 @@ async function timing(job, manifest, settings, audio, emit) {
     log: (message) => emit({ type: "log", stage: "timing", stream: "stdout", message }),
     onDevice: (device) => emit({ type: "stage", stage: "timing", status: "running", backend: BACKEND, device }),
     onSmoothingStart: () => emit({ type: "stage", stage: "smoothing", status: "running", backend: BACKEND }),
-    onChunk: ({ index, total, beats: found, downbeats }) => {
-      emit({ type: "song_map", kind: "beats", from: index, beats: roundTimes(found), downbeats: roundTimes(downbeats) });
-      emit({ type: "stage", stage: "timing", status: "running", backend: BACKEND, progress: total ? index / total : 0, audioSeconds: audioDuration });
+    onChunk: (chunk) => {
+      const { event, progress } = beatsMapEvent(chunk);
+      emit(event);
+      emit({ type: "stage", stage: "timing", status: "running", backend: BACKEND, progress, audioSeconds: audioDuration });
     },
   });
   await releaseSessions();
@@ -342,6 +343,7 @@ export async function runGenerate(job, emit, runtime) {
       charter: String(job.metadata?.charter || "Autochart").trim() || "Autochart",
     },
     difficulty: settings.difficulty,
+    chartFormat: chartFormatOf(manifest),
   });
   emit({ type: "stage", stage: "chart", status: "completed", backend: BACKEND, noteLineCount: chart.noteLineCount, eventCount: chart.events.length });
 

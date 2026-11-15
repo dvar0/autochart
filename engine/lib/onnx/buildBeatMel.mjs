@@ -151,8 +151,9 @@ async function buildBeatMel({
   const tables = melTables || await stemMelTables({
     melSession, fullMono22050, stemMonos22050, channelOrder, refOnlyMixes, log,
   });
+  // Tables may hold more (a student's listen-only stems); the model reads these.
   const expected = tableChannels(channelOrder, refOnlyMixes);
-  if (tables.channels.join(",") !== expected.join(",")) {
+  if (expected.some((name) => !tables.mels[name])) {
     throw new Error(`buildBeatMel: stored mel tables hold ${tables.channels.join(", ")}, the model reads ${expected.join(", ")}`);
   }
   let full = fullMono22050;
@@ -165,7 +166,7 @@ async function buildBeatMel({
   if (fullMel.nMels !== 80) throw new Error(`transcriber mel: expected 80 mels, got ${fullMel.nMels}`);
   const mels = { ...tables.mels, full: fullMel };
   let maxMel = -Infinity;
-  for (const name of ["full", ...tables.channels]) {
+  for (const name of ["full", ...expected]) {
     const { mel } = mels[name];
     for (let i = 0; i < mel.length; i += 1) {
       if (mel[i] > maxMel) maxMel = mel[i];

@@ -22,11 +22,37 @@ export const DEFAULT_TRANSCRIBER_SETTINGS = {
 };
 export const SOURCE_CHART_DETECTOR = "source_chart";
 export const SOURCE_CHART_TIMING_DETECTOR = "source_chart_sync";
+// Masked-diffusion Beat This, where the model folder has it (engine/lib/onnx/mdBeat.mjs).
+export const MD_TIMING_DETECTOR = "md_beat_this";
 // v1's knobs. Generators with another knob set list it in
 // capabilities.descriptorKnobs; the model manifest's vocab must agree.
 export const DESCRIPTOR_KNOB_NAMES = ["speed", "chords", "technique", "movement", "repetition"];
 export const DESCRIPTOR_KNOB_MAX = 6;
 export const DEFAULT_GUIDANCE_SCALE = 2;
+// Notes-per-second knob (beat-diffusion models whose vocab has NPS_BASE): the
+// chart's average NPS, chords as one note, first note to last, the way chart
+// sites show it. The model reads it in 0.5 steps from 1 to 12.
+export const NPS_MIN = 1;
+export const NPS_MAX = 12;
+export const NPS_STEP = 0.5;
+export const NPS_BIN_COUNT = Math.round((NPS_MAX - NPS_MIN) / NPS_STEP) + 1; // 23; bin 23 is auto
+
+// null/"auto" or a number of notes per second, kept to the model's range.
+export function resolveNps(value) {
+  if (value == null) return null;
+  const text = String(value).trim();
+  if (text === "" || text === "auto") return null;
+  const number = Number(text);
+  if (!Number.isFinite(number)) return null;
+  return Math.max(NPS_MIN, Math.min(NPS_MAX, number));
+}
+
+// The model's bin for an NPS value (nearest 0.5, a tie to the lower one, as
+// training's argmin does), or the auto bin.
+export function npsBin(nps) {
+  if (nps == null) return NPS_BIN_COUNT;
+  return Math.max(0, Math.min(NPS_BIN_COUNT - 1, Math.ceil((nps - NPS_MIN) / NPS_STEP - 0.5)));
+}
 
 function plainObject(value) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : {};
@@ -129,6 +155,7 @@ export function normalizeTranscriberSettings(job, generator) {
 
   const knobNames = descriptorKnobNames(generator);
   const knobs = resolveDescriptorKnobsFrom(generation, knobNames);
+  const nps = resolveNps(resolved.nps ?? controls.nps ?? job.nps);
   const knobsActive = knobNames.some((name) => knobs[name] != null);
   const guidanceScale = numberValue(
     resolved.guidanceScale ?? controls.guidanceScale ?? job.guidanceScale,
@@ -172,6 +199,7 @@ export function normalizeTranscriberSettings(job, generator) {
     },
     knobs,
     knobsActive,
+    nps,
     guidanceScale,
     // Structure-marker models only: false asks for no solo markers; forceSolo
     // re-charts from the likeliest solo start when none was sampled.
@@ -199,6 +227,7 @@ export function effectiveTranscriberGeneration(job, settings) {
       seed: fixedSeed ? settings.seed : null,
       stripSustains: settings.stripSustains,
       knobs: settings.knobs,
+      nps: settings.nps,
       guidanceScale: settings.guidanceScale,
     },
     resolved: {
@@ -214,6 +243,7 @@ export function effectiveTranscriberGeneration(job, settings) {
       seed: settings.seed,
       timingSmoothing: settings.smoothing,
       knobs: settings.knobs,
+      nps: settings.nps,
       guidanceScale: settings.guidanceScale,
     },
   };

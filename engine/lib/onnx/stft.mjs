@@ -68,6 +68,42 @@ function createFft(m) {
   return fft;
 }
 
+// Power spectrum of one periodic-Hann-windowed frame, unscaled (torch.stft's
+// |X|^2): power(src, offset, out) reads src[offset .. offset + nfft) and
+// fills out[0 .. nfft/2] (Float64Array).
+export function createPowerSpectrum(nfft) {
+  const m = nfft / 2;
+  const fft = createFft(m);
+  const rev = fft.rev;
+  const window = new Float64Array(nfft);
+  for (let n = 0; n < nfft; n += 1) window[n] = 0.5 - 0.5 * Math.cos((2 * Math.PI * n) / nfft);
+  const tc = new Float64Array(m);
+  const ts = new Float64Array(m);
+  for (let k = 0; k < m; k += 1) {
+    tc[k] = Math.cos((2 * Math.PI * k) / nfft);
+    ts[k] = Math.sin((2 * Math.PI * k) / nfft);
+  }
+  const re = new Float64Array(m);
+  const im = new Float64Array(m);
+  return function power(src, offset, out) {
+    for (let j = 0; j < m; j += 1) {
+      re[rev[j]] = src[offset + 2 * j] * window[2 * j];
+      im[rev[j]] = src[offset + 2 * j + 1] * window[2 * j + 1];
+    }
+    fft(re, im, -1);
+    out[0] = (re[0] + im[0]) ** 2;
+    out[m] = (re[0] - im[0]) ** 2;
+    for (let k = 1; k < m; k += 1) {
+      const ar = re[k], ai = im[k], br = re[m - k], bi = -im[m - k];
+      const er = (ar + br) / 2, ei = (ai + bi) / 2;
+      const or = (ai - bi) / 2, oi = -(ar - br) / 2;
+      const xr = er + or * tc[k] + oi * ts[k];
+      const xi = ei + oi * tc[k] - or * ts[k];
+      out[k] = xr * xr + xi * xi;
+    }
+  };
+}
+
 export function createStft(nfft, hop) {
   const m = nfft / 2;
   const bins = m + 1;

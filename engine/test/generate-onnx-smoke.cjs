@@ -20,6 +20,7 @@
 //                                            [--difficulty <easy|medium|hard|expert>]
 //                                            [--seed <int>]
 //                                            [--generator <id>]
+//                                            [--timing-detector <id>]
 //                                            [--keep-output]
 //
 // Defaults pick the shortest `song.ogg` from the model repo's customs folder
@@ -74,6 +75,7 @@ function parseArgs(argv) {
     else if (arg === "--difficulty") args.difficulty = String(next());
     else if (arg === "--seed") args.seed = Number.parseInt(next(), 10);
     else if (arg === "--generator") args.generator = String(next());
+    else if (arg === "--timing-detector") args.timingDetector = String(next());
     else if (arg === "--keep-output") args.keepOutput = true;
     else if (arg === "--help" || arg === "-h") args.help = true;
     else throw new Error(`Unknown option: ${arg}`);
@@ -162,6 +164,7 @@ function buildJob({
   seed,
   generator,
   modelsFolder,
+  timingDetector = "beat_this_custom_timing",
 }) {
   // A representative non-auto knob (chords=3) so CFG + descriptor tokens are
   // actually exercised. Guidance > 1 with knobsActive triggers CFG.
@@ -206,7 +209,7 @@ function buildJob({
         temperature,
         topP,
         stripSustains: false,
-        timingDetector: "beat_this_custom_timing",
+        timingDetector,
         seedMode: "fixed",
         seed,
         knobs,
@@ -217,7 +220,7 @@ function buildJob({
         temperature,
         topP,
         stripSustains: false,
-        timingDetector: "beat_this_custom_timing",
+        timingDetector,
         detector: "beat_this_custom_timing",
         timingRaw: true,
         bpmTolerance: 0,
@@ -396,6 +399,7 @@ async function main() {
     seed: args.seed,
     generator,
     modelsFolder: args.modelsFolder,
+    timingDetector: args.timingDetector,
   });
   await fs.writeFile(jobPath, `${JSON.stringify(job, null, 2)}\n`, "utf8");
   log("job", jobPath);

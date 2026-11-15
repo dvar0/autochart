@@ -17,6 +17,7 @@ const {
 const { finishProcess } = require("../lib/finishProcess.cjs");
 const {
   DEFAULT_TRANSCRIBER_SETTINGS,
+  MD_TIMING_DETECTOR,
   SOURCE_CHART_DETECTOR,
   SOURCE_CHART_TIMING_DETECTOR,
   booleanValue,
@@ -399,6 +400,11 @@ async function onnxSeparate(job, jobPath, { command, generator = null }) {
   // for (job.keepStems, or job.needStems to listen to them).
   const tablesPath = path.join(stemDir, onnxLib.MEL_TABLES_FILE);
   const keepStems = Boolean(job.keepStems || job.needStems);
+  if (onnxLib.usesMelStudent(manifest)) {
+    return studentSeparate(onnxLib, manifest, job, {
+      cacheDir, workspace, stemDir, tablesPath, outputDir, prepareResultPath, requestedDevice, keepStems,
+    });
+  }
   let storedTables = null;
   if (!job.forceDemucs) {
     const cachedStems = await demucsStemMap(cacheDir, stemDir, orch.stems);
@@ -559,6 +565,126 @@ async function onnxSeparate(job, jobPath, { command, generator = null }) {
     requestedDevice,
   });
   return { ...prepareOutput, melTables, demucsModel: orch.model, songMapShown: true };
+}
+
+// Separation by a mel student (stemStudent.mjs): it writes the stem mel
+// tables directly and makes no stem audio. Stems to listen to (job.needStems,
+// or kept) are rendered from the tables as masks on the mix, so playing them
+// never separates again.
+async function studentSeparate(onnxLib, manifest, job, ctx) {
+  const { cacheDir, workspace, stemDir, tablesPath, outputDir, prepareResultPath, requestedDevice, keepStems } = ctx;
+  const recipe = onnxLib.studentRecipe(manifest);
+  const { channelOrder, listenOnly } = onnxLib.melTableSpec(manifest);
+  const stemNames = [...channelOrder.filter((channel) => channel !== "full"), ...listenOnly];
+  const log = (message) => emit({ type: "log", stage: "demucs", stream: "stdout", message });
+  const finish = async (fields) => {
+    const prepareOutput = {
+      featuresWritten: false,
+      melTablesPath: tablesPath,
+      requestedDevice,
+      cache: { workspace, stemDir, featurePath: null, featureMetaPath: null },
+      ...fields,
+    };
+    await writeVerifiedAtomic(
+      prepareResultPath,
+      `${JSON.stringify(prepareOutput, null, 2)}\n`,
+      { rootDirectory: outputDir, label: "Stem separation metadata" }
+    );
+    return prepareOutput;
+  };
+
+  let melTables = job.forceDemucs ? null : await readMelTables(onnxLib, manifest, tablesPath);
+  let stems = melTables ? await demucsStemMap(cacheDir, stemDir, stemNames) : {};
+  const haveStems = stemNames.every((name) => stems[name]);
+  if (melTables && (haveStems || !keepStems)) {
+    const prepareOutput = await finish({
+      detail: "cached", demucsRan: false, stems: keepStems ? stems : {}, executionProvider: null, cacheHit: true,
+    });
+    emit({ type: "stage", stage: "demucs", status: "completed", cache: "hit", backend: "onnxruntime-node", cacheHit: true, requestedDevice });
+    const songMapShown = await emitStoredSongMap(onnxLib, stemDir);
+    return { ...prepareOutput, melTables, demucsModel: recipe.model, songMapShown };
+  }
+
+  const audioPath = path.resolve(job.audioPath);
+  await assertFileExists(audioPath, "Audio for stem separation");
+  log(`decoding ${audioPath} -> ${recipe.sampleRate}Hz stereo`);
+  const decoded = await onnxLib.decodeStereoF32(audioPath, { sampleRate: recipe.sampleRate });
+  const seconds = decoded.length / recipe.sampleRate;
+  let executionProvider = null;
+  let fullMel = null;
+  const ran = !melTables;
+  if (ran) {
+    emit({ type: "stage", stage: "demucs", status: "running", backend: "onnxruntime-node", requestedDevice });
+    log(`ONNX mel student: model=${recipe.model} requestedDevice=${requestedDevice} window=${recipe.window} overlap=${recipe.overlap} stems=${recipe.stems.join(",")}`);
+    const songMap = {
+      rate: onnxLib.MAP_RATE,
+      seconds,
+      mix: onnxLib.mixLevels([decoded.left, decoded.right], recipe.sampleRate),
+      stems: Object.fromEntries(recipe.stems.map((name) => [name, []])),
+    };
+    emit({ type: "song_map", kind: "mix", rate: songMap.rate, seconds: songMap.seconds, levels: songMap.mix });
+    const out = await onnxLib.separateWithMelStudent({
+      manifest,
+      device: requestedDevice,
+      left: decoded.left,
+      right: decoded.right,
+      log,
+      onDevice: (device) => emit({ type: "stage", stage: "demucs", status: "running", backend: "onnxruntime-node", device, requestedDevice }),
+      onProgress: ({ index, total }) => {
+        log(`window ${index}/${total}`);
+        emit({ type: "stage", stage: "demucs", status: "running", progress: total ? index / total : 0, audioSeconds: seconds });
+      },
+      onStems: ({ from, levels }) => {
+        for (const [name, values] of Object.entries(levels)) songMap.stems[name].push(...values);
+        emit({ type: "song_map", kind: "stems", from, levels });
+      },
+    });
+    executionProvider = out.device;
+    fullMel = out.fullMel;
+    melTables = out.melTables;
+    const bytes = await onnxLib.encodeMelTables(melTables);
+    await demucsWorkspaceSafety.assertSafeLeaf(path.dirname(tablesPath), tablesPath);
+    await writeVerifiedAtomic(tablesPath, Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), {
+      rootDirectory: cacheDir,
+      label: "Stem mel tables",
+    });
+    log(`mel tables: stored ${(bytes.byteLength / 1e6).toFixed(1)} MB (${melTables.channels.join(", ")})`);
+    await writeVerifiedAtomic(path.join(stemDir, onnxLib.MAP_FILE), JSON.stringify(songMap), {
+      rootDirectory: cacheDir,
+      label: "Song map",
+    });
+  }
+
+  const stemsMap = {};
+  if (keepStems) {
+    if (!fullMel) {
+      const melSession = await onnxLib.loadMelSession(manifest, "cpu");
+      fullMel = await onnxLib.runMelGraph(melSession, onnxLib.averageMono(decoded.left, decoded.right));
+    }
+    for (const name of stemNames) {
+      const table = melTables.mels[name];
+      const frames = Math.min(table.nFrames, fullMel.nFrames);
+      const stem = onnxLib.renderStem({
+        left: decoded.left, right: decoded.right, mixDb: fullMel.mel, stemDb: table.mel,
+        nMels: table.nMels, nFrames: frames, sampleRate: recipe.sampleRate, hop: recipe.hop,
+      });
+      const wav = onnxLib.stereoWavBuffer(stem.left, stem.right, recipe.sampleRate, { bits: 32 });
+      const outPath = path.join(stemDir, `${name}.wav`);
+      await demucsWorkspaceSafety.ensureContainedDirectory(cacheDir, stemDir, { create: false });
+      await demucsWorkspaceSafety.assertSafeLeaf(stemDir, outPath);
+      await writeVerifiedAtomic(outPath, wav, { rootDirectory: cacheDir, label: "Stem WAV" });
+      const written = await readVerifiedFile(outPath, { label: `${name} stem` });
+      stemsMap[name] = { path: outPath, identity: written.identity, format: "wav", mime: "audio/wav" };
+    }
+    log(`stems rendered from the mel tables: ${stemNames.join(", ")}`);
+  }
+
+  const prepareOutput = await finish({
+    detail: ran ? "onnx-runtime" : "rendered", demucsRan: ran, stems: stemsMap, executionProvider, cacheHit: !ran,
+  });
+  emit({ type: "stage", stage: "demucs", status: "completed", backend: "onnxruntime-node", device: executionProvider, requestedDevice, ...(ran ? {} : { cache: "hit", cacheHit: true }) });
+  const songMapShown = ran ? true : await emitStoredSongMap(onnxLib, stemDir);
+  return { ...prepareOutput, melTables, demucsModel: recipe.model, songMapShown };
 }
 
 // A separation's stored map, for a run that reuses it. False when it has none
@@ -841,6 +967,17 @@ async function onnxDetectBeats(job, jobPath, opts = {}) {
     : await onnxLib.resolveDevice(resolveOnnxDevice(job), onnxLib.graphPath(manifest, "beat-mel"));
   const smoothingEnabled = Boolean(settings.smoothing?.enabled);
   const timingMode = usesSourceChartTiming ? "source-chart" : smoothingEnabled ? "smoothed" : "raw";
+  // Masked-diffusion Beat This when asked for and the model folder has it; the
+  // cache is keyed by the detector that actually runs.
+  const wantsMd = settings.timingDetector === MD_TIMING_DETECTOR;
+  const beatDetector = usesSourceChartTiming ? null : onnxLib.beatDetectorFor(manifest, wantsMd ? "md" : "beat_this");
+  const timingSettings = wantsMd && beatDetector !== "md"
+    ? { ...settings, timingDetector: DEFAULT_TRANSCRIBER_SETTINGS.timingDetector }
+    : settings;
+  if (wantsMd && beatDetector !== "md") {
+    emit({ type: "log", stage: "timing", stream: "stdout", message: "timing: this model has no masked-diffusion beat graphs; using Beat This" });
+  }
+  const detectorLabel = beatDetector === "md" ? "md_beat_this_v1" : "beat_this_ft_v4";
 
   const outputDir = path.resolve(job.outputDir);
   if (!job.demucsWorkspace) throw new Error("Electron did not provide a Demucs workspace.");
@@ -853,7 +990,7 @@ async function onnxDetectBeats(job, jobPath, opts = {}) {
   // Two source charts over the same audio must not share a timing cache entry.
   const sourceChart = usesSourceChartTiming ? await loadSourceChart(job, jobPath) : null;
   const sourceChartKey = sourceChart ? `v2_${sourceChart.chartFile.sha256}` : "";
-  const timingKey = transcriberTimingCacheKey(settings, sourceChartKey);
+  const timingKey = transcriberTimingCacheKey(timingSettings, sourceChartKey);
   const timingRoot = await resolveTimingRoot(job, cacheDir, workspace);
   const timingDir = await demucsWorkspaceSafety.ensureContainedDirectory(
     cacheDir,
@@ -928,7 +1065,7 @@ async function onnxDetectBeats(job, jobPath, opts = {}) {
     stage: "timing",
     status: "running",
     backend: "onnxruntime-node",
-    detector: "beat_this_ft_v4",
+    detector: detectorLabel,
     requestedDevice,
     smoothing: smoothingEnabled,
   });
@@ -943,28 +1080,30 @@ async function onnxDetectBeats(job, jobPath, opts = {}) {
     device: requestedDevice,
     mono,
     smooth: smoothingEnabled,
+    detector: beatDetector,
     log: (m) => emit({ type: "log", stage: "timing", stream: "stdout", message: m }),
     onDevice: (device) => emit({
       type: "stage",
       stage: "timing",
       status: "running",
       backend: "onnxruntime-node",
-      detector: "beat_this_ft_v4",
+      detector: detectorLabel,
       device,
       requestedDevice,
       smoothing: smoothingEnabled,
     }),
     onSmoothingStart: () => opts.lifecycle?.enter("smoothing"),
     onSmoothingError: (error) => opts.lifecycle?.fail(error, "smoothing"),
-    onChunk: ({ index, total, beats: found, downbeats }) => {
-      emit({ type: "song_map", kind: "beats", from: index, beats: onnxLib.roundTimes(found), downbeats: onnxLib.roundTimes(downbeats) });
-      emit({ type: "stage", stage: "timing", status: "running", progress: total ? index / total : 0, audioSeconds: mono.length / orch.sampleRate });
+    onChunk: (chunk) => {
+      const { event, progress } = onnxLib.beatsMapEvent(chunk);
+      emit(event);
+      emit({ type: "stage", stage: "timing", status: "running", progress, audioSeconds: mono.length / orch.sampleRate });
     },
   });
 
   const payload = {
     schemaVersion: 1,
-    detector: "beat_this_ft_v4_onnx",
+    detector: beats.detector,
     sampleRate: orch.sampleRate,
     fps: orch.fps,
     chunkSize: orch.chunkSize,
@@ -1245,6 +1384,7 @@ async function generateOnnx(job, jobPath, { lifecycle = createGenerationLifecycl
       offset,
       metadata: chartMetadata,
       difficulty: settings.difficulty,
+      chartFormat: onnxLib.chartFormatOf(manifest),
     });
     await writeVerifiedAtomic(chartPath, chartText, {
       rootDirectory: outputDir,

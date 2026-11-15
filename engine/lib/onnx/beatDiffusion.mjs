@@ -7,8 +7,9 @@
 // stable sorts. Greedy decoding (temperature 0, gumbel 0) is the CPU parity
 // bar; sampling uses the app's RNG.
 
-import { createSession, tensor, runSession, graphPath, loadTables } from "./runtime.mjs";
-import { PAD_TOKEN, BOS_TOKEN, EOS_TOKEN } from "./chartEventStream.mjs";
+import { createSession, createRawSession, tensor, runSession, graphPath, loadTables, sessionDevice } from "./runtime.mjs";
+import { kvCacheGatherGraph } from "./kvCacheGatherGraph.mjs";
+import { PAD_TOKEN, BOS_TOKEN, EOS_TOKEN, POS_BASE, NOTE_BASE, OPEN_TOKEN } from "./chartEventStream.mjs";
 import { joinStream, mergeLanes, barSpans, noteContent, roundHalfEven } from "./beatLanes.mjs";
 import { disposeGpuTensor } from "./transcribe.mjs";
 
@@ -17,6 +18,12 @@ const BEAT_END_TOKEN = EOS_TOKEN;
 const LANE_NOTES = 0;
 const LANE_STRUCTURE = 1;
 const fround = Math.fround;
+// head carry (modelConfig.headCarry): each note row's head state gets the last
+// onset before its beat, as the sum of three table rows: its kind (a beat
+// between is still hidden, nothing within carryBack beats, or found k beats
+// back at 1 + k), plus the note's and its position's rows when found.
+const CARRY_HIDDEN = 0;
+const CARRY_NONE = 1;
 
 export const BEAT_DIFFUSION_ROLES = {
   audio: "beat-diffusion-audio-encoder",
@@ -52,6 +59,12 @@ export function beatDiffusionStage(manifest) {
   return stage && stage.format === BEAT_DIFFUSION_FORMAT ? stage : null;
 }
 
+// The structure writer goes one beat at a time with one or two rows, so each
+// call is too small for a GPU: on WebGPU every call costs about the same fixed
+// time, and the writer took 3-5x longer than on the CPU. With a GPU it runs on
+// CPU sessions of its graphs (writer, writer memory, head), the rest on the GPU.
+const WRITER_KEYS = ["writerMemory", "writerStep", "head"];
+
 export async function loadBeatDiffusion(manifest, device = "cpu", log = null) {
   const stage = beatDiffusionStage(manifest);
   if (!stage) throw new Error("not a beat-diffusion model manifest");
@@ -61,8 +74,15 @@ export async function loadBeatDiffusion(manifest, device = "cpu", log = null) {
     if (GPU_OUTPUTS[key]) options.preferredOutputLocation = GPU_OUTPUTS[key];
     sessions[key] = await createSession(graphPath(manifest, role), options);
   }
+  let writerSessions = sessions;
+  if (WRITER_KEYS.some((key) => sessionDevice(sessions[key], device) !== "cpu")) {
+    writerSessions = { ...sessions };
+    for (const key of WRITER_KEYS) {
+      writerSessions[key] = await createSession(graphPath(manifest, BEAT_DIFFUSION_ROLES[key]), { device: "cpu", log });
+    }
+  }
   const tables = await loadTables(manifest, stage.tables.file);
-  return { sessions, tables, config: stage.modelConfig };
+  return { sessions, writerSessions, tables, config: stage.modelConfig };
 }
 
 function isTensorLike(v) {
@@ -71,6 +91,34 @@ function isTensorLike(v) {
 
 async function cpuData(t) {
   return t.location === "cpu" || !t.location ? t.data : t.getData(true);
+}
+
+// Rows `rows` of a CPU cache [layers, batch, heads, length, headDim].
+function gatherCacheRows(cache, rows) {
+  const [layers, batch, heads, length, headDim] = cache.dims;
+  const block = heads * length * headDim;
+  const data = cache.data;
+  const out = new Float32Array(layers * rows.length * block);
+  for (let l = 0; l < layers; l += 1) {
+    rows.forEach((r, i) => out.set(data.subarray((l * batch + r) * block, (l * batch + r + 1) * block), (l * rows.length + i) * block));
+  }
+  return tensor("float32", out, [layers, rows.length, heads, length, headDim]);
+}
+
+let gpuGatherSession = null;
+async function gatherGpuRows(k, v, rows) {
+  if (!gpuGatherSession) {
+    gpuGatherSession = createRawSession(kvCacheGatherGraph(), {
+      executionProviders: ["webgpu"],
+      preferredOutputLocation: { k_out: "gpu-buffer", v_out: "gpu-buffer" },
+    });
+  }
+  const out = await runSession(await gpuGatherSession, {
+    past_k: k,
+    past_v: v,
+    rows: tensor("int64", BigInt64Array.from(rows, (r) => BigInt(r)), [rows.length]),
+  });
+  return { k: out.k_out, v: out.v_out };
 }
 
 function int64(values, dims) {
@@ -177,8 +225,9 @@ function sampleRow(row, temperature, topP, rng) {
 }
 
 export class BeatDiffusionDecoder {
-  constructor({ sessions, tables, config }) {
+  constructor({ sessions, writerSessions = null, tables, config }) {
     this.s = sessions;
+    this.w = writerSessions || sessions;
     this.d = Number(config.dModel);
     this.nhead = Number(config.nhead);
     this.headDim = Number(config.headDim);
@@ -198,6 +247,64 @@ export class BeatDiffusionDecoder {
     };
     this.contentCache = { [LANE_NOTES]: new Map(), [LANE_STRUCTURE]: new Map() };
     this.calls = { content: 0, states: 0, head: 0, writer: 0 };
+    this.carryBack = config.headCarry ? Number(config.carryBack || 8) : 0;
+    if (this.carryBack) {
+      this.carryKind = tableRow(tables, "carry_kind");
+      this.carryNote = tableRow(tables, "carry_note");
+      this.carryTick = tableRow(tables, "carry_tick");
+    }
+  }
+
+  // A beat's last onset for the carry: whether it has a note, the note (0-31,
+  // 31 = open) and its position (0-47). Read from the beat's first
+  // maxBeatTokens tokens, as the model's padded rows hold them.
+  onsetOf(beat) {
+    const t = beat.length > this.maxBeatTokens ? beat.slice(0, this.maxBeatTokens) : beat;
+    let last = -1;
+    for (let j = 0; j < t.length; j += 1) if (t[j] >= NOTE_BASE && t[j] <= OPEN_TOKEN) last = j;
+    let pos = -1;
+    for (let j = 0; j <= last; j += 1) if (t[j] >= POS_BASE && t[j] < NOTE_BASE) pos = j;
+    const first = t.length ? t[0] : PAD_TOKEN;
+    const clamp = (v, hi) => (v < 0 ? 0 : v > hi ? hi : v);
+    return {
+      has: last >= 0,
+      note: clamp((last >= 0 ? t[last] : first) - NOTE_BASE, OPEN_TOKEN - NOTE_BASE),
+      tick: clamp((pos >= 0 ? t[pos] : first) - POS_BASE, NOTE_BASE - POS_BASE - 1),
+    };
+  }
+
+  // Adds the carry to note-lane head states (cond rows, then uncond rows) of
+  // beats `rows`, in place. beats: every beat's tokens, null = hidden; only
+  // visible beats are read.
+  addCarry(states, beats, rows) {
+    if (!this.carryBack) return states;
+    const d = this.d;
+    const R = rows.length;
+    const copies = states.length / (R * d);
+    const vec = new Float32Array(d);
+    for (let r = 0; r < R; r += 1) {
+      const i = rows[r];
+      let kind = CARRY_NONE;
+      let found = null;
+      for (let k = 1; k <= this.carryBack; k += 1) {
+        if (i - k < 0) break;
+        const prev = beats[i - k];
+        if (prev == null) { kind = CARRY_HIDDEN; break; }
+        const onset = this.onsetOf(prev);
+        if (onset.has) { kind = 1 + k; found = onset; break; }
+      }
+      for (let j = 0; j < d; j += 1) vec[j] = this.carryKind[kind * d + j];
+      if (found) {
+        for (let j = 0; j < d; j += 1) {
+          vec[j] = fround(vec[j] + fround(this.carryNote[found.note * d + j] + this.carryTick[found.tick * d + j]));
+        }
+      }
+      for (let c = 0; c < copies; c += 1) {
+        const base = (c * R + r) * d;
+        for (let j = 0; j < d; j += 1) states[base + j] = fround(states[base + j] + vec[j]);
+      }
+    }
+    return states;
   }
 
   // ----- graph helpers ----------------------------------------------
@@ -281,29 +388,40 @@ export class BeatDiffusionDecoder {
   // One beat per state row (rows or 2 x rows with guidance), all in `lane`.
   // Returns the token lists and each beat's mean log-prob (END included)
   // under the guided, untempered distribution.
-  async sampleBeats(states, rowsTotal, lane, { temperature, topP, rng, guidance }) {
+  //
+  // Rows are independent, so a row whose beat has ended leaves the batch (its
+  // state, lane and cache rows dropped) once a quarter of the batch is done:
+  // beats end at very different lengths, and about half of the row-steps were
+  // spent on ended beats.
+  async sampleBeats(states, rowsTotal, lane, { temperature, topP, rng, guidance }, head = this.s.head) {
     const nRows = guidance === 1.0 ? rowsTotal : rowsTotal / 2;
+    const copies = rowsTotal / nRows;
     const rowMax = lane === LANE_STRUCTURE ? this.maxLaneTokens : this.maxBeatTokens;
     const blocked = this.blocked[lane];
     const V = this.vocab;
-    const stateT = tensor("float32", states, [rowsTotal, this.d]);
-    const laneT = int64(new Array(rowsTotal).fill(lane), [rowsTotal]);
+    const d = this.d;
+    // active[k]: the beat in batch row k (cond rows; the uncond copy is k + nActive)
+    let active = Array.from({ length: nRows }, (_, r) => r);
+    let nActive = nRows;
+    let batch = rowsTotal;
+    let stateT = tensor("float32", states, [rowsTotal, d]);
+    let laneT = int64(new Array(rowsTotal).fill(lane), [rowsTotal]);
     let pastK = this.emptyCache(this.headLayers, rowsTotal);
     let pastV = this.emptyCache(this.headLayers, rowsTotal);
     const beats = Array.from({ length: nRows }, () => []);
     const done = new Uint8Array(nRows);
     const logprob = new Float32Array(nRows);
     const count = new Float32Array(nRows);
-    const feed = new BigInt64Array(rowsTotal).fill(BigInt(PAD_TOKEN));
+    let feed = new BigInt64Array(rowsTotal).fill(BigInt(PAD_TOKEN));
     const row = new Float32Array(V);
     const lp = new Float32Array(V);
     const greedy = !(temperature > 0);
     try {
       for (let step = 0; step <= rowMax; step += 1) {
-        const out = await runSession(this.s.head, {
+        const out = await runSession(head, {
           state: stateT,
           lane: laneT,
-          tokens: tensor("int64", feed, [rowsTotal, 1]),
+          tokens: tensor("int64", feed, [batch, 1]),
           past_k: pastK,
           past_v: pastV,
         });
@@ -314,13 +432,16 @@ export class BeatDiffusionDecoder {
         pastV = out.present_v;
         const logits = await cpuData(out.logits);
         let allDone = true;
-        for (let r = 0; r < nRows; r += 1) {
+        let nDone = 0;
+        for (let k = 0; k < nActive; k += 1) {
+          const r = active[k];
           if (done[r]) {
-            feed[r] = BigInt(PAD_TOKEN);
-            if (rowsTotal !== nRows) feed[r + nRows] = BigInt(PAD_TOKEN);
+            nDone += 1;
+            feed[k] = BigInt(PAD_TOKEN);
+            if (copies === 2) feed[k + nActive] = BigInt(PAD_TOKEN);
             continue;
           }
-          this.guidedRow(logits, r, nRows, rowsTotal, 0, 1, guidance, row);
+          this.guidedRow(logits, k, nActive, batch, 0, 1, guidance, row);
           for (let i = 0; i < V; i += 1) if (blocked[i]) row[i] = -Infinity;
           if (step >= rowMax) {
             row.fill(-Infinity);
@@ -330,15 +451,29 @@ export class BeatDiffusionDecoder {
           const choice = greedy ? argmax(row) : sampleRow(row, temperature, topP, rng);
           logprob[r] = fround(logprob[r] + lp[choice]);
           count[r] = fround(count[r] + 1);
-          if (choice === BEAT_END_TOKEN) done[r] = 1;
-          else {
+          if (choice === BEAT_END_TOKEN) {
+            done[r] = 1;
+            nDone += 1;
+          } else {
             beats[r].push(choice);
             allDone = false;
           }
-          feed[r] = BigInt(choice);
-          if (rowsTotal !== nRows) feed[r + nRows] = BigInt(choice);
+          feed[k] = BigInt(choice);
+          if (copies === 2) feed[k + nActive] = BigInt(choice);
         }
         if (allDone) break;
+        if (nDone > 0 && nDone * 4 >= nActive && step < rowMax) {
+          const keep = [];
+          for (let k = 0; k < nActive; k += 1) if (!done[active[k]]) keep.push(k);
+          const rows = copies === 2 ? [...keep, ...keep.map((k) => k + nActive)] : keep;
+          const kept = await this.keepRows({ state: stateT, lane: laneT, feed, k: pastK, v: pastV }, rows, d);
+          disposeGpuTensor(pastK);
+          disposeGpuTensor(pastV);
+          ({ state: stateT, lane: laneT, feed, k: pastK, v: pastV } = kept);
+          active = keep.map((k) => active[k]);
+          nActive = active.length;
+          batch = rows.length;
+        }
       }
     } finally {
       disposeGpuTensor(pastK);
@@ -349,13 +484,36 @@ export class BeatDiffusionDecoder {
     return { beats, confidence };
   }
 
+  // The batch rows `rows` (in order) of a head step's inputs and caches.
+  // Caches [layers, batch, heads, length, headDim] on the CPU are copied; on a
+  // GPU they are gathered there.
+  async keepRows({ state, lane, feed, k, v }, rows, d) {
+    const stateData = state.data;
+    const nextState = new Float32Array(rows.length * d);
+    rows.forEach((r, i) => nextState.set(stateData.subarray(r * d, (r + 1) * d), i * d));
+    const laneData = lane.data;
+    const nextFeed = BigInt64Array.from(rows, (r) => feed[r]);
+    const out = {
+      state: tensor("float32", nextState, [rows.length, d]),
+      lane: tensor("int64", BigInt64Array.from(rows, (r) => laneData[r]), [rows.length]),
+      feed: nextFeed,
+    };
+    if (k.location === "gpu-buffer") {
+      ({ k: out.k, v: out.v } = await gatherGpuRows(k, v, rows));
+      return out;
+    }
+    out.k = gatherCacheRows(k, rows);
+    out.v = gatherCacheRows(v, rows);
+    return out;
+  }
+
   // ----- the passes --------------------------------------------------
   async writeStructure(audio, beats, prefixes, batch, kw) {
     const n = beats.length;
     const d = this.d;
     const rows = Array.from({ length: n }, (_, i) => i);
     const states = await this.beatStates(audio, beats, new Array(n).fill(null), prefixes, rows);
-    const mem = await runSession(this.s.writerMemory, { states: tensor("float32", states, [batch, n, d]) });
+    const mem = await runSession(this.w.writerMemory, { states: tensor("float32", states, [batch, n, d]) });
     let pastK = this.emptyCache(this.writerLayers, batch);
     let pastV = this.emptyCache(this.writerLayers, batch);
     let prev = new Float32Array(batch * d);
@@ -363,7 +521,7 @@ export class BeatDiffusionDecoder {
     const lanes = [];
     try {
       for (let t = 0; t < n; t += 1) {
-        const out = await runSession(this.s.writerStep, {
+        const out = await runSession(this.w.writerStep, {
           writer_base: mem.writer_base,
           prev: tensor("float32", prev, [batch, d]),
           cross_k: mem.cross_k,
@@ -377,7 +535,7 @@ export class BeatDiffusionDecoder {
         pastK = out.present_k;
         pastV = out.present_v;
         const ws = Float32Array.from(await cpuData(out.writer_state));
-        const { beats: sampled } = await this.sampleBeats(ws, batch, LANE_STRUCTURE, kw);
+        const { beats: sampled } = await this.sampleBeats(ws, batch, LANE_STRUCTURE, kw, this.w.head);
         lanes.push(sampled[0]);
         const [content] = await this.contents([sampled[0]], LANE_STRUCTURE);
         prev = new Float32Array(batch * d);
@@ -394,20 +552,25 @@ export class BeatDiffusionDecoder {
     return lanes;
   }
 
+  // Head-carry models never commit two neighbouring beats in one step, so a
+  // beat's first note is written after the beat before it is final or with
+  // that beat still hidden (the carry says which); they keep stepping past
+  // `steps` until every beat is filled.
   async fill(audio, beatsIn, lanes, prefixes, batch, { steps, gumbelScale, ...kw }) {
     const beats = beatsIn.slice();
     const total = beats.filter((b) => b == null).length;
     const nSteps = Math.max(1, steps);
-    for (let step = 0; step < nSteps; step += 1) {
+    const noAdjacent = this.carryBack > 0;
+    for (let step = 0; ; step += 1) {
       const hidden = [];
       beats.forEach((b, i) => { if (b == null) hidden.push(i); });
-      if (!hidden.length) break;
-      const keepHidden = Math.floor(total * Math.cos(Math.PI / 2 * (step + 1) / nSteps));
+      if (!hidden.length || (step >= nSteps && !noAdjacent)) break;
+      const keepHidden = step >= steps ? 0 : Math.floor(total * Math.cos(Math.PI / 2 * (step + 1) / nSteps));
       const nCommit = Math.max(1, hidden.length - keepHidden);
-      const states = await this.beatStates(audio, beats, lanes, prefixes, hidden);
+      const states = this.addCarry(await this.beatStates(audio, beats, lanes, prefixes, hidden), beats, hidden);
       const { beats: sampled, confidence } = await this.sampleBeats(states, hidden.length * batch, LANE_NOTES, kw);
       const raw = kw.onStep ? Float32Array.from(confidence) : null;
-      const noiseScale = gumbelScale * (1.0 - (step + 1) / nSteps);
+      const noiseScale = gumbelScale * Math.max(0, 1.0 - (step + 1) / nSteps);
       if (noiseScale > 0 && nCommit < hidden.length) {
         const w = fround(noiseScale);
         for (let k = 0; k < hidden.length; k += 1) {
@@ -415,11 +578,23 @@ export class BeatDiffusionDecoder {
           confidence[k] = fround(confidence[k] + fround(w * fround(-Math.log(-Math.log(u)))));
         }
       }
-      const chosen = stableOrder(confidence, true).slice(0, nCommit);
+      const order = stableOrder(confidence, true);
+      let chosen = order.slice(0, nCommit);
+      if (noAdjacent) {
+        const taken = new Set();
+        chosen = [];
+        for (const k of order) {
+          if (chosen.length === nCommit) break;
+          if (taken.has(hidden[k] - 1) || taken.has(hidden[k] + 1)) continue;
+          taken.add(hidden[k]);
+          chosen.push(k);
+        }
+      }
       for (const k of chosen) beats[hidden[k]] = sampled[k];
       // detail for the live score: every hidden beat's proposal and its
       // confidence before the noise, and the beats committed this step
-      if (kw.onStep) kw.onStep(step + 1, nSteps, beats, { hidden, sampled, confidence: raw, committed: chosen.map((k) => hidden[k]) });
+      const shownTotal = Math.max(nSteps, step + 1);
+      if (kw.onStep) kw.onStep(step + 1, shownTotal, beats, { hidden, sampled, confidence: raw, committed: chosen.map((k) => hidden[k]) });
     }
     return beats.map((b) => (b == null ? [] : b));
   }
@@ -438,7 +613,7 @@ export class BeatDiffusionDecoder {
       for (let i = offset; i < n; i += stride) rows.push(i);
       if (!rows.length) continue;
       const shown = beats.map((b, i) => (i % stride === offset ? null : b));
-      const states = await this.beatStates(audio, shown, lanes, prefixes, rows);
+      const states = this.addCarry(await this.beatStates(audio, shown, lanes, prefixes, rows), shown, rows);
       const R = rows.length;
       const rowsTotal = R * batch;
       const feed = new BigInt64Array(rowsTotal * positions).fill(BigInt(PAD_TOKEN));

@@ -18,6 +18,13 @@ import {
   MOD_TAP_TOKEN,
   SUS_BASE,
   SUSTAIN_BUCKET_TICKS,
+  KIND_HOPO_TOKEN,
+  SUS_NEXT_BASE,
+  SUS_NEXT_GAPS,
+  SUS_ABS_BASE,
+  SUS_ABS_TICKS,
+  V2_VOCAB_SIZE,
+  isNoteLevelToken,
 } from "./chartEventStream.mjs";
 
 export const SOLO_START_TOKEN = 152;
@@ -62,28 +69,41 @@ export function joinStream(prefix, beats) {
 }
 
 export function hasNotes(beat) {
-  return beat.some((t) => POS_BASE <= t && t < INTENSITY_BASE);
+  return beat.some(isNoteLevelToken);
 }
 
 // One beat's notes for the live score: [position (48ths of the beat), fret
 // bitmap (0 = open), sustain (48ths), flags (1 HOPO, 2 tap)] per note event.
+// Chart format v2: KIND_HOPO marks a HOPO; a hold to the next note ends at
+// the beat's next onset (or the next beat line when none is in this beat)
+// minus its gap, a preview only: the chart resolves it against the song.
 export function beatNotes(beat) {
   const out = [];
+  const toNext = [];
   let pos = null;
   let flags = 0;
   for (const t of beat) {
     if (POS_BASE <= t && t < NOTE_BASE) pos = t - POS_BASE;
-    else if (t === MOD_HOPO_TOKEN) flags |= 1;
+    else if (t === MOD_HOPO_TOKEN || t === KIND_HOPO_TOKEN) flags |= 1;
     else if (t === MOD_TAP_TOKEN) flags |= 2;
     else if (NOTE_BASE <= t && t <= OPEN_TOKEN) {
       if (pos == null) continue;
       out.push([pos, t === OPEN_TOKEN ? 0 : t - NOTE_BASE + 1, 0, flags]);
       pos = null;
       flags = 0;
-    } else if (SUS_BASE <= t && t < INTENSITY_BASE && out.length && !out[out.length - 1][2]) {
-      out[out.length - 1][2] = SUSTAIN_BUCKET_TICKS[t - SUS_BASE];
+    } else if (out.length && !out[out.length - 1][2] && !toNext[out.length - 1]) {
+      const last = out[out.length - 1];
+      if (SUS_BASE <= t && t < INTENSITY_BASE) last[2] = SUSTAIN_BUCKET_TICKS[t - SUS_BASE];
+      else if (SUS_ABS_BASE <= t && t < V2_VOCAB_SIZE) last[2] = SUS_ABS_TICKS[t - SUS_ABS_BASE];
+      else if (SUS_NEXT_BASE <= t && t < SUS_ABS_BASE) toNext[out.length - 1] = SUS_NEXT_GAPS[t - SUS_NEXT_BASE];
     }
   }
+  toNext.forEach((gap, i) => {
+    if (!gap) return;
+    const next = out.find((n) => n[0] > out[i][0]);
+    const length = (next ? next[0] : TICKS_PER_BEAT) - out[i][0] - gap;
+    out[i][2] = length > 0 ? length : 0;
+  });
   return out;
 }
 
@@ -103,7 +123,7 @@ export function noteContent(beats, start, end) {
   const parts = [];
   let notes = false;
   for (let b = start; b < end; b += 1) {
-    const kept = beats[b].filter((t) => t < INTENSITY_BASE);
+    const kept = beats[b].filter(isNoteLevelToken);
     if (!notes && hasNotes(kept)) notes = true;
     parts.push(kept.join(","));
   }

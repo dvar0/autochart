@@ -66,4 +66,45 @@ export function stemLevels(sourcePower, orch) {
   }));
 }
 
+// A mel student's stems as levels: each map frame takes the mix's power there
+// times the stem's share of the mix's mel power over the same moment.
+//   mixPower: the mix's power per map frame (framePower over the whole song);
+//   stems: { [name]: Float32Array (nMels, nFrames) dB }; fullDb the mix's mel.
+// Covers the map frames whose mel frames all lie in [0, settled), from map frame `from`.
+export function melStemLevels({ stems, fullDb, nMels, nFrames, melRate, mixPower, from, settled, rate = MAP_RATE }) {
+  const perFrame = melRate / rate;
+  let last = Math.min(mixPower.length, Math.floor(settled / perFrame));
+  if (settled >= nFrames) last = mixPower.length;
+  const levels = {};
+  for (const [name, db] of Object.entries(stems)) {
+    const out = [];
+    for (let f = from; f < last; f += 1) {
+      const t0 = Math.min(nFrames - 1, Math.floor(f * perFrame));
+      const t1 = Math.max(t0 + 1, Math.min(nFrames, Math.floor((f + 1) * perFrame)));
+      let stem = 0, mix = 0;
+      for (let m = 0; m < nMels; m += 1) {
+        for (let t = t0; t < t1; t += 1) {
+          stem += 10 ** (db[m * nFrames + t] / 10);
+          mix += 10 ** (fullDb[m * nFrames + t] / 10);
+        }
+      }
+      out.push(encode(mix > 0 ? mixPower[f] * Math.min(1, stem / mix) : 0));
+    }
+    levels[name] = out;
+  }
+  return { from, next: Math.max(from, last), levels };
+}
+
 export const roundTimes = (times) => Array.from(times, (t) => Math.round(t * 1000) / 1000).filter((t) => t >= 0);
+
+// A beat finder's report (detectTiming's onChunk) as the board's song_map
+// event plus the timing stage's progress (0..1). The diffusion beat finder
+// also reports each step inside a chunk (partial), with the stretch that
+// chunk decides (window, seconds).
+export function beatsMapEvent({ index, total, window = null, partial = false, step = 0, steps = 0, beats, downbeats }) {
+  const event = { type: "song_map", kind: "beats", from: index, beats: roundTimes(beats), downbeats: roundTimes(downbeats) };
+  if (window) event.window = roundTimes(window);
+  if (partial) event.partial = true;
+  const done = partial && steps ? index - 1 + Math.min(step, steps) / steps : index;
+  return { event, progress: total ? done / total : 0 };
+}
