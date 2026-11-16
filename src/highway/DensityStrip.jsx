@@ -48,9 +48,23 @@ function drawLaneBars(ctx, bins, binCount, barWidth, y0, bandHeight, max, color,
   }
 }
 
-export default function DensityStrip({ lanes = [], duration = 0, layout = "auto", className = "" }) {
+// Callers build `lanes` inline; the same notes again aren't a redraw (the
+// board's transport re-renders many times a second while playing).
+function sameLanes(a, b) {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  return a.every((lane, i) => {
+    const other = b[i];
+    return lane?.notes === other?.notes && lane?.solos === other?.solos && lane?.offset === other?.offset && lane?.color === other?.color;
+  });
+}
+
+export default function DensityStrip({ lanes: lanesProp = [], duration = 0, layout = "auto", className = "" }) {
   const canvasRef = useRef(null);
   const theme = useAppTheme();
+  const lanesRef = useRef(lanesProp);
+  if (!sameLanes(lanesRef.current, lanesProp)) lanesRef.current = lanesProp;
+  const lanes = lanesRef.current;
 
   useEffect(() => {
     const canvas = canvasRef.current;

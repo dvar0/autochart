@@ -11,40 +11,42 @@
 import { melFrequencies } from "../../../engine/lib/onnx/stemRender.mjs";
 
 export const STREAM_RATE = 44100;
-// The tables' hop (512 at 22,050 Hz) at the song's 44.1 kHz.
-const HOP = 1024;
-const N_FFT = 4096;
-const HALF = N_FFT / 2;
-const RING = 8192; // > N_FFT; indexes the overlap-add accumulator
-const TABLE_TOP_HZ = 22050 / 2;
+// The tables' frames: hop 512 and a 2048-point window at 22,050 Hz. At
+// another rate both scale with it (1024 and 4096 at the song's 44.1 kHz).
+const TABLE_RATE = 22050;
+const TABLE_TOP_HZ = TABLE_RATE / 2;
 
-const shared = (() => {
-  const window = new Float64Array(N_FFT);
-  for (let n = 0; n < N_FFT; n += 1) window[n] = 0.5 - 0.5 * Math.cos((2 * Math.PI * n) / N_FFT);
-  const bits = Math.log2(N_FFT);
-  const rev = new Uint32Array(N_FFT);
-  for (let i = 0; i < N_FFT; i += 1) {
-    let r = 0;
-    for (let b = 0; b < bits; b += 1) r |= ((i >> b) & 1) << (bits - 1 - b);
-    rev[i] = r;
+// Window, bit reversal and twiddles for an n-point FFT.
+const setups = new Map();
+function fftSetup(n) {
+  if (!setups.has(n)) {
+    const window = new Float64Array(n);
+    for (let i = 0; i < n; i += 1) window[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / n);
+    const bits = Math.log2(n);
+    const rev = new Uint32Array(n);
+    for (let i = 0; i < n; i += 1) {
+      let r = 0;
+      for (let b = 0; b < bits; b += 1) r |= ((i >> b) & 1) << (bits - 1 - b);
+      rev[i] = r;
+    }
+    const cos = new Float64Array(n / 2);
+    const sin = new Float64Array(n / 2);
+    for (let k = 0; k < n / 2; k += 1) {
+      cos[k] = Math.cos((2 * Math.PI * k) / n);
+      sin[k] = Math.sin((2 * Math.PI * k) / n);
+    }
+    setups.set(n, { n, window, rev, cos, sin });
   }
-  const cos = new Float64Array(N_FFT / 2);
-  const sin = new Float64Array(N_FFT / 2);
-  for (let k = 0; k < N_FFT / 2; k += 1) {
-    cos[k] = Math.cos((2 * Math.PI * k) / N_FFT);
-    sin[k] = Math.sin((2 * Math.PI * k) / N_FFT);
-  }
-  return { window, rev, cos, sin };
-})();
+  return setups.get(n);
+}
 
 // In-place radix-2 complex FFT of re/im (already in bit-reversed order);
 // sign -1 forward, +1 inverse (unscaled).
-function fft(re, im, sign) {
-  const { cos, sin } = shared;
-  for (let size = 2; size <= N_FFT; size <<= 1) {
+function fft(re, im, sign, { n, cos, sin }) {
+  for (let size = 2; size <= n; size <<= 1) {
     const halfSize = size >> 1;
-    const step = N_FFT / size;
-    for (let start = 0; start < N_FFT; start += size) {
+    const step = n / size;
+    for (let start = 0; start < n; start += size) {
       for (let j = 0, k = 0; j < halfSize; j += 1, k += step) {
         const wr = cos[k];
         const wi = sign * sin[k];
@@ -64,14 +66,15 @@ function fft(re, im, sign) {
 // Each FFT bin's band below and the weight of the band above (renderStem's
 // interpolation between the mel bands' centre frequencies).
 const interpCache = new Map();
-function binInterp(nMels) {
-  if (!interpCache.has(nMels)) {
+function binInterp(nMels, nFft, rate) {
+  const key = `${nMels}|${nFft}|${rate}`;
+  if (!interpCache.has(key)) {
     const centres = melFrequencies(nMels + 2, TABLE_TOP_HZ).subarray(1, nMels + 1);
-    const bins = N_FFT / 2 + 1;
+    const bins = nFft / 2 + 1;
     const lower = new Int32Array(bins);
     const upperWeight = new Float32Array(bins);
     for (let k = 0; k < bins; k += 1) {
-      const f = (k * STREAM_RATE) / N_FFT;
+      const f = (k * rate) / nFft;
       let b = 0;
       while (b < nMels && centres[b] < f) b += 1;
       if (b <= 0) lower[k] = 0;
@@ -81,17 +84,23 @@ function binInterp(nMels) {
         upperWeight[k] = (f - centres[b - 1]) / (centres[b] - centres[b - 1]);
       }
     }
-    interpCache.set(nMels, { lower, upperWeight });
+    interpCache.set(key, { lower, upperWeight });
   }
-  return interpCache.get(nMels);
+  return interpCache.get(key);
 }
 
-// song: { left, right } Float32Array at 44.1 kHz; leadIn: samples of silence
-// before it (the separation's lead-in, which its tables include).
-// powers: stemTables.stemPowers output; heard: row ids summed into the stem,
-// or null for the song itself. Renders from sample `start` on.
-export function createStemStream({ song, leadIn = 0, powers, heard, start = 0 }) {
-  const { window, rev } = shared;
+// song: { left, right } Float32Array at `rate` (44.1 kHz, or the tables' own
+// 22,050 Hz); leadIn: samples of silence before it (the separation's lead-in,
+// which its tables include). powers: stemTables.stemPowers output; heard: row
+// ids summed into the stem, or null for the song itself. Renders from sample
+// `start` on.
+export function createStemStream({ song, leadIn = 0, powers, heard, start = 0, rate = STREAM_RATE }) {
+  const N_FFT = (2048 * rate) / TABLE_RATE;
+  const HOP = (512 * rate) / TABLE_RATE;
+  const HALF = N_FFT / 2;
+  const RING = 2 * N_FFT; // indexes the overlap-add accumulator
+  const setup = fftSetup(N_FFT);
+  const { window, rev } = setup;
   const { nMels, nFrames, mix } = powers;
   const parts = heard ? heard.map((id) => powers.stems[id]).filter(Boolean) : null;
   const total = leadIn + song.left.length;
@@ -100,7 +109,7 @@ export function createStemStream({ song, leadIn = 0, powers, heard, start = 0 })
   const re = new Float64Array(N_FFT);
   const im = new Float64Array(N_FFT);
   const bandGain = new Float64Array(nMels);
-  const { lower, upperWeight } = parts ? binInterp(nMels) : {};
+  const { lower, upperWeight } = parts ? binInterp(nMels, N_FFT, rate) : {};
   let pos = Math.max(0, Math.floor(start));
   // The first frame reaching sample pos (padded index pos + HALF).
   let nextFrame = Math.max(0, Math.floor((pos + HALF - N_FFT) / HOP) + 1);
@@ -120,7 +129,7 @@ export function createStemStream({ song, leadIn = 0, powers, heard, start = 0 })
       re[r] = at(song.left, base + n) * w;
       im[r] = at(song.right, base + n) * w;
     }
-    fft(re, im, -1);
+    fft(re, im, -1, setup);
     for (let m = 0; m < nMels; m += 1) {
       const cell = m * nFrames + t;
       let p = 0;
@@ -147,7 +156,7 @@ export function createStemStream({ song, leadIn = 0, powers, heard, start = 0 })
         tmp = im[n]; im[n] = im[r]; im[r] = tmp;
       }
     }
-    fft(re, im, 1);
+    fft(re, im, 1, setup);
     const off = t * HOP;
     for (let n = Math.max(0, from - off); n < N_FFT; n += 1) {
       const w = window[n] / N_FFT;
