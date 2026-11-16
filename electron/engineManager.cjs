@@ -1295,6 +1295,14 @@ async function runEngineProcess({ sender, manifest, job, jobPath, commandName = 
     if (active.canceled) killActiveChild(active);
     let stdoutBuffer = "";
     let stderrBuffer = "";
+    // The engine said its run is over (result written). Native teardown at
+    // exit (WebGPU) can still crash after that; the result stands, and the
+    // caller checks result.json either way.
+    let finished = false;
+    const forward = (event) => {
+      if (event?.type === "stage" && event.stage === "done" && event.status === "completed") finished = true;
+      sendJobEvent(sender, job.jobId, event);
+    };
 
     child.stdout.on("data", (chunk) => {
       appendLog(chunk);
@@ -1304,8 +1312,7 @@ async function runEngineProcess({ sender, manifest, job, jobPath, commandName = 
       for (const raw of lines) {
         const line = raw.trim();
         if (!line) continue;
-        const event = parseJsonLine(line) || { type: "log", stream: "stdout", message: line };
-        sendJobEvent(sender, job.jobId, event);
+        forward(parseJsonLine(line) || { type: "log", stream: "stdout", message: line });
       }
     });
 
@@ -1334,12 +1341,11 @@ async function runEngineProcess({ sender, manifest, job, jobPath, commandName = 
       });
       settle(() => reject(err));
     });
-    child.on("close", (code) => {
+    child.on("close", (code, signal) => {
       const wasCanceled = active.canceled;
       releaseChildOwnership();
       if (stdoutBuffer.trim()) {
-        const event = parseJsonLine(stdoutBuffer.trim()) || { type: "log", stream: "stdout", message: stdoutBuffer.trim() };
-        sendJobEvent(sender, job.jobId, event);
+        forward(parseJsonLine(stdoutBuffer.trim()) || { type: "log", stream: "stdout", message: stdoutBuffer.trim() });
       }
       if (stderrBuffer.trim()) {
         sendJobEvent(sender, job.jobId, { type: "log", stream: "stderr", message: stderrBuffer.trim() });
@@ -1350,8 +1356,13 @@ async function runEngineProcess({ sender, manifest, job, jobPath, commandName = 
       }
       if (code === 0) {
         settle(resolve);
+      } else if (finished) {
+        const how = signal ? `was stopped by ${signal}` : `exited with code ${code}`;
+        appendLog(`engine: the process ${how} after finishing; its result stands\n`);
+        sendJobEvent(sender, job.jobId, { type: "log", stream: "stderr", message: `engine: the process ${how} after finishing; its result stands` });
+        settle(resolve);
       } else {
-        const err = new Error(`Engine exited with code ${code}. See ${processLog}`);
+        const err = new Error(`Engine ${signal ? `was stopped by ${signal}` : `exited with code ${code}`}. See ${processLog}`);
         sendJobEvent(sender, job.jobId, {
           type: "error",
           stage: "engine-process",

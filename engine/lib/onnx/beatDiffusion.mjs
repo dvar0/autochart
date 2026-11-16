@@ -6,11 +6,16 @@
 // six graphs: same steps, same batches, the same float32 rounding (fround),
 // stable sorts. Greedy decoding (temperature 0, gumbel 0) is the CPU parity
 // bar; sampling uses the app's RNG.
+//
+// A model without a structure lane (modelConfig.structureLane false: the
+// drum model) has only the notes lane: four graphs (no writer), no lane
+// content, a head with no lane input, and the draft starts straight on the notes.
 
 import { createSession, createRawSession, tensor, runSession, graphPath, loadTables, sessionDevice } from "./runtime.mjs";
 import { kvCacheGatherGraph } from "./kvCacheGatherGraph.mjs";
 import { PAD_TOKEN, BOS_TOKEN, EOS_TOKEN, POS_BASE, NOTE_BASE, OPEN_TOKEN } from "./chartEventStream.mjs";
 import { joinStream, mergeLanes, barSpans, noteContent, roundHalfEven } from "./beatLanes.mjs";
+import { DRUM_INSTRUMENT, isDrumNoteLevel } from "./drumTokens.mjs";
 import { disposeGpuTensor } from "./transcribe.mjs";
 
 export const BEAT_DIFFUSION_FORMAT = "beat_diffusion_v1";
@@ -68,14 +73,16 @@ const WRITER_KEYS = ["writerMemory", "writerStep", "head"];
 export async function loadBeatDiffusion(manifest, device = "cpu", log = null) {
   const stage = beatDiffusionStage(manifest);
   if (!stage) throw new Error("not a beat-diffusion model manifest");
+  const lanes = stage.modelConfig?.structureLane !== false;
   const sessions = {};
   for (const [key, role] of Object.entries(BEAT_DIFFUSION_ROLES)) {
+    if (!lanes && (key === "writerMemory" || key === "writerStep")) continue;
     const options = { device, log };
     if (GPU_OUTPUTS[key]) options.preferredOutputLocation = GPU_OUTPUTS[key];
     sessions[key] = await createSession(graphPath(manifest, role), options);
   }
   let writerSessions = sessions;
-  if (WRITER_KEYS.some((key) => sessionDevice(sessions[key], device) !== "cpu")) {
+  if (lanes && WRITER_KEYS.some((key) => sessionDevice(sessions[key], device) !== "cpu")) {
     writerSessions = { ...sessions };
     for (const key of WRITER_KEYS) {
       writerSessions[key] = await createSession(graphPath(manifest, BEAT_DIFFUSION_ROLES[key]), { device: "cpu", log });
@@ -236,15 +243,20 @@ export class BeatDiffusionDecoder {
     this.maxBeatTokens = Number(config.maxBeatTokens);
     this.maxLaneTokens = Number(config.maxLaneTokens);
     this.vocab = Number(config.vocabSize);
+    this.structureLane = config.structureLane !== false;
+    // which tokens the repeats check counts as a bar's notes
+    this.isNoteLevel = config.instrument === DRUM_INSTRUMENT ? isDrumNoteLevel : undefined;
+    // the drum model's head graph has no lane input
+    const headInputs = this.s.head.inputNames;
+    this.headLane = Array.isArray(headInputs) ? headInputs.includes("lane") : this.structureLane;
     this.maskEmbedding = tableRow(tables, "mask_embedding");
-    this.laneMaskEmbedding = tableRow(tables, "lane_mask_embedding");
-    this.writerBos = tableRow(tables, "writer_bos");
     const allowedNotes = tableRow(tables, "allowed_notes");
-    const allowedStructure = tableRow(tables, "allowed_structure");
-    this.blocked = {
-      [LANE_NOTES]: Uint8Array.from(allowedNotes, (v) => (v > 0 ? 0 : 1)),
-      [LANE_STRUCTURE]: Uint8Array.from(allowedStructure, (v) => (v > 0 ? 0 : 1)),
-    };
+    this.blocked = { [LANE_NOTES]: Uint8Array.from(allowedNotes, (v) => (v > 0 ? 0 : 1)) };
+    if (this.structureLane) {
+      this.laneMaskEmbedding = tableRow(tables, "lane_mask_embedding");
+      this.writerBos = tableRow(tables, "writer_bos");
+      this.blocked[LANE_STRUCTURE] = Uint8Array.from(tableRow(tables, "allowed_structure"), (v) => (v > 0 ? 0 : 1));
+    }
     this.contentCache = { [LANE_NOTES]: new Map(), [LANE_STRUCTURE]: new Map() };
     this.calls = { content: 0, states: 0, head: 0, writer: 0 };
     this.carryBack = config.headCarry ? Number(config.carryBack || 8) : 0;
@@ -337,14 +349,13 @@ export class BeatDiffusionDecoder {
     const n = beats.length;
     const d = this.d;
     const notes = new Float32Array(n * d);
-    const lane = new Float32Array(n * d);
-    for (let i = 0; i < n; i += 1) {
-      notes.set(this.maskEmbedding, i * d);
-      lane.set(this.laneMaskEmbedding, i * d);
-    }
+    for (let i = 0; i < n; i += 1) notes.set(this.maskEmbedding, i * d);
     let shown = beats.map((b, i) => (b ? i : -1)).filter((i) => i >= 0);
     let vecs = await this.contents(shown.map((i) => beats[i]), LANE_NOTES);
     shown.forEach((i, k) => notes.set(vecs[k], i * d));
+    if (!this.structureLane) return tensor("float32", notes, [1, n, d]);
+    const lane = new Float32Array(n * d);
+    for (let i = 0; i < n; i += 1) lane.set(this.laneMaskEmbedding, i * d);
     shown = lanes.map((b, i) => (b ? i : -1)).filter((i) => i >= 0);
     vecs = await this.contents(shown.map((i) => lanes[i]), LANE_STRUCTURE);
     shown.forEach((i, k) => lane.set(vecs[k], i * d));
@@ -362,6 +373,11 @@ export class BeatDiffusionDecoder {
     });
     this.calls.states += 1;
     return Float32Array.from(await cpuData(out.states));
+  }
+
+  headFeeds(feeds) {
+    if (!this.headLane) delete feeds.lane;
+    return feeds;
   }
 
   emptyCache(layers, rows) {
@@ -418,13 +434,13 @@ export class BeatDiffusionDecoder {
     const greedy = !(temperature > 0);
     try {
       for (let step = 0; step <= rowMax; step += 1) {
-        const out = await runSession(head, {
+        const out = await runSession(head, this.headFeeds({
           state: stateT,
           lane: laneT,
           tokens: tensor("int64", feed, [batch, 1]),
           past_k: pastK,
           past_v: pastV,
-        });
+        }));
         this.calls.head += 1;
         disposeGpuTensor(pastK);
         disposeGpuTensor(pastV);
@@ -623,13 +639,13 @@ export class BeatDiffusionDecoder {
         });
       }
       const empty = this.emptyCache(this.headLayers, rowsTotal);
-      const out = await runSession(this.s.head, {
+      const out = await runSession(this.s.head, this.headFeeds({
         state: tensor("float32", states, [rowsTotal, this.d]),
         lane: int64(new Array(rowsTotal).fill(LANE_NOTES), [rowsTotal]),
         tokens: tensor("int64", feed, [rowsTotal, positions]),
         past_k: empty,
         past_v: this.emptyCache(this.headLayers, rowsTotal),
-      });
+      }));
       this.calls.head += 1;
       disposeGpuTensor(out.present_k);
       disposeGpuTensor(out.present_v);
@@ -678,7 +694,7 @@ export class BeatDiffusionDecoder {
       barStarts && barStarts.length ? barStarts : Array.from({ length: Math.ceil(n / 4) }, (_, i) => i * 4), n,
     );
     // progress: the writer's beats, the draft steps, each revision's scoring and refill
-    const units = { structure: n, draft: draftSteps * Math.max(1, n / 8), revise: reviseRounds * (8 + reviseSteps) * Math.max(1, n / 16) };
+    const units = { structure: this.structureLane ? n : 0, draft: draftSteps * Math.max(1, n / 8), revise: reviseRounds * (8 + reviseSteps) * Math.max(1, n / 16) };
     const totalUnits = units.structure + units.draft + units.revise;
     const report = (phase, before, frac, beats) => {
       if (onProgress) onProgress({ phase, fraction: Math.min(1, (before + frac) / totalUnits), beats });
@@ -704,7 +720,13 @@ export class BeatDiffusionDecoder {
     const empty = new Array(n).fill(null);
     let beats;
     let lanes;
-    if (structureOrder === "first") {
+    if (!this.structureLane) {
+      lanes = empty;
+      beats = await this.fill(audioStates, empty, lanes, prefixes, batch, {
+        ...kw, steps: draftSteps, gumbelScale,
+        onStep: fillStep(0, (s, total, current) => report("draft", 0, (units.draft * s) / total, current)),
+      });
+    } else if (structureOrder === "first") {
       lanes = await this.writeStructure(audioStates, empty, prefixes, batch, {
         ...laneKw, onStep: writerStep(0, null),
       });
@@ -723,8 +745,9 @@ export class BeatDiffusionDecoder {
     } else {
       throw new Error("structure-writer models draft in order first or notes_first");
     }
+    const stream = (notes) => joinStream(cond, this.structureLane ? mergeLanes(notes, lanes) : notes);
     if (trace) {
-      trace.draft = joinStream(cond, mergeLanes(beats, lanes));
+      trace.draft = stream(beats);
       trace.revisedBars = [];
     }
     const roundUnits = units.revise / Math.max(1, reviseRounds);
@@ -746,7 +769,7 @@ export class BeatDiffusionDecoder {
       // exact repeats of a picked bar are re-masked with it, so the copies are charted together
       const byContent = new Map();
       bars.forEach(([s, e], i) => {
-        const { key, hasNotes } = noteContent(beats, s, e);
+        const { key, hasNotes } = noteContent(beats, s, e, this.isNoteLevel);
         if (!hasNotes) return;
         if (!byContent.has(key)) byContent.set(key, []);
         byContent.get(key).push(i);
@@ -771,7 +794,7 @@ export class BeatDiffusionDecoder {
         onStep: fillStep(round + 1, (s, total, current) => report("revise", before + roundUnits / 2, (roundUnits / 2) * (s / total), current)),
       });
     }
-    return joinStream(cond, mergeLanes(beats, lanes));
+    return stream(beats);
   }
 }
 

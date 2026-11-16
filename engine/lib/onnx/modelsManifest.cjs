@@ -47,6 +47,25 @@ function graphPath(manifest, role) {
   return resolved;
 }
 
+// The masked-diffusion beat finder isn't tied to a model: a run whose model
+// folder doesn't have it borrows it from another installed folder that does
+// (the first of `folderNames` with its stage and graphs on disk).
+const MD_BEAT_ROLES = ["md-beat-mel", "md-beat-frontend", "md-beat-core"];
+async function findMdBeatManifest(engineRoot, job, folderNames = []) {
+  for (const onnxFolder of folderNames) {
+    const borrowed = { ...job, generator: { ...(job?.generator || {}), models: { ...(job?.generator?.models || {}), onnxFolder } } };
+    try {
+      const manifest = await loadModelsManifest(engineRoot, borrowed);
+      if (manifest.stages?.beat?.md?.format !== "md_beat_this_v1") continue;
+      MD_BEAT_ROLES.forEach((role) => graphPath(manifest, role));
+      return manifest;
+    } catch {
+      // Not installed, or missing a graph: try the next folder.
+    }
+  }
+  return null;
+}
+
 // loadNpz(path) -> Map<memberName (without trailing .npy), {shape, data}>
 function loadNpz(filePath) {
   return parseNpz(fs.readFileSync(filePath), { inflateRaw: (raw) => zlib.inflateRawSync(raw) });
@@ -54,6 +73,7 @@ function loadNpz(filePath) {
 
 module.exports = {
   loadModelsManifest,
+  findMdBeatManifest,
   graphPath,
   loadNpz,
   demucsOrchestration,

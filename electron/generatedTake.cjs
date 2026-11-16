@@ -1,6 +1,26 @@
 const libraryStore = require("./libraryStore.cjs");
 
-// Commit before replying to the renderer. A navigation, reload, or lost IPC
+// The run's stems join the song's separations, so the next run reuses them.
+function withSeparation(sourceArtifacts = {}, result, now) {
+  sourceArtifacts = sourceArtifacts || {};
+  if (!result.sourceSeparation) return sourceArtifacts;
+  const separation = result.sourceSeparation;
+  const key = result.sourceTransform?.key || "lead-in:0";
+  const id = key === "lead-in:0" || separation.id !== "demucs_default"
+    ? separation.id : `demucs_default__${key.replace(/[^a-z0-9]+/gi, "_")}`;
+  const artifact = { ...separation, id, engineId: separation.id, status: "ready", createdAt: now, updatedAt: now, sourceTransform: result.sourceTransform, sourceVariantKey: key };
+  const demucs = sourceArtifacts.demucs || {};
+  return { ...sourceArtifacts, demucs: {
+    ...demucs,
+    activeId: key === "lead-in:0" ? id : demucs.activeId || "demucs_default",
+    activeBySourceVariant: { ...demucs.activeBySourceVariant, [key]: id },
+    items: [artifact, ...(demucs.items || []).filter(item => item.id !== id)],
+  } };
+}
+
+// Commit before replying to the renderer. A drum take (input.part "drums")
+// goes in the song's drum part (record.parts.drums: takes and final slots),
+// apart from the guitar takes. A navigation, reload, or lost IPC
 // listener cannot turn a successfully generated chart into an orphaned result.
 async function persistGeneratedTake(context, projectId, result, input = {}) {
   if (result.status !== "completed" || !result.chartText) return result;
@@ -10,6 +30,27 @@ async function persistGeneratedTake(context, projectId, result, input = {}) {
   const { buildGeneratedVersion } = await import("../shared/generatedVersion.js");
   const { importedFinalSlotSeed } = await import("../shared/finalSlots.js");
   let savedVersion;
+  if (input.part === "drums") {
+    await libraryStore.updateSong(context, projectId, (record) => {
+      const part = record.parts?.drums || {};
+      const takes = Array.isArray(part.takes) ? part.takes : [];
+      savedVersion = takes.find(take => take.provenance?.jobId === result.jobId);
+      if (savedVersion) return null;
+      const difficulty = input.difficulty || result.generation?.resolved?.difficulty || "expert";
+      savedVersion = buildGeneratedVersion(result, null, {
+        difficulty, generation: input.generation, sourceTransform: result.sourceTransform, part: "drums",
+      }, takes.length + 1, { id: `gen_${result.jobId.replaceAll("-", "")}`, name: typeof input.versionName === "string" ? input.versionName : undefined });
+      const slots = { easy: "", medium: "", hard: "", expert: "", ...(part.slots || {}) };
+      slots[difficulty] = (input.replaceFinal ? "" : slots[difficulty]) || savedVersion.id;
+      const now = Date.now();
+      return { record: {
+        ...record, updatedAt: now, status: record.status === "generating" ? "charted" : record.status,
+        sourceArtifacts: withSeparation(record.sourceArtifacts, result, now),
+        parts: { ...(record.parts || {}), drums: { ...part, takes: [...takes, savedVersion], slots } },
+      } };
+    });
+    return { ...result, savedVersion, savedProjectId: projectId };
+  }
   await libraryStore.updateSong(context, projectId, (record) => {
     let versions = record.versions || [];
     if (record.source === "imported-chart" && record.chart?.text &&
@@ -54,21 +95,7 @@ async function persistGeneratedTake(context, projectId, result, input = {}) {
     const nextFinal = { ...final, slots, status: "ready", updatedAt: now, difficulties: Object.keys(slots).filter(key => slots[key]) };
     if (finalIndex < 0) arrangements.push(nextFinal);
     else arrangements[finalIndex] = nextFinal;
-    let sourceArtifacts = record.sourceArtifacts || {};
-    if (result.sourceSeparation) {
-      const separation = result.sourceSeparation;
-      const key = result.sourceTransform?.key || "lead-in:0";
-      const id = key === "lead-in:0" || separation.id !== "demucs_default"
-        ? separation.id : `demucs_default__${key.replace(/[^a-z0-9]+/gi, "_")}`;
-      const artifact = { ...separation, id, engineId: separation.id, status: "ready", createdAt: now, updatedAt: now, sourceTransform: result.sourceTransform, sourceVariantKey: key };
-      const demucs = sourceArtifacts.demucs || {};
-      sourceArtifacts = { ...sourceArtifacts, demucs: {
-        ...demucs,
-        activeId: key === "lead-in:0" ? id : demucs.activeId || "demucs_default",
-        activeBySourceVariant: { ...demucs.activeBySourceVariant, [key]: id },
-        items: [artifact, ...(demucs.items || []).filter(item => item.id !== id)],
-      } };
-    }
+    const sourceArtifacts = withSeparation(record.sourceArtifacts, result, now);
     return { record: {
       ...record, updatedAt: now, status: "charted",
       versions: [...versions, savedVersion], arrangements, sourceArtifacts,

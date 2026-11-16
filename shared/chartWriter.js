@@ -30,8 +30,10 @@ function writeChartText(noteLines, {
   // at order 1 (order 0 sorts before a tick's notes, 2 after).
   globalEvents = [],
   trackEvents = [],
+  // Another part's track name (e.g. ExpertDrums) in place of the guitar one.
+  track = null,
 } = {}) {
-  const section = TRACK_SECTION_BY_DIFFICULTY[String(difficulty || "expert").toLowerCase()]
+  const section = track || TRACK_SECTION_BY_DIFFICULTY[String(difficulty || "expert").toLowerCase()]
     || TRACK_SECTION_BY_DIFFICULTY.expert;
   const out = [
     "[Song]",

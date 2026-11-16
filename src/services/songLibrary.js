@@ -563,6 +563,7 @@ export async function recordToImported(rec, { audioBuffer: providedAudioBuffer =
     versions,
     arrangements: r.arrangements || [],
     sourceArtifacts: r.sourceArtifacts || {},
+    parts: r.parts || {},
     activeVersionId: activeVersion?.id || null,
     audioBuffer,
     audioFile,

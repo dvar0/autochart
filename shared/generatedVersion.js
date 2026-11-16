@@ -1,15 +1,18 @@
 import { chartSongMetadata, chartDifficulties, provenanceFields, updateChartMetadata } from "./chartProvenance.js";
 
 // Shared by the renderer and Electron's durable generation completion handler.
-export function countGeneratedNotes(text, difficulty = "expert") {
-  const section = `${difficulty[0].toUpperCase()}${difficulty.slice(1)}Single`;
+// Drum takes count hit instants in the drum track (kick, pads, 2x kick).
+export function countGeneratedNotes(text, difficulty = "expert", part = "guitar") {
+  const drums = part === "drums";
+  const section = `${difficulty[0].toUpperCase()}${difficulty.slice(1)}${drums ? "Drums" : "Single"}`;
+  const notePattern = drums ? /^\s*(\d+)\s*=\s*N\s+([0-4]|32)\s+\d+/ : /^\s*(\d+)\s*=\s*N\s+([0-4]|7)\s+\d+/;
   let active = false;
   const ticks = new Set();
   for (const line of String(text || "").split(/\r?\n/)) {
     const header = line.trim().match(/^\[(.+)\]$/);
     if (header) active = header[1] === section;
     if (!active) continue;
-    const note = line.match(/^\s*(\d+)\s*=\s*N\s+([0-4]|7)\s+\d+/);
+    const note = line.match(notePattern);
     if (note) ticks.add(Number(note[1]));
   }
   return ticks.size;
@@ -30,7 +33,8 @@ export function buildGeneratedVersion(result, baseVersion, settings, index = 1, 
   const difficulty = settings.difficulty || baseVersion?.settings?.difficulty || "expert";
   const generatorLabel = result.generatorLabel || result.provenance?.generatorLabel || settings.model || "Generated";
   const report = result.report || {};
-  const noteCount = options.noteCount ?? (countGeneratedNotes(chartText, difficulty) || Number(report.event_count || result.metrics?.eventCount || 0));
+  const part = settings.part === "drums" ? "drums" : null;
+  const noteCount = options.noteCount ?? (countGeneratedNotes(chartText, difficulty, part || "guitar") || Number(report.event_count || result.metrics?.eventCount || 0));
   const durationSec =
     Number(report.package_validation?.audio_duration_seconds || result.metrics?.packageValidation?.audio_duration_seconds || 0) ||
     baseVersion?.meta?.durationSec || 0;
@@ -50,6 +54,7 @@ export function buildGeneratedVersion(result, baseVersion, settings, index = 1, 
     name: options.name || `${generatorLabel} ${difficulty[0].toUpperCase()}${difficulty.slice(1)} #${index}`,
     source: "generated",
     status: "charted",
+    ...(part ? { part } : {}),
     parentId: baseVersion?.id || "imported",
     createdAt: Date.now(),
     updatedAt: Date.now(),

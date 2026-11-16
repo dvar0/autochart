@@ -3,7 +3,9 @@
 // Greedy parity of the beat-diffusion engine (engine/lib/onnx/beatDiffusion.mjs)
 // with the reference decode loop: replays fixture cases (beat_mel, prefixes,
 // bar starts and the reference's draft, revised bars and tokens) on CPU or
-// WebGPU and compares token for token.
+// WebGPU and compares token for token. Drum fixtures (export_drum_onnx.py)
+// carry only the prefix, bar starts and the reference's stream, and run on
+// the reference's sampler defaults.
 //
 //   node engine/test/beat-diffusion-parity.cjs --model <model folder> --fixtures <dir> [--device webgpu]
 
@@ -48,12 +50,13 @@ async function main() {
   for (const file of cases) {
     const fx = JSON.parse(fs.readFileSync(path.join(fixtures, file), "utf8"));
     const mel = readNpy(path.join(fixtures, fx.beat_mel));
-    const [, nBeats, channels] = mel.shape;
+    const [nBeats, channels] = mel.shape.length === 4 ? mel.shape : mel.shape.slice(1);
+    const expected = fx.tokens || fx.stream;
     const t0 = Date.now();
     const audio = await bd.encodeAudio(model.sessions, mel.data, nBeats, channels);
     const decoder = new bd.BeatDiffusionDecoder(model);
     const trace = {};
-    const s = fx.sampler;
+    const s = fx.sampler || { draft_steps: 24, revise_rounds: 2, revise_fraction: 0.1, revise_steps: 8 };
     let tokens;
     try {
       tokens = await decoder.generate({
@@ -76,21 +79,23 @@ async function main() {
     } finally {
       if (audio && audio.location === "gpu-buffer" && audio.dispose) audio.dispose();
     }
-    const diff = firstDiff(tokens, fx.tokens);
+    const diff = firstDiff(tokens, expected);
     const row = {
       case: file.replace(/\.json$/, ""),
       device,
       beats: nBeats,
-      tokens: fx.tokens.length,
+      tokens: expected.length,
       match: diff === null,
       firstDiff: diff,
-      draftMatch: firstDiff(trace.draft, fx.draft) === null,
-      revisedBarsMatch: JSON.stringify(trace.revisedBars) === JSON.stringify(fx.revised_bars),
+      ...(fx.draft ? {
+        draftMatch: firstDiff(trace.draft, fx.draft) === null,
+        revisedBarsMatch: JSON.stringify(trace.revisedBars) === JSON.stringify(fx.revised_bars),
+      } : {}),
       seconds: Math.round((Date.now() - t0) / 100) / 10,
       calls: decoder.calls,
     };
     if (diff !== null) {
-      row.context = { expected: fx.tokens.slice(Math.max(0, diff - 8), diff + 8), got: tokens.slice(Math.max(0, diff - 8), diff + 8) };
+      row.context = { expected: expected.slice(Math.max(0, diff - 8), diff + 8), got: tokens.slice(Math.max(0, diff - 8), diff + 8) };
     }
     console.log(JSON.stringify(row));
     if (row.match) passed += 1;

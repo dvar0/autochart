@@ -462,7 +462,7 @@ function patchSong(context, payload) {
   const patch = payload.record;
   return updateSong(context, patch.id, (existing) => {
     const record = { ...existing, ...patch, updatedAt: Date.now() };
-    for (const key of ["meta", "settings", "chart", "assets"]) {
+    for (const key of ["meta", "settings", "chart", "assets", "parts"]) {
       if (patch[key]) record[key] = { ...existing[key], ...patch[key] };
     }
     return { ...payload, record };

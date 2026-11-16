@@ -77,7 +77,9 @@ function parseSongIni(text) {
     if (!line || line.startsWith("[") || line.startsWith(";")) continue;
     const eq = line.indexOf("=");
     if (eq === -1) continue;
-    meta[line.slice(0, eq).trim().toLowerCase()] = line.slice(eq + 1).trim();
+    // Clone Hero allows rich-text tags in names (<color=#00b300>Green</color>);
+    // the app shows the plain words.
+    meta[line.slice(0, eq).trim().toLowerCase()] = line.slice(eq + 1).replace(/<\/?(?:color|b|i|u|s|size|sub|sup|mark|alpha|lowercase|uppercase|smallcaps)(?:=[^>]*)?>/gi, "").trim();
   }
   return meta;
 }

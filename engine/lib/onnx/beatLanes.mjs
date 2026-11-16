@@ -119,12 +119,13 @@ export function laneMarks(lane) {
 
 // A bar's note content (markers left out) as a key for exact-repeat
 // matching, and whether it holds any note.
-export function noteContent(beats, start, end) {
+// isNote: which tokens are notes (the drum model's differ).
+export function noteContent(beats, start, end, isNote = isNoteLevelToken) {
   const parts = [];
   let notes = false;
   for (let b = start; b < end; b += 1) {
-    const kept = beats[b].filter(isNoteLevelToken);
-    if (!notes && hasNotes(kept)) notes = true;
+    const kept = beats[b].filter(isNote);
+    if (!notes && kept.length) notes = true;
     parts.push(kept.join(","));
   }
   return { key: parts.join("|"), hasNotes: notes };

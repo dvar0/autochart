@@ -94,3 +94,32 @@ export function buildPlayableTrack(chart, difficulty = "expert") {
     })),
   };
 }
+
+// The same for a drum difficulty: notes carry pads (`frets`, lanes 0-3 red to
+// green), `cymbals` and `kick`, and the track says it's drums so the highway
+// draws four lanes and a kick bar.
+export function buildPlayableDrumTrack(chart, difficulty = "expert") {
+  const tempoMap = buildTempoMap(chart.sync, chart.song.resolution);
+  const track = chart.drumTracks?.[difficulty];
+  if (!track) {
+    const available = Object.keys(chart.drumTracks || {});
+    throw new Error(`No ${difficulty} drums in chart (have: ${available.join(", ") || "none"})`);
+  }
+  return {
+    instrument: "drums",
+    song: chart.song,
+    tempoMap,
+    notes: resolveNoteTimes(track.notes, tempoMap),
+    starPower: track.starPower,
+    fills: (track.fills || []).map((fill) => ({
+      start: tempoMap.tickToSeconds(fill.tick),
+      end: tempoMap.tickToSeconds(fill.tick + fill.length),
+    })),
+    events: chart.events,
+    solos: (track.solos || []).map((solo) => ({
+      ...solo,
+      start: tempoMap.tickToSeconds(solo.startTick),
+      end: tempoMap.tickToSeconds(solo.endTick),
+    })),
+  };
+}

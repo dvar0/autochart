@@ -279,6 +279,8 @@ export function migrateRecord(raw) {
         : null,
     },
     provenance: raw.provenance || null,
+    // The song's other parts (drums): { [part]: { takes, slots } }.
+    parts: raw.parts && typeof raw.parts === "object" ? raw.parts : {},
   };
 
   if (raw.audio || raw.albumArt || raw.background) {
@@ -322,6 +324,7 @@ export function mergeSongRecord(existing, patch) {
   if (patch.arrangements) next.arrangements = patch.arrangements;
   if (patch.sourceArtifacts) next.sourceArtifacts = normalizeSourceArtifacts(patch.sourceArtifacts);
   if (patch.assets) next.assets = { ...base.assets, ...patch.assets };
+  if (patch.parts) next.parts = { ...base.parts, ...patch.parts };
   const priorBlobs = base._blobs || base._idbBlobs;
   if (patch._blobs || priorBlobs) {
     next._blobs = { ...(priorBlobs || {}), ...(patch._blobs || {}) };

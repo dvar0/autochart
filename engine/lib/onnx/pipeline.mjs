@@ -21,6 +21,10 @@ import { stemLevels, framePower, melStemLevels } from "./songMap.mjs";
 import { separateMelStudent, studentRecipe, loadStudentSession, usesMelStudent } from "./stemStudent.mjs";
 import { averageMono } from "./resample.mjs";
 import { NPS_BIN_COUNT, npsBin } from "../transcriberSettings.mjs";
+import {
+  DRUM_INSTRUMENT, DRUM_VOCAB_KEYS, drumBeatHits, drumBoardNotes, drumChartText, drumDifficultyToken, drumHitCount, drumNoteLines,
+  isDrumModel, splitDrumStream,
+} from "./drumTokens.mjs";
 
 const VOCAB_KEYS = ["DIFF_BASE", "DESC_BASE", "N_DESCRIPTORS", "DESCRIPTOR_BIN_COUNT", "VOCAB_SIZE"];
 
@@ -162,6 +166,7 @@ function transcriberStageOf(manifest) {
 // The token format the model writes notes in: "v2" (explicit HOPO kind,
 // sustains to the next note; chartEventStream.mjs) or "v1".
 export function chartFormatOf(manifest) {
+  if (isDrumModel(manifest)) return DRUM_INSTRUMENT;
   return transcriberStageOf(manifest).modelConfig?.chartFormat === "v2" ? "v2" : "v1";
 }
 
@@ -245,6 +250,12 @@ export async function transcribe({
   beatTimes, resolution, offset = 0, syncLines = null,
   log = null, onDevice = null, onPartial = null, onDiffusion = null,
 }) {
+  if (beatDiffusionStage(manifest) && isDrumModel(manifest)) {
+    return transcribeDrums({
+      manifest, device, settings, fullMono, stemMonos, melTables, audioDuration,
+      beatTimes, resolution, offset, syncLines, log, onDevice, onPartial, onDiffusion,
+    });
+  }
   if (beatDiffusionStage(manifest)) {
     return transcribeBeatDiffusion({
       manifest, device, settings, knobNames, fullMono, stemMonos, melTables, audioDuration,
@@ -604,11 +615,138 @@ async function transcribeBeatDiffusion({
   };
 }
 
+// The drum model's transcription: the same mel features and diffusion loop as
+// transcribeBeatDiffusion, notes lane only, prefix [DIFF] (no knobs, no CFG).
+// Same result shape; tokens hold drum hits (drumTokens.mjs), and the result's
+// instrument says so.
+async function transcribeDrums({
+  manifest, device, settings,
+  fullMono, stemMonos = null, melTables = null, audioDuration,
+  beatTimes, resolution, offset = 0, syncLines = null,
+  log = null, onDevice = null, onPartial = null, onDiffusion = null,
+}) {
+  const stage = transcriberStageOf(manifest);
+  const modelConfig = stage.modelConfig || {};
+  const maxBeats = Number(modelConfig.maxBeats || 1280);
+  const channelOrder = transcriberChannels(manifest);
+  const refOnlyMixes = transcriberRefMixes(manifest);
+  if (modelConfig.inChannels != null && Number(modelConfig.inChannels) !== channelOrder.length) {
+    throw new Error(`transcription: model expects ${modelConfig.inChannels} channels but the manifest orders ${channelOrder.length}`);
+  }
+  const vocab = stage.vocab || {};
+  for (const [key, value] of Object.entries(DRUM_VOCAB_KEYS)) {
+    if (vocab[key] != null && Number(vocab[key]) !== value) {
+      throw new Error(`transcription: drum model vocab ${key}=${vocab[key]} does not match the engine (${value})`);
+    }
+  }
+  const melSession = await loadMelSession(manifest, device);
+  if (onDevice) onDevice(sessionDevice(melSession, device));
+  const finalSyncLines = Array.isArray(syncLines) && syncLines.length
+    ? syncLines
+    : stream.beatsToSyncLines(beatTimes, resolution, 0.5);
+  if (log) log(`transcription: building beat_mel (${beatTimes.length - 1} beats, audio ${audioDuration.toFixed(1)}s)`);
+  const { beatMel, nBeats, nFramesFinal, refDb } = await buildBeatMel({
+    melSession, fullMono22050: fullMono, stemMonos22050: stemMonos, melTables,
+    beatTimes, maxBeats, audioDuration, channelOrder, refOnlyMixes, log,
+  });
+  const beatMelShape = [1, nBeats, channelOrder.length, 80, 32];
+  const barStarts = barStartBeats(finalSyncLines, resolution, nBeats);
+  const live = diffusionEvents(onDiffusion, null, drumBoardNotes, DRUM_INSTRUMENT);
+  live.plan(nBeats, beatTimes, barStarts);
+  const prefixTokens = [drumDifficultyToken(settings.difficulty)];
+
+  const model = await loadBeatDiffusion(manifest, device, log);
+  const executionProvider = Object.values(model.sessions).map((s) => sessionDevice(s, device)).includes("cpu")
+    ? "cpu" : sessionDevice(model.sessions.head, device) || device;
+  if (onDevice) onDevice(executionProvider);
+  const sampler = { ...(stage.sampler || {}) };
+  delete sampler.temperature;
+  delete sampler.topP;
+  const greedy = settings.temperature <= 0;
+  if (log) {
+    log(`transcription: drum beat diffusion (device=${executionProvider}, ${greedy ? "greedy" : "sampled"}, T=${settings.temperature}, top_p=${settings.topP}, seed=${settings.seed}, draft ${sampler.draftSteps} steps, ${sampler.reviseRounds} revisions, ${barStarts.length} bars)`);
+  }
+
+  let sequence = 0;
+  let lastPartialAt = 0;
+  const emitPartial = ({ phase, fraction, beats }, done = false) => {
+    if (!onPartial) return;
+    const now = Date.now();
+    if (!done && now - lastPartialAt < 400) return;
+    lastPartialAt = now;
+    const shown = beats ? beats.map((b) => b || []) : [];
+    const noteLines = drumNoteLines(shown, resolution);
+    sequence += 1;
+    onPartial({
+      sequence,
+      complete: done,
+      done,
+      phase,
+      instrument: DRUM_INSTRUMENT,
+      committedBeats: done ? nBeats : Math.floor(fraction * nBeats),
+      totalBeats: nBeats,
+      tokenCount: 0,
+      eventCount: drumHitCount(shown),
+      noteLineCount: noteLines.length,
+      noteLines,
+      decodeIssues: { orphanModifiers: 0, orphanPositions: 0, notesWithoutPosition: 0, duplicatePositions: 0 },
+      ...(sequence === 1 ? { timing: { resolution, syncLines: finalSyncLines, offset } } : {}),
+    });
+  };
+
+  const t0 = Date.now();
+  const audioStates = await encodeAudio(model.sessions, beatMel, nBeats, channelOrder.length);
+  const decoder = new BeatDiffusionDecoder(model);
+  let tokens;
+  let finalBeats = null;
+  try {
+    tokens = await decoder.generate({
+      audioStates,
+      nBeats,
+      prefix: prefixTokens,
+      temperature: settings.temperature,
+      topP: settings.topP,
+      rng: makeRng(settings.seed),
+      barStarts,
+      ...sampler,
+      gumbelScale: greedy ? 0 : sampler.gumbelScale,
+      onProgress: (progress) => emitPartial(progress),
+      onDetail: live.detail,
+    });
+    finalBeats = splitDrumStream(tokens);
+  } finally {
+    disposeGpuTensor(audioStates);
+  }
+  live.done();
+  const elapsed = Math.round((Date.now() - t0) / 10) / 100;
+  if (log) log(`transcription: ${tokens.length} tokens, ${drumHitCount(finalBeats)} hits in ${elapsed}s (graph calls ${JSON.stringify(decoder.calls)})`);
+  emitPartial({ phase: "done", fraction: 1, beats: finalBeats }, true);
+  return {
+    tokens,
+    instrument: DRUM_INSTRUMENT,
+    stats: { generationSeconds: elapsed, nTokens: tokens.length, nBeats },
+    device: executionProvider,
+    structure: null,
+    forceSolo: false,
+    forcedSolo: null,
+    syncLines: finalSyncLines,
+    nBeats,
+    descNames: [],
+    bins: [],
+    descriptorTrained: false,
+    useCfg: false,
+    prefix: { cond: prefixTokens, uncond: null },
+    featureBuild: { refDb, nFramesFinal, nBeats, maxBeats, channelOrder, beatMelShape },
+  };
+}
+
 // The live score's events, small enough to stream: the beat grid first, then
 // the structure as it is written (batched), every draft and redraw step (the
 // beats committed, and every still-hidden beat's proposal with its
 // confidence), and each revision's check and picked bars.
-function diffusionEvents(onDiffusion, structure) {
+// instrument: "drums" puts the live board in its drum mode (notesOf =
+// drumBoardNotes).
+function diffusionEvents(onDiffusion, structure, notesOf = beatNotes, instrument = "guitar") {
   if (!onDiffusion) return { plan() {}, detail: null, done() {} };
   let sent = 0;
   let lastLayoutAt = 0;
@@ -621,6 +759,7 @@ function diffusionEvents(onDiffusion, structure) {
         beatTimes: Array.from(beatTimes.slice(0, nBeats + 1), (t) => Math.round(t * 1000) / 1000),
         bars: barStarts,
         sectionTypes: Array.isArray(structure?.SECTION_TYPES) ? structure.SECTION_TYPES.map(String) : null,
+        instrument,
       });
     },
     detail(event) {
@@ -640,8 +779,8 @@ function diffusionEvents(onDiffusion, structure) {
         const set = [];
         const ghosts = [];
         event.hidden.forEach((beat, k) => {
-          if (committed.has(beat)) set.push([beat, beatNotes(event.sampled[k])]);
-          else ghosts.push([beat, beatNotes(event.sampled[k]), round2(event.confidence[k])]);
+          if (committed.has(beat)) set.push([beat, notesOf(event.sampled[k])]);
+          else ghosts.push([beat, notesOf(event.sampled[k]), round2(event.confidence[k])]);
         });
         onDiffusion({ kind: "step", round: event.round, step: event.step, total: event.total, set, ghosts });
       } else {
@@ -681,6 +820,18 @@ export function chartLengthWarnings({ manifest, tokens, nBeats, beatTimes, audio
 // Tokens -> .chart text on the transcription's tempo map.
 // chartFormat: the model's (chartFormatOf).
 export function chartFromTokens({ tokens, structure, nBeats, resolution, syncLines, offset = 0, metadata, difficulty, chartFormat = "v1" }) {
+  if (chartFormat === DRUM_INSTRUMENT) {
+    const beats = splitDrumStream(tokens);
+    const { text, noteLineCount } = drumChartText(beats, { ...metadata, difficulty, resolution, syncLines, offset });
+    return {
+      text,
+      noteLineCount,
+      // [beat, position, [kick, red, yellow, blue, green]] per hit
+      events: beats.flatMap((beat, b) => drumBeatHits(beat).map(([pos, hit]) => [b, pos, hit])),
+      issues: { orphan_modifiers: 0, orphan_positions: 0, notes_without_position: 0, duplicate_positions: 0, details: [] },
+      structureMarks: { solos: [], sections: [] },
+    };
+  }
   const { events, issues } = stream.decodeTokens(tokens, { chartFormat });
   const rows = stream.eventsToChartNotes(events, resolution);
   const structureMarks = stream.decodeStructure(tokens, structure);

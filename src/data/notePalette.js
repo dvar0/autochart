@@ -10,6 +10,11 @@ export const FRET_COLORS = Object.freeze([
 
 export const OPEN_NOTE_COLOR = "#a66be3";
 
+// Pro drums, left to right: red, yellow, blue, green pads, from the same
+// palette, and the kick in the orange fret's color.
+export const DRUM_COLORS = Object.freeze([FRET_COLORS[1], FRET_COLORS[2], FRET_COLORS[3], FRET_COLORS[0]]);
+export const KICK_COLOR = FRET_COLORS[4];
+
 // Each stem's color wherever stems are drawn (the live board, the Separation
 // stage's stem graphs), from the fret colors.
 export const STEM_COLORS = Object.freeze({

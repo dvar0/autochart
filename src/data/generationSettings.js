@@ -148,14 +148,23 @@ export const TIMING_DETECTOR_OPTIONS = [
 ];
 
 // Which model finds the beats when the beat map comes from the audio.
-// "auto" follows the model: Diffusion where it has it.
+// "auto" is Diffusion whenever it's installed.
 export const BEAT_FINDERS = [
   { id: "standard", name: msg("Standard") },
   { id: "diffusion", name: msg("Diffusion") },
 ];
 
+// The Diffusion beat finder isn't tied to a model: it comes with some models'
+// downloads (capabilities.mdTiming), and once one of them is installed every
+// model's runs can use it (the engine borrows it). listGenerators notes it.
+let diffusionBeatsInstalled = false;
+export function noteInstalledGenerators(generators = []) {
+  diffusionBeatsInstalled = generators.some((generator) => generator?.capabilities?.mdTiming && generator.setup?.ready);
+}
+
+// `generator`: a run's model, which may bring the beat finder itself.
 export function generatorHasMdTiming(generator = null) {
-  return Boolean(generator?.capabilities?.mdTiming);
+  return diffusionBeatsInstalled || Boolean(generator?.capabilities?.mdTiming);
 }
 
 export function effectiveBeatFinder(controls = {}, generator = null) {
@@ -421,8 +430,8 @@ function plainSavedKnobs(value) {
 
 export function resolveGenerationSettings(controls = DEFAULT_GENERATION_CONTROLS, generator = null) {
   const preset = getGenerationPreset(controls.presetId);
-  // Automatic timing runs the Diffusion beat finder on models that have it
-  // (unless Beat finder is on Standard); other models never get it.
+  // Automatic timing runs the Diffusion beat finder when it's installed
+  // (unless Beat finder is on Standard).
   const requestedOption = getTimingDetectorOption(controls.timingDetector);
   const timingOption = requestedOption.sourceChart
     ? requestedOption

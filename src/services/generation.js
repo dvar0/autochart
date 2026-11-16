@@ -2,6 +2,7 @@ import { GAME_LIBRARY_NAME } from "../data/gameLibrary.js";
 import { t } from "../i18n/index.js";
 import { exportCover } from "../lib/coverArt/exportCover.js";
 import { getSongRecord, loadCoverBlob } from "./songLibrary.js";
+import { noteInstalledGenerators } from "../data/generationSettings.js";
 import {
   electronEngine,
   electronFiles,
@@ -74,7 +75,9 @@ export async function listGenerators() {
       error: "Generator engine requires the Electron app.",
     };
   }
-  return electronEngine().getManifest();
+  const manifest = await electronEngine().getManifest();
+  noteInstalledGenerators(manifest?.generators || []);
+  return manifest;
 }
 
 // The queue and a project never run models at the same time. A project's run
@@ -174,6 +177,8 @@ async function startChart(input) {
     versionName: input.versionName,
     parentVersionId: input.parentVersionId,
     replaceFinal: Boolean(input.replaceFinal),
+    // "drums": the take is saved in the song's drum part
+    ...(input.part === "drums" ? { part: "drums" } : {}),
     demucsSeparation: input.demucsSeparation,
     sourceTransform: input.sourceTransform,
     sourceChart: input.sourceChart,

@@ -279,6 +279,47 @@
         "backend": "onnxruntime-node",
         "executionProvider": "cpu"
       }
+    },
+    {
+      "id": "autochart.fretformer.v3-drums-onnx",
+      "label": "Fretformer 3 Drums",
+      "titleTag": "Drums",
+      "badge": "Beta",
+      "description": "First pro drums model: kick, snare, toms and cymbals with 2x kick, drafted every beat together and the weakest bars redrawn. Uses Fretformer 3's stem model and beat finder.",
+      "status": "experimental",
+      "availability": "installed",
+      "platforms": [
+        "linux",
+        "darwin",
+        "win32"
+      ],
+      "capabilities": {
+        "instrument": "drums",
+        "difficulties": [
+          "easy",
+          "medium",
+          "hard",
+          "expert"
+        ],
+        "requiresGpu": false,
+        "usesTimingCache": true,
+        "usesStemCache": true,
+        "mdTiming": true,
+        "liveScore": true
+      },
+      "separation": {
+        "model": "mel-student",
+        "stemSet": "mel_student",
+        "cacheSubdir": "stems_mel_student",
+        "stems": ["drums", "bass", "vocals", "guitar", "other", "piano"]
+      },
+      "models": {
+        "onnxFolder": "fretformer-v3-drums"
+      },
+      "runtime": {
+        "backend": "onnxruntime-node",
+        "executionProvider": "cpu"
+      }
     }
   ]
 }

@@ -139,7 +139,10 @@ async function engineContract(root) {
     `  console.log(process.env.AUTOCHART_TEST_ENGINE_STDOUT);\n` +
     `  const stdoutDelay = Number(process.env.AUTOCHART_TEST_STDOUT_DELAY_MS || 0);\n` +
     `  if (stdoutDelay) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, stdoutDelay);\n` +
-    `}\n`
+    `}\n` +
+    `const crash = process.env.AUTOCHART_TEST_CRASH;\n` +
+    `if (crash === "after-done") console.log(JSON.stringify({ type: "stage", stage: "done", status: "completed" }));\n` +
+    `if (crash) process.stdout.write("", () => process.kill(process.pid, "SIGSEGV"));\n`
   );
 
   process.env.AUTOCHART_ENGINE_PATH = engineRoot;
@@ -174,6 +177,29 @@ async function engineContract(root) {
   assert.equal(job.demucsDevice, "cpu");
   assert.equal(await fs.readFile(job.audioPath, "utf8"), "path-backed-audio");
   assert.equal(Object.hasOwn(job, "audio"), false);
+
+  // A GPU driver can crash the engine as it exits, after its result is
+  // written: the run stands. A crash before the engine says it's done fails.
+  if (process.platform !== "win32") {
+    const crashPayload = {
+      generatorId: "path.generator",
+      audio: { ...source, mime: "audio/ogg" },
+      difficulty: "expert",
+      generation: {},
+      metadata: { title: "Path Song" },
+      hardwareMode: "cpu",
+    };
+    process.env.AUTOCHART_TEST_CRASH = "after-done";
+    const crashedLate = await engineManager.generateChart(context.userDataPath, senderA, crashPayload, { settings: { cacheFolder, hardwareMode: "cpu" } });
+    assert.equal(crashedLate.status, "completed", "a crash after the engine finished lost its result");
+    assert.match(crashedLate.chartText, /Path Result/);
+    process.env.AUTOCHART_TEST_CRASH = "before-done";
+    await assert.rejects(
+      engineManager.generateChart(context.userDataPath, senderA, crashPayload, { settings: { cacheFolder, hardwareMode: "cpu" } }),
+      /stopped by SIGSEGV/
+    );
+    delete process.env.AUTOCHART_TEST_CRASH;
+  }
 
   const wavPath = path.join(root, "selected.wav");
   const originalWav = await fs.readFile(path.join(__dirname, "..", "fixtures", "demo", "autochart-demo-30s.wav"));
