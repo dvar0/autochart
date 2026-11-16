@@ -29,7 +29,7 @@ export function changedSettingsSummary(project) {
   const {
     generationControls: c,
     selectedPreset,
-    selectedGenerator,
+    partGenerator: selectedGenerator,
     usesSourceChartSync,
     projectDefaultTimingDetector,
   } = project;
@@ -100,7 +100,7 @@ export default function MoreSettings({ project }) {
     setGenerationControls,
     updateGenerationControl,
     updateAdvancedNumberControl,
-    selectedGenerator,
+    partGenerator: selectedGenerator,
     selectedPreset,
     hasSourceChartSync,
     usesSourceChartSync,
@@ -181,7 +181,7 @@ export default function MoreSettings({ project }) {
           <Row
             label={t("Beat finder")}
             hint={!hasMd
-              ? t("Diffusion isn't on this model")
+              ? t("Comes with a newer model's download")
               : usesSourceChartSync
                 ? t("Not used with the imported chart")
                 : beatFinder === "diffusion" ? t("Newer, slower on a CPU") : t("Faster, the one older models use")}

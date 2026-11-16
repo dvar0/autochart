@@ -21,31 +21,11 @@ import HighwayBackground from "./HighwayBackground.jsx";
 import { I } from "../icons.jsx";
 import { useOwnedFullscreen } from "../hooks/useOwnedFullscreen.js";
 import { hasElectronLibrary } from "../services/runtimeBridge.js";
+import { stemStyleFor, useStemStyles } from "./stemStyle.js";
+import HighwaySettingsMenu, { highwayTilt, useHighwaySettings } from "./HighwaySettingsMenu.jsx";
 
-const HIGHWAY_TILT_KEY = "highway.tilt";
-const HIGHWAY_LYRICS_KEY = "highway.lyrics";
 const HIGHWAY_VOLUME_KEY = "highway.volume";
-const DEFAULT_HIGHWAY_TILT = 1.75;
-const MIN_HIGHWAY_TILT = 0.5;
-const MAX_HIGHWAY_TILT = 4;
-const HIGHWAY_TILT_STEP = 0.25;
 
-function loadHighwayTilt() {
-  try {
-    const n = Number(localStorage.getItem(HIGHWAY_TILT_KEY));
-    return Number.isFinite(n) && n >= MIN_HIGHWAY_TILT && n <= MAX_HIGHWAY_TILT ? n : DEFAULT_HIGHWAY_TILT;
-  } catch {
-    return DEFAULT_HIGHWAY_TILT;
-  }
-}
-function loadShowLyrics() {
-  try {
-    const value = localStorage.getItem(HIGHWAY_LYRICS_KEY);
-    return value === null ? true : value === "true";
-  } catch {
-    return true;
-  }
-}
 function loadHighwayVolume() {
   try {
     const raw = localStorage.getItem(HIGHWAY_VOLUME_KEY);
@@ -55,9 +35,6 @@ function loadHighwayVolume() {
   } catch {
     return 1;
   }
-}
-function clampHighwayTilt(n) {
-  return Math.round(Math.max(MIN_HIGHWAY_TILT, Math.min(MAX_HIGHWAY_TILT, n)) * 100) / 100;
 }
 function computeBeats(tempoMap, resolution, endTime) {
   const beats = [];
@@ -92,6 +69,9 @@ function HighwayPreview(
   {
     track,
     audioBuffer,
+    // A stem heard live in place of audioBuffer, on its timeline (see
+    // GameEngine.setStream); null plays audioBuffer itself.
+    audioStream = null,
     background,
     muted = false,
     volume: volumeProp,
@@ -109,6 +89,10 @@ function HighwayPreview(
     audioLeadInSeconds = 0,
     onProgress,
     onPlayingChange,
+    // A stem drawn under the notes: { graph, offset, style } (stemGraph.js).
+    stemGraph = null,
+    // Controls that sit on the stage itself (and go full screen with it).
+    stageControls = null,
   },
   ref
 ) {
@@ -137,11 +121,12 @@ function HighwayPreview(
   const [progress, setProgress] = useState({ time: 0, duration: 0 });
   const [lyricPhrases, setLyricPhrases] = useState([]);
   const [error, setError] = useState(null);
-  const [tilt, setTilt] = useState(loadHighwayTilt);
-  const [lyricsEnabled, setLyricsEnabled] = useState(loadShowLyrics);
+  const { tilt, lyrics: lyricsEnabled } = useHighwaySettings();
   const [volume, setVolume] = useState(() => volumeProp !== undefined ? volumeProp : loadHighwayVolume());
   const [localMuted, setLocalMuted] = useState(false);
   const [highwayPanel, setHighwayPanel] = useState(false);
+  const stemStyles = useStemStyles();
+  const stemStyle = stemStyleFor(stemStyles, stemGraph?.ids);
   const lastVolumeRef = useRef(volume > 0 ? volume : 1);
   const resolvedCompareOffset = Number.isFinite(Number(compareOffset)) ? Number(compareOffset) : 0;
   const resolvedVideoOffset = Number.isFinite(Number(videoOffset)) ? Math.max(0, Number(videoOffset)) : 0;
@@ -205,7 +190,7 @@ function HighwayPreview(
   useEffect(() => {
     if (!canvasRef.current) return undefined;
     const inElectron = hasElectronLibrary();
-    const renderer = new HighwayRenderer(canvasRef.current, { zMax: tilt, effectProfile: inElectron ? "rich" : "lite" });
+    const renderer = new HighwayRenderer(canvasRef.current, { zMax: highwayTilt(), effectProfile: inElectron ? "rich" : "lite" });
     const engine = new GameEngine(renderer);
     const motionMq = window.matchMedia("(prefers-reduced-motion: reduce)");
     renderer.setReduceMotion(motionMq.matches);
@@ -225,6 +210,7 @@ function HighwayPreview(
     };
     engine.setVolume(volumeProp !== undefined ? volumeProp : volume);
     engine.setMuted(muted || localMuted);
+    engine.setStream(audioStreamRef.current);
     rendererRef.current = renderer;
     engineRef.current = engine;
     if (import.meta.env.DEV) window.__highway = { engine, renderer };
@@ -238,6 +224,9 @@ function HighwayPreview(
   }, [resizePreview, setPlayingState, syncVideo]);
 
   useEffect(() => { engineRef.current?.setMuted(muted || localMuted); }, [localMuted, muted]);
+  const audioStreamRef = useRef(audioStream);
+  audioStreamRef.current = audioStream;
+  useEffect(() => { engineRef.current?.setStream(audioStream); }, [audioStream]);
   useEffect(() => {
     if (volumeProp !== undefined) engineRef.current?.setVolume(volumeProp);
     else engineRef.current?.setVolume(volume);
@@ -253,7 +242,10 @@ function HighwayPreview(
     if (!engine || !renderer || !nextTrack) return;
     const phrases = resolveStarPhrases(nextTrack.starPower, nextTrack.tempoMap);
     setLyricPhrases(resolveLyricPhrases(nextTrack.events, nextTrack.tempoMap));
-    annotateNotes(nextTrack.notes, nextTrack.song.resolution);
+    // Drums draw four pads and a kick bar; HOPOs and taps are guitar's.
+    const drums = nextTrack.instrument === "drums";
+    renderer.setInstrument(drums ? "drums" : "guitar");
+    if (!drums) annotateNotes(nextTrack.notes, nextTrack.song.resolution);
     markStarNotes(nextTrack.notes, phrases);
     const wasRunning = engine.running;
     const previousTime = preserveTime ? engine.songTime || engine.pausedSongTime || 0 : 0;
@@ -293,6 +285,13 @@ function HighwayPreview(
         }
         if (cancelled) return;
         const replacingAudio = audioReadyRef.current;
+        // The same take's timeline (a stem picked, or put back): swap it in
+        // place, so playback carries on without a gap.
+        if (replacingAudio && (Number(audioLeadInSeconds) || 0) === loadedAudioLeadRef.current) {
+          engine.swapBuffer(decoded);
+          setProgress({ time: engine.songTime, duration: engine.duration });
+          return;
+        }
         const shouldPlay = replacingAudio ? engine.running : playOnReadyRef.current;
         const time = replacingAudio
           ? engine.songTime - loadedAudioLeadRef.current + (Number(audioLeadInSeconds) || 0)
@@ -400,13 +399,6 @@ function HighwayPreview(
     syncVideo(value, engine.running);
   }, [ready, syncVideo]);
 
-  const toggleLyrics = useCallback(() => {
-    setLyricsEnabled((previous) => {
-      const next = !previous;
-      try { localStorage.setItem(HIGHWAY_LYRICS_KEY, String(next)); } catch { /* browser storage unavailable */ }
-      return next;
-    });
-  }, []);
   const handleVolumeChange = useCallback((event) => {
     if (volumeProp !== undefined) return;
     const next = Math.max(0, Math.min(1, Number(event.target.value)));
@@ -424,18 +416,14 @@ function HighwayPreview(
     try { localStorage.setItem(HIGHWAY_VOLUME_KEY, String(nextVolume)); } catch { /* browser storage unavailable */ }
     engineRef.current?.setVolume(nextVolume);
   }, [localMuted, volume, volumeProp]);
-  const setHighwayTilt = useCallback((value) => {
-    const next = clampHighwayTilt(value);
-    setTilt(next);
-    try { localStorage.setItem(HIGHWAY_TILT_KEY, String(next)); } catch { /* browser storage unavailable */ }
+  // Tilt is shared by every highway on screen (HighwaySettingsMenu).
+  useEffect(() => {
     const renderer = rendererRef.current;
-    if (renderer) {
-      renderer.setPerspective(next);
-      const engine = engineRef.current;
-      if (!engine?.running) renderer.draw(engine?.chartTime || 0);
-    }
-  }, []);
-  const adjustHighwayTilt = useCallback((delta) => setHighwayTilt(tilt + delta), [setHighwayTilt, tilt]);
+    if (!renderer) return;
+    renderer.setPerspective(tilt);
+    const engine = engineRef.current;
+    if (!engine?.running) renderer.draw(engine?.chartTime || 0);
+  }, [tilt]);
   const handleFullscreenToggle = useCallback(() => {
     setHighwayPanel(false);
     toggleFullscreen();
@@ -450,7 +438,24 @@ function HighwayPreview(
     isReady: () => ready,
     isPlaying: () => Boolean(engineRef.current?.running),
     getProgress: () => progress,
+    getTime: () => engineRef.current?.chartTime || 0,
   }), [pausePreview, playPreview, progress, ready, restartPreview, seekPreview, resizePreview]);
+
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+    renderer.setStemGraph(stemGraph?.graph || null, stemGraph?.offset || 0, stemStyle, stemGraph?.wave || null);
+    // Paused, the board redraws until the stems' crossfade is done.
+    let raf = 0;
+    const step = () => {
+      const engine = engineRef.current;
+      if (engine?.running) return;
+      renderer.draw(engine?.chartTime || 0);
+      if (renderer.stemFading()) raf = requestAnimationFrame(step);
+    };
+    step();
+    return () => cancelAnimationFrame(raf);
+  }, [stemGraph?.graph, stemGraph?.offset, stemGraph?.wave, stemStyle]);
 
   useEffect(() => { if (background?.type === "video") syncVideo(progress.time, playing); }, [background, playing, progress.time, resolvedVideoOffset, syncVideo]);
   useEffect(() => () => { if (followRafRef.current) cancelAnimationFrame(followRafRef.current); }, []);
@@ -468,6 +473,7 @@ function HighwayPreview(
         {!track && <div className="highway-empty">{t("Import a song to preview the chart.")}</div>}
         {track && !ready && !error && !visualOnly && <div className="highway-empty highway-loading">{t("Loading chart…")}</div>}
         {error && <div className="highway-empty play-error" role="alert">{error}</div>}
+        {typeof stageControls === "function" ? stageControls(fullscreen) : stageControls}
       </div>
       {!hideTransport && <div className="transport">
         <button className="transport-btn" onClick={playing ? pausePreview : playPreview} disabled={!ready}>{playing ? <><I.pause aria-hidden="true" /> {t("Pause")}</> : <><I.play aria-hidden="true" /> {t("Play")}</>}</button>
@@ -476,10 +482,7 @@ function HighwayPreview(
         <div className="timeline"><DensityStrip lanes={track ? [{ notes: track.notes, solos: track.solos }] : []} duration={progress.duration || 0} /><input className="seekbar" type="range" min={0} max={progress.duration || 0} step={0.05} value={Math.min(progress.time, progress.duration || 0)} onChange={(event) => seekPreview(Number(event.target.value))} disabled={!ready} aria-label={t("Preview position")} /></div>
         <span className="transport-time">{fmtTime(progress.duration)}</span>
         {volumeProp === undefined && <div className={"volume-control" + (mutedState ? " is-muted" : "")}><button className="volume-mute-btn" type="button" onClick={handleMuteToggle} title={mutedState ? t("Unmute chart audio") : t("Mute chart audio")} aria-label={mutedState ? t("Unmute chart audio") : t("Mute chart audio")} aria-pressed={mutedState}>{mutedState ? <I.volumeMute aria-hidden="true" /> : <I.volume aria-hidden="true" />}</button><input className="volume-slider" type="range" min={0} max={1} step={0.01} value={volume} onChange={handleVolumeChange} aria-label={t("Volume")} /></div>}
-        {!hideControls && <div className="highway-menu">
-          <button type="button" className="transport-btn ghost highway-toggle" onClick={() => setHighwayPanel((open) => !open)} title={t("Adjust visual highway settings")} aria-expanded={highwayPanel} aria-controls="highway-settings-panel">{t("Highway")}</button>
-          {highwayPanel && <div className="highway-settings-panel" id="highway-settings-panel"><div className="settings-title">{t("Highway settings")}</div><div className="settings-row"><div><div className="settings-label">{t("Tilt")}</div><div className="settings-hint">{t("Lower is flatter. Higher is steeper.")}</div></div><div className="calib"><button type="button" onClick={() => adjustHighwayTilt(-HIGHWAY_TILT_STEP)} aria-label={t("Decrease highway tilt")}>−</button><span className="calib-val">{tilt.toFixed(2)}</span><button type="button" onClick={() => adjustHighwayTilt(HIGHWAY_TILT_STEP)} aria-label={t("Increase highway tilt")}>+</button></div></div><div className="settings-row"><div><div className="settings-label">{t("Lyrics")}</div><div className="settings-hint">{t("Show lyric events from the chart.")}</div></div><button type="button" className={"visual-toggle" + (lyricsEnabled ? " on" : "")} onClick={toggleLyrics} aria-pressed={lyricsEnabled}>{lyricsEnabled ? t("On") : t("Off")}</button></div></div>}
-        </div>}
+        {!hideControls && <HighwaySettingsMenu open={highwayPanel} onOpenChange={setHighwayPanel} activeStem={stemGraph?.ids?.[0]} />}
         <button className="transport-btn ghost icon-only" onClick={handleFullscreenToggle} title={fullscreen ? t("Exit full screen") : t("Full screen")} aria-label={fullscreen ? t("Exit full screen") : t("Full screen")}>{fullscreen ? <I.fullscreenExit aria-hidden="true" /> : <I.fullscreen aria-hidden="true" />}</button>
       </div>}
     </div>

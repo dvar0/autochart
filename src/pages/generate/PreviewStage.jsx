@@ -23,6 +23,8 @@ import { useOwnedFullscreen } from "../../hooks/useOwnedFullscreen.js";
 import { msg, t } from "../../i18n/index.js";
 import { separationLeadInName } from "./separationNames.js";
 import StemMelStack from "./StemMelStack.jsx";
+import HighwaySettingsMenu, { useHighwaySettings } from "../../highway/HighwaySettingsMenu.jsx";
+import { StageStemChips, useStageStems } from "./StageStems.jsx";
 import { loadStemMelGraphs } from "./stemMelGraphs.js";
 import StemLivePlayer, { decodeSongPcm } from "./stemLivePlayer.js";
 import { MIX_GRAPH_COLOR } from "../../data/notePalette.js";
@@ -282,14 +284,14 @@ function DemucsAuditionStage({ project }) {
     auditionDemucsStem,
     loadDemucsStem,
     demucsAuditionMode,
-    selectedGenerator,
+    partGenerator,
     listenLive,
     noteTablesGone,
     stopDemucsAudition,
     songBytes,
     demucsViewId,
   } = project;
-  const stemSetId = generatorStemSetId(selectedGenerator);
+  const stemSetId = generatorStemSetId(partGenerator);
   const stemChoices = stemRowsFor(stemSetId);
   const audioRef = useRef(null);
   const compareAudioRefs = useRef({});
@@ -313,7 +315,7 @@ function DemucsAuditionStage({ project }) {
   const resumeAtRef = useRef(0);
   const [graphs, setGraphs] = useState(null);
 
-  // The selected model's separations, one per lead-in; the one picked in the
+  // The shown part's model's separations, one per lead-in; the one picked in the
   // deck, else the one being heard, else the one new charts use.
   const usableArtifacts = separationLeadIns.filter((row) => row.separated).map((row) => row.artifact);
   const activeArtifact =
@@ -705,7 +707,7 @@ function DemucsAuditionStage({ project }) {
         </div>
       ) : !activeArtifact ? (
         <div className="stem-stack-panel stem-stack-empty">
-          <b>{t("No {model} separation yet", { model: selectedGenerator?.label || t("this model") })}</b>
+          <b>{t("No {model} separation yet", { model: partGenerator?.label || t("this model") })}</b>
           <span>{t("Its first chart separates the song, or separate it below.")}</span>
         </div>
       ) : showStack ? (
@@ -842,7 +844,7 @@ function DemucsAuditionStage({ project }) {
   );
 }
 
-export default function PreviewStage({ project, ws, highwayRef, onOpenSongFolders }) {
+export default function PreviewStage({ project, parts = null, ws, highwayRef, onOpenSongFolders }) {
   const {
     importedSong,
     background,
@@ -1038,11 +1040,25 @@ export default function PreviewStage({ project, ws, highwayRef, onOpenSongFolder
   // Compare renders every selected take; the deck checkboxes cap at 4.
   // Inpaint's versions all share the draft's timing, so no offsets.
   const compareVersions = regenCompare ? ws.compareCharts : selectedCompareVersions;
+  // Compare has charts of its own: a song with drum takes only has no guitar
+  // track, and still compares.
+  const compareHasCharts = inCompare && compareVersions.some((version) => version?.track || baseTrack);
   const compareLeadInSeconds = regenCompare
     ? 0
     : selectedCompareVersions.reduce((max, version) => Math.max(max, leadInSilenceSecondsFromVersion(version)), 0);
   const compareOffsetForVersion = (version) =>
     regenCompare ? 0 : Math.max(0, compareLeadInSeconds - leadInSilenceSecondsFromVersion(version));
+
+  // The stems' pill on the compare stage too, in the same spot. The pick is
+  // the project's, so it carries between single and compare. The stem plays
+  // on the song's own timing; each lane moves its drawing onto its take's.
+  const [stemSlot, setStemSlot] = useState(null);
+  const songLead = Number(project.audioLeadInSeconds) || 0;
+  const compareStems = useStageStems(project, { takeLead: songLead, chartOffset: 0, enabled: inCompare });
+  const stemShiftForVersion = (version) =>
+    (Number((version.track || baseTrack)?.song?.offset) || 0) -
+    (regenCompare ? songLead : leadInSilenceSecondsFromVersion(version)) +
+    songLead;
 
   // On Inpaint the song map, the roll and the loops drive the stage
   // through highwayRef; while comparing, that is every compared highway.
@@ -1071,14 +1087,19 @@ export default function PreviewStage({ project, ws, highwayRef, onOpenSongFolder
       ? resolveLyricPhrases(compareLyricTrack?.events, compareLyricTrack?.tempoMap)
       : [];
   const compareLyricTime = compareProgress.time - compareOffsetForVersion(selectedCompareVersions[0]);
-  const compareLyric = activeLyricPhrase(compareLyricPhrases, compareLyricTime);
+  const { lyrics: lyricsOn } = useHighwaySettings();
+  const compareLyric = lyricsOn ? activeLyricPhrase(compareLyricPhrases, compareLyricTime) : null;
   const showingDemucsStage = deckTab === "demucs";
+  const onDrums = Boolean(parts && !parts.isGuitar);
+  const drumTake = onDrums ? parts.drums.takes.find((take) => take.id === parts.drums.selectedId) || null : null;
+  // Drums with no take yet show a message in place of the highway.
   const showingSinglePreview =
     busyAction !== "separating" &&
     !showingDemucsStage &&
     !showingLiveStage &&
     Boolean(track) &&
-    previewMode === "single";
+    previewMode === "single" &&
+    !(onDrums && !drumTake?.track);
 
   // Single and compare are different highways. On a swap, read the one going
   // off stage while it is still mounted, so the one coming on starts at the
@@ -1107,7 +1128,7 @@ export default function PreviewStage({ project, ws, highwayRef, onOpenSongFolder
     busyAction !== "separating" &&
     !showingDemucsStage &&
     !showingLiveStage &&
-    Boolean(track) &&
+    compareHasCharts &&
     previewMode === "compare" &&
     !previewAudioError;
   useSpaceToPlay(showingCompare, handleComparePlay);
@@ -1147,6 +1168,91 @@ export default function PreviewStage({ project, ws, highwayRef, onOpenSongFolder
     </div>
   );
 
+  // The empty stage: drop or pick a song, or, with one loaded, a nudge to
+  // generate. Drums with no take yet show the same.
+  const renderEmptyStage = (forDrums) => (
+      <>
+      <input
+        ref={folderInputRef}
+        type="file"
+        webkitdirectory=""
+        directory=""
+        multiple
+        hidden
+        onChange={(e) => {
+          const folders = songFoldersFromFileList(e.target.files);
+          e.target.value = "";
+          if (folders.length) openSongFolders(folders);
+        }}
+      />
+      <label
+        className={"dropzone" + (!sourceAudioFile ? " is-empty" : "") + (dropHot ? " hot" : "")}
+        onDragOver={handleMediaDragOver}
+        onDragLeave={handleMediaDragLeave}
+        onDrop={handleMediaDrop}
+      >
+        <input type="file" accept={MEDIA_ACCEPT} multiple={canOpenFolders} onChange={(e) => {
+          const picked = Array.from(e.target.files || []);
+          e.target.value = "";
+          if (picked.length > 1) openSongFolders(picked.map((file) => ({ name: file.name, file })));
+          else if (picked[0]) handleMediaFile(picked[0]);
+        }} hidden />
+        <div className="dz-illu">
+          <svg viewBox="0 0 132 110" fill="none">
+            <path
+              d="M14 96V44c0-5 4-9 9-9h30l8 9h48c5 0 9 4 9 9v43c0 5-4 9-9 9H23c-5 0-9-4-9-9z"
+              fill="var(--purple-bg)"
+              stroke="var(--purple)"
+              strokeWidth="2.5"
+            />
+            <rect x="50" y="14" width="40" height="48" rx="6" fill="var(--surface)" stroke="var(--purple)" strokeWidth="2.5" />
+            <g
+              transform="translate(55 22) scale(1.3)"
+              fill="none"
+              stroke="var(--purple)"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M9 18V5l11-2v13" />
+              <circle cx="6" cy="18" r="3" fill="var(--purple)" stroke="none" />
+              <circle cx="17" cy="16" r="3" fill="var(--purple)" stroke="none" />
+            </g>
+          </svg>
+        </div>
+        <div className="dz-title">
+          {dropHot ? t("Drop to import") : sourceAudioFile ? t("Media is ready") : t("No chart yet")}
+        </div>
+        <div className={"dz-sub" + (folderError ? " is-error" : "")} role={folderError ? "alert" : undefined}>
+          {folderError || (sourceAudioFile
+            ? forDrums ? t("Generate drums to preview them.") : t("Generate a chart to preview it.")
+            : canOpenFolders
+              ? t("Drop a song, music video or Clone Hero song folder here, or click to browse.")
+              : t("Drop a song or music video here, or click to browse."))}
+        </div>
+        {!sourceAudioFile && (
+          <span className="dz-browse">
+            <I.upload /> {t("Choose a media file")}
+          </span>
+        )}
+        {canOpenFolders && (
+          <button
+            type="button"
+            className="dz-folder"
+            disabled={folderBusy}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              folderInputRef.current?.click();
+            }}
+          >
+            <I.folder /> {folderBusy ? t("Opening…") : t("Open a Clone Hero song folder")}
+          </button>
+        )}
+      </label>
+      </>
+  );
+
   return (
     <section className="gen-preview-card">
       {/* What's on stage sits on the highway; the stage itself gets the room. */}
@@ -1155,6 +1261,13 @@ export default function PreviewStage({ project, ws, highwayRef, onOpenSongFolder
           <div className="stage-label" title={demucsAudition?.label || t("Audio separation")}>
             <span className="stage-label-name">{demucsAudition?.label || t("Audio separation")}</span>
           </div>
+        ) : onDrums && !inCompare && !showingLiveStage ? (
+          drumTake ? (
+            <div className="stage-label" title={drumTake.name}>
+              <span className="compare-badge">{drumTake.badge}</span>
+              <span className="stage-label-name">{takeTitle(drumTake, project.generators || [])}</span>
+            </div>
+          ) : <span />
         ) : track && !inCompare && !showingLiveStage && selectedSingleVersion ? (
           <div className="stage-label" title={selectedSingleVersion.name}>
             <span className="compare-badge">{selectedSingleVersion.badge}</span>
@@ -1162,7 +1275,14 @@ export default function PreviewStage({ project, ws, highwayRef, onOpenSongFolder
             {editing && <EditStageActions project={project} />}
           </div>
         ) : <span />}
-        {!showingDemucsStage && track && inCompare && !compareFullscreen && compareActions}
+        <div className="stage-overlay-actions">
+          {/* The stems' pill: the single highway puts it here too (a portal),
+              so it is in the same spot on every stage. */}
+          <div className="stage-stem-slot" ref={setStemSlot}>
+            {!showingDemucsStage && compareHasCharts && !compareFullscreen && <StageStemChips inline stems={compareStems} highwayRef={joinedCompareRef} />}
+          </div>
+          {!showingDemucsStage && compareHasCharts && !compareFullscreen && compareActions}
+        </div>
       </div>
       {!showingDemucsStage && previewMode === "compare" && compareLyric && (
         <div className="compare-head-lyrics" title={compareLyric.text}>
@@ -1174,95 +1294,24 @@ export default function PreviewStage({ project, ws, highwayRef, onOpenSongFolder
         <StemSeparationStage />
       ) : showingDemucsStage ? (
         <DemucsAuditionStage project={project} />
-      ) : showingLiveStage || (track && !inCompare) ? (
+      ) : onDrums && !inCompare && !showingLiveStage && !drumTake?.track ? (
+        renderEmptyStage(true)
+      ) : showingLiveStage || (onDrums && !inCompare) || (track && !inCompare) ? (
+        // Guitar and drums share this one highway: switching parts only
+        // swaps its notes.
         <GenerationPreviewStage
           project={project}
           highwayRef={highwayRef}
-          editTrack={editing ? ws.previewTrack : null}
+          editTrack={editing && !onDrums ? ws.previewTrack : null}
+          // A run in flight takes the stage on either part.
+          partTrack={onDrums && !showingLiveStage ? drumTake.track : null}
+          editing={onDrums ? editing : undefined}
           resume={handoff}
-          onProgress={editing ? ws.onProgress : undefined}
+          onProgress={editing && !onDrums ? ws.onProgress : undefined}
+          stemSlot={stemSlot}
         />
-      ) : !track ? (
-        <>
-        <input
-          ref={folderInputRef}
-          type="file"
-          webkitdirectory=""
-          directory=""
-          multiple
-          hidden
-          onChange={(e) => {
-            const folders = songFoldersFromFileList(e.target.files);
-            e.target.value = "";
-            if (folders.length) openSongFolders(folders);
-          }}
-        />
-        <label
-          className={"dropzone" + (!sourceAudioFile ? " is-empty" : "") + (dropHot ? " hot" : "")}
-          onDragOver={handleMediaDragOver}
-          onDragLeave={handleMediaDragLeave}
-          onDrop={handleMediaDrop}
-        >
-          <input type="file" accept={MEDIA_ACCEPT} multiple={canOpenFolders} onChange={(e) => {
-            const picked = Array.from(e.target.files || []);
-            e.target.value = "";
-            if (picked.length > 1) openSongFolders(picked.map((file) => ({ name: file.name, file })));
-            else if (picked[0]) handleMediaFile(picked[0]);
-          }} hidden />
-          <div className="dz-illu">
-            <svg viewBox="0 0 132 110" fill="none">
-              <path
-                d="M14 96V44c0-5 4-9 9-9h30l8 9h48c5 0 9 4 9 9v43c0 5-4 9-9 9H23c-5 0-9-4-9-9z"
-                fill="var(--purple-bg)"
-                stroke="var(--purple)"
-                strokeWidth="2.5"
-              />
-              <rect x="50" y="14" width="40" height="48" rx="6" fill="var(--surface)" stroke="var(--purple)" strokeWidth="2.5" />
-              <g
-                transform="translate(55 22) scale(1.3)"
-                fill="none"
-                stroke="var(--purple)"
-                strokeWidth="1.9"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M9 18V5l11-2v13" />
-                <circle cx="6" cy="18" r="3" fill="var(--purple)" stroke="none" />
-                <circle cx="17" cy="16" r="3" fill="var(--purple)" stroke="none" />
-              </g>
-            </svg>
-          </div>
-          <div className="dz-title">
-            {dropHot ? t("Drop to import") : sourceAudioFile ? t("Media is ready") : t("No chart yet")}
-          </div>
-          <div className={"dz-sub" + (folderError ? " is-error" : "")} role={folderError ? "alert" : undefined}>
-            {folderError || (sourceAudioFile
-              ? t("Generate a chart to preview it.")
-              : canOpenFolders
-                ? t("Drop a song, music video or Clone Hero song folder here, or click to browse.")
-                : t("Drop a song or music video here, or click to browse."))}
-          </div>
-          {!sourceAudioFile && (
-            <span className="dz-browse">
-              <I.upload /> {t("Choose a media file")}
-            </span>
-          )}
-          {canOpenFolders && (
-            <button
-              type="button"
-              className="dz-folder"
-              disabled={folderBusy}
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                folderInputRef.current?.click();
-              }}
-            >
-              <I.folder /> {folderBusy ? t("Opening…") : t("Open a Clone Hero song folder")}
-            </button>
-          )}
-        </label>
-        </>
+      ) : !track && !compareHasCharts ? (
+        renderEmptyStage(false)
       ) : (
         <div
           className={`compare-shell${compareFullscreen ? " is-fullscreen" : ""}`}
@@ -1271,7 +1320,10 @@ export default function PreviewStage({ project, ws, highwayRef, onOpenSongFolder
           {compareFullscreen && (
             <div className="stage-overlay compare-fullscreen-overlay">
               <span />
-              {compareActions}
+              <div className="stage-overlay-actions">
+                <StageStemChips inline stems={compareStems} highwayRef={joinedCompareRef} />
+                {compareActions}
+              </div>
             </div>
           )}
           {previewAudioError ? (
@@ -1283,12 +1335,18 @@ export default function PreviewStage({ project, ws, highwayRef, onOpenSongFolder
               charts={compareVersions.map((version, index) => ({
                 id: version.id,
                 updatedAt: version.updatedAt,
-                name: takeCardName(version, project.generators || []),
+                // A drum take says so, since both parts can be on stage.
+                name: version.part === "drums"
+                  ? t("Drums · {take}", { take: takeCardName(version, project.generators || []) })
+                  : takeCardName(version, project.generators || []),
                 badge: version.badge || COMPARE_SLOT_LABELS[index] || String(index + 1),
                 track: version.track || baseTrack,
                 compareOffset: compareOffsetForVersion(version),
+                stemShift: stemShiftForVersion(version),
               }))}
               audioBuffer={audioBuffer}
+              audioStream={compareStems.audioStream}
+              stemGraph={compareStems.stemGraph}
               videoOffset={activeVideoOffset}
               background={background}
               muted={compareMuted}
@@ -1356,6 +1414,7 @@ export default function PreviewStage({ project, ws, highwayRef, onOpenSongFolder
                 aria-label={t("Volume")}
               />
             </div>
+            <HighwaySettingsMenu activeStem={compareStems.stemGraph?.ids?.[0]} />
             <button
               className="transport-btn ghost icon-only"
               onClick={handleCompareFullscreen}

@@ -14,6 +14,19 @@ const LATENCY_STEADY_SECONDS = 1;
 const LATENCY_STEADY_RANGE = 0.005;
 const LATENCY_EASE_PER_SECOND = 0.01;
 const LATENCY_JUMP_SECONDS = 0.1;
+// Swapping audio on the same timeline (a stem for the song): the new audio
+// comes in this far ahead, crossfading over FADE so there's no click.
+const SWAP_AHEAD_SECONDS = 0.04;
+const SWAP_FADE_SECONDS = 0.025;
+// A live stem stream (setStream) is made a chunk at a time, this far ahead of
+// what's heard; a hidden window's timers may fire only once a second.
+const STREAM_CHUNK = 8192;
+const STREAM_AHEAD_SECONDS = 0.6;
+const STREAM_AHEAD_HIDDEN_SECONDS = 2.5;
+const STREAM_TICK_MS = 50;
+// Visible, a pump makes one chunk (a few ms of work), so a switch never costs
+// a frame; it makes more only when what's queued is about to run out.
+const STREAM_LOW_SECONDS = 0.12;
 
 export class GameEngine {
   constructor(renderer) {
@@ -22,6 +35,10 @@ export class GameEngine {
     this.buffer = null;
     this.visualDuration = 0;
     this.source = null;
+    this.sourceFade = null;
+    this.stream = null;
+    this.voice = null;
+    this._streamTimer = 0;
     this.gainNode = null;
     this.muted = false;
     this.volume = 1;
@@ -151,20 +168,141 @@ export class GameEngine {
 
   _startSource(offset) {
     if (!this.buffer || !this.audioCtx) return;
-    this.source = this.audioCtx.createBufferSource();
-    this.source.buffer = this.buffer;
-    this.source.connect(this.gainNode || this.audioCtx.destination);
     const startAt = this.audioCtx.currentTime + 0.1;
-    this.source.start(startAt, Math.max(0, offset));
+    this._startVoice(startAt, Math.max(0, offset));
     this.startCtxTime = startAt;
     this.playOffset = Math.max(0, offset);
     this._clockOffset = null;
   }
-  _stopSource() {
-    if (!this.source) return;
-    try { this.source.stop(); } catch { /* already stopped */ }
-    this.source.disconnect();
+  // What's heard from `offset` (seconds of the loaded audio's timeline) at
+  // context time `at`: the buffer, or the live stem stream in its place.
+  _startVoice(at, offset) {
+    const ctx = this.audioCtx;
+    this.sourceFade = ctx.createGain();
+    this.sourceFade.connect(this.gainNode || ctx.destination);
+    if (this.stream) {
+      const start = Math.round(offset * this.stream.rate);
+      this.voice = { fade: this.sourceFade, nodes: [], at, start, next: start, stream: this.stream.open(start), rate: this.stream.rate };
+      this.source = null;
+      this._pumpStream();
+      this._startStreamTimer();
+      return true;
+    }
+    this.voice = null;
+    if (offset >= this.buffer.duration) {
+      this.sourceFade.disconnect();
+      this.sourceFade = null;
+      return false;
+    }
+    this.source = ctx.createBufferSource();
+    this.source.buffer = this.buffer;
+    this.source.connect(this.sourceFade);
+    this.source.start(at, offset);
+    return true;
+  }
+  // Fades out what's playing from `at` (or stops it now), and lets it go.
+  _endVoice(at = null) {
+    const fade = this.sourceFade;
+    const nodes = this.voice ? this.voice.nodes : this.source ? [this.source] : [];
     this.source = null;
+    this.sourceFade = null;
+    this.voice = null;
+    if (!fade) return;
+    if (at === null) {
+      for (const node of nodes) {
+        try { node.stop(); } catch { /* already stopped */ }
+        node.disconnect();
+      }
+      fade.disconnect();
+      return;
+    }
+    fade.gain.setValueAtTime(1, at);
+    fade.gain.linearRampToValueAtTime(0, at + SWAP_FADE_SECONDS);
+    for (const node of nodes) {
+      try { node.stop(at + SWAP_FADE_SECONDS + 0.01); } catch { /* already stopped */ }
+    }
+    const ms = (at - this.audioCtx.currentTime + SWAP_FADE_SECONDS + 0.2) * 1000;
+    setTimeout(() => {
+      for (const node of nodes) node.disconnect();
+      fade.disconnect();
+    }, Math.max(0, ms));
+  }
+  _stopSource() {
+    this._endVoice();
+    this._stopStreamTimer();
+  }
+
+  // Schedules the stream's chunks until a little past what's being heard.
+  _pumpStream() {
+    const voice = this.voice;
+    if (!voice || !this.audioCtx) return;
+    const ctx = this.audioCtx;
+    const ahead = typeof document !== "undefined" && document.hidden ? STREAM_AHEAD_HIDDEN_SECONDS : STREAM_AHEAD_SECONDS;
+    const heard = Math.max(0, ctx.currentTime - voice.at);
+    const until = Math.min(voice.stream.total, voice.start + Math.round((heard + ahead) * voice.rate));
+    const budget = typeof document !== "undefined" && document.hidden ? Infinity : 1;
+    for (let made = 0; voice.next < until; made += 1) {
+      if (made >= budget && voice.at + (voice.next - voice.start) / voice.rate - ctx.currentTime > STREAM_LOW_SECONDS) break;
+      const count = Math.min(STREAM_CHUNK, voice.stream.total - voice.next);
+      const { left, right } = voice.stream.render(count);
+      const buffer = ctx.createBuffer(2, count, voice.rate);
+      buffer.copyToChannel(left, 0);
+      buffer.copyToChannel(right, 1);
+      const node = ctx.createBufferSource();
+      node.buffer = buffer;
+      node.connect(voice.fade);
+      const when = voice.at + (voice.next - voice.start) / voice.rate;
+      // Late (a stalled timer): skip into the chunk so it stays in time.
+      const late = ctx.currentTime - when;
+      if (late > 0) node.start(ctx.currentTime, late);
+      else node.start(when);
+      node.onended = () => {
+        const i = voice.nodes.indexOf(node);
+        if (i >= 0) voice.nodes.splice(i, 1);
+        node.disconnect();
+      };
+      voice.nodes.push(node);
+      voice.next += count;
+    }
+  }
+  _startStreamTimer() {
+    if (this._streamTimer) return;
+    this._streamTimer = setInterval(() => {
+      if (!this.voice) return this._stopStreamTimer();
+      this._pumpStream();
+      return undefined;
+    }, STREAM_TICK_MS);
+  }
+  _stopStreamTimer() {
+    clearInterval(this._streamTimer);
+    this._streamTimer = 0;
+  }
+
+  // Other audio on the same timeline in place of what's loaded (a stem for
+  // the song, or back): while playing, it comes in right where the old one
+  // is, with a short crossfade, and the clock carries on untouched.
+  swapBuffer(buffer) {
+    this.buffer = buffer;
+    this._swapVoice();
+  }
+  // A stem heard live in place of the buffer (null: back to the buffer).
+  // stream: { key, rate, open(startSample) -> { total, render(count) } },
+  // on the loaded buffer's timeline. The buffer still sets the duration.
+  setStream(stream) {
+    if ((stream?.key || null) === (this.stream?.key || null)) return;
+    this.stream = stream || null;
+    this._swapVoice();
+  }
+  _swapVoice() {
+    if (!this.running || !this.sourceFade || !this.audioCtx) return;
+    const ctx = this.audioCtx;
+    const at = Math.max(ctx.currentTime + SWAP_AHEAD_SECONDS, this.startCtxTime);
+    const offset = at - this.startCtxTime + this.playOffset;
+    this._endVoice(at);
+    if (!this._startVoice(at, offset)) return;
+    this.sourceFade.gain.setValueAtTime(0, at);
+    this.sourceFade.gain.linearRampToValueAtTime(1, at + SWAP_FADE_SECONDS);
+    if (!this.stream) this._stopStreamTimer();
   }
   async play() {
     if (!this.buffer || this.running) return;
@@ -221,6 +359,7 @@ export class GameEngine {
       note.visualHeld = note.sustain > 0 && note.endTime > chartTime;
       const lanes = note.open ? [0, 1, 2, 3, 4] : note.frets;
       for (const lane of lanes) this.renderer.flashLane?.(lane, note.time);
+      if (note.kick) this.renderer.flashLane?.("kick", note.time);
     }
   }
   stop() {

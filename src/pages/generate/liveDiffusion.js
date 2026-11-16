@@ -10,7 +10,9 @@
 //           their exact repeats)
 //   done    the decode finished
 // Notes are [position in 48ths of the beat, fret bitmap (0 = open), sustain
-// in 48ths, flags (1 HOPO, 2 tap)]. Times are performance.now() so the board
+// in 48ths, flags (1 HOPO, 2 tap)]; a drum run's are pad hits [position, pads
+// (red, yellow, blue, green, kick), 0, flags (cymbals, 2x kick)]. Times are
+// performance.now() so the board
 // can animate what just changed.
 //
 // Between steps the board shows what the next step will likely set: the
@@ -72,6 +74,8 @@ function planScore(event, at) {
     beatTimes: Array.isArray(event.beatTimes) ? event.beatTimes.map(Number) : [],
     bars: barSpans(event.bars, n),
     sectionTypes: Array.isArray(event.sectionTypes) ? event.sectionTypes : [],
+    // "drums": notes are pad hits (drumBoardNotes in engine/lib/onnx/drumTokens.mjs)
+    instrument: event.instrument === "drums" ? "drums" : "guitar",
     phase: "loading",
     phaseAt: at,
     written: 0,

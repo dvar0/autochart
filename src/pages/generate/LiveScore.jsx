@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { FRET_COLORS, OPEN_NOTE_COLOR, STEM_COLORS } from "../../data/notePalette.js";
+import { DRUM_COLORS, FRET_COLORS, KICK_COLOR, OPEN_NOTE_COLOR, STEM_COLORS } from "../../data/notePalette.js";
 import { sectionKind } from "./edit/editRegions.js";
 import { progressAt, STEM_LANES } from "./liveScore.js";
 
@@ -17,14 +17,19 @@ import { progressAt, STEM_LANES } from "./liveScore.js";
 // unsure proposals shimmer and changed ones flash, so the model is seen
 // making up its mind; each beat it sets locks in with a flash, the surest
 // first. A revision lifts the weak bars' notes out, sweeps the song while it
-// checks, and flashes the rewrites that came out different. Everything moves at the
+// checks, and flashes the rewrites that came out different. A drum run's board
+// has the same rows with four pad lanes instead of five frets (red on top):
+// toms as blocks, cymbals as taller round pills in a lighter shade, and each
+// kick a column down the whole row under the pads, as on the highway; a kick
+// lands with a thump that pushes out through the row, a cymbal with a ring, a
+// tom with a quick strike. Everything moves at the
 // real speed of the run; animations only ease what already happened. Draws at
 // most 60 times a second, 30 where a frame is costly, and stops when idle: on a
 // slow device the board shares the CPU with the run.
 
 // Each lane's mark, on a 24 unit square: filled shapes, rounded lines, and thin
 // lines for what only holds the rest up.
-const STEM_ICONS = {
+export const STEM_ICONS = {
   vocals: {
     fill: "M12 1.5a4.5 4.5 0 0 1 4.5 4.5v5.5a4.5 4.5 0 0 1-9 0V6A4.5 4.5 0 0 1 12 1.5z",
     line: "M4.8 11a7.2 7.2 0 0 0 14.4 0M12 18.5v3.2M8.2 22h7.6",
@@ -116,11 +121,15 @@ function fmtTime(seconds) {
 }
 
 // As many rows as make both the lanes and the time as roomy as they can be.
-function layoutRows(seconds, W, H, track = 0) {
+// A drum run has no section track (the drum model writes no structure), and
+// its hits come closer together than a guitar's notes, so it leans toward
+// more, wider-reaching rows.
+function layoutRows(seconds, W, H, track = 0, drums = false) {
   const narrow = W < 560;
   const gutter = narrow ? 46 : 52;
   const padR = narrow ? 10 : 16;
   const gap = narrow ? 10 : 14;
+  if (drums) track = 0;
   const rowW = W - gutter - padR;
   const topPad = TOP;
   const room = H - topPad - BOTTOM + gap;
@@ -128,7 +137,7 @@ function layoutRows(seconds, W, H, track = 0) {
   for (let count = 1; count <= 16; count += 1) {
     const laneH = Math.min(26, (room / count - gap - RAIL - track) / 5);
     if (laneH < 4) break;
-    const fit = Math.min(laneH / 16, (rowW * count) / seconds / 16);
+    const fit = Math.min(laneH / 16, (rowW * count) / seconds / (drums ? 24 : 16));
     if (!best || fit > best.fit) best = { count, laneH, fit };
   }
   const { count, laneH } = best || { count: 1, laneH: 4 };
@@ -322,7 +331,12 @@ function timeX(L, t) {
   return { row: L.rows[r], x: L.gutter + ((t - r * L.rowSeconds) / L.rowSeconds) * L.rowW };
 }
 
-function drawBeatNotes(ctx, L, score, beat, notes, scale = 1) {
+// `ghost`: a proposal, not yet set (drums draw its kicks as a faint line).
+function drawBeatNotes(ctx, L, score, beat, notes, scale = 1, ghost = false) {
+  if (score.instrument === "drums") {
+    drawDrumNotes(ctx, L, score, beat, notes, scale, ghost);
+    return;
+  }
   const r = Math.min(L.noteW, L.noteH) / 2;
   for (const [pos, mask, sustain, flags] of notes) {
     const { row, x } = timeX(L, beatTime(score, beat + pos / 48));
@@ -362,6 +376,131 @@ function drawBeatNotes(ctx, L, score, beat, notes, scale = 1) {
   }
 }
 
+// Drum mode. The row's height is split into four pad lanes; the kick has no
+// lane, it runs the whole height under them, as on the highway.
+const KICK = 16;
+const DOUBLE_KICK = 8;
+const isCymbal = (lane, flags) => lane > 0 && Boolean(flags & (1 << (lane - 1)));
+
+// Sized like the guitar notes: a pad is as wide as a fret note and a little
+// taller (four lanes share the five frets' height); a cymbal is wider and
+// taller still, so the hi-hat and ride read at a glance.
+function drumGeometry(L) {
+  const H = L.laneH * 5;
+  const padH = H / 4;
+  return {
+    H,
+    padH,
+    padY: (row, lane) => row.y + (lane + 0.5) * padH,
+    kickW: Math.max(1.5, L.noteW * 0.5),
+    tomW: L.noteW,
+    tomH: Math.max(3, padH * 0.74),
+    cymW: Math.max(2, L.noteW * 1.1),
+    cymH: Math.max(4, padH * 0.9),
+  };
+}
+
+function drawKick(ctx, G, x, row, flags, scale, ghost = false) {
+  if (ghost) {
+    // a proposed kick: a hairline, so a page of proposals doesn't bury the pads
+    const alpha = ctx.globalAlpha;
+    ctx.globalAlpha = alpha * 0.4;
+    ctx.fillStyle = KICK_COLOR;
+    ctx.fillRect(x - 0.5, row.y + 2, 1, G.H - 4);
+    ctx.globalAlpha = alpha;
+    return;
+  }
+  const w = G.kickW * scale;
+  const h = (G.H - 3) * (0.55 + 0.45 * scale);
+  const y = row.y + G.H / 2 - h / 2;
+  // a little see-through, so the pads drawn over it stay in front
+  const alpha = ctx.globalAlpha;
+  ctx.globalAlpha = alpha * 0.7;
+  ctx.fillStyle = KICK_COLOR;
+  ctx.beginPath();
+  ctx.roundRect(x - w / 2, y, w, h, w / 2);
+  ctx.fill();
+  ctx.globalAlpha = alpha;
+  // 2x kick: a dark seam down the middle, as on the highway
+  if (flags & DOUBLE_KICK && w >= 2.5) {
+    ctx.fillStyle = "rgba(10,12,24,0.55)";
+    ctx.fillRect(x - 0.5, y + 1, 1, h - 2);
+  }
+}
+
+function drawPad(ctx, G, x, y, lane, cymbal, scale) {
+  const color = DRUM_COLORS[lane];
+  // a cymbal: a round-ended pill in a lighter shade, a bit taller; a tom: a
+  // solid block in the pad's own color
+  const w = (cymbal ? G.cymW : G.tomW) * scale;
+  const h = (cymbal ? G.cymH : G.tomH) * scale;
+  ctx.fillStyle = cymbal ? lighter(color, 0.35) : color;
+  ctx.beginPath();
+  ctx.roundRect(x - w / 2, y - h / 2, w, h, cymbal ? w / 2 : Math.min(1.5, w / 3));
+  ctx.fill();
+}
+
+function drawDrumNotes(ctx, L, score, beat, notes, scale = 1, ghost = false) {
+  const G = drumGeometry(L);
+  for (const [pos, pads, , flags] of notes) {
+    if (pads & KICK) {
+      const { row, x } = timeX(L, beatTime(score, beat + pos / 48));
+      drawKick(ctx, G, x, row, flags, scale, ghost);
+    }
+  }
+  for (const [pos, pads, , flags] of notes) {
+    const { row, x } = timeX(L, beatTime(score, beat + pos / 48));
+    for (let lane = 0; lane < 4; lane += 1) {
+      if (pads & (1 << lane)) drawPad(ctx, G, x, G.padY(row, lane), lane, isCymbal(lane, flags), scale);
+    }
+  }
+}
+
+// A drum beat landing, `f` of the way through its flash: each kick thumps
+// (the bar pushes a pulse out through the row and lights the column), each
+// cymbal rings out, each tom gives a short strike. `color` overrides the
+// pads' own colors (a revision's rewrite).
+const HIT_MS = 420;
+
+function drawDrumHit(ctx, L, score, beat, notes, flashF, amount = 1, color = null) {
+  // the strike is quicker than the glow under it
+  const f = clamp01((flashF * FLASH_MS) / HIT_MS);
+  if (f >= 1 || amount <= 0) return;
+  const G = drumGeometry(L);
+  const fade = (1 - f) ** 2 * amount;
+  const out = easeOut(f);
+  ctx.lineWidth = 1.5;
+  for (const [pos, pads, , flags] of notes) {
+    const { row, x } = timeX(L, beatTime(score, beat + pos / 48));
+    if (pads & KICK) {
+      const reach = G.kickW / 2 + 3 + 14 * out;
+      const wash = ctx.createLinearGradient(x - reach, 0, x + reach, 0);
+      const kick = color || KICK_COLOR;
+      wash.addColorStop(0, tint(kick, 0));
+      wash.addColorStop(0.5, tint(kick, 0.28 * fade));
+      wash.addColorStop(1, tint(kick, 0));
+      ctx.fillStyle = wash;
+      ctx.fillRect(x - reach, row.y, reach * 2, G.H);
+    }
+    for (let lane = 0; lane < 4; lane += 1) {
+      if (!(pads & (1 << lane))) continue;
+      const y = G.padY(row, lane);
+      const hue = color || lighter(DRUM_COLORS[lane], 0.25);
+      ctx.strokeStyle = hue.startsWith("#") ? tint(hue, 0.6 * fade) : hue.replace("rgb(", "rgba(").replace(")", `,${0.6 * fade})`);
+      ctx.beginPath();
+      if (isCymbal(lane, flags)) {
+        // a cymbal rings out wide
+        ctx.ellipse(x, y, G.cymW / 2 + 2 + 9 * out, G.cymH / 2 + 4 * out, 0, 0, Math.PI * 2);
+      } else {
+        const w = G.tomW + 2 + 5 * out;
+        const h = G.tomH + 2 + 3 * out;
+        ctx.roundRect(x - w / 2, y - h / 2, w, h, Math.min(w, h) / 2);
+      }
+      ctx.stroke();
+    }
+  }
+}
+
 // Soft light around notes: a blurred dot per color, drawn once and stretched
 // over each note head with "lighter", so it reads as the note glowing.
 const glowSprites = new Map();
@@ -393,6 +532,22 @@ function drawBeatGlow(ctx, L, score, beat, notes, amount, spread = 0, color = nu
   const w = L.noteW * (3 + 5 * spread) + 6;
   const h = L.noteH * (1.8 + 1.4 * spread) + 4;
   ctx.globalAlpha = Math.min(1, amount);
+  if (score.instrument === "drums") {
+    const G = drumGeometry(L);
+    const h = G.padH * (1.4 + 0.9 * spread);
+    for (const [pos, pads] of notes) {
+      const { row, x } = timeX(L, beatTime(score, beat + pos / 48));
+      if (pads & KICK) {
+        const tall = G.H + 4 + h * 0.3;
+        ctx.drawImage(glowSprite(color || KICK_COLOR), x - w * 0.4, row.y + G.H / 2 - tall / 2, w * 0.8, tall);
+      }
+      for (let lane = 0; lane < 4; lane += 1) {
+        if (pads & (1 << lane)) ctx.drawImage(glowSprite(color || DRUM_COLORS[lane]), x - w / 2, G.padY(row, lane) - h / 2, w, h);
+      }
+    }
+    ctx.globalAlpha = 1;
+    return;
+  }
   for (const [pos, mask] of notes) {
     const { row, x } = timeX(L, beatTime(score, beat + pos / 48));
     if (mask === 0) {
@@ -499,7 +654,7 @@ function drawCaret(ctx, L, pos) {
   ctx.fill();
 }
 
-export default function LiveScore({ map, score = null, writer = false, leaving = false }) {
+export default function LiveScore({ map, score = null, writer = false, drums = false, leaving = false }) {
   const wrapRef = useRef(null);
   const canvasRef = useRef(null);
   const mapRef = useRef(map);
@@ -508,6 +663,8 @@ export default function LiveScore({ map, score = null, writer = false, leaving =
   scoreRef.current = score;
   const writerRef = useRef(writer);
   writerRef.current = writer;
+  const drumsRef = useRef(drums);
+  drumsRef.current = drums;
 
   useEffect(() => {
     const wrap = wrapRef.current;
@@ -578,12 +735,12 @@ export default function LiveScore({ map, score = null, writer = false, leaving =
     };
 
     const rebuild = (current, W, H, dpr) => {
-      key = `${W}|${H}|${dpr}|${current.seconds}|${writerRef.current}`;
+      key = `${W}|${H}|${dpr}|${current.seconds}|${writerRef.current}|${drumsRef.current}`;
       canvas.width = Math.floor(W * dpr);
       canvas.height = Math.floor(H * dpr);
       canvas.style.width = `${W}px`;
       canvas.style.height = `${H}px`;
-      L = layoutRows(current.seconds, W, H, writerRef.current ? TRACK : 0);
+      L = layoutRows(current.seconds, W, H, writerRef.current ? TRACK : 0, drumsRef.current);
       base = newLayer(canvas, dpr);
       drawBase(base.ctx, L, font);
       mix = newLayer(canvas, dpr);
@@ -677,9 +834,9 @@ export default function LiveScore({ map, score = null, writer = false, leaving =
           const unsure = !reduced && ghost[1] < UNSURE;
           const ctx = unsure ? shimmer[((b * 2654435761) >>> 0) % 3].ctx : ghosts.ctx;
           ctx.globalAlpha = 0.16 + 0.34 * Math.exp(Math.max(-4, ghost[1]));
-          drawBeatNotes(ctx, L, s, b, ghost[0], 0.82);
+          drawBeatNotes(ctx, L, s, b, ghost[0], 0.82, true);
           ctx.globalAlpha = 1;
-          if (s.ghostChangedAt[b] === s.stepAt) drawBeatNotes(fresh.ctx, L, s, b, ghost[0], 0.82);
+          if (s.ghostChangedAt[b] === s.stepAt) drawBeatNotes(fresh.ctx, L, s, b, ghost[0], 0.82, true);
         }
       }
     };
@@ -740,7 +897,7 @@ export default function LiveScore({ map, score = null, writer = false, leaving =
       if (W < 40 || H < 40) return;
       const dpr = window.devicePixelRatio || 1;
       // A board that opens mid-run or resizes shows what has happened, without replaying it.
-      const nowKey = `${W}|${H}|${dpr}|${current.seconds}|${writerRef.current}`;
+      const nowKey = `${W}|${H}|${dpr}|${current.seconds}|${writerRef.current}|${drumsRef.current}`;
       const instant = reduced || !L || key !== nowKey;
       if (key !== nowKey) rebuild(current, W, H, dpr);
       if (mixOf !== current.mix) {
@@ -1024,7 +1181,7 @@ export default function LiveScore({ map, score = null, writer = false, leaving =
             const ghost = s.ghosts[b];
             if (!ghost || !ghost[0].length) continue;
             ctx.globalAlpha = 0.25 + 0.6 * g;
-            drawBeatNotes(ctx, L, s, b, ghost[0], 0.82 + 0.12 * g);
+            drawBeatNotes(ctx, L, s, b, ghost[0], 0.82 + 0.12 * g, true);
           }
           ctx.globalAlpha = 1;
         }
@@ -1064,6 +1221,7 @@ export default function LiveScore({ map, score = null, writer = false, leaving =
             drawBeatNotes(ctx, L, s, pop.beat, pop.notes);
             ctx.globalAlpha = 1;
             ctx.globalCompositeOperation = "source-over";
+            if (s.instrument === "drums") drawDrumHit(ctx, L, s, pop.beat, pop.notes, f, amount, pop.rewritten ? REDRAW_HEX : null);
           }
           return !pop.baked || f < 1;
         });

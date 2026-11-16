@@ -3,6 +3,7 @@
 // stems" is on, so playing a stem never separates the song again.
 import StemRenderWorker from "./stemRender.worker.js?worker&inline";
 import { readEngineCacheFile } from "../../services/generation.js";
+import { decodeSongPcm } from "./stemLivePlayer.js";
 
 const SONG_RATE = 44100;
 const CACHE_SIZE = 4;
@@ -45,15 +46,15 @@ function stemWorker() {
   return worker;
 }
 
-// The song at 44.1 kHz with the lead-in's silence in front, as the tables were made.
+// The song at 44.1 kHz with the lead-in's silence in front, as the tables were
+// made: a copy of the stage's one decode (decodeSongPcm), for the worker to own.
 async function decodeSong(bytes, leadInSeconds) {
-  const ctx = new OfflineAudioContext(2, 1, SONG_RATE);
-  const decoded = await ctx.decodeAudioData(bytes.slice(0));
+  const song = await decodeSongPcm(bytes);
   const pad = Math.max(0, Math.round(leadInSeconds * SONG_RATE));
-  const left = new Float32Array(pad + decoded.length);
-  const right = new Float32Array(pad + decoded.length);
-  left.set(decoded.getChannelData(0), pad);
-  right.set(decoded.getChannelData(decoded.numberOfChannels > 1 ? 1 : 0), pad);
+  const left = new Float32Array(pad + song.left.length);
+  const right = new Float32Array(pad + song.right.length);
+  left.set(song.left, pad);
+  right.set(song.right, pad);
   return { left, right };
 }
 

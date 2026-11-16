@@ -1,9 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MEDIA_ACCEPT } from "../../services/mediaMetadata.js";
 import { I } from "../../icons.jsx";
 import RichText from "../../components/RichText.jsx";
 import useCoverArt from "../../hooks/useCoverArt.js";
 import { coverArtSeed } from "../../lib/coverArt/render.js";
+import { DIFF } from "../../data/difficultyMetadata.js";
+import { GENERATION_DIFFICULTIES } from "../../data/generationSettings.js";
+import { FINAL_SLOT_ORDER } from "../../services/finalChart.js";
+import { PartIcon, PARTS } from "./parts.jsx";
 import { t } from "../../i18n/index.js";
 
 // The generated cover a song without album art gets in the Library and its
@@ -111,7 +115,102 @@ function CoverMenu({ artUrl, children }) {
   );
 }
 
-export default function ProjectBar({ project }) {
+// The song's parts. Each pill carries its final slots as four dots, so what
+// the song still needs reads at a glance. When the title would get less than
+// TITLE_ROOM, the pills drop their names (still in the tooltip).
+const TITLE_ROOM = 260;
+
+function PartSwitch({ parts, disabled, compact }) {
+  return (
+    <div className={"part-switch" + (compact ? " compact" : "")} role="tablist" aria-label={t("Part")}>
+      {PARTS.map((item) => {
+        const slots = parts.slotsByPart[item.id] || {};
+        const filled = FINAL_SLOT_ORDER.filter((difficulty) => slots[difficulty]);
+        const summary = !item.ready
+          ? t("coming later")
+          : filled.length
+            ? filled.map((difficulty) => DIFF[difficulty]?.name || difficulty).join(", ")
+            : t("nothing in the final chart yet");
+        return (
+          <button
+            key={item.id}
+            role="tab"
+            aria-selected={parts.part === item.id}
+            aria-label={t(item.label)}
+            className={"part-pill" + (parts.part === item.id ? " active" : "")}
+            onClick={() => parts.setPart(item.id)}
+            disabled={disabled || !item.ready}
+            title={t("{part}: {summary}", { part: t(item.label), summary })}
+          >
+            <PartIcon part={item.id} />
+            <span className="part-name">{t(item.label)}</span>
+            <span className="part-dots" aria-hidden="true">
+              {FINAL_SLOT_ORDER.map((difficulty) => (
+                <i
+                  key={difficulty}
+                  className={slots[difficulty] ? `on tone-${GENERATION_DIFFICULTIES.find((option) => option.id === difficulty)?.tone || "red"}` : ""}
+                />
+              ))}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+// Whether the part pills should drop their names: measured against the bar,
+// with the full pills' width remembered from when they last showed names.
+let measureCanvas = null;
+function textWidth(input) {
+  if (!input) return 0;
+  measureCanvas ||= document.createElement("canvas");
+  const ctx = measureCanvas.getContext("2d");
+  ctx.font = getComputedStyle(input).font;
+  return ctx.measureText(input.value || input.placeholder || "").width + 20;
+}
+
+function useCompactParts(barRef, title, artist) {
+  const [compact, setCompact] = useState(false);
+  const fullWidth = useRef(0);
+  const measureRef = useRef(() => {});
+  // A short title fits beside named pills on a narrower bar.
+  useLayoutEffect(() => measureRef.current(), [title, artist]);
+  useLayoutEffect(() => {
+    const bar = barRef.current;
+    if (!bar || typeof ResizeObserver === "undefined") return undefined;
+    const measure = () => {
+      const pills = bar.querySelector(".part-switch");
+      if (!pills) return;
+      if (!pills.classList.contains("compact")) fullWidth.current = pills.offsetWidth;
+      // The title and the actions split the space the pills leave (both
+      // grow from zero); the actions never get less than their buttons.
+      const style = getComputedStyle(bar);
+      const gap = parseFloat(style.columnGap || 0) || 0;
+      const art = bar.querySelector(".bar-pop-wrap")?.offsetWidth || 0;
+      const actions = bar.querySelector(".project-bar-actions");
+      const actionButtons = actions ? [...actions.children] : [];
+      const actionsWidth = actionButtons.reduce((sum, child) => sum + child.offsetWidth, 0)
+        + Math.max(0, actionButtons.length - 1) * (parseFloat(actions ? getComputedStyle(actions).columnGap : 0) || 0);
+      const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+      const free = bar.clientWidth - padding - gap * (bar.children.length - 1) - art - fullWidth.current;
+      const room = free - Math.max(actionsWidth, free / 2);
+      const need = Math.min(TITLE_ROOM, Math.max(
+        textWidth(bar.querySelector(".project-title-input")),
+        textWidth(bar.querySelector(".project-artist-input"))
+      ));
+      setCompact(room < need);
+    };
+    measureRef.current = measure;
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, [barRef]);
+  return compact;
+}
+
+export default function ProjectBar({ project, parts }) {
   const {
     songId,
     details,
@@ -134,9 +233,11 @@ export default function ProjectBar({ project }) {
   const generatedCover = useGeneratedCover(details, !albumUrl && Boolean(songId || sourceAudioFile), typing);
   const artUrl = albumUrl || generatedCover?.url;
   const coverProps = { hasOwnCover: Boolean(albumUrl), busy, onPick: pickAlbumArt, onClear: clearAlbumArt };
+  const barRef = useRef(null);
+  const compactParts = useCompactParts(barRef, details.title, details.artist);
 
   return (
-    <header className="project-bar">
+    <header className="project-bar" ref={barRef}>
       <CoverMenu artUrl={artUrl}><CoverButtons {...coverProps} /></CoverMenu>
 
       <div className="project-id" onFocus={() => setTyping(true)} onBlur={() => setTyping(false)}>
@@ -157,6 +258,8 @@ export default function ProjectBar({ project }) {
           aria-label={t("Artist")}
         />
       </div>
+
+      {parts && <PartSwitch parts={parts} compact={compactParts} disabled={!project.hasMedia || project.busyAction === "generating"} />}
 
       <div className="project-bar-actions">
         <BarPopover icon={<I.music />} label={t("Song")} isSet={Boolean(sourceAudioFile)} className="song-pop">

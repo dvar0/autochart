@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import useCoverAccent from "../../hooks/useCoverAccent.js";
 import { coverArtSeed } from "../../lib/coverArt/render.js";
 import useGenerateProject from "./useGenerateProject.js";
+import useParts from "./parts.jsx";
+import { DrumEditRail, DrumEditTimeline } from "./DrumStage.jsx";
+import { FINAL_SLOT_ORDER, getVersionDifficulty } from "../../services/finalChart.js";
 import ProjectBar from "./ProjectBar.jsx";
 import PreviewStage from "./PreviewStage.jsx";
 import TakesDeck from "./TakesDeck.jsx";
@@ -27,6 +30,7 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
   const project = useGenerateProject({ importedSong, onSaved, onGeneratedSong, onProjectIdentified, visible: active });
   const highwayRef = useRef(null);
   const ws = useEditWorkspace(project, highwayRef, active);
+  const parts = useParts(project);
 
   // The rail wears the song's color, as the Library's panel does. The color
   // settles once typing pauses, so each keystroke doesn't draw a cover.
@@ -95,21 +99,32 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
   }
 
   const editing = project.workTab !== "generate";
+  // Drums on Inpaint or Edit show a still piano roll of the take picked for
+  // the difficulty being edited.
+  const drumTake = parts.drums.takes.find((take) => take.id === parts.drums.selectedId) || null;
+  const drumDifficulty = drumTake
+    ? FINAL_SLOT_ORDER.find((difficulty) => parts.slotsByPart.drums[difficulty] === drumTake.id) || getVersionDifficulty(drumTake)
+    : parts.editDifficulty;
   return (
     <div className="ac-body">
       <div className="main" style={{ padding: 0 }}>
         <div className={"gen-screen" + (editing ? " is-editing" : "")} data-tab={project.workTab} style={{ "--art-accent": tint }}>
-          <ProjectBar project={project} />
-          <PreviewStage project={project} ws={ws} highwayRef={highwayRef} onOpenSongFolders={onOpenSongFolders} />
-          {editing ? (
+          <ProjectBar project={project} parts={parts} />
+          <PreviewStage project={project} parts={parts} ws={ws} highwayRef={highwayRef} onOpenSongFolders={onOpenSongFolders} />
+          {editing && !parts.isGuitar ? (
+            <>
+              <DrumEditTimeline take={drumTake} difficulty={drumDifficulty} />
+              <DrumEditRail project={project} take={drumTake} difficulty={drumDifficulty} />
+            </>
+          ) : editing ? (
             <>
               <EditTimeline project={project} ws={ws} />
               <EditInspector project={project} ws={ws} />
             </>
           ) : (
             <>
-              {project.hasMedia && <TakesDeck project={project} />}
-              <Console project={project} />
+              {project.hasMedia && <TakesDeck project={project} parts={parts} />}
+              <Console project={project} parts={parts} />
               {project.hasMedia && project.advancedSettingsOpen && <MoreSettings project={project} />}
             </>
           )}

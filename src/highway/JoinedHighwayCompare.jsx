@@ -13,23 +13,8 @@ import { t } from "../i18n/index.js";
 import HighwayBackground from "./HighwayBackground.jsx";
 import { annotateNotes, markStarNotes, resolveStarPhrases } from "./noteFlags.js";
 import { hasElectronLibrary } from "../services/runtimeBridge.js";
-
-const HIGHWAY_TILT_KEY = "highway.tilt";
-const DEFAULT_HIGHWAY_TILT = 1.75;
-const MIN_HIGHWAY_TILT = 0.5;
-const MAX_HIGHWAY_TILT = 4;
-
-function loadHighwayTilt() {
-  try {
-    const n = Number(localStorage.getItem(HIGHWAY_TILT_KEY));
-    return Number.isFinite(n) && n >= MIN_HIGHWAY_TILT && n <= MAX_HIGHWAY_TILT
-      ? n
-      : DEFAULT_HIGHWAY_TILT;
-  } catch {
-    return DEFAULT_HIGHWAY_TILT;
-  }
-}
-
+import { stemStyleFor, useStemStyles } from "./stemStyle.js";
+import { highwayTilt, useHighwaySettings } from "./HighwaySettingsMenu.jsx";
 
 function computeBeats(tempoMap, resolution, endTime) {
   const beats = [];
@@ -56,7 +41,8 @@ function cloneRenderableNotes(track, starPhrases) {
     sustainHoldGraceUntil: 0,
     visualHeld: false,
   }));
-  annotateNotes(notes, track?.song?.resolution || 192);
+  // HOPOs and taps are guitar's; drums keep their notes as charted.
+  if (track?.instrument !== "drums") annotateNotes(notes, track?.song?.resolution || 192);
   markStarNotes(notes, starPhrases || []);
   return notes;
 }
@@ -65,9 +51,10 @@ function prepareRenderState(chart, canvas, index) {
   if (!chart?.track || !canvas) return null;
   const inElectron = hasElectronLibrary();
   const renderer = new HighwayRenderer(canvas, {
-    zMax: loadHighwayTilt(),
+    zMax: highwayTilt(),
     effectProfile: inElectron ? "rich" : "lite",
   });
+  renderer.setInstrument(chart.track.instrument === "drums" ? "drums" : "guitar");
   const starPhrases = resolveStarPhrases(chart.track.starPower, chart.track.tempoMap);
   const notes = cloneRenderableNotes(chart.track, starPhrases);
   const lastTime = notes.length ? notes[notes.length - 1].endTime : 0;
@@ -132,6 +119,7 @@ function advanceVisualState(state, chartTime) {
     note.visualHeld = note.sustain > 0 && note.endTime > chartTime;
     const lanes = note.open ? [0, 1, 2, 3, 4] : note.frets;
     for (const lane of lanes) state.renderer.flashLane(lane, note.time);
+    if (note.kick) state.renderer.flashLane("kick", note.time);
     state.noteCursor += 1;
   }
 }
@@ -201,6 +189,7 @@ function JoinedHighwayCompare(
     // "side": all highways in one row. "grid": two per row, tiled.
     layout = "side",
     audioBuffer,
+    audioStream = null,
     background,
     muted = false,
     volume = 1,
@@ -210,6 +199,11 @@ function JoinedHighwayCompare(
     videoOffset = 0,
     onProgress,
     onPlayingChange,
+    // A stem drawn under every lane's notes ({ graph, ids, offset, wave },
+    // as HighwayPreview takes it); each chart's stemShift moves it onto that
+    // take's own timing. stageControls: the stems' pill.
+    stemGraph = null,
+    stageControls = null,
   },
   ref
 ) {
@@ -224,6 +218,15 @@ function JoinedHighwayCompare(
   const onProgressRef = useRef(onProgress);
   const onPlayingChangeRef = useRef(onPlayingChange);
 
+  const stemStyles = useStemStyles();
+  const stemStyle = stemStyleFor(stemStyles, stemGraph?.ids);
+  const audioBufferRef = useRef(audioBuffer);
+  audioBufferRef.current = audioBuffer;
+  const audioStreamRef = useRef(audioStream);
+  audioStreamRef.current = audioStream;
+  const loadedAudioRef = useRef(null);
+  // Decoded audio by its bytes, so going back to a stem heard before is instant.
+  const decodedAudioRef = useRef(new WeakMap());
   const [ready, setReady] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState({ time: initialTime, duration: 0 });
@@ -232,6 +235,7 @@ function JoinedHighwayCompare(
     ? Math.max(0, Number(videoOffset))
     : 0;
 
+  const hasAudio = Boolean(audioBuffer);
   const visibleCharts = charts.slice(0, 4).filter((chart) => chart?.track);
   const chartsKey = useMemo(
     () =>
@@ -371,6 +375,7 @@ function JoinedHighwayCompare(
       isReady: () => ready,
       isPlaying: () => Boolean(engineRef.current?.running),
       getProgress: () => progress,
+      getTime: () => engineRef.current?.chartTime || 0,
     }),
     [pausePreview, playPreview, progress, ready, redrawCurrent, restartPreview, seekPreview]
   );
@@ -388,7 +393,8 @@ function JoinedHighwayCompare(
       cancelled = true;
     };
 
-    if (!audioBuffer) {
+    const startAudio = audioBufferRef.current;
+    if (!startAudio) {
       setError(t("Audio is not loaded for this project."));
       return () => {
         cancelled = true;
@@ -404,6 +410,7 @@ function JoinedHighwayCompare(
     engineRef.current = engine;
     engine.setMuted(muted);
     engine.setVolume(volume);
+    engine.setStream(audioStreamRef.current);
     engine.onProgress = (time, duration) => {
       const next = { time, duration };
       setProgress(next);
@@ -417,8 +424,10 @@ function JoinedHighwayCompare(
 
     (async () => {
       try {
-        await engine.loadAudio(audioBuffer);
+        await engine.loadAudio(startAudio);
         if (cancelled) return;
+        loadedAudioRef.current = startAudio;
+        decodedAudioRef.current.set(startAudio, { engine, decoded: engine.buffer });
 
         const states = visibleCharts
           .map((chart, index) => prepareRenderState(chart, canvasRefs.current[index], index))
@@ -455,7 +464,58 @@ function JoinedHighwayCompare(
       if (adapterRef.current === adapter) adapterRef.current = null;
       statesRef.current = [];
     };
-  }, [audioBuffer, chartsKey, playPreview, setPlayingState, stopEngine, syncVideo]);
+  }, [hasAudio, chartsKey, playPreview, setPlayingState, stopEngine, syncVideo]);
+
+  // A stem picked (or put back) swaps the audio in place: same time, still
+  // playing if it was. Its timing matches the song's, so nothing moves.
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!ready || !engine || !audioBuffer || loadedAudioRef.current === audioBuffer) return undefined;
+    let cancelled = false;
+    (async () => {
+      try {
+        const cached = decodedAudioRef.current.get(audioBuffer);
+        let decoded = cached?.engine === engine ? cached.decoded : null;
+        if (!decoded) {
+          decoded = await engine.decodeAudio(audioBuffer);
+          decodedAudioRef.current.set(audioBuffer, { engine, decoded });
+        }
+        if (cancelled) return;
+        engine.swapBuffer(decoded);
+        loadedAudioRef.current = audioBuffer;
+      } catch (err) {
+        if (!cancelled) setError(err.message || String(err));
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [audioBuffer, ready]);
+
+  useEffect(() => { engineRef.current?.setStream(audioStream); }, [audioStream, ready]);
+
+  useEffect(() => {
+    for (const state of statesRef.current) {
+      const shift = Number(state.stemShift) || 0;
+      const wave = stemGraph?.wave ? { ...stemGraph.wave, offset: stemGraph.wave.offset + shift } : null;
+      state.renderer.setStemGraph(stemGraph?.graph || null, (stemGraph?.offset || 0) + shift, stemStyle, wave);
+    }
+    // Paused, the boards redraw until the stems' crossfade is done.
+    let raf = 0;
+    const step = () => {
+      const engine = engineRef.current;
+      if (engine?.running) return;
+      adapterRef.current?.draw(engine?.chartTime || 0);
+      if (statesRef.current.some((state) => state.renderer.stemFading())) raf = requestAnimationFrame(step);
+    };
+    step();
+    return () => cancelAnimationFrame(raf);
+  }, [stemGraph, stemStyle, ready]);
+
+  // Tilt is shared with the single preview's Highway settings.
+  const { tilt } = useHighwaySettings();
+  useEffect(() => {
+    for (const state of statesRef.current) state.renderer.setPerspective(tilt);
+    if (!engineRef.current?.running) adapterRef.current?.draw(engineRef.current?.chartTime || 0);
+  }, [tilt, ready]);
 
   useEffect(() => {
     const node = stageRef.current;
@@ -522,6 +582,7 @@ function JoinedHighwayCompare(
           <div className="highway-empty highway-loading">{t("Loading compare…")}</div>
         )}
         {error && <div className="highway-empty play-error">{error}</div>}
+        {stageControls}
       </div>
     </div>
   );

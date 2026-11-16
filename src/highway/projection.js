@@ -6,7 +6,9 @@ export const LANE_COLORS = FRET_COLORS;
 // Builds a projector for a given canvas size. Returns geometry helpers in CSS
 // pixels. `lookAhead` is how many seconds of chart are visible from the strike
 // line to the horizon — effectively the scroll speed.
-export function createProjection(width, height, lookAhead = 1.4, zMax = 1.75) {
+// `laneCount` is 5 for guitar and 4 for drums; the board keeps its width and
+// the lanes share it.
+export function createProjection(width, height, lookAhead = 1.4, zMax = 1.75, laneCount = LANE_COUNT) {
   // Cap the board's *design* size. On a large/fullscreen canvas the raw
   // dimensions would make the board both oversized and steeply raked (it would
   // span 20%→90% of a 1080p+ height). Clamping to a comfortable design area and
@@ -29,8 +31,9 @@ export function createProjection(width, height, lookAhead = 1.4, zMax = 1.75) {
 
   // Half-width of the playable board at the strike line.
   const halfWidthNear = designW * 0.35;
-  const laneSpacingNear = (halfWidthNear * 2) / LANE_COUNT;
-  const gemRadiusNear = laneSpacingNear * 0.4;
+  const laneSpacingNear = (halfWidthNear * 2) / laneCount;
+  // Gems keep the guitar size on four lanes too, so drums don't balloon.
+  const gemRadiusNear = ((halfWidthNear * 2) / LANE_COUNT) * 0.4;
 
   const baseStrikeY = offsetY + designH * 0.8;
   const maxStrikeY = height - gemRadiusNear * 0.75;
@@ -49,7 +52,7 @@ export function createProjection(width, height, lookAhead = 1.4, zMax = 1.75) {
 
   // Lane center x at the near (strike) plane, before perspective scaling.
   function laneCenterNear(lane) {
-    return centerX + (lane + 0.5 - LANE_COUNT / 2) * laneSpacingNear;
+    return centerX + (lane + 0.5 - laneCount / 2) * laneSpacingNear;
   }
 
   // depth (seconds ahead of playhead, normalized by lookAhead) -> screen scale + y.
@@ -86,6 +89,7 @@ export function createProjection(width, height, lookAhead = 1.4, zMax = 1.75) {
     horizonY,
     strikeY,
     lookAhead,
+    laneCount,
     laneSpacingNear,
     halfWidthNear,
     scaleFar,

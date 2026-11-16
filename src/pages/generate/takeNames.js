@@ -30,7 +30,13 @@ function madeElsewhere(version) {
   return version?.source === "imported-chart" || !version?.settings?.generation;
 }
 
+// A name the person gave the take, which wins over any made-up one.
+export function customTakeName(version) {
+  return String(version?.meta?.customName || "").trim();
+}
+
 export function takeTitle(version, generators = []) {
+  if (customTakeName(version)) return customTakeName(version);
   const name = String(version?.name || "");
   // Names the app gave charts it didn't write show in the current language.
   if (madeElsewhere(version)) return IMPORTED_NAMES[name]?.() || name;
@@ -52,6 +58,7 @@ export function takeNumber(version, index) {
 // were made; it's rebuilt from the take's settings so it reads in the current
 // language. Other names show as they are.
 export function takeCardName(version, generators = []) {
+  if (customTakeName(version)) return customTakeName(version);
   const name = String(version?.name || "");
   const edit = name.match(/^(.*?)\s+Edit\s+(\d+)$/i);
   const base = edit ? edit[1] : name;

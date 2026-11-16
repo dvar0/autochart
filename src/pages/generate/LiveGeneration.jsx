@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import HighwayPreview from "../../highway/HighwayPreview.jsx";
 import useSpaceToPlay from "../../hooks/useSpaceToPlay.js";
 import LiveNoteStrip from "./LiveNoteStrip.jsx";
@@ -8,6 +9,7 @@ import { scoreStatus } from "./liveDiffusion.js";
 import { describeRunStage, runDownload, runHeadline, runProgressPercent, runIsStreaming, runIsSeparating } from "./GenerationProgress.jsx";
 import { BETA_MODELS, MODEL_FAMILIES } from "../../data/modelFamilies.js";
 import { I } from "../../icons.jsx";
+import { StageStemChips, useStageStems } from "./StageStems.jsx";
 import { t, tn } from "../../i18n/index.js";
 
 // The diffusion board's status line, translated (liveDiffusion.scoreStatus).
@@ -85,8 +87,11 @@ function liveCompareOffset(project, liveAudioLead) {
 // switching tabs never moves the playhead or stops playback.
 // `resume` is where the stage picks up after it was swapped out for a
 // compare: { time, playing }.
-export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, editTrack = null, resume = null, onProgress }) {
-  const isLive = project.showingLiveStage;
+// partTrack: another part's take (drums), shown on this same highway so
+// switching parts swaps the notes without rebuilding the board or decoding
+// the song again. It plays over the song itself, with no lead-in.
+export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, editTrack = null, partTrack = null, editing: editingProp, resume = null, onProgress, stemSlot = null }) {
+  const isLive = project.showingLiveStage && !partTrack;
   const live = project.liveGeneration;
   const phase = liveBoardPhase(project);
   const pct = livePercent(project);
@@ -123,7 +128,7 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
   }, [scoreOn]);
   const ownHighwayRef = useRef(null);
   const highwayRef = sharedHighwayRef || ownHighwayRef;
-  const editing = Boolean(editTrack);
+  const editing = editingProp ?? Boolean(editTrack);
 
   // The board plays the run's own analysis audio when it's available. For a
   // lead-in run that is the PADDED source, so live playback shares the final
@@ -198,6 +203,15 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
     }
   }, [livePlaying, isLive]);
 
+  // The stems on the stage: what's picked plays and is drawn on the board.
+  const shownTrack = isLive ? live?.track || null : partTrack || editTrack || project.track;
+  const stems = useStageStems(project, {
+    takeLead: partTrack ? 0 : Number(project.audioLeadInSeconds) || 0,
+    chartOffset: Number(shownTrack?.song?.offset) || 0,
+    enabled: !isLive,
+  });
+  const takeAudio = partTrack ? project.songBytes || project.audioBuffer : project.audioBuffer;
+
   // Retain the transport while replacement audio loads, but stop it once the
   // cache read fails: the previous buffer may belong to a different timeline.
   if (!isLive && project.previewAudioError) {
@@ -215,10 +229,11 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
           <>
             <HighwayPreview
               ref={highwayRef}
-              track={isLive ? live.track : editTrack || project.track}
-              audioBuffer={isLive ? liveAudioBuffer : project.audioBuffer}
-              audioLeadInSeconds={isLive ? liveAudioLead : project.audioLeadInSeconds}
-              videoOffset={isLive ? liveAudioLead : project.activeVideoOffset}
+              track={shownTrack}
+              audioBuffer={isLive ? liveAudioBuffer : takeAudio}
+              audioStream={isLive ? null : stems.audioStream}
+              audioLeadInSeconds={isLive ? liveAudioLead : partTrack ? 0 : project.audioLeadInSeconds}
+              videoOffset={isLive ? liveAudioLead : partTrack ? 0 : project.activeVideoOffset}
               background={project.background}
               className={isLive ? "live-stage-highway" : "single-preview"}
               initialTime={resume?.time || 0}
@@ -234,6 +249,14 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
               hideTransport={editing || (isLive && !livePlaying)}
               hideControls={isLive}
               visualOnly={isLive && !livePlaying}
+              stemGraph={isLive ? null : stems.stemGraph}
+              // The stems sit in the stage's top row; in full screen that row
+              // is gone, so they go on the highway itself.
+              stageControls={isLive ? null : (fullscreen) => (
+                fullscreen
+                  ? <StageStemChips stems={stems} highwayRef={highwayRef} />
+                  : stemSlot ? createPortal(<StageStemChips inline stems={stems} highwayRef={highwayRef} />, stemSlot) : null
+              )}
             />
             {isLive && !livePlaying && (
               <button
@@ -249,7 +272,7 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
         ) : download ? (
           <StageSignal mode={signalMode(phase)} />
         ) : null}
-        {scoreShown && <LiveScore map={project.genRun?.map || null} score={score} writer={writer} leaving={!scoreOn} />}
+        {scoreShown && <LiveScore map={project.genRun?.map || null} score={score} writer={writer} drums={project.genRun?.part === "drums"} leaving={!scoreOn} />}
         {isLive && (
           // The step and how far the whole run is, the same words and number
           // as the progress panel. The board lays its rows out below it.

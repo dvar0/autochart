@@ -2639,6 +2639,67 @@ video.bg-layer {
   margin-top: 3px;
 }
 .settings-row .calib { justify-content: flex-end; }
+/* Stem view: which stem (a select over a button-looking label, like the
+   language picker), then its styles, each drawn small. */
+.settings-row.stem-view-head { padding-bottom: 8px; }
+.stem-view-picker {
+  position: relative;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px;
+  border-radius: var(--r-box);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+.stem-view-picker .stage-stem-icon { width: 16px; height: 16px; color: var(--stem); }
+.stem-view-picker .stem-view-chevron { width: 12px; height: 12px; opacity: .6; }
+.stem-view-picker select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.stem-view-picker:focus-within { outline: 2px solid var(--purple-bri); outline-offset: 2px; }
+.stem-view-styles {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  padding-bottom: 10px;
+}
+.stem-view-style {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  padding: 4px 4px 6px;
+  border: var(--bw) solid transparent;
+  border-radius: var(--r-box);
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color .12s, color .12s, background .12s;
+}
+.stem-view-style canvas {
+  width: 100%;
+  height: 64px;
+  display: block;
+  border-radius: calc(var(--r-box) - 2px);
+  background: #0b0f1a;
+}
+.stem-view-style:not(.on):hover { background: var(--surface-2); color: var(--text); }
+.stem-view-style.on { border-color: var(--purple); color: var(--purple); }
 @media (prefers-reduced-motion: reduce) {
   .highway-settings-panel,
   .import-notice { animation: none; }
@@ -2985,6 +3046,233 @@ video.bg-layer {
 }
 .stage-edit-meta { flex: none; color: rgba(245, 248, 255, 0.62); font-weight: 500; }
 .stage-edit-meta.busy { color: var(--purple-bri); }
+/* The stems on the stage's right edge: pick one to hear it and see it on the
+   board. Three looks being compared: a quiet text column, an icon column,
+   and a single chip that opens the list. */
+.stage-stems {
+  position: absolute;
+  z-index: 6;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+}
+.stage-stems.is-off { opacity: .5; }
+.stage-stem {
+  --lvl: 0;
+  appearance: none;
+  position: relative;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 7px;
+  overflow: hidden;
+  background: transparent;
+  color: rgba(245, 248, 255, 0.5);
+  font: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: background .15s, color .15s, opacity .15s;
+}
+.stage-stem:disabled { cursor: default; opacity: .4; }
+.stage-stem-meter {
+  position: absolute;
+  left: 9px;
+  bottom: 2px;
+  width: calc(var(--lvl) * (100% - 18px));
+  height: 2px;
+  border-radius: 1px;
+  background: var(--stem);
+  opacity: 0;
+  pointer-events: none;
+}
+.stage-stem.on .stage-stem-meter { opacity: .9; }
+.stage-stem-swatch {
+  position: relative;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--stem);
+  opacity: .75;
+}
+.stage-stem .cta-spinner { position: relative; flex: none; width: 9px; height: 9px; border-width: 2px; color: var(--stem); }
+.stage-stem-name { position: relative; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Quiet: names on the board itself, no box. Only the picked one is lit. */
+.stage-stems.look-quiet { width: 96px; }
+.look-quiet .stage-stem { text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7); }
+.look-quiet .stage-stem:not(:disabled):not(.on):hover { background: rgba(5, 8, 16, 0.55); color: #fff; }
+.look-quiet .stage-stem.on {
+  background: color-mix(in srgb, var(--stem) 24%, rgba(5, 8, 16, 0.7));
+  color: #fff;
+  text-shadow: none;
+}
+.look-quiet .stage-stem.on .stage-stem-swatch { opacity: 1; box-shadow: 0 0 8px var(--stem); }
+
+/* Icons: one round mark per stem; the picked one fills with its color and
+   shows its name. */
+.stage-stems.look-icons { align-items: flex-end; gap: 4px; }
+.look-icons .stage-stem {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  justify-content: center;
+  overflow: visible;
+  border-radius: 50%;
+  background: rgba(245, 248, 255, 0.06);
+  color: color-mix(in srgb, var(--stem) 75%, #8a93ad);
+}
+.look-icons .stage-stem-icon { width: 17px; height: 17px; flex: none; }
+.look-icons .stage-stem-name {
+  position: absolute;
+  right: calc(100% + 6px);
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(5, 8, 16, 0.72);
+  color: #fff;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .15s;
+}
+.look-icons .stage-stem:not(:disabled):hover .stage-stem-name,
+.look-icons .stage-stem.on .stage-stem-name { opacity: 1; }
+.look-icons .stage-stem:not(:disabled):not(.on):hover { color: var(--stem); background: rgba(5, 8, 16, 0.75); }
+.look-icons .stage-stem.on { background: var(--stem); color: #0b0f1a; box-shadow: 0 0 12px color-mix(in srgb, var(--stem) 55%, transparent); }
+.look-icons .stage-stem-meter { display: none; }
+.look-icons .stage-stem .cta-spinner { position: absolute; inset: -3px; width: auto; height: auto; color: var(--stem); }
+
+/* Menu: one chip saying what's heard; the list opens under it. */
+.stage-stems.look-menu { top: 12px; transform: none; width: 118px; }
+.stage-stems-current {
+  --lvl: 0;
+  appearance: none;
+  position: relative;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 8px 0 10px;
+  border: 0;
+  border-radius: var(--r-box);
+  overflow: hidden;
+  background: rgba(5, 8, 16, 0.66);
+  color: rgba(245, 248, 255, 0.82);
+  font: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+.stage-stems-current:disabled { cursor: default; }
+.stage-stems-current:not(:disabled):hover,
+.look-menu.is-open .stage-stems-current { color: #fff; background: rgba(5, 8, 16, 0.82); }
+.stage-stems-current.on { color: #fff; }
+.stage-stems-current.on .stage-stem-meter { opacity: .9; }
+.stage-stems-current .stage-stem-name { flex: 1; }
+.stage-stems-chev { flex: none; width: 13px; height: 13px; opacity: .7; transition: transform .15s; }
+.look-menu.is-open .stage-stems-chev { transform: rotate(180deg); }
+.stage-stems-menu {
+  margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  border-radius: var(--r-box);
+  background: rgba(5, 8, 16, 0.82);
+  animation: ac-panel-reveal .14s cubic-bezier(.2,.7,.2,1);
+  transform-origin: top right;
+}
+.stage-stems-menu .stage-stem { color: rgba(245, 248, 255, 0.72); }
+.stage-stems-menu .stage-stem:not(:disabled):not(.on):hover { background: rgba(245, 248, 255, 0.08); color: #fff; }
+.stage-stems-menu .stage-stem.on { background: color-mix(in srgb, var(--stem) 24%, transparent); color: #fff; }
+.stage-stems-menu .stage-stem.on .stage-stem-swatch { opacity: 1; }
+
+/* Pill: the stage's stem picker, a row of small dark keys like the stage's
+   other overlay controls. Closed it shows the picked stem's name and key; it
+   opens into every stem's key on hover (or a tap on the name). The picked
+   key is lit in its stem's color. */
+.stage-stems.look-pill {
+  top: 10px;
+  transform: none;
+  flex-direction: row;
+  align-items: center;
+  gap: 0;
+}
+.stage-stems-label,
+.look-pill .stage-stem {
+  height: 36px;
+  border-radius: var(--r-box);
+  background: rgba(5, 8, 16, 0.8);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+}
+.stage-stems-label {
+  appearance: none;
+  border: 0;
+  margin-right: 4px;
+  padding: 0 12px;
+  color: #fff;
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background .12s;
+}
+.stage-stems-label:not(:disabled):hover { background: rgba(5, 8, 16, 0.92); }
+.stage-stems-label:disabled { cursor: default; }
+.look-pill .stage-stem {
+  flex: none;
+  width: 36px;
+  padding: 0;
+  justify-content: center;
+  color: var(--stem);
+  transition: width .18s cubic-bezier(.2,.7,.2,1), margin .18s cubic-bezier(.2,.7,.2,1), opacity .15s, background .12s, color .12s;
+}
+.look-pill .stage-stem + .stage-stem { margin-left: 4px; }
+/* The mix's own color is too faint for an icon: it takes a light grey. */
+.look-pill .stage-stem[data-stem="mix"] { color: #c3c9db; }
+.look-pill .stage-stem:not(.on):not(.is-rest) { width: 0; margin-left: 0; opacity: 0; pointer-events: none; }
+.look-pill:not(.is-off):hover .stage-stem:not(.on):not(.is-rest),
+.look-pill:focus-within .stage-stem:not(.on):not(.is-rest),
+.look-pill.is-open .stage-stem:not(.on):not(.is-rest) { width: 36px; opacity: 1; pointer-events: auto; }
+.look-pill:not(.is-off):hover .stage-stem + .stage-stem,
+.look-pill:focus-within .stage-stem + .stage-stem,
+.look-pill.is-open .stage-stem + .stage-stem { margin-left: 4px; }
+.look-pill:not(.is-off):hover .stage-stem:disabled:not(.on),
+.look-pill.is-open .stage-stem:disabled:not(.on) { opacity: .4; }
+.look-pill .stage-stem-icon { width: 18px; height: 18px; flex: none; }
+.look-pill .stage-stem-name, .look-pill .stage-stem-meter { display: none; }
+.look-pill .stage-stem:not(:disabled):not(.on):hover,
+.look-pill .stage-stem:not(.on):focus-visible { background: color-mix(in srgb, var(--stem) 30%, rgb(5, 8, 16)); }
+.look-pill .stage-stem.on { background: var(--stem); color: #0b0f1a; }
+.look-pill .stage-stem .cta-spinner { position: absolute; inset: 4px; width: auto; height: auto; color: var(--stem); }
+
+/* In the stage's top row (the stems' slot), left of any stage actions. */
+.stage-stem-slot { display: flex; align-items: center; }
+.stage-stem-slot:empty { display: none; }
+.stage-stems.is-inline { position: relative; top: auto; right: auto; transform: none; }
+
+/* Icon menu: the menu, with the marks in place of the dots. */
+.look-iconmenu .stage-stems-current { padding-left: 8px; }
+.look-iconmenu .stage-stem-icon { width: 15px; height: 15px; flex: none; color: var(--stem); }
+.look-iconmenu .stage-stems-menu .stage-stem { gap: 8px; padding-left: 7px; }
+.look-iconmenu .stage-stems-menu .stage-stem.on .stage-stem-icon { color: #fff; }
+
+.preview.is-fullscreen .stage-stems { right: 20px; }
+@media (prefers-reduced-motion: reduce) {
+  .stage-stem, .look-pill .stage-stem, .look-icons .stage-stem-name, .stage-stems-chev { transition: none; }
+  .stage-stems-menu { animation: none; }
+}
 /* The compare lyric, under the labels: a chip at the center of the stage. */
 .compare-head-lyrics {
   position: absolute;
@@ -3009,12 +3297,13 @@ video.bg-layer {
 }
 .stage-overlay .segmented,
 .stage-overlay .compare-pill {
-  background: rgba(5, 8, 16, 0.66);
+  background: rgba(5, 8, 16, 0.8);
   color: rgba(245, 248, 255, 0.92);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
 }
 .stage-overlay .segmented button { color: rgba(245, 248, 255, 0.72); }
 .stage-overlay .segmented button.active { background: rgba(245, 248, 255, 0.16); color: #fff; box-shadow: none; }
-.stage-overlay .compare-pill:hover { background: rgba(5, 8, 16, 0.82); }
+.stage-overlay .compare-pill:hover { background: rgba(5, 8, 16, 0.92); }
 .single-chart-shell {
   flex: 1;
   min-height: 0;
@@ -3547,19 +3836,14 @@ video.bg-layer {
   position: absolute;
   z-index: 2;
   left: 12px;
-  top: 12px;
+  /* A row down: the stage's top row (stems, layout, close) runs over the
+     lanes. */
+  top: 46px;
   max-width: calc(100% - 24px);
   pointer-events: none;
 }
 .joined-compare-stage .highway-empty {
   z-index: 3;
-}
-/* The top-right chart's label stops short of the compare controls over it
-   (the layout switch and Close compare, with room for longer translations). */
-.joined-highway-grid.is-side .joined-highway-slot:last-child:not(:first-child) .joined-highway-label,
-.joined-highway-grid.is-grid:not(.joined-highway-grid-2) .joined-highway-slot:nth-child(2) .joined-highway-label,
-.joined-highway-grid.is-grid.joined-highway-grid-2 .joined-highway-slot:first-child .joined-highway-label {
-  max-width: max(34px, calc(100% - 24px - 300px));
 }
 .compare-badge,
 .version-badge {
@@ -7059,3 +7343,266 @@ a.release-link svg { width: 12px; height: 12px; }
 @media (prefers-reduced-motion: reduce) {
   .stem-row { transition: none; }
 }
+
+/* ── Parts: the song's instruments, in the project bar ─────────────────────
+   Soft pills like the rail's work tabs. Each carries its final slots as four
+   dots (E M H X), filled in the difficulty's solid colour. */
+.part-switch {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.part-pill {
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px 0 10px;
+  border: none;
+  border-radius: var(--r-box);
+  background: transparent;
+  color: var(--text-dim);
+  font-size: var(--fs-md);
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background .12s, color .12s;
+}
+.part-pill .part-icon { width: 17px; height: 17px; flex: none; }
+.part-pill:hover:not(.active):not(:disabled) { color: var(--text); background: var(--surface-2); }
+.part-pill.active { background: var(--purple-bg); color: var(--purple); }
+.part-pill:disabled { opacity: .55; cursor: not-allowed; }
+.part-dots {
+  display: inline-grid;
+  grid-template-columns: repeat(4, 6px);
+  gap: 3px;
+  margin-left: 2px;
+}
+.part-dots i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--border);
+}
+.part-dots i.on { box-shadow: none; }
+.part-dots i.on.tone-green { background: var(--green-solid); }
+.part-dots i.on.tone-amber { background: var(--amber-solid); }
+.part-dots i.on.tone-peach { background: var(--peach-solid); }
+.part-dots i.on.tone-red   { background: var(--red-solid); }
+
+/* ── Take stacks: a take and its edits share one card ──────────────────────
+   Closed, the versions behind it peek out as card edges on the right. Open,
+   the stack becomes a tray holding every version. */
+.take-stack {
+  flex: none;
+  position: relative;
+  display: flex;
+  gap: 10px;
+  margin-right: 13px;
+  border-radius: calc(var(--r-card) + 4px);
+}
+.take-stack::before,
+.take-stack::after {
+  content: "";
+  position: absolute;
+  z-index: 0;
+  top: 12px;
+  bottom: 12px;
+  right: -7px;
+  width: 40px;
+  border-radius: 0 var(--r-card) var(--r-card) 0;
+  background: color-mix(in srgb, var(--text) 9%, var(--surface));
+  pointer-events: none;
+}
+.take-stack[data-count="2"]::after {
+  top: 24px;
+  bottom: 24px;
+  right: -13px;
+  background: color-mix(in srgb, var(--text) 5%, var(--surface));
+}
+.take-stack[data-count="1"]::after { display: none; }
+.take-stack > .take-card { position: relative; z-index: 1; }
+.take-stack.open {
+  margin-right: 0;
+  padding: 0 6px;
+  margin-inline: -6px 0;
+  background: color-mix(in srgb, var(--purple-bg) 45%, transparent);
+}
+.take-stack.open::before,
+.take-stack.open::after { display: none; }
+.take-stack-toggle {
+  flex: none;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 7px;
+  border: none;
+  border-radius: var(--r-box);
+  background: var(--purple-bg);
+  color: var(--purple);
+  font: 700 var(--fs-xs) var(--font-mono);
+  cursor: pointer;
+  transition: .12s;
+}
+.take-stack-toggle svg { width: 13px; height: 13px; }
+.take-stack-toggle:hover,
+.take-stack-toggle.open { background: var(--purple); color: var(--purple-fg); }
+
+
+/* Short of room (a long title, more parts), the pills keep their icon and
+   dots and drop the name; the name stays in the tooltip. */
+.part-switch.compact .part-pill { gap: 6px; padding: 0 9px; }
+.part-switch.compact .part-name { display: none; }
+.part-pill:disabled .part-dots { visibility: hidden; }
+
+/* ── Takes: your own name, your own order ──────────────────────────────── */
+.take-name-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  margin: -1px 0;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--r-box);
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 var(--bw) var(--purple);
+  color: var(--text);
+  font: 700 var(--fs-sm) var(--font-ui, inherit);
+  outline: none;
+}
+.take-name-input::placeholder { color: var(--text-faint); font-weight: 600; }
+.takes-row > [data-stack-id] { user-select: none; -webkit-user-select: none; }
+.take-name-input { user-select: text; -webkit-user-select: text; }
+.take-card.is-dragging,
+.take-stack.is-dragging { opacity: .35; }
+/* The copy that follows the pointer while a take is dragged. */
+.take-drag-ghost {
+  position: fixed;
+  z-index: 1000;
+  margin: 0;
+  pointer-events: none;
+  opacity: .96;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, .35), 0 0 0 var(--bw) var(--purple);
+  border-radius: var(--r-card);
+  transition: none;
+}
+html.is-dragging-take,
+html.is-dragging-take * { cursor: grabbing !important; }
+/* Where a dragged take will land: a purple bar in the gap beside the take
+   it's over (inside the first take's edge, where the row would clip it). */
+.take-card.drop-before,
+.take-card.drop-after { position: relative; }
+.take-card.drop-before::before,
+.take-card.drop-after::before,
+.take-stack.drop-before > .take-card:first-child::before,
+.take-stack.drop-after > .take-card:last-of-type::before {
+  content: "";
+  position: absolute;
+  z-index: 3;
+  top: 8px;
+  bottom: 8px;
+  width: 4px;
+  border-radius: 2px;
+  background: var(--purple);
+  pointer-events: none;
+}
+.take-card.drop-before::before,
+.take-stack.drop-before > .take-card:first-child::before { left: -8px; }
+.take-card.drop-after::before { right: -8px; }
+.take-stack.drop-after > .take-card:last-of-type::before { right: -21px; }
+.takes-row > .take-card.drop-before:first-child::before,
+.takes-row > .take-stack.drop-before:first-child > .take-card:first-child::before { left: 3px; }
+
+/* ── Drum editing mock-up ──────────────────────────────────────────────── */
+.drum-edit-map { height: 36px; }
+.drum-roll {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  padding: 0 var(--sp-5) var(--sp-4);
+}
+.drum-roll-box {
+  min-height: 320px;
+  display: grid;
+  grid-template-columns: 72px 1fr;
+  border-radius: var(--r-card);
+  background: var(--surface);
+  overflow: hidden;
+}
+.drum-roll-labels { display: grid; grid-template-rows: repeat(5, 1fr); }
+.drum-roll-labels span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-left: 8px;
+  color: var(--text-dim);
+  font: 700 var(--fs-xs) var(--font-mono);
+}
+.drum-roll-labels span::before {
+  content: "";
+  width: 4px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--row);
+}
+.drum-roll-svg { grid-area: 1 / 2; width: 100%; height: 100%; display: block; color: var(--text); }
+.drum-roll-labels { grid-area: 1 / 1; }
+.drum-roll-notes { grid-area: 1 / 2; position: relative; }
+.drum-roll-notes i {
+  position: absolute;
+  width: 11px;
+  height: 18px;
+  margin: -9px 0 0 1px;
+  border-radius: 4px;
+  background: var(--row);
+  box-shadow: inset 0 -3px 0 rgba(0, 0, 0, .22);
+}
+.drum-roll-notes i.cymbal {
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 0;
+  border-radius: 3px;
+  transform: rotate(45deg) scale(.86);
+  box-shadow: 0 0 0 1.5px #fff;
+}
+.drum-roll-empty {
+  margin: 0;
+  min-height: 320px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border-radius: var(--r-card);
+  background: var(--surface);
+  color: var(--text-dim);
+  font-size: var(--fs-sm);
+}
+.drum-roll-empty b { color: var(--text); font-size: var(--fs-md); }
+.drum-edit-rail-part {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  column-gap: 8px;
+  row-gap: 2px;
+  font-size: var(--fs-md);
+  font-weight: 700;
+  color: var(--text);
+}
+.drum-edit-rail-part .part-icon { width: 18px; height: 18px; color: var(--purple); }
+.drum-edit-rail-take {
+  grid-column: 2;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-dim);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.insp-note-grid button:disabled { opacity: .5; cursor: default; background: var(--surface-2); color: var(--text); }
+.insp-note-grid button[data-tone="cymbal"] svg { color: var(--amber-solid); }
+.insp-note-grid button[data-tone="kick"] svg { color: #ff8a2a; }
+.drum-edit-note { margin: 2px 0 0; color: var(--text-faint); font-size: var(--fs-xs); }
