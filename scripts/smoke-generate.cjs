@@ -327,7 +327,7 @@ async function installIfNeeded(settings, args) {
   return { settings: runtimeSettings, scan: currentScan, hardware };
 }
 
-async function generationSettings(generatorId, difficulty, seed) {
+async function generationSettings(generator, difficulty, seed) {
   const modulePath = pathToFileURL(path.join(APP_ROOT, "src", "data", "generationSettings.js")).href;
   const generation = await import(modulePath);
   const controls = {
@@ -336,7 +336,9 @@ async function generationSettings(generatorId, difficulty, seed) {
     seedMode: "fixed",
     seed: String(seed),
   };
-  return generation.buildGenerationSettings({ generatorId, controls }).generation;
+  // The generator goes along as in the app, so a model that brings its own
+  // beat finder runs it.
+  return generation.buildGenerationSettings({ generatorId: generator.id, controls, generator }).generation;
 }
 
 function mimeForAudio(filePath) {
@@ -401,7 +403,7 @@ async function runGeneration(userData, settings, args) {
       }
     },
   };
-  const generation = await generationSettings(generator.id, args.difficulty, args.seed);
+  const generation = await generationSettings(generator, args.difficulty, args.seed);
   const jobId = randomUUID();
   const result = await withGenerationTimeout(jobId, sender, args.generationTimeoutSeconds, () => engineManager.generateChart(
     userData,
