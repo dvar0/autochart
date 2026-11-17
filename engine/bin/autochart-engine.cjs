@@ -1401,6 +1401,7 @@ async function generateOnnx(job, jobPath, { lifecycle = createGenerationLifecycl
       metadata: chartMetadata,
       difficulty: settings.difficulty,
       chartFormat: onnxLib.chartFormatOf(manifest),
+      instrument: onnxLib.instrumentOf(manifest),
     });
     await writeVerifiedAtomic(chartPath, chartText, {
       rootDirectory: outputDir,

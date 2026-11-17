@@ -20,6 +20,7 @@ import { disposeGpuTensor } from "./transcribe.mjs";
 import { stemLevels, framePower, melStemLevels } from "./songMap.mjs";
 import { separateMelStudent, studentRecipe, loadStudentSession, usesMelStudent } from "./stemStudent.mjs";
 import { averageMono } from "./resample.mjs";
+import { partTrackSection } from "../../../shared/chartWriter.js";
 import { NPS_BIN_COUNT, npsBin } from "../transcriberSettings.mjs";
 import {
   DRUM_INSTRUMENT, DRUM_VOCAB_KEYS, drumBeatHits, drumBoardNotes, drumChartText, drumDifficultyToken, drumHitCount, drumNoteLines,
@@ -168,6 +169,14 @@ function transcriberStageOf(manifest) {
 export function chartFormatOf(manifest) {
   if (isDrumModel(manifest)) return DRUM_INSTRUMENT;
   return transcriberStageOf(manifest).modelConfig?.chartFormat === "v2" ? "v2" : "v1";
+}
+
+// The part a model charts: "guitar", or another part's ("drums", "bass")
+// from its modelConfig.instrument. Bass uses the guitar's notes and tokens,
+// written in the bass track.
+export const BASS_INSTRUMENT = "bass";
+export function instrumentOf(manifest) {
+  return String(transcriberStageOf(manifest).modelConfig?.instrument || "guitar");
 }
 
 // The channels the transcriber reads, in order: "full" is the mix, the rest are stems.
@@ -503,7 +512,9 @@ async function transcribeBeatDiffusion({
   });
   const beatMelShape = [1, nBeats, channelOrder.length, 80, 32];
   const barStarts = barStartBeats(finalSyncLines, resolution, nBeats);
-  const live = diffusionEvents(onDiffusion, stage.structure);
+  // Bass: guitar notes, no structure writer (solo markers come with the notes).
+  const instrument = instrumentOf(manifest);
+  const live = diffusionEvents(onDiffusion, stage.structure, beatNotes, instrument);
   live.plan(nBeats, beatTimes, barStarts);
   const chartFormat = chartFormatOf(manifest);
 
@@ -554,6 +565,7 @@ async function transcribeBeatDiffusion({
       complete: done,
       done,
       phase,
+      ...(instrument !== "guitar" ? { instrument } : {}),
       committedBeats: done ? nBeats : Math.floor(fraction * nBeats),
       totalBeats: nBeats,
       tokenCount: 0,
@@ -599,6 +611,7 @@ async function transcribeBeatDiffusion({
   emitPartial({ phase: "done", fraction: 1, beats: null }, true);
   return {
     tokens,
+    ...(instrument !== "guitar" ? { instrument } : {}),
     stats: { generationSeconds: elapsed, nTokens: tokens.length, nBeats },
     device: executionProvider,
     structure,
@@ -819,7 +832,9 @@ export function chartLengthWarnings({ manifest, tokens, nBeats, beatTimes, audio
 
 // Tokens -> .chart text on the transcription's tempo map.
 // chartFormat: the model's (chartFormatOf).
-export function chartFromTokens({ tokens, structure, nBeats, resolution, syncLines, offset = 0, metadata, difficulty, chartFormat = "v1" }) {
+// instrument "bass" writes the notes in the bass track (e.g. ExpertDoubleBass)
+// with their solo markers; sections belong to the song, so they're left out.
+export function chartFromTokens({ tokens, structure, nBeats, resolution, syncLines, offset = 0, metadata, difficulty, chartFormat = "v1", instrument = "guitar" }) {
   if (chartFormat === DRUM_INSTRUMENT) {
     const beats = splitDrumStream(tokens);
     const { text, noteLineCount } = drumChartText(beats, { ...metadata, difficulty, resolution, syncLines, offset });
@@ -835,6 +850,8 @@ export function chartFromTokens({ tokens, structure, nBeats, resolution, syncLin
   const { events, issues } = stream.decodeTokens(tokens, { chartFormat });
   const rows = stream.eventsToChartNotes(events, resolution);
   const structureMarks = stream.decodeStructure(tokens, structure);
+  const bass = instrument === BASS_INSTRUMENT;
+  if (bass) structureMarks.sections = [];
   const { trackEvents, globalEvents } = stream.structureChartLines(structureMarks, resolution, nBeats);
   if (structure && structure.STAR_START_TOKEN != null) {
     structureMarks.starPower = decodeStarPower(tokens);
@@ -848,6 +865,7 @@ export function chartFromTokens({ tokens, structure, nBeats, resolution, syncLin
     offset,
     globalEvents,
     trackEvents,
+    ...(bass ? { track: partTrackSection(BASS_INSTRUMENT, difficulty) } : {}),
   });
   return { text, noteLineCount, events, issues, structureMarks };
 }

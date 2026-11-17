@@ -320,6 +320,53 @@
         "backend": "onnxruntime-node",
         "executionProvider": "cpu"
       }
+    },
+    {
+      "id": "autochart.fretformer.v3-bass-onnx",
+      "label": "Fretformer 3 Bass",
+      "titleTag": "Bass",
+      "badge": "Beta",
+      "description": "First bass model: the bass part with Fretformer 3's notes, style knobs and notes-per-second, drafted every beat together and the weakest bars redrawn. Uses Fretformer 3's stem model and beat finder.",
+      "status": "experimental",
+      "availability": "installed",
+      "platforms": [
+        "linux",
+        "darwin",
+        "win32"
+      ],
+      "capabilities": {
+        "instrument": "bass",
+        "difficulties": [
+          "easy",
+          "medium",
+          "hard",
+          "expert"
+        ],
+        "sustains": "never-strip",
+        "triples": true,
+        "requiresGpu": false,
+        "usesTimingCache": true,
+        "usesStemCache": true,
+        "descriptorKnobs": ["speed", "chords", "hopos", "taps", "movement"],
+        "npsKnob": true,
+        "autoKnobs": ["speed"],
+        "mdTiming": true,
+        "structureMarkers": ["solos"],
+        "liveScore": true
+      },
+      "separation": {
+        "model": "mel-student",
+        "stemSet": "mel_student",
+        "cacheSubdir": "stems_mel_student",
+        "stems": ["drums", "bass", "vocals", "guitar", "other", "piano"]
+      },
+      "models": {
+        "onnxFolder": "fretformer-v3-bass"
+      },
+      "runtime": {
+        "backend": "onnxruntime-node",
+        "executionProvider": "cpu"
+      }
     }
   ]
 }

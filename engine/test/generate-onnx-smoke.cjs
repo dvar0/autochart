@@ -449,9 +449,9 @@ async function main() {
 
   // notes.chart validation
   const chartText = await fs.readFile(result.chartPath, "utf8");
-  // A drum model writes the difficulty's drum part instead of guitar.
-  const drums = generator.capabilities?.instrument === "drums";
-  const noteSection = `${args.difficulty[0].toUpperCase()}${args.difficulty.slice(1)}${drums ? "Drums" : "Single"}`;
+  // A drum or bass model writes the difficulty's drum or bass part instead of guitar.
+  const partSuffix = { drums: "Drums", bass: "DoubleBass" }[generator.capabilities?.instrument] || "Single";
+  const noteSection = `${args.difficulty[0].toUpperCase()}${args.difficulty.slice(1)}${partSuffix}`;
   const parsed = parseChartForSmoke(chartText, noteSection);
   if (!parsed.sections[noteSection]) {
     throw new Error(`Chart has no [${noteSection}] section.`);

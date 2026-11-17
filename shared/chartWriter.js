@@ -5,6 +5,15 @@ const TRACK_SECTION_BY_DIFFICULTY = Object.freeze({
   expert: "ExpertSingle",
 });
 
+// A part's track section for a difficulty: guitar ExpertSingle, drums
+// ExpertDrums, bass ExpertDoubleBass.
+const PART_TRACK_SUFFIX = Object.freeze({ guitar: "Single", drums: "Drums", bass: "DoubleBass" });
+function partTrackSection(part = "guitar", difficulty = "expert") {
+  const name = String(difficulty || "expert").toLowerCase();
+  const diff = TRACK_SECTION_BY_DIFFICULTY[name] ? name : "expert";
+  return `${diff[0].toUpperCase()}${diff.slice(1)}${PART_TRACK_SUFFIX[part] || PART_TRACK_SUFFIX.guitar}`;
+}
+
 // Moonscraper-style readers treat quoted metadata as raw, line-oriented text;
 // they do not decode C-style escape sequences. Preserve quotes and backslashes
 // verbatim, but flatten line breaks so one value cannot create a new chart line.
@@ -78,6 +87,8 @@ function writeChartText(noteLines, {
 
 export {
   TRACK_SECTION_BY_DIFFICULTY,
+  PART_TRACK_SUFFIX,
+  partTrackSection,
   normalizeChartValue,
   writeChartText,
 };
