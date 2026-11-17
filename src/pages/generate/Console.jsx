@@ -86,11 +86,14 @@ function NpsField({ generator, value, difficulty, disabled, onChange }) {
 // The right rail: what to make (model, difficulty), how loose (sampling, style,
 // seed), lead-in, then a one-line summary of everything else, which lives in
 // the More settings sheet. Generations and final assembly live in the takes
-// deck, not here. On drums the same rail runs the drum model: it takes the
-// difficulty, sampling, seed and lead-in; style and NPS are off for it.
+// deck, not here. On drums or bass the same rail runs that part's model: it
+// takes the difficulty, sampling, seed and lead-in, and style and NPS where
+// the model has them (bass does, drums don't).
 export default function Console({ project, parts = null }) {
-  const onDrums = Boolean(parts && !parts.isGuitar);
-  const drumGenerator = onDrums ? project.drumGenerator || null : null;
+  const onPart = Boolean(parts && !parts.isGuitar);
+  const part = onPart ? parts.part : "guitar";
+  const partGenerator = onPart ? project.partGenerators?.[part] || null : null;
+  const onBass = part === "bass";
   const {
     hasMedia,
     busy,
@@ -122,18 +125,18 @@ export default function Console({ project, parts = null }) {
     keepSeparating,
     sourceAudioFile,
   } = project;
-  // What Generate runs: the picked guitar model, or the drum model.
-  const selectedGenerator = onDrums ? drumGenerator : project.selectedGenerator;
-  const selectedGeneratorSetup = onDrums ? drumGenerator?.setup || null : project.selectedGeneratorSetup;
-  const generatorId = onDrums ? drumGenerator?.id || "" : project.generatorId;
-  const modelDownload = onDrums ? null : project.modelDownload;
-  const reusedFrom = onDrums ? null : project.reusedFrom;
+  // What Generate runs: the picked guitar model, or the part's model.
+  const selectedGenerator = onPart ? partGenerator : project.selectedGenerator;
+  const selectedGeneratorSetup = onPart ? partGenerator?.setup || null : project.selectedGeneratorSetup;
+  const generatorId = onPart ? partGenerator?.id || "" : project.generatorId;
+  const modelDownload = onPart ? null : project.modelDownload;
+  const reusedFrom = onPart ? null : project.reusedFrom;
 
   const generating = busyAction === "generating";
   const stopping = Boolean(genRun?.stopping);
   const runActive = generating && genRun && !genRun.finishedAt;
 
-  const difficultyIds = onDrums ? generatorDifficultyIds(drumGenerator) : supportedDifficultyIds;
+  const difficultyIds = onPart ? generatorDifficultyIds(partGenerator) : supportedDifficultyIds;
   const visibleDifficulties = GENERATION_DIFFICULTIES.filter((option) =>
     difficultyIds?.includes(option.id)
   );
@@ -162,7 +165,9 @@ export default function Console({ project, parts = null }) {
       : !sourceAudioFile
         ? t("Choose a media file first.")
         : !generatorId
-          ? onDrums ? t("No drum model is installed.") : t("The chart generation engine is unavailable.")
+          ? onPart
+            ? onBass ? t("No bass model is installed.") : t("No drum model is installed.")
+            : t("The chart generation engine is unavailable.")
           : selectedGeneratorSetup?.ready === false
             ? selectedGeneratorSetup.message || t("Download the model in Settings.")
             : spaceShort
@@ -201,8 +206,8 @@ export default function Console({ project, parts = null }) {
           <>
             <div className="model-plate">
               <div className="model-plate-top">
-                {onDrums ? (
-                  <div className="model-plate-name">{drumGenerator?.label || t("No drum model")}</div>
+                {onPart ? (
+                  <div className="model-plate-name">{partGenerator?.label || (onBass ? t("No bass model") : t("No drum model"))}</div>
                 ) : generatorChoices.length > 1 ? (
                   <label className="model-plate-picker">
                     <select
@@ -416,8 +421,8 @@ export default function Console({ project, parts = null }) {
                     ? handleStopGenerate
                     : modelDownload
                       ? downloadSelectedModel
-                      : onDrums
-                        ? () => handleGenerate({ part: "drums", drumSlots: parts.slotsByPart.drums })
+                      : onPart
+                        ? () => handleGenerate({ part, partSlots: parts.slotsByPart[part] })
                         : () => handleGenerate()
                 }
                 disabled={
@@ -431,7 +436,7 @@ export default function Console({ project, parts = null }) {
                 title={generateDisabledReason || (modelDownload ? modelDownload.action : t("Generate a chart"))}
               >
                 {!generatorId && !runActive ? (
-                  onDrums ? t("No drum model") : t("Engine unavailable")
+                  onPart ? onBass ? t("No bass model") : t("No drum model") : t("Engine unavailable")
                 ) : modelDownload?.installing && !runActive ? (
                   <>
                     <ProgressRing value={modelDownload.percent} /> {modelDownload.percent != null ? t("Downloading {percent}%", { percent: modelDownload.percent }) : t("Downloading…")}
@@ -456,7 +461,7 @@ export default function Console({ project, parts = null }) {
                   </>
                 ) : (
                   <>
-                    <I.boltFill /> {onDrums ? t("Generate drums") : t("Generate chart")}
+                    <I.boltFill /> {onPart ? onBass ? t("Generate bass") : t("Generate drums") : t("Generate chart")}
                   </>
                 )}
               </button>

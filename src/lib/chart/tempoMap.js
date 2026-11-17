@@ -81,6 +81,28 @@ export function buildPlayableTrack(chart, difficulty = "expert") {
       `Difficulty "${difficulty}" not in chart (have: ${available.join(", ") || "none"})`
     );
   }
+  return fretTrack(chart, track, tempoMap);
+}
+
+// The same for a bass difficulty: five frets like guitar, drawn on the guitar highway.
+export function buildPlayableBassTrack(chart, difficulty = "expert") {
+  const tempoMap = buildTempoMap(chart.sync, chart.song.resolution);
+  const track = chart.bassTracks?.[difficulty];
+  if (!track) {
+    const available = Object.keys(chart.bassTracks || {});
+    throw new Error(`No ${difficulty} bass in chart (have: ${available.join(", ") || "none"})`);
+  }
+  return { instrument: "bass", ...fretTrack(chart, track, tempoMap) };
+}
+
+// A part's playable track: "guitar", "bass" or "drums".
+export function buildPlayablePartTrack(chart, part = "guitar", difficulty = "expert") {
+  if (part === "drums") return buildPlayableDrumTrack(chart, difficulty);
+  if (part === "bass") return buildPlayableBassTrack(chart, difficulty);
+  return buildPlayableTrack(chart, difficulty);
+}
+
+function fretTrack(chart, track, tempoMap) {
   return {
     song: chart.song,
     tempoMap,

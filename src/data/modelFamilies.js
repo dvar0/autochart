@@ -75,22 +75,22 @@ export function isBetaGenerator(generatorId) {
 // Generators marked availability "installed" (Lite, Fretformer v1) are offered
 // only once their model folder is present; every other generator is always listed.
 // Beta drafting models are offered only while the "fillInDrafts" setting is on.
-// Drum models chart another part: the guitar picker leaves them out.
-export function isDrumGenerator(generator) {
-  return generator?.capabilities?.instrument === "drums";
+// Drum and bass models chart another part: the guitar picker leaves them out.
+export function generatorPart(generator) {
+  return generator?.capabilities?.instrument || "guitar";
 }
 
 export function selectableGeneratorsFrom(generators = [], preferences = {}) {
   return generators.filter((generator) =>
-    !isDrumGenerator(generator)
+    generatorPart(generator) === "guitar"
     && (generator.availability !== "installed" || generator.setup?.ready)
     && (preferences.fillInDrafts || !isBetaGenerator(generator.id)));
 }
 
-// The drum part's model: the first drum generator that can run, else the first one.
-export function drumGeneratorFrom(generators = []) {
-  const drums = generators.filter(isDrumGenerator);
-  return drums.find((generator) => generator.setup?.ready) || drums[0] || null;
+// Another part's model ("drums", "bass"): the first one that can run, else the first one.
+export function partGeneratorFrom(generators = [], part) {
+  const models = generators.filter((generator) => generatorPart(generator) === part);
+  return models.find((generator) => generator.setup?.ready) || models[0] || null;
 }
 
 // The generator new projects start on: the user's pick while it is usable, then

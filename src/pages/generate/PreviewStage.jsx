@@ -1090,16 +1090,17 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
   const { lyrics: lyricsOn } = useHighwaySettings();
   const compareLyric = lyricsOn ? activeLyricPhrase(compareLyricPhrases, compareLyricTime) : null;
   const showingDemucsStage = deckTab === "demucs";
-  const onDrums = Boolean(parts && !parts.isGuitar);
-  const drumTake = onDrums ? parts.drums.takes.find((take) => take.id === parts.drums.selectedId) || null : null;
-  // Drums with no take yet show a message in place of the highway.
+  const other = parts && !parts.isGuitar ? parts.other : null;
+  const onPart = Boolean(other);
+  const partTake = onPart ? other.takes.find((take) => take.id === other.selectedId) || null : null;
+  // Drums or bass with no take yet show a message in place of the highway.
   const showingSinglePreview =
     busyAction !== "separating" &&
     !showingDemucsStage &&
     !showingLiveStage &&
     Boolean(track) &&
     previewMode === "single" &&
-    !(onDrums && !drumTake?.track);
+    !(onPart && !partTake?.track);
 
   // Single and compare are different highways. On a swap, read the one going
   // off stage while it is still mounted, so the one coming on starts at the
@@ -1169,8 +1170,8 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
   );
 
   // The empty stage: drop or pick a song, or, with one loaded, a nudge to
-  // generate. Drums with no take yet show the same.
-  const renderEmptyStage = (forDrums) => (
+  // generate. Drums or bass with no take yet show the same.
+  const renderEmptyStage = (forPart) => (
       <>
       <input
         ref={folderInputRef}
@@ -1225,7 +1226,9 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
         </div>
         <div className={"dz-sub" + (folderError ? " is-error" : "")} role={folderError ? "alert" : undefined}>
           {folderError || (sourceAudioFile
-            ? forDrums ? t("Generate drums to preview them.") : t("Generate a chart to preview it.")
+            ? forPart === "drums" ? t("Generate drums to preview them.")
+              : forPart === "bass" ? t("Generate bass to preview it.")
+              : t("Generate a chart to preview it.")
             : canOpenFolders
               ? t("Drop a song, music video or Clone Hero song folder here, or click to browse.")
               : t("Drop a song or music video here, or click to browse."))}
@@ -1261,11 +1264,11 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
           <div className="stage-label" title={demucsAudition?.label || t("Audio separation")}>
             <span className="stage-label-name">{demucsAudition?.label || t("Audio separation")}</span>
           </div>
-        ) : onDrums && !inCompare && !showingLiveStage ? (
-          drumTake ? (
-            <div className="stage-label" title={drumTake.name}>
-              <span className="compare-badge">{drumTake.badge}</span>
-              <span className="stage-label-name">{takeTitle(drumTake, project.generators || [])}</span>
+        ) : onPart && !inCompare && !showingLiveStage ? (
+          partTake ? (
+            <div className="stage-label" title={partTake.name}>
+              <span className="compare-badge">{partTake.badge}</span>
+              <span className="stage-label-name">{takeTitle(partTake, project.generators || [])}</span>
             </div>
           ) : <span />
         ) : track && !inCompare && !showingLiveStage && selectedSingleVersion ? (
@@ -1294,20 +1297,20 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
         <StemSeparationStage />
       ) : showingDemucsStage ? (
         <DemucsAuditionStage project={project} />
-      ) : onDrums && !inCompare && !showingLiveStage && !drumTake?.track ? (
-        renderEmptyStage(true)
-      ) : showingLiveStage || (onDrums && !inCompare) || (track && !inCompare) ? (
-        // Guitar and drums share this one highway: switching parts only
-        // swaps its notes.
+      ) : onPart && !inCompare && !showingLiveStage && !partTake?.track ? (
+        renderEmptyStage(other.id)
+      ) : showingLiveStage || (onPart && !inCompare) || (track && !inCompare) ? (
+        // Every part shares this one highway: switching parts only swaps its
+        // notes (bass on the guitar frets, drums on four lanes).
         <GenerationPreviewStage
           project={project}
           highwayRef={highwayRef}
-          editTrack={editing && !onDrums ? ws.previewTrack : null}
-          // A run in flight takes the stage on either part.
-          partTrack={onDrums && !showingLiveStage ? drumTake.track : null}
-          editing={onDrums ? editing : undefined}
+          editTrack={editing && !onPart ? ws.previewTrack : null}
+          // A run in flight takes the stage on any part.
+          partTrack={onPart && !showingLiveStage ? partTake.track : null}
+          editing={onPart ? editing : undefined}
           resume={handoff}
-          onProgress={editing && !onDrums ? ws.onProgress : undefined}
+          onProgress={editing && !onPart ? ws.onProgress : undefined}
           stemSlot={stemSlot}
         />
       ) : !track && !compareHasCharts ? (
@@ -1335,10 +1338,12 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
               charts={compareVersions.map((version, index) => ({
                 id: version.id,
                 updatedAt: version.updatedAt,
-                // A drum take says so, since both parts can be on stage.
+                // A drum or bass take says so, since every part can be on stage.
                 name: version.part === "drums"
                   ? t("Drums · {take}", { take: takeCardName(version, project.generators || []) })
-                  : takeCardName(version, project.generators || []),
+                  : version.part === "bass"
+                    ? t("Bass · {take}", { take: takeCardName(version, project.generators || []) })
+                    : takeCardName(version, project.generators || []),
                 badge: version.badge || COMPARE_SLOT_LABELS[index] || String(index + 1),
                 track: version.track || baseTrack,
                 compareOffset: compareOffsetForVersion(version),

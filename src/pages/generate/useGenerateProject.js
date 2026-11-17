@@ -4,7 +4,7 @@ import * as chartWriter from "@autochart/chart-writer";
 import { DIFF } from "../../data/difficultyMetadata.js";
 import { GAME_LIBRARY_NAME } from "../../data/gameLibrary.js";
 import { parseChart } from "../../lib/chart/parseChart.js";
-import { buildPlayableDrumTrack, buildPlayableTrack } from "../../lib/chart/tempoMap.js";
+import { buildPlayablePartTrack } from "../../lib/chart/tempoMap.js";
 import {
   buildEditorPreviewTrack,
   makeEditedVersion,
@@ -25,7 +25,7 @@ import {
   buildSourceReplacementRecord,
 } from "./sourceReplacement.js";
 import { createEditorState, editorReducer } from "./edit/editorReducer.js";
-import { MODEL_FAMILIES, defaultGeneratorIdFrom, drumGeneratorFrom, savedGeneratorChoice, selectableGeneratorsFrom } from "../../data/modelFamilies.js";
+import { MODEL_FAMILIES, defaultGeneratorIdFrom, partGeneratorFrom, savedGeneratorChoice, selectableGeneratorsFrom } from "../../data/modelFamilies.js";
 import {
   LITE_FAMILY, LITE_GENERATOR_ID, nextSeparationClock, separationIsSlow, separationSecondsLeft,
 } from "./liteOffer.js";
@@ -475,8 +475,8 @@ function chartTextFromPartial(live, difficulty = "expert", metadata = {}) {
     charter: "Autochart",
     genre: metadata.genre || "",
     difficulty,
-    // A drum run's lines are drum note numbers, in the drum part's section.
-    ...(live.instrument === "drums" ? { track: `${difficulty[0].toUpperCase()}${difficulty.slice(1)}Drums` } : {}),
+    // A drum or bass run's lines go in that part's section.
+    ...(live.instrument && live.instrument !== "guitar" ? { track: chartWriter.partTrackSection(live.instrument, difficulty) } : {}),
     resolution: Number(timing.resolution) || 192,
     offset: Number(timing.offset) || 0,
     syncLines,
@@ -579,7 +579,7 @@ export function buildLiveGenerationPreview(live, difficulty, metadata) {
   }
   try {
     const chart = parseChart(chartText);
-    const track = live.instrument === "drums" ? buildPlayableDrumTrack(chart, difficulty) : buildPlayableTrack(chart, difficulty);
+    const track = buildPlayablePartTrack(chart, live.instrument || "guitar", difficulty);
     const resolution = Number(chart.song?.resolution) || Number(live.timing?.resolution) || 192;
     const lastNote = track.notes[track.notes.length - 1];
     const durationSec = totalBeats ? track.tempoMap.tickToSeconds(totalBeats * resolution) : lastNote?.endTime || 0;
@@ -768,13 +768,13 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const [singleVersion, setSingleVersion] = useState("imported");
   const [compareVersionIds, setCompareVersionIds] = useState(["imported"]);
   const [compareSelection, setCompareSelection] = useState([]);
-  // Takes of the song's other parts (drums), so a compare can hold a guitar
-  // take and a drum take side by side.
+  // Takes of the song's other parts (drums, bass), so a compare can hold a
+  // guitar take and a drum take side by side.
   const [partTakes, setPartTakes] = useState([]);
   // The part on screen (parts.jsx): its model's stems are the ones the
   // Separation tab and the stage's stem picker show.
   const [stemPart, setStemPart] = useState("guitar");
-  // The song's other parts as saved: { drums: { takes, slots, removed, meta } }.
+  // The song's other parts as saved: { drums: { takes, slots, removed, meta }, bass: ... }.
   const [songParts, setSongParts] = useState({});
   const [sourceArtifacts, setSourceArtifacts] = useState(() => emptySourceArtifacts());
   // Padded analysis audio for lead-in takes, tagged with the path it was read
@@ -1374,12 +1374,15 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     chartStemSetId
   ) || defaultDemucsArtifact(null, currentSourceTransform);
   const activeDemucsId = activeDemucsArtifact.id;
-  // The drum part's model and its separation for this lead-in.
-  const drumGenerator = drumGeneratorFrom(generators);
-  const drumDemucsArtifact = separationForLeadIn(
+  // The other parts' models (drums, bass) and their separation for this lead-in.
+  const partGenerators = {
+    drums: partGeneratorFrom(generators, "drums"),
+    bass: partGeneratorFrom(generators, "bass"),
+  };
+  const partDemucsArtifactFor = (part) => separationForLeadIn(
     compatibleDemucsArtifacts,
     [preferredDemucsId, defaultCurrentDemucsId],
-    generatorStemSetId(drumGenerator)
+    generatorStemSetId(partGenerators[part])
   ) || defaultDemucsArtifact(null, currentSourceTransform);
 
   const versionOptions = localVersions.length
@@ -1804,16 +1807,17 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     });
   };
 
-  // part "drums" runs the drum model and saves the take in the drum part;
-  // drumSlots are the drum part's slots as shown, saved first when the song
+  // part "drums" or "bass" runs that part's model and saves the take in the
+  // part; partSlots are the part's slots as shown, saved first when the song
   // has none yet, so a new take doesn't push an imported one out.
-  const handleGenerate = async ({ hardwareMode, settingsSnapshot, sourceSnapshot, part = "guitar", drumSlots = null } = {}) => {
+  const handleGenerate = async ({ hardwareMode, settingsSnapshot, sourceSnapshot, part = "guitar", partSlots = null } = {}) => {
     if (generationInFlightRef.current) return;
-    const drumRun = part === "drums";
-    const runGenerator = drumRun ? drumGenerator : selectedGenerator;
-    const runGeneratorLabel = drumRun ? drumGenerator?.label || "Drums" : selectedGeneratorLabel;
-    if (drumRun && !drumGenerator) {
-      setStatusMsg(t("No drum model is installed."));
+    const partRun = part === "drums" || part === "bass";
+    const runPartGenerator = partRun ? partGenerators[part] : null;
+    const runGenerator = partRun ? runPartGenerator : selectedGenerator;
+    const runGeneratorLabel = partRun ? runPartGenerator?.label || part : selectedGeneratorLabel;
+    if (partRun && !runPartGenerator) {
+      setStatusMsg(part === "bass" ? t("No bass model is installed.") : t("No drum model is installed."));
       return;
     }
     const runAudioFile = pendingAudioFile || importedSong?.audioFile || null;
@@ -1826,7 +1830,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       setStatusMsg(generatorSetup.message || t("Chart generation needs setup before this model can run."));
       return;
     }
-    const runDemucsArtifact = drumRun ? drumDemucsArtifact : activeDemucsArtifact;
+    const runDemucsArtifact = partRun ? partDemucsArtifactFor(part) : activeDemucsArtifact;
     if ((runDemucsArtifact?.engineId || runDemucsArtifact?.id) !== DEFAULT_DEMUCS_ID && !runDemucsArtifact?.cache?.workspace) {
       setDeckTab("demucs");
       setStatusMsg(t("Separate the song again, or pick another separation, before generating a chart."));
@@ -1845,7 +1849,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     let runSettings;
     let retrySource;
     try {
-      runSettings = settingsSnapshot || buildRunSettings(null, drumRun ? drumGenerator : null);
+      runSettings = settingsSnapshot || buildRunSettings(null, runPartGenerator);
       const runUsesSourceChartSync = runSettings.generation.resolved.timingDetector === SOURCE_CHART_TIMING_DETECTOR_ID;
       if (runUsesSourceChartSync && !sourceChartPayload?.text) {
         setStatusMsg(t("Imported chart sync needs the song's notes.chart."));
@@ -1880,7 +1884,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
             durationSec: 0,
             availableDifficulties: [],
           },
-          settings: buildRunSettings(null, drumRun ? drumGenerator : null),
+          settings: buildRunSettings(null, runPartGenerator),
           chart: { text: "" },
           versions: [],
           arrangements: [],
@@ -1932,10 +1936,10 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         }
         await updateSongRecord(songId, mediaPatch);
       }
-      if (drumRun && drumSlots && !songParts.drums?.slots) {
-        const drumPart = { ...(songParts.drums || {}), slots: drumSlots };
-        setSongParts((current) => ({ ...current, drums: drumPart }));
-        await updateSongRecord(runSongId, { parts: { drums: drumPart } });
+      if (partRun && partSlots && !songParts[part]?.slots) {
+        const savedPart = { ...(songParts[part] || {}), slots: partSlots };
+        setSongParts((current) => ({ ...current, [part]: savedPart }));
+        await updateSongRecord(runSongId, { parts: { [part]: savedPart } });
       }
       const runAudioResolution = ensurePathBackedAudioSource(runAudioFile, runAudioSource);
       runAudioSource = runAudioResolution.source || runAudioSource;
@@ -1957,7 +1961,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         score: null,
         // Models that write on the live board keep it for the whole run.
         writer: Boolean(runGenerator?.capabilities?.liveScore),
-        part: drumRun ? "drums" : "guitar",
+        part: partRun ? part : "guitar",
         runtimeFallback: null,
         hardwareMode: hardwareMode === "cpu" ? "cpu" : "auto",
         waitingForQueue: queueSongRunning(),
@@ -2000,11 +2004,11 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         sourceTransform: runSourceTransform,
         sourceChart: runUsesSourceChartSync ? sourceChartPayload : null,
         metadata: { ...details, charter: "Autochart" },
-        versionName: drumRun
-          ? generationVersionName(runGeneratorLabel, runSettings.generation, (songParts.drums?.takes?.length || 0) + 1)
+        versionName: partRun
+          ? generationVersionName(runGeneratorLabel, runSettings.generation, (songParts[part]?.takes?.length || 0) + 1)
           : generationVersionName(selectedGeneratorLabel, runSettings.generation, versionOptions.filter(v => v.source === "generated").length + 1),
-        parentVersionId: drumRun ? null : selectedSingleVersion?.id || null,
-        ...(drumRun ? { part: "drums" } : {}),
+        parentVersionId: partRun ? null : selectedSingleVersion?.id || null,
+        ...(partRun ? { part } : {}),
       });
       if (result.status === "canceled") {
         setStatusMsg(t("Stopped."));
@@ -2015,9 +2019,9 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         );
         return;
       }
-      if (drumRun && result.chartText) {
-        // The main process saved the take in the song's drum part.
-        if (!result.savedVersion) throw new Error(t("Drum takes can only be saved in the desktop app."));
+      if (partRun && result.chartText) {
+        // The main process saved the take in the song's part.
+        if (!result.savedVersion) throw new Error(t("Drum and bass takes can only be saved in the desktop app."));
         const savedRecord = await getSongRecord(runSongId);
         if (songId) {
           setSongParts(savedRecord?.parts || {});
@@ -2137,7 +2141,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       // Retain this render's song, media, metadata, and options, even if the
       // controls change before retry. The retry receives a fresh job ID.
       if (runSettings && retrySource && hardwareMode !== "cpu" && err?.code !== "storage_full") {
-        cpuRetryRef.current = () => handleGenerate({ hardwareMode: "cpu", settingsSnapshot: runSettings, sourceSnapshot: retrySource, part, drumSlots });
+        cpuRetryRef.current = () => handleGenerate({ hardwareMode: "cpu", settingsSnapshot: runSettings, sourceSnapshot: retrySource, part, partSlots });
       }
       setStatusMsg(err.message || t("Generation failed"));
       setGenRun((run) =>
@@ -2313,8 +2317,8 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const activeVersionId = previewMode === "single" ? singleVersion : activeCompareVersionId;
   const selectedGenerator = effectiveGenerator(generators, generatorId, generatorPreferences);
   // The model of the part on screen: its stems, separation and settings.
-  const partGenerator = stemPart === "drums" && drumGenerator ? drumGenerator : selectedGenerator;
-  const partDemucsArtifact = partGenerator === selectedGenerator ? activeDemucsArtifact : drumDemucsArtifact;
+  const partGenerator = partGenerators[stemPart] || selectedGenerator;
+  const partDemucsArtifact = partGenerator === selectedGenerator ? activeDemucsArtifact : partDemucsArtifactFor(stemPart);
   const selectableGenerators = selectableGeneratorsFrom(generators, generatorPreferences);
   const generatorForStemSet = (stemSetId) =>
     selectableGenerators.find((generator) => generatorStemSetId(generator) === stemSetId) || null;
@@ -2477,7 +2481,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       if (hasSeparation(artifact, stemSetId)) keys.add(sourceVariantKeyFromArtifact(artifact));
     }
     const takesBy = new Map();
-    for (const version of stemPart === "drums" ? partTakes : candidateVersions) {
+    for (const version of stemPart !== "guitar" ? partTakes.filter((take) => take.part === stemPart) : candidateVersions) {
       if (version.source !== "generated") continue;
       const takeGeneratorId = version.meta?.generatorId || version.settings?.generation?.generatorId || "";
       if (generatorStemSetId(generators.find((item) => item.id === takeGeneratorId)) !== stemSetId) continue;
@@ -3185,8 +3189,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     partGenerator,
     songParts,
     saveSongPart,
-    drumGenerator,
-    drumDemucsArtifact,
+    partGenerators,
     toggleCompareMode,
     exitCompare,
     // final slots

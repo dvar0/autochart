@@ -25,6 +25,14 @@ export const DRUM_TRACK_BY_DIFFICULTY = {
   easy: "EasyDrums",
 };
 
+// Maps a difficulty to its `.chart` bass track (five frets, like guitar).
+export const BASS_TRACK_BY_DIFFICULTY = {
+  expert: "ExpertDoubleBass",
+  hard: "HardDoubleBass",
+  medium: "MediumDoubleBass",
+  easy: "EasyDoubleBass",
+};
+
 // Special "fret" numbers that are modifier flags rather than playable lanes.
 const FRET_FORCE = 5;
 const FRET_TAP = 6;
@@ -356,12 +364,21 @@ export function parseChart(text) {
     if (drums.notes.length) drumTracks[diff] = drums;
   }
 
+  // Bass, where the chart has it.
+  const bassTracks = {};
+  for (const [diff, sectionName] of Object.entries(BASS_TRACK_BY_DIFFICULTY)) {
+    if (!sections[sectionName]) continue;
+    const bass = parseNoteTrack(sections[sectionName]);
+    if (bass.notes.length) bassTracks[diff] = bass;
+  }
+
   return {
     song,
     sync,
     events,
     tracks,
     drumTracks,
+    bassTracks,
     // Section names that we did not interpret (e.g. GHL tracks), for debugging.
     unknownSections: Object.keys(sections).filter(
       (name) =>
@@ -369,7 +386,8 @@ export function parseChart(text) {
         name !== "SyncTrack" &&
         name !== "Events" &&
         !Object.values(TRACK_BY_DIFFICULTY).includes(name) &&
-        !Object.values(DRUM_TRACK_BY_DIFFICULTY).includes(name)
+        !Object.values(DRUM_TRACK_BY_DIFFICULTY).includes(name) &&
+        !Object.values(BASS_TRACK_BY_DIFFICULTY).includes(name)
     ),
   };
 }

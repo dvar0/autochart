@@ -87,7 +87,7 @@ function liveCompareOffset(project, liveAudioLead) {
 // switching tabs never moves the playhead or stops playback.
 // `resume` is where the stage picks up after it was swapped out for a
 // compare: { time, playing }.
-// partTrack: another part's take (drums), shown on this same highway so
+// partTrack: another part's take (drums, bass), shown on this same highway so
 // switching parts swaps the notes without rebuilding the board or decoding
 // the song again. It plays over the song itself, with no lead-in.
 export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, editTrack = null, partTrack = null, editing: editingProp, resume = null, onProgress, stemSlot = null }) {
@@ -272,7 +272,7 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
         ) : download ? (
           <StageSignal mode={signalMode(phase)} />
         ) : null}
-        {scoreShown && <LiveScore map={project.genRun?.map || null} score={score} writer={writer} drums={project.genRun?.part === "drums"} leaving={!scoreOn} />}
+        {scoreShown && <LiveScore map={project.genRun?.map || null} score={score} writer={writer} part={project.genRun?.part || "guitar"} leaving={!scoreOn} />}
         {isLive && (
           // The step and how far the whole run is, the same words and number
           // as the progress panel. The board lays its rows out below it.

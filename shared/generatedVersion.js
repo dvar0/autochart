@@ -4,7 +4,8 @@ import { chartSongMetadata, chartDifficulties, provenanceFields, updateChartMeta
 // Drum takes count hit instants in the drum track (kick, pads, 2x kick).
 export function countGeneratedNotes(text, difficulty = "expert", part = "guitar") {
   const drums = part === "drums";
-  const section = `${difficulty[0].toUpperCase()}${difficulty.slice(1)}${drums ? "Drums" : "Single"}`;
+  const suffix = { drums: "Drums", bass: "DoubleBass" }[part] || "Single";
+  const section = `${difficulty[0].toUpperCase()}${difficulty.slice(1)}${suffix}`;
   const notePattern = drums ? /^\s*(\d+)\s*=\s*N\s+([0-4]|32)\s+\d+/ : /^\s*(\d+)\s*=\s*N\s+([0-4]|7)\s+\d+/;
   let active = false;
   const ticks = new Set();
@@ -33,7 +34,7 @@ export function buildGeneratedVersion(result, baseVersion, settings, index = 1, 
   const difficulty = settings.difficulty || baseVersion?.settings?.difficulty || "expert";
   const generatorLabel = result.generatorLabel || result.provenance?.generatorLabel || settings.model || "Generated";
   const report = result.report || {};
-  const part = settings.part === "drums" ? "drums" : null;
+  const part = ["drums", "bass"].includes(settings.part) ? settings.part : null;
   const noteCount = options.noteCount ?? (countGeneratedNotes(chartText, difficulty, part || "guitar") || Number(report.event_count || result.metrics?.eventCount || 0));
   const durationSec =
     Number(report.package_validation?.audio_duration_seconds || result.metrics?.packageValidation?.audio_duration_seconds || 0) ||

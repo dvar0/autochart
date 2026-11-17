@@ -177,8 +177,8 @@ async function startChart(input) {
     versionName: input.versionName,
     parentVersionId: input.parentVersionId,
     replaceFinal: Boolean(input.replaceFinal),
-    // "drums": the take is saved in the song's drum part
-    ...(input.part === "drums" ? { part: "drums" } : {}),
+    // "drums" or "bass": the take is saved in that part of the song
+    ...(["drums", "bass"].includes(input.part) ? { part: input.part } : {}),
     demucsSeparation: input.demucsSeparation,
     sourceTransform: input.sourceTransform,
     sourceChart: input.sourceChart,

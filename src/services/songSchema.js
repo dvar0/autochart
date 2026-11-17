@@ -279,7 +279,7 @@ export function migrateRecord(raw) {
         : null,
     },
     provenance: raw.provenance || null,
-    // The song's other parts (drums): { [part]: { takes, slots } }.
+    // The song's other parts (drums, bass): { [part]: { takes, slots } }.
     parts: raw.parts && typeof raw.parts === "object" ? raw.parts : {},
   };
 

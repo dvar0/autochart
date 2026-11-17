@@ -466,33 +466,34 @@ export default function TakesDeck({ project, parts = null }) {
 
   const fallbackDuration = importedSong?.meta?.durationSec || 0;
   const showingDemucs = deckTab === "demucs";
-  const onDrums = Boolean(parts && !parts.isGuitar);
+  const other = parts && !parts.isGuitar ? parts.other : null;
+  const onPart = Boolean(other);
   // A run in flight shows as a card on its own part's takes.
-  const runOnThisPart = generating && (project.genRun?.part || "guitar") === (onDrums ? "drums" : "guitar");
-  const liveCardShown = runOnThisPart && (onDrums || Boolean(project.track));
+  const runOnThisPart = generating && (project.genRun?.part || "guitar") === (other?.id || "guitar");
+  const liveCardShown = runOnThisPart && (onPart || Boolean(project.track));
   // The deck shows the picked part's takes and final slots. The compare
   // marks are shared: a guitar take and a drum take compare side by side.
-  const takesNewestFirst = onDrums ? [...parts.drums.takes].reverse() : [...candidateVersions].reverse();
-  const partSlots = onDrums ? parts.slotsByPart.drums : cleanedFinalSlots;
-  const partSlotVersions = onDrums
+  const takesNewestFirst = onPart ? [...other.takes].reverse() : [...candidateVersions].reverse();
+  const partSlots = onPart ? other.slots : cleanedFinalSlots;
+  const partSlotVersions = onPart
     ? Object.fromEntries(FINAL_SLOT_ORDER.map((difficulty) => [difficulty, takesNewestFirst.find((v) => v.id === partSlots[difficulty]) || null]))
     : finalSlotVersions;
-  const setPartSlot = onDrums ? parts.drums.setSlot : updateFinalSlot;
-  // Clicking a drum take shows it alone, as clicking a guitar take does.
-  const previewTake = onDrums
+  const setPartSlot = onPart ? other.setSlot : updateFinalSlot;
+  // Clicking a drum or bass take shows it alone, as clicking a guitar take does.
+  const previewTake = onPart
     ? (id) => {
-      parts.drums.select(id);
+      other.select(id);
       if (previewMode === "compare") project.exitCompare();
     }
     : previewVersion;
-  const removeTakes = onDrums ? parts.drums.remove : removeCandidate;
-  const selectedTakeId = onDrums
-    ? previewMode === "single" ? parts.drums.selectedId : ""
+  const removeTakes = onPart ? other.remove : removeCandidate;
+  const selectedTakeId = onPart
+    ? previewMode === "single" ? other.selectedId : ""
     : !showingLiveStage && previewMode === "single" ? selectedSingleVersion?.id : "";
   const holdsSlot = (version) => FINAL_SLOT_ORDER.some((difficulty) => partSlots[difficulty] === version.id);
 
   const [openStacks, setOpenStacks] = useState(() => new Set());
-  const updateMeta = onDrums ? parts.drums.updateMeta : project.updateTakeMeta;
+  const updateMeta = onPart ? other.updateMeta : project.updateTakeMeta;
   const orderedStacks = orderStacks(stackTakes(takesNewestFirst));
 
   // Drag a card (or a stack) along the row to put it where you like. The
@@ -709,7 +710,7 @@ export default function TakesDeck({ project, parts = null }) {
     const recipe = recipesById.get(v.id);
     const model = takeModel(v, project.generators || [], badgedGeneratorIds);
     const difficulty = getVersionDifficulty(v, project.diff);
-    const reusable = v.source === "generated" && Boolean(v.settings?.generation) && !onDrums;
+    const reusable = v.source === "generated" && Boolean(v.settings?.generation) && !onPart;
     const finalTone = assignedSlotTone(partSlots, v.id);
     const stackOpen = stack && openStacks.has(stack.id);
     return (

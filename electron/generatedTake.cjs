@@ -18,10 +18,11 @@ function withSeparation(sourceArtifacts = {}, result, now) {
   } };
 }
 
-// Commit before replying to the renderer. A drum take (input.part "drums")
-// goes in the song's drum part (record.parts.drums: takes and final slots),
-// apart from the guitar takes. A navigation, reload, or lost IPC
-// listener cannot turn a successfully generated chart into an orphaned result.
+// Commit before replying to the renderer. A drum or bass take (input.part
+// "drums" or "bass") goes in that part of the song (record.parts.drums or
+// record.parts.bass: takes and final slots), apart from the guitar takes. A
+// navigation, reload, or lost IPC listener cannot turn a successfully
+// generated chart into an orphaned result.
 async function persistGeneratedTake(context, projectId, result, input = {}) {
   if (result.status !== "completed" || !result.chartText) return result;
   if (typeof result.jobId !== "string" || !/^[a-zA-Z0-9_-]+$/.test(result.jobId)) {
@@ -30,15 +31,16 @@ async function persistGeneratedTake(context, projectId, result, input = {}) {
   const { buildGeneratedVersion } = await import("../shared/generatedVersion.js");
   const { importedFinalSlotSeed } = await import("../shared/finalSlots.js");
   let savedVersion;
-  if (input.part === "drums") {
+  if (input.part === "drums" || input.part === "bass") {
+    const partName = input.part;
     await libraryStore.updateSong(context, projectId, (record) => {
-      const part = record.parts?.drums || {};
+      const part = record.parts?.[partName] || {};
       const takes = Array.isArray(part.takes) ? part.takes : [];
       savedVersion = takes.find(take => take.provenance?.jobId === result.jobId);
       if (savedVersion) return null;
       const difficulty = input.difficulty || result.generation?.resolved?.difficulty || "expert";
       savedVersion = buildGeneratedVersion(result, null, {
-        difficulty, generation: input.generation, sourceTransform: result.sourceTransform, part: "drums",
+        difficulty, generation: input.generation, sourceTransform: result.sourceTransform, part: partName,
       }, takes.length + 1, { id: `gen_${result.jobId.replaceAll("-", "")}`, name: typeof input.versionName === "string" ? input.versionName : undefined });
       const slots = { easy: "", medium: "", hard: "", expert: "", ...(part.slots || {}) };
       slots[difficulty] = (input.replaceFinal ? "" : slots[difficulty]) || savedVersion.id;
@@ -46,7 +48,7 @@ async function persistGeneratedTake(context, projectId, result, input = {}) {
       return { record: {
         ...record, updatedAt: now, status: record.status === "generating" ? "charted" : record.status,
         sourceArtifacts: withSeparation(record.sourceArtifacts, result, now),
-        parts: { ...(record.parts || {}), drums: { ...part, takes: [...takes, savedVersion], slots } },
+        parts: { ...(record.parts || {}), [partName]: { ...part, takes: [...takes, savedVersion], slots } },
       } };
     });
     return { ...result, savedVersion, savedProjectId: projectId };

@@ -3,7 +3,7 @@ import useCoverAccent from "../../hooks/useCoverAccent.js";
 import { coverArtSeed } from "../../lib/coverArt/render.js";
 import useGenerateProject from "./useGenerateProject.js";
 import useParts from "./parts.jsx";
-import { DrumEditRail, DrumEditTimeline } from "./DrumStage.jsx";
+import { PartEditRail, PartEditTimeline } from "./DrumStage.jsx";
 import { FINAL_SLOT_ORDER, getVersionDifficulty } from "../../services/finalChart.js";
 import ProjectBar from "./ProjectBar.jsx";
 import PreviewStage from "./PreviewStage.jsx";
@@ -99,11 +99,12 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
   }
 
   const editing = project.workTab !== "generate";
-  // Drums on Inpaint or Edit show a still piano roll of the take picked for
-  // the difficulty being edited.
-  const drumTake = parts.drums.takes.find((take) => take.id === parts.drums.selectedId) || null;
-  const drumDifficulty = drumTake
-    ? FINAL_SLOT_ORDER.find((difficulty) => parts.slotsByPart.drums[difficulty] === drumTake.id) || getVersionDifficulty(drumTake)
+  // Drums or bass on Inpaint or Edit show a still piano roll of the take
+  // picked for the difficulty being edited.
+  const other = parts.other;
+  const partTake = other?.takes.find((take) => take.id === other.selectedId) || null;
+  const partDifficulty = partTake
+    ? FINAL_SLOT_ORDER.find((difficulty) => other.slots[difficulty] === partTake.id) || getVersionDifficulty(partTake)
     : parts.editDifficulty;
   return (
     <div className="ac-body">
@@ -111,10 +112,10 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
         <div className={"gen-screen" + (editing ? " is-editing" : "")} data-tab={project.workTab} style={{ "--art-accent": tint }}>
           <ProjectBar project={project} parts={parts} />
           <PreviewStage project={project} parts={parts} ws={ws} highwayRef={highwayRef} onOpenSongFolders={onOpenSongFolders} />
-          {editing && !parts.isGuitar ? (
+          {editing && other ? (
             <>
-              <DrumEditTimeline take={drumTake} difficulty={drumDifficulty} />
-              <DrumEditRail project={project} take={drumTake} difficulty={drumDifficulty} />
+              <PartEditTimeline part={other.id} take={partTake} difficulty={partDifficulty} />
+              <PartEditRail part={other.id} project={project} take={partTake} difficulty={partDifficulty} />
             </>
           ) : editing ? (
             <>

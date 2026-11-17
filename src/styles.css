@@ -7531,7 +7531,7 @@ html.is-dragging-take * { cursor: grabbing !important; }
   background: var(--surface);
   overflow: hidden;
 }
-.drum-roll-labels { display: grid; grid-template-rows: repeat(5, 1fr); }
+.drum-roll-labels { display: grid; grid-auto-rows: 1fr; }
 .drum-roll-labels span {
   display: flex;
   align-items: center;

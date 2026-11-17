@@ -121,15 +121,16 @@ function fmtTime(seconds) {
 }
 
 // As many rows as make both the lanes and the time as roomy as they can be.
-// A drum run has no section track (the drum model writes no structure), and
-// its hits come closer together than a guitar's notes, so it leans toward
-// more, wider-reaching rows.
-function layoutRows(seconds, W, H, track = 0, drums = false) {
+// A drum or bass run has no section track (those models write no song
+// sections), and drum hits come closer together than a guitar's notes, so a
+// drum run leans toward more, wider-reaching rows.
+function layoutRows(seconds, W, H, track = 0, part = "guitar") {
+  const drums = part === "drums";
   const narrow = W < 560;
   const gutter = narrow ? 46 : 52;
   const padR = narrow ? 10 : 16;
   const gap = narrow ? 10 : 14;
-  if (drums) track = 0;
+  if (part !== "guitar") track = 0;
   const rowW = W - gutter - padR;
   const topPad = TOP;
   const room = H - topPad - BOTTOM + gap;
@@ -654,7 +655,7 @@ function drawCaret(ctx, L, pos) {
   ctx.fill();
 }
 
-export default function LiveScore({ map, score = null, writer = false, drums = false, leaving = false }) {
+export default function LiveScore({ map, score = null, writer = false, part = "guitar", leaving = false }) {
   const wrapRef = useRef(null);
   const canvasRef = useRef(null);
   const mapRef = useRef(map);
@@ -663,8 +664,8 @@ export default function LiveScore({ map, score = null, writer = false, drums = f
   scoreRef.current = score;
   const writerRef = useRef(writer);
   writerRef.current = writer;
-  const drumsRef = useRef(drums);
-  drumsRef.current = drums;
+  const partRef = useRef(part);
+  partRef.current = part;
 
   useEffect(() => {
     const wrap = wrapRef.current;
@@ -735,12 +736,12 @@ export default function LiveScore({ map, score = null, writer = false, drums = f
     };
 
     const rebuild = (current, W, H, dpr) => {
-      key = `${W}|${H}|${dpr}|${current.seconds}|${writerRef.current}|${drumsRef.current}`;
+      key = `${W}|${H}|${dpr}|${current.seconds}|${writerRef.current}|${partRef.current}`;
       canvas.width = Math.floor(W * dpr);
       canvas.height = Math.floor(H * dpr);
       canvas.style.width = `${W}px`;
       canvas.style.height = `${H}px`;
-      L = layoutRows(current.seconds, W, H, writerRef.current ? TRACK : 0, drumsRef.current);
+      L = layoutRows(current.seconds, W, H, writerRef.current ? TRACK : 0, partRef.current);
       base = newLayer(canvas, dpr);
       drawBase(base.ctx, L, font);
       mix = newLayer(canvas, dpr);
@@ -897,7 +898,7 @@ export default function LiveScore({ map, score = null, writer = false, drums = f
       if (W < 40 || H < 40) return;
       const dpr = window.devicePixelRatio || 1;
       // A board that opens mid-run or resizes shows what has happened, without replaying it.
-      const nowKey = `${W}|${H}|${dpr}|${current.seconds}|${writerRef.current}|${drumsRef.current}`;
+      const nowKey = `${W}|${H}|${dpr}|${current.seconds}|${writerRef.current}|${partRef.current}`;
       const instant = reduced || !L || key !== nowKey;
       if (key !== nowKey) rebuild(current, W, H, dpr);
       if (mixOf !== current.mix) {
