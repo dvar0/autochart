@@ -11,7 +11,7 @@
 // drum model) has only the notes lane: four graphs (no writer), no lane
 // content, a head with no lane input, and the draft starts straight on the notes.
 
-import { createSession, createRawSession, tensor, runSession, graphPath, loadTables, sessionDevice } from "./runtime.mjs";
+import { createGraphSession, createRawSession, tensor, runSession, loadTables, sessionDevice } from "./runtime.mjs";
 import { kvCacheGatherGraph } from "./kvCacheGatherGraph.mjs";
 import { PAD_TOKEN, BOS_TOKEN, EOS_TOKEN, POS_BASE, NOTE_BASE, OPEN_TOKEN } from "./chartEventStream.mjs";
 import { joinStream, mergeLanes, barSpans, noteContent, roundHalfEven } from "./beatLanes.mjs";
@@ -68,7 +68,9 @@ export function beatDiffusionStage(manifest) {
 // call is too small for a GPU: on WebGPU every call costs about the same fixed
 // time, and the writer took 3-5x longer than on the CPU. With a GPU it runs on
 // CPU sessions of its graphs (writer, writer memory, head), the rest on the GPU.
+// Its calls are small enough that two threads beat one per core.
 const WRITER_KEYS = ["writerMemory", "writerStep", "head"];
+const WRITER_THREADS = 2;
 
 export async function loadBeatDiffusion(manifest, device = "cpu", log = null) {
   const stage = beatDiffusionStage(manifest);
@@ -79,13 +81,13 @@ export async function loadBeatDiffusion(manifest, device = "cpu", log = null) {
     if (!lanes && (key === "writerMemory" || key === "writerStep")) continue;
     const options = { device, log };
     if (GPU_OUTPUTS[key]) options.preferredOutputLocation = GPU_OUTPUTS[key];
-    sessions[key] = await createSession(graphPath(manifest, role), options);
+    sessions[key] = await createGraphSession(manifest, role, options);
   }
   let writerSessions = sessions;
   if (lanes && WRITER_KEYS.some((key) => sessionDevice(sessions[key], device) !== "cpu")) {
     writerSessions = { ...sessions };
     for (const key of WRITER_KEYS) {
-      writerSessions[key] = await createSession(graphPath(manifest, BEAT_DIFFUSION_ROLES[key]), { device: "cpu", log });
+      writerSessions[key] = await createGraphSession(manifest, BEAT_DIFFUSION_ROLES[key], { device: "cpu", threads: WRITER_THREADS, log });
     }
   }
   const tables = await loadTables(manifest, stage.tables.file);
@@ -192,6 +194,44 @@ function stableOrder(values, descending) {
   return idx;
 }
 
+// The nucleus: the first indices of stableOrder(probs, true) whose
+// probabilities reach topP. It is nearly always a handful of tokens, so they
+// are picked one at a time (the largest left, the lower index on a tie) and
+// the whole row is sorted only when that runs long. Sorting every row took
+// about a fifth of a generation's time.
+const PICK_LIMIT = 16;
+
+function topPIndices(probs, topP) {
+  const n = probs.length;
+  const taken = new Uint8Array(n);
+  const indices = [];
+  let cum = 0;
+  let order = null;
+  for (let k = 0; k < n; k += 1) {
+    let next;
+    if (k < PICK_LIMIT) {
+      let best = -Infinity;
+      next = -1;
+      for (let i = 0; i < n; i += 1) {
+        if (!taken[i] && probs[i] > best) {
+          best = probs[i];
+          next = i;
+        }
+      }
+      taken[next] = 1;
+    } else {
+      if (!order) order = stableOrder(probs, true);
+      next = order[k];
+    }
+    const p = probs[next];
+    if (k > 0 && !(cum < topP)) break;
+    if (p <= 0 && k > 0) break;
+    indices.push(next);
+    cum += p;
+  }
+  return indices;
+}
+
 // Temperature + top-p sampling over one row (blocked = -Infinity).
 function sampleRow(row, temperature, topP, rng) {
   const t = Math.max(temperature, 1e-8);
@@ -207,16 +247,7 @@ function sampleRow(row, temperature, topP, rng) {
   for (let i = 0; i < probs.length; i += 1) probs[i] /= sum;
   let indices = null;
   if (topP > 0 && topP < 1) {
-    const order = stableOrder(probs, true);
-    indices = [];
-    let cum = 0;
-    for (let k = 0; k < order.length; k += 1) {
-      const p = probs[order[k]];
-      if (k > 0 && !(cum < topP)) break;
-      if (p <= 0 && k > 0) break;
-      indices.push(order[k]);
-      cum += p;
-    }
+    indices = topPIndices(probs, topP);
   } else {
     indices = [];
     for (let i = 0; i < probs.length; i += 1) if (probs[i] > 0) indices.push(i);

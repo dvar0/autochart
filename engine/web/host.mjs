@@ -6,7 +6,7 @@
 
 import * as ort from "onnxruntime-web/webgpu";
 import { installHost } from "../lib/onnx/runtime.mjs";
-import { graphEntry } from "../lib/onnx/manifest.mjs";
+import { graphEntry, graphFile } from "../lib/onnx/manifest.mjs";
 import { parseNpz } from "../lib/onnx/prefixTables.mjs";
 import { fetchModelFile } from "./modelStore.mjs";
 
@@ -167,8 +167,10 @@ function providers(device) {
   return device === "webgpu" ? ["webgpu"] : ["wasm"];
 }
 
-async function createSession(source, options = {}) {
+async function createSession(defaultSource, options = {}) {
   const device = await resolveDevice(options.device);
+  // options.deviceSources { cpu, webgpu }: the graph's own file for a device
+  const source = (options.deviceSources && options.deviceSources[device]) || defaultSource;
   // options.cpuGraph { name, rewrite(bytes) -> bytes | null }: a CPU session
   // loads the rewritten graph, or the file itself when there is none or it
   // fails to load.
@@ -202,7 +204,7 @@ async function createSession(source, options = {}) {
   } catch (err) {
     if (device !== "webgpu") throw err;
     latchCpu(String(err?.message || err).split("\n")[0], options.log || null);
-    return createSession(source, { ...options, device: "cpu" });
+    return createSession(defaultSource, { ...options, device: "cpu" });
   }
   sessions.set(key, session);
   return session;
@@ -212,8 +214,8 @@ function sessionDevice(session, fallback = null) {
   return session?.__resolvedDevice || fallback;
 }
 
-function graphSource(manifest, role) {
-  return new URL(graphEntry(manifest, role).file, manifest.baseUrl).href;
+function graphSource(manifest, role, device = null) {
+  return new URL(graphFile(graphEntry(manifest, role), device), manifest.baseUrl).href;
 }
 
 // Prefix tables ship stored (uncompressed) in the npz, so no inflater is needed.

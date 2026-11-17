@@ -9,6 +9,7 @@ const {
   DEFAULT_ONNX_FOLDER,
   onnxFolderName,
   graphEntry,
+  graphFile,
   demucsOrchestration,
   DEMUCS_SOURCES,
 } = require("./manifest.mjs");
@@ -38,9 +39,9 @@ async function loadModelsManifest(engineRoot, job) {
   return manifest;
 }
 
-function graphPath(manifest, role) {
+function graphPath(manifest, role, device = null) {
   const entry = graphEntry(manifest, role);
-  const resolved = path.resolve(manifest.folder, entry.file);
+  const resolved = path.resolve(manifest.folder, graphFile(entry, device));
   if (!fs.existsSync(resolved)) {
     throw new Error(`ONNX graph file missing (role=${role}): ${resolved}`);
   }

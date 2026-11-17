@@ -4,19 +4,24 @@
 // before running a stage; stages reach the runtime only through these calls.
 //
 // A host provides:
-//   createSession(source, { device, preferredOutputLocation, cpuGraph, gpuGraph, log }) -> session
+//   createSession(source, { device, preferredOutputLocation, cpuGraph, gpuGraph, threads, log }) -> session
 //     (cpuGraph { name, rewrite(bytes) }: a CPU session loads rewrite's graph
 //     when it returns one; gpuGraph { name, rewrite(bytes), preferredOutputLocation }
-//     the same for a WebGPU session, where the host supports it)
+//     the same for a WebGPU session, where the host supports it; threads: a
+//     CPU session's own thread count, where the host can set one)
 //   createRawSession(source, sessionOptions) -> session, with no device policy
 //   tensor(type, data, dims) -> ort.Tensor
 //   sessionDevice(session, fallback) -> "cpu" | "webgpu" | ...
-//   graphSource(manifest, role) -> what createSession loads for that graph
+//   graphSource(manifest, role, device?) -> what createSession loads for that
+//     graph (on that device, for a graph with deviceFiles); createSession
+//     then takes options.deviceSources { device: source }
 //   loadTables(manifest, file) -> Map of the npz's arrays (see parseNpz)
 // and may provide:
 //   hardwareThreads() -> logical CPU count
 //   startStftWorkers(count) -> worker adapters (see workerPool.mjs), or null
 //     where workers can't start; each runs stftTasks.mjs
+
+import { graphEntry, graphDevices } from "./manifest.mjs";
 
 let host = null;
 
@@ -53,6 +58,17 @@ export function sessionDevice(session, fallback = null) {
 
 export function graphPath(manifest, role) {
   return current().graphSource(manifest, role);
+}
+
+// createSession for a manifest graph: one with a file per device
+// (deviceFiles) loads the file for the device its session lands on.
+export function createGraphSession(manifest, role, options = {}) {
+  const h = current();
+  const devices = graphDevices(graphEntry(manifest, role));
+  const deviceSources = devices.length
+    ? Object.fromEntries(devices.map((device) => [device, h.graphSource(manifest, role, device)]))
+    : null;
+  return h.createSession(h.graphSource(manifest, role), deviceSources ? { ...options, deviceSources } : options);
 }
 
 export function loadTables(manifest, file) {

@@ -524,8 +524,9 @@ async function inferOnnxGeneratorFiles(generator, roots, manifest) {
   }
 
   const graphs = plainObject(folderManifest.graphs);
-  for (const [key, graph] of Object.entries(graphs)) {
-    const file = String(graph?.file || "").trim();
+  const graphFiles = Object.entries(graphs).flatMap(([key, graph]) => [graph?.file, ...Object.values(plainObject(graph?.deviceFiles))]
+    .map((file) => [key, String(file || "").trim()]));
+  for (const [key, file] of graphFiles) {
     if (!file) continue;
     const filePath = path.join(folder, file);
     const exists = await fileExists(filePath);

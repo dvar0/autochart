@@ -188,10 +188,11 @@ async function resolveDevice(requested, probeGraphPath, opts = {}) {
 
 const sessionCache = new Map();
 
-function cacheKey(onnxPath, resolvedDevice, preferredOutputLocation, cpuGraph = null, gpuGraph = null) {
+function cacheKey(onnxPath, resolvedDevice, preferredOutputLocation, cpuGraph = null, gpuGraph = null, threads = 0) {
   const graph = resolvedDevice === "cpu" ? cpuGraph : resolvedDevice === "webgpu" ? gpuGraph : null;
   const variant = graph ? `|${graph.name}` : "";
-  return `${onnxPath}|${resolvedDevice}|${JSON.stringify(preferredOutputLocation || {})}${variant}`;
+  const pool = resolvedDevice === "cpu" && threads > 0 ? `|t${threads}` : "";
+  return `${onnxPath}|${resolvedDevice}|${JSON.stringify(preferredOutputLocation || {})}${variant}${pool}`;
 }
 
 // options.cpuGraph { name, rewrite(bytes) -> bytes | null }: a CPU session
@@ -251,10 +252,14 @@ function latchRuntimeFallback(device, reason, log) {
   }
 }
 
-async function createSession(onnxPath, options = {}) {
+// options.deviceSources { cpu, webgpu }: the graph's own file for a device
+// (graphFile in manifest.mjs); the device's session loads it instead.
+async function createSession(defaultPath, options = {}) {
   const requestedDevice = normalizeDevice(options.device);
-  const resolvedDevice = await resolveDevice(requestedDevice, onnxPath, { log: options.log || null });
-  const key = cacheKey(onnxPath, resolvedDevice, options.preferredOutputLocation, options.cpuGraph, options.gpuGraph);
+  const resolvedDevice = await resolveDevice(requestedDevice, defaultPath, { log: options.log || null });
+  const sources = options.deviceSources || {};
+  const onnxPath = sources[resolvedDevice] || defaultPath;
+  const key = cacheKey(onnxPath, resolvedDevice, options.preferredOutputLocation, options.cpuGraph, options.gpuGraph, options.threads);
   const cached = sessionCache.get(key);
   if (cached) return cached;
 
@@ -266,6 +271,8 @@ async function createSession(onnxPath, options = {}) {
     // the CPU loaded, charting ran 2-4x slower. Results are the same.
     extra: { session: { intra_op: { allow_spinning: "0" }, inter_op: { allow_spinning: "0" } } },
   };
+  // options.threads: a CPU session's own thread count (default: one per core)
+  if (resolvedDevice === "cpu" && options.threads > 0) sessionOptions.intraOpNumThreads = options.threads;
   if (resolvedDevice === "webgpu" && options.preferredOutputLocation) {
     sessionOptions.preferredOutputLocation = options.preferredOutputLocation;
   }
@@ -280,11 +287,12 @@ async function createSession(onnxPath, options = {}) {
     if (isAcceleratedDevice(resolvedDevice)) {
       const reason = err && err.message ? String(err.message).split("\n")[0] : String(err);
       latchRuntimeFallback(resolvedDevice, reason, options.log || null);
-      const cpuKey = cacheKey(onnxPath, "cpu", options.preferredOutputLocation, options.cpuGraph);
+      const cpuPath = sources.cpu || defaultPath;
+      const cpuKey = cacheKey(cpuPath, "cpu", options.preferredOutputLocation, options.cpuGraph, null, options.threads);
       const cachedCpu = sessionCache.get(cpuKey);
       if (cachedCpu) return cachedCpu;
       const cpuOptions = { ...sessionOptions, executionProviders: ["cpu"] };
-      session = await createCpuSession(onnxPath, cpuOptions, options);
+      session = await createCpuSession(cpuPath, cpuOptions, options);
       sessionCache.set(cpuKey, session);
       try { session.__resolvedDevice = "cpu"; } catch { /* ignore */ }
       return session;
@@ -299,9 +307,9 @@ async function createSession(onnxPath, options = {}) {
       `session initialized ${actualDevice || "an unknown provider"}`,
       options.log || null
     );
-    return createSession(onnxPath, { ...options, device: "cpu" });
+    return createSession(defaultPath, { ...options, device: "cpu" });
   }
-  const actualKey = cacheKey(onnxPath, actualDevice, options.preferredOutputLocation, options.cpuGraph, options.gpuGraph);
+  const actualKey = cacheKey(onnxPath, actualDevice, options.preferredOutputLocation, options.cpuGraph, options.gpuGraph, options.threads);
   sessionCache.set(actualKey, session);
   try {
     session.__resolvedDevice = actualDevice;

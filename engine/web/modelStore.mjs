@@ -273,7 +273,9 @@ const UNUSED_ROLES = new Set(["demucs-analysis-stft", "demucs-synthesis-istft"])
 export function modelFiles(manifest) {
   const files = new Set();
   for (const graph of Object.values(manifest?.graphs || {})) {
-    if (graph?.file && !UNUSED_ROLES.has(graph.role)) files.add(graph.file);
+    if (!graph?.file || UNUSED_ROLES.has(graph.role)) continue;
+    files.add(graph.file);
+    for (const file of Object.values(graph.deviceFiles || {})) files.add(file);
   }
   for (const stage of Object.values(manifest?.stages || {})) {
     for (const value of Object.values(stage || {})) {

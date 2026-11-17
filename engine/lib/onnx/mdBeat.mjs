@@ -7,10 +7,10 @@
 // predictions there, except its last `discard` frames. A port of
 // md_beat_this/diffusion.py (unmask) and inference.py (Spect2Frames,
 // Audio2Beats) on three graphs: the log-mel, the audio frontend (once a chunk)
-// and the token transformer (once a step); both hold the checkpoint's whole
-// ensemble and average its logits.
+// and the token transformer (once a step). A graph may hold several ensemble
+// members (`members` in the stage); their logits are averaged.
 
-import { createSession, tensor, runSession, graphPath, sessionDevice } from "./runtime.mjs";
+import { createGraphSession, tensor, runSession, sessionDevice } from "./runtime.mjs";
 import { fusedAttentionGraph } from "./fusedAttention.mjs";
 
 export const MD_FORMAT = "md_beat_this_v1";
@@ -42,7 +42,7 @@ export function mdRecipe(manifest) {
 export async function loadMdBeatSessions(manifest, device = "cpu", log = null) {
   const fused = { name: "fused-attention", rewrite: fusedAttentionGraph };
   const [mel, frontend, core] = await Promise.all(
-    ["md-beat-mel", "md-beat-frontend", "md-beat-core"].map((role) => createSession(graphPath(manifest, role), {
+    ["md-beat-mel", "md-beat-frontend", "md-beat-core"].map((role) => createGraphSession(manifest, role, {
       device, log, ...(role === "md-beat-mel" ? {} : { cpuGraph: fused }),
     })),
   );

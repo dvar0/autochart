@@ -17,6 +17,18 @@ export function graphEntry(manifest, role) {
   return entry;
 }
 
+// A graph can ship a file per device (deviceFiles { cpu, webgpu }): int8
+// weights run fastest on the CPU and on WebGPU in different forms. Other
+// devices, and graphs without one, load `file`.
+export function graphFile(entry, device = null) {
+  const own = device && entry.deviceFiles && entry.deviceFiles[device];
+  return own || entry.file;
+}
+
+export function graphDevices(entry) {
+  return entry.deviceFiles ? Object.keys(entry.deviceFiles) : [];
+}
+
 export const DEMUCS_SOURCES = ["drums", "bass", "other", "vocals"];
 
 // stages.demucs.stems lists the stems written to the cache and read by the
