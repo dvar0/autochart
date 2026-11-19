@@ -1,5 +1,5 @@
 // The Highway button and its settings panel, shared by the single preview and
-// compare. Tilt and lyrics are kept in this browser and shared by every
+// compare. Tilt, lyrics and the classic look are kept in this browser and shared by every
 // highway on screen, so a change shows on all of them at once.
 import { useEffect, useRef, useState } from "react";
 import { t } from "../i18n/index.js";
@@ -7,9 +7,12 @@ import { STEM_STYLES, STYLED_STEMS, setStemStyle, useStemStyles } from "./stemSt
 import StemIcon from "./StemIcon.jsx";
 import { drawStemStylePreview } from "./stemStylePreview.js";
 import { I } from "../icons.jsx";
+import { webglHighwaySupported } from "./HighwayRendererGL.js";
+import { playBindings, usePlayBindings } from "./playBindings.js";
 
 const TILT_KEY = "highway.tilt";
 const LYRICS_KEY = "highway.lyrics";
+const CLASSIC_KEY = "highway.classic";
 const DEFAULT_TILT = 1.75;
 const MIN_TILT = 0.5;
 const MAX_TILT = 4;
@@ -32,7 +35,15 @@ function readLyrics() {
   }
 }
 
-let current = { tilt: readTilt(), lyrics: readLyrics() };
+function readClassic() {
+  try {
+    return localStorage.getItem(CLASSIC_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+let current = { tilt: readTilt(), lyrics: readLyrics(), classic: readClassic() };
 const listeners = new Set();
 function update(patch) {
   current = { ...current, ...patch };
@@ -51,6 +62,17 @@ export function toggleHighwayLyrics() {
   const lyrics = !current.lyrics;
   try { localStorage.setItem(LYRICS_KEY, String(lyrics)); } catch { /* browser storage unavailable */ }
   update({ lyrics });
+}
+
+// The classic highway is the canvas one: picked here, or the only one when
+// this browser can't run the new one.
+export function highwayClassic() {
+  return current.classic || !webglHighwaySupported();
+}
+export function toggleHighwayClassic() {
+  const classic = !current.classic;
+  try { localStorage.setItem(CLASSIC_KEY, String(classic)); } catch { /* browser storage unavailable */ }
+  update({ classic });
 }
 
 export function useHighwaySettings() {
@@ -77,10 +99,43 @@ function StylePreview({ style, stem, on, onPick }) {
   );
 }
 
+const OFFSET_STEP = 5;
+
+// The input offset in milliseconds: − and + step it, or type it in. Kept with the play bindings.
+function OffsetField() {
+  const bindings = usePlayBindings();
+  const value = Math.round(bindings.inputOffsetMs);
+  const [draft, setDraft] = useState(null);
+  const commit = (text) => {
+    setDraft(null);
+    const n = Number(text);
+    if (text !== "" && Number.isFinite(n)) playBindings.setInputOffsetMs(Math.round(n));
+  };
+  return (
+    <div className="calib">
+      <button type="button" onClick={() => playBindings.setInputOffsetMs(value - OFFSET_STEP)} aria-label={t("Decrease input offset")}>−</button>
+      <input
+        className="calib-input"
+        type="number"
+        inputMode="numeric"
+        step="1"
+        value={draft ?? String(value)}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={(event) => commit(event.target.value)}
+        onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
+        aria-label={t("Input offset in milliseconds")}
+      />
+      <span className="calib-unit">ms</span>
+      <button type="button" onClick={() => playBindings.setInputOffsetMs(value + OFFSET_STEP)} aria-label={t("Increase input offset")}>+</button>
+    </div>
+  );
+}
+
 // `open`/`onOpenChange` are optional: a preview that must close the panel
 // itself (going full screen) passes them. `activeStem` is the stem on the
 // stage; the stem view opens on it.
-export default function HighwaySettingsMenu({ open: openProp, onOpenChange, activeStem = "" }) {
+// `onControls` opens the play Controls sheet; without it (a highway that can't be played) the button is off.
+export default function HighwaySettingsMenu({ open: openProp, onOpenChange, activeStem = "", onControls = null }) {
   const [ownOpen, setOwnOpen] = useState(false);
   const open = openProp ?? ownOpen;
   const setOpenState = onOpenChange || setOwnOpen;
@@ -91,6 +146,8 @@ export default function HighwaySettingsMenu({ open: openProp, onOpenChange, acti
     setOpenState(next);
   };
   const { tilt, lyrics } = useHighwaySettings();
+  const classic = highwayClassic();
+  const canSwitch = webglHighwaySupported();
   const stemStyles = useStemStyles();
   return (
     <div className="highway-menu">
@@ -118,6 +175,31 @@ export default function HighwaySettingsMenu({ open: openProp, onOpenChange, acti
             </div>
             <button type="button" className={"visual-toggle" + (lyrics ? " on" : "")} onClick={toggleHighwayLyrics} aria-pressed={lyrics}>
               {lyrics ? t("On") : t("Off")}
+            </button>
+          </div>
+          <div className="settings-row">
+            <div>
+              <div className="settings-label">{t("Classic highway")}</div>
+              <div className="settings-hint">{canSwitch ? t("The original look. It can stutter on slower computers.") : t("This browser can only show the original look.")}</div>
+            </div>
+            <button type="button" className={"visual-toggle" + (classic ? " on" : "")} onClick={toggleHighwayClassic} aria-pressed={classic} disabled={!canSwitch}>
+              {classic ? t("On") : t("Off")}
+            </button>
+          </div>
+          <div className="settings-row">
+            <div>
+              <div className="settings-label">{t("Input offset")}</div>
+              <div className="settings-hint">{t("Raise it if your hits land late.")}</div>
+            </div>
+            <OffsetField />
+          </div>
+          <div className="settings-row">
+            <div>
+              <div className="settings-label">{t("Controls")}</div>
+              <div className="settings-hint">{t("Keys, buttons and drum pads for play mode.")}</div>
+            </div>
+            <button type="button" className="visual-toggle" onClick={() => onControls?.()} disabled={!onControls}>
+              {t("Edit")}
             </button>
           </div>
           <div className="settings-row stem-view-head">

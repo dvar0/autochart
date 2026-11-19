@@ -85,6 +85,24 @@ function makeLyricPhrase(start, end, words) {
   };
 }
 
+// A vocals take's lead as lyric phrases for the line over the highway, in
+// the take's own chart seconds. A word's syllables run together.
+export function vocalLyricPhrases(vocalTrack) {
+  const out = [];
+  for (const phrase of vocalTrack?.vocals?.lead?.phrases || []) {
+    const words = (phrase.syllables || []).map((syllable) => ({
+      tick: syllable.time,
+      time: syllable.time,
+      text: syllable.text,
+      joinNext: syllable.joinNext,
+    }));
+    if (!words.length) continue;
+    const text = words.map((word, i) => (i > 0 && !words[i - 1].joinNext ? " " : "") + word.text).join("");
+    out.push({ start: phrase.start, end: Math.max(phrase.end, words[words.length - 1].time + 0.35), text, words });
+  }
+  return out;
+}
+
 function lyricText(rawText) {
   const text = String(rawText || "").trim();
   const m = text.match(/^lyric(?:\s+(.+))?$/i);

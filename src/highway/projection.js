@@ -70,6 +70,16 @@ export function createProjection(width, height, lookAhead = 1.4, zMax = 1.75, la
     return scaleFar + ((y - horizonY) * (1 - scaleFar)) / (strikeY - horizonY);
   }
 
+  // A screen point back to the board: its depth and its lane position (lane
+  // n's center is n + 0.5). Null above the horizon.
+  function unproject(x, y) {
+    const scale = scaleForY(y);
+    if (!(scale > scaleFar)) return null;
+    const d = (focal / scale - focal) / zMax;
+    const near = centerX + (x - centerX) / scale;
+    return { d, lane: (near - centerX) / laneSpacingNear + laneCount / 2, scale };
+  }
+
   // Convenience: seconds-ahead-of-now -> depth fraction.
   function depthForTime(noteTime, songTime) {
     return (noteTime - songTime) / lookAhead;
@@ -96,6 +106,7 @@ export function createProjection(width, height, lookAhead = 1.4, zMax = 1.75, la
     laneCenterNear,
     project,
     scaleForY,
+    unproject,
     depthForTime,
     place,
     // Note gem radius at the near plane (scaled by perspective at draw time).
