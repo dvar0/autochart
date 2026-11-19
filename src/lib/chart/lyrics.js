@@ -1,0 +1,1300 @@
+// Words for a vocals take, and the edits a lyric editor makes to them.
+//
+// A take from the model has sung notes but no words. This fits pasted lyrics
+// (plain text or LRC) onto its phrases and notes, and has the small operations
+// the editor needs: move the words along, join two on one note, hold a
+// syllable over a slide, and so on. It works on the saved tick form (see
+// vocals.js); only the lead line is ever changed.
+//
+// A note is [tick, length, pitch, lyric], with an optional 5th item: 1 when
+// the fitter had to guess there. Every function takes a vocals object and
+// returns a new one; one that changes nothing returns the same object.
+
+import { buildTempoMap } from "./tempoMap.js";
+import { getLyricFlags, LyricSymbolFlags, stripForLyrics } from "../play/yarg/chart/tracks/lyrics/lyricSymbols.js";
+
+const PITCH_MIN = 36;
+const PITCH_MAX = 84;
+// Symbols Rock Band reads in a lyric; typed words can't carry them.
+const RB_SYMBOLS = /[+#^*%/$§_=<>|\\~`]/g;
+const JOIN_FLAGS = LyricSymbolFlags.JoinWithNext | LyricSymbolFlags.HyphenateWithNext;
+
+// ---------------------------------------------------------------------------
+// Reading pasted lyrics
+
+const SECTION_WORDS =
+  "intro|verse|pre[- ]?chorus|chorus|bridge|outro|hook|refrain|interlude|instrumental|solo|break|coro|estribillo|verso|puente|ponte|refr[aã]o|estrofe|estrofa|pre[- ]?coro|final";
+// Bare lines that are only a section name; "Solo" or "Final" alone could be a lyric.
+const BARE_SECTION_WORDS =
+  "intro|verse|pre[- ]?chorus|chorus|bridge|outro|refrain|interlude|instrumental|hook|estribillo|verso|puente|refr[aã]o|estrofe|estrofa";
+const BRACKET_HEADER = new RegExp(`^\\(\\s*(?:${SECTION_WORDS})\\b[^)]*\\)$`, "iu");
+const BARE_HEADER = new RegExp(`^(?:${BARE_SECTION_WORDS})(?:\\s*\\d+)?\\s*:?\\s*$`, "iu");
+const NUMBERED_HEADER = new RegExp(`^(?:${SECTION_WORDS})(?:\\s*\\d+\\s*:?|\\s*:)\\s*$`, "iu");
+const REPEAT_MARK = /\s*(?<![\p{L}\p{N}])[(\[]?\s*(?:x\s?\d{1,2}|\d{1,2}\s?x)\s*[)\]]?\s*$/iu;
+const METADATA = /^\[[a-z#]+\s*:[^\]]*\]\s*$/i;
+const STAMP = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
+
+function stampSeconds(minutes, seconds, fraction) {
+  return Number(minutes) * 60 + Number(seconds) + (fraction ? Number(`0.${fraction}`) : 0);
+}
+
+// One sung line as plain words, or "" when it's a section header or a repeat mark.
+function cleanLine(raw) {
+  let s = raw
+    .replace(/<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>/g, " ")
+    .replace(/[♪♫♬]/g, " ")
+    .replace(/[–—]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!s) return "";
+  if (/^\[[^\]]*\]$/.test(s) || BRACKET_HEADER.test(s) || BARE_HEADER.test(s) || NUMBERED_HEADER.test(s)) return "";
+  s = s.replace(REPEAT_MARK, "").trim();
+  return /[\p{L}\p{N}]/u.test(s) ? s : "";
+}
+
+// Plain text (one sung line per line) or LRC. `time` is the song time in
+// seconds for an LRC line. `end` is when a line stops, when the file says so
+// with an empty stamp after it.
+export function parseLyrics(text) {
+  const lines = [];
+  let lastEntries = [];
+  for (const rawLine of String(text ?? "").replace(/^﻿/, "").split(/\r?\n/)) {
+    const line = rawLine.replace(/[​-‍]/g, "").trim();
+    if (!line || METADATA.test(line)) continue;
+    const times = [];
+    let rest = line.replace(/^(?:\s*\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\])+/, (head) => {
+      for (const m of head.matchAll(STAMP)) times.push(stampSeconds(m[1], m[2], m[3]));
+      return "";
+    });
+    rest = rest.replace(STAMP, " ");
+    const words = cleanLine(rest);
+    if (!words) {
+      // An empty stamp after a line marks where it ends.
+      if (times.length && !rest.trim()) {
+        for (const entry of lastEntries) if (entry.end == null && times[0] > entry.time) entry.end = times[0];
+      }
+      continue;
+    }
+    lastEntries = times.length ? times.map((time) => ({ text: words, time })) : [{ text: words, time: null }];
+    lines.push(...lastEntries);
+  }
+  const timed = lines.length > 0 && lines.every((l) => l.time != null);
+  if (timed) {
+    lines.sort((a, b) => a.time - b.time);
+    return { lines, timed };
+  }
+  return { lines: lines.map(({ text: t }) => ({ text: t, time: null })), timed: false };
+}
+
+// ---------------------------------------------------------------------------
+// Language
+
+const COMMON_WORDS = {
+  en: "the and you to of in is it that i my for on with be are this was but not we your all i'm don't it's can love baby when what know just like get got oh yeah go one see now how never never they there will".split(" "),
+  es: "el los las una pero muy cuando yo eres soy estoy está tengo hay y en un es con para no me te se lo mi tu su al del como más qué ya porque nada todo siempre corazón sin".split(" "),
+  pt: "os as uma não você nós mas muito com um eu tem está estou e em é da do dos das na ele ela meu minha seu sua tudo sim coração pra por que de se me te".split(" "),
+};
+const WORD_SETS = Object.fromEntries(Object.entries(COMMON_WORDS).map(([k, v]) => [k, new Set(v)]));
+
+function countMatches(text, re) {
+  return (text.match(re) || []).length;
+}
+
+// English, Spanish or Portuguese, from accents and common words. A guess; the
+// person can pick the language.
+export function guessLanguage(text) {
+  const t = String(text ?? "").toLowerCase();
+  const score = { en: 0, es: 0, pt: 0 };
+  score.es += 3 * countMatches(t, /[ñ¿¡]/g);
+  score.pt += 3 * countMatches(t, /[ãõ]/g) + 2 * countMatches(t, /ç/g) + countMatches(t, /[êôà]/g);
+  for (const word of t.split(/[^\p{L}']+/u)) {
+    if (!word) continue;
+    for (const lang of ["en", "es", "pt"]) if (WORD_SETS[lang].has(word)) score[lang] += 1;
+  }
+  let best = "en";
+  for (const lang of ["es", "pt"]) if (score[lang] > score[best]) best = lang;
+  return best;
+}
+
+// ---------------------------------------------------------------------------
+// Syllables
+
+const LATIN_ONSETS = new Set(["bl", "br", "cl", "cr", "dr", "fl", "fr", "gl", "gr", "pl", "pr", "tr"]);
+const ENGLISH_ONSETS = new Set([...LATIN_ONSETS, "tw"]);
+const ENGLISH_DIGRAPHS = new Set(["ch", "sh", "th", "ph", "wh", "ck", "gh"]);
+const ENGLISH_CODA_UNITS = new Set(["ck", "ng", "gh"]);
+const NG_SUFFIXES = new Set(["er", "ers", "ed", "ing", "ings", "y", "ly"]);
+
+function letterInfo(match) {
+  const nfd = match[0].normalize("NFC").toLowerCase().normalize("NFD");
+  const marks = nfd.slice(1);
+  return {
+    start: match.index,
+    base: nfd[0],
+    accent: /[̀́]/.test(marks),
+    tilde: marks.includes("̃"),
+    diaeresis: marks.includes("̈"),
+  };
+}
+
+const isVowelLetter = (l) => l != null && "aeiou".includes(l.base);
+
+// Spanish and Portuguese: cells are vowels or consonant units ("ch", "ll", the
+// silent u of "que").
+function latinCells(L, lang) {
+  const n = L.length;
+  const cells = [];
+  for (let i = 0; i < n; ) {
+    const c = L[i];
+    const next = L[i + 1];
+    const after = L[i + 2];
+    if ((c.base === "q" || c.base === "g") && next?.base === "u" && !next.diaeresis && after && "ei".includes(after.base)) {
+      cells.push({ s: i, v: false, txt: `${c.base}u` });
+      i += 2;
+      continue;
+    }
+    const pair = c.base + (next?.base ?? "");
+    if (pair === "ch" || (lang === "es" && (pair === "ll" || pair === "rr")) || (lang === "pt" && (pair === "lh" || pair === "nh"))) {
+      cells.push({ s: i, v: false, txt: pair });
+      i += 2;
+      continue;
+    }
+    if (isVowelLetter(c)) {
+      const strong = "aeo".includes(c.base) || (c.accent && !c.diaeresis);
+      cells.push({ s: i, v: true, base: c.base, strong, tilde: c.tilde, txt: c.base });
+    } else if (c.base === "y" && (i === n - 1 || n === 1)) {
+      cells.push({ s: i, v: true, base: "y", strong: false, tilde: false, txt: "y" });
+    } else {
+      cells.push({ s: i, v: false, txt: c.base });
+    }
+    i += 1;
+  }
+  return cells;
+}
+
+function englishCells(L) {
+  const n = L.length;
+  const word = L.map((l) => l.base).join("");
+  const cells = [];
+  for (let i = 0; i < n; ) {
+    const c = L[i];
+    const next = L[i + 1];
+    const pair = c.base + (next?.base ?? "");
+    if (c.base === "q" && next?.base === "u") {
+      cells.push({ s: i, v: false, txt: "qu" });
+      i += 2;
+      continue;
+    }
+    if (ENGLISH_DIGRAPHS.has(pair)) {
+      cells.push({ s: i, v: false, txt: pair, coda: ENGLISH_CODA_UNITS.has(pair) });
+      i += 2;
+      continue;
+    }
+    if (pair === "ng") {
+      const rest = word.slice(i + 2);
+      const unit = rest === "" || (!"aeiouylr".includes(rest[0])) || NG_SUFFIXES.has(rest);
+      if (unit) {
+        cells.push({ s: i, v: false, txt: "ng", coda: true });
+        i += 2;
+        continue;
+      }
+    }
+    if (isVowelLetter(c)) {
+      cells.push({ s: i, v: true, base: c.base, txt: c.base });
+    } else if (c.base === "y") {
+      // Consonant at the start or between vowels when a vowel follows: yes, beyond.
+      const consonant = isVowelLetter(next) && (i === 0 || isVowelLetter(L[i - 1]));
+      cells.push({ s: i, v: !consonant, txt: "y" });
+    } else if (c.base === "w") {
+      const vowelish = i > 0 && isVowelLetter(L[i - 1]) && !isVowelLetter(next);
+      cells.push({ s: i, v: vowelish, txt: "w" });
+    } else {
+      cells.push({ s: i, v: false, txt: c.base });
+    }
+    i += 1;
+  }
+  // "-ing" starts its own syllable after a vowel (be-ing, go-ing).
+  if (n >= 4 && word.endsWith("ing")) {
+    const cell = cells.find((x) => x.s === n - 3);
+    if (cell?.v) cell.ing = true;
+  }
+  // Silent final e, -es and -ed, when the word has another vowel to carry it.
+  const groups = cells.filter((x, k) => x.v && !(k > 0 && cells[k - 1].v)).length;
+  if (groups >= 2) {
+    const last = cells[cells.length - 1];
+    const before = cells[cells.length - 2];
+    const lastE = (cell) => cell?.v && cell.base === "e";
+    if (lastE(last) && before && !before.v) {
+      const beforeThat = cells[cells.length - 3];
+      if (before.txt === "l" && beforeThat && !beforeThat.v) last.le = true;
+      else last.v = false;
+    } else if (before && lastE(before) && last.txt === "s" && !last.v) {
+      const prev = cells[cells.length - 3];
+      const sounded = prev && ["s", "x", "z", "c", "g", "sh", "ch"].includes(prev.txt);
+      const afterVowel = prev?.v;
+      if (prev && !afterVowel && !sounded) before.v = false;
+    } else if (before && lastE(before) && last.txt === "d" && !last.v) {
+      const prev = cells[cells.length - 3];
+      if (prev && !prev.v && prev.txt !== "t" && prev.txt !== "d") before.v = false;
+    }
+  }
+  return cells;
+}
+
+function hiatus(prev, cur, lang) {
+  if (lang === "en") return Boolean(cur.ing);
+  if (!prev.strong || !cur.strong) return false;
+  // Portuguese nasal diphthongs: ão, ãe, õe.
+  if (lang === "pt" && prev.tilde && (cur.base === "o" || cur.base === "e")) return false;
+  return true;
+}
+
+// How many consonant units at the end of a run start the next syllable.
+function onsetSize(run, nucleus, lang) {
+  const len = run.length;
+  const onsets = lang === "en" ? ENGLISH_ONSETS : LATIN_ONSETS;
+  if (lang === "en") {
+    const last = run[len - 1];
+    if (nucleus.le) return len >= 2 && !run[len - 2].coda ? 2 : 1;
+    if (last.coda) return 0;
+    if (nucleus.ing) {
+      if (last.txt.length === 1 || last.txt === "ch" || last.txt === "sh") {
+        return len >= 2 && run[len - 2].txt === last.txt ? 1 : 0;
+      }
+      return last.txt === "th" ? 1 : 0;
+    }
+    if (len === 1) return last.txt === "v" || last.txt === "x" ? 0 : 1;
+  } else if (len === 1) {
+    return 1;
+  }
+  return onsets.has(run[len - 2].txt + run[len - 1].txt) ? 2 : 1;
+}
+
+// The cells where a new syllable starts.
+function breakPoints(cells, lang) {
+  const nuclei = [];
+  for (let i = 0; i < cells.length; i += 1) {
+    const cell = cells[i];
+    if (!cell.v) continue;
+    const prev = cells[i - 1];
+    const last = nuclei[nuclei.length - 1];
+    if (prev?.v && last && !hiatus(prev, cell, lang)) last.b = i;
+    else nuclei.push({ a: i, b: i, ing: Boolean(cell.ing), le: Boolean(cell.le) });
+  }
+  const breaks = [];
+  for (let k = 0; k + 1 < nuclei.length; k += 1) {
+    const a = nuclei[k];
+    const b = nuclei[k + 1];
+    if (b.a === a.b + 1) {
+      breaks.push(b.a);
+      continue;
+    }
+    const run = cells.slice(a.b + 1, b.a);
+    const first = cells[b.a];
+    const m = onsetSize(run, { ing: first.ing, le: first.le }, lang);
+    breaks.push(b.a - m);
+  }
+  return breaks;
+}
+
+// A word in syllables, with its letters, case and punctuation kept: the pieces
+// join back into the word.
+export function syllabify(word, lang = "en") {
+  const w = String(word ?? "");
+  const L = [...w.matchAll(/\p{L}\p{M}*/gu)].map(letterInfo);
+  if (L.length < 2) return [w];
+  const family = lang === "es" || lang === "pt" ? lang : "en";
+  const cells = family === "en" ? englishCells(L) : latinCells(L, family);
+  const breaks = breakPoints(cells, family);
+  if (!breaks.length) return [w];
+  const cuts = [0, ...breaks.map((b) => L[cells[b].s].start), w.length];
+  const out = [];
+  for (let i = 0; i + 1 < cuts.length; i += 1) {
+    if (cuts[i + 1] > cuts[i]) out.push(w.slice(cuts[i], cuts[i + 1]));
+  }
+  return out.length ? out : [w];
+}
+
+// A sung line as Rock Band syllables: "Esperando y" -> ["Es-","pe-","ran-","do","y"].
+// A hyphenated word keeps its hyphen ("self=", "made" shows as "self-made").
+export function lineSyllables(text, lang = guessLanguage(text)) {
+  const out = [];
+  const spaced = String(text ?? "").replace(/[‐-―]/g, (ch) => (ch === "‐" || ch === "‑" ? "-" : " "));
+  for (const token of spaced.split(/\s+/)) {
+    const clean = token.replace(RB_SYMBOLS, "").replace(/^-+|-+$/g, "");
+    if (!/[\p{L}\p{N}]/u.test(clean)) continue;
+    const parts = clean.split(/-+/).filter(Boolean);
+    parts.forEach((part, p) => {
+      const syl = syllabify(part, lang);
+      syl.forEach((piece, k) => {
+        const lastOfPart = k === syl.length - 1;
+        if (!lastOfPart) out.push(`${piece}-`);
+        else if (p < parts.length - 1) out.push(`${piece}=`);
+        else out.push(piece);
+      });
+    });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// The take's notes and phrases
+
+function leadIndex(vocals) {
+  const lines = vocals?.lines;
+  if (!Array.isArray(lines) || !lines.length) return -1;
+  const i = lines.findIndex((line) => line.id === "lead");
+  return i >= 0 ? i : 0;
+}
+
+// Copies of the lead's notes, in tick order.
+function sortedNotes(line) {
+  return (line.notes || [])
+    .map((n, i) => [n.slice(), i])
+    .sort((a, b) => a[0][0] - b[0][0] || a[1] - b[1])
+    .map((x) => x[0]);
+}
+
+function noteEndSeconds(notes, i, secondsOf, resolution) {
+  const [tick, length] = notes[i];
+  const time = secondsOf(tick);
+  if (length > 0) return secondsOf(tick + length);
+  const next = notes[i + 1];
+  const until = next ? secondsOf(next[0]) : time + 0.6;
+  return Math.max(time + 0.08, Math.min(until - 0.04, time + Math.max(0.25, secondsOf(tick + resolution) - time)));
+}
+
+// The note index range of each lead phrase, as the stage groups them: the
+// line's phrases, else a new phrase after a gap of two seconds. Notes outside
+// any phrase get a range of their own, so every note is in exactly one.
+function rangesOf(vocals, line, notes) {
+  if (!notes.length) return [];
+  const resolution = vocals.resolution || 192;
+  let marks = [...(line.phrases || [])].sort((a, b) => a[0] - b[0]);
+  if (!marks.length) {
+    const tempoMap = buildTempoMap(vocals.sync || {}, resolution);
+    const secondsOf = (tick) => tempoMap.tickToSeconds(tick);
+    let start = notes[0][0];
+    for (let i = 1; i <= notes.length; i += 1) {
+      const gap = i < notes.length ? secondsOf(notes[i][0]) - noteEndSeconds(notes, i - 1, secondsOf, resolution) : Infinity;
+      if (gap > 2) {
+        const last = notes[i - 1];
+        marks.push([start, Math.max(1, last[0] + Math.max(last[1], resolution / 2) - start)]);
+        if (i < notes.length) start = notes[i][0];
+      }
+    }
+  }
+  const out = [];
+  const add = (first, last, startTick, endTick) => out.push({ index: out.length, first, last, startTick, endTick });
+  const endOf = (first, last) => {
+    let end = 0;
+    for (let i = first; i <= last; i += 1) end = Math.max(end, notes[i][0] + notes[i][1]);
+    return end;
+  };
+  let cursor = 0;
+  for (const [tick, length] of marks) {
+    let c = cursor;
+    while (c < notes.length && notes[c][0] < tick) c += 1;
+    if (c > cursor) add(cursor, c - 1, notes[cursor][0], endOf(cursor, c - 1));
+    cursor = c;
+    const first = cursor;
+    while (cursor < notes.length && notes[cursor][0] < tick + length) cursor += 1;
+    if (cursor === first) continue;
+    add(first, cursor - 1, tick, Math.max(tick + length, endOf(first, cursor - 1)));
+  }
+  if (cursor < notes.length) add(cursor, notes.length - 1, notes[cursor][0], endOf(cursor, notes.length - 1));
+  return out;
+}
+
+function context(vocals) {
+  const li = leadIndex(vocals);
+  if (li < 0) return null;
+  const line = vocals.lines[li];
+  const notes = sortedNotes(line);
+  return { li, line, notes, original: notes.map((n) => n.slice()), ranges: rangesOf(vocals, line, notes) };
+}
+
+function withNotes(vocals, li, notes) {
+  return { ...vocals, lines: vocals.lines.map((line, i) => (i === li ? { ...line, notes } : line)) };
+}
+
+function sameNotes(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i].length !== b[i].length) return false;
+    for (let k = 0; k < a[i].length; k += 1) if (a[i][k] !== b[i][k]) return false;
+  }
+  return true;
+}
+
+// The new vocals, or the one we were given when nothing changed.
+function finish(vocals, ctx) {
+  return sameNotes(ctx.notes, ctx.original) ? vocals : withNotes(vocals, ctx.li, ctx.notes);
+}
+
+export function phraseRanges(vocals) {
+  const li = leadIndex(vocals);
+  if (li < 0) return [];
+  const line = vocals.lines[li];
+  return rangesOf(vocals, line, sortedNotes(line));
+}
+
+const lyricOf = (note) => String(note[3] ?? "");
+const isSlide = (lyric) => lyric.trim() === "+";
+const isFree = (lyric) => lyric.trim() === "" || lyric.trim() === "+";
+const isTalky = (lyric) => Boolean(getLyricFlags(lyric) & LyricSymbolFlags.NonPitched);
+const hasWord = (lyric) => stripForLyrics(lyric).replace(/\s+/g, "") !== "";
+
+function put(note, lyric, guess = false) {
+  note[3] = lyric;
+  if (guess) note[4] = 1;
+  else if (note.length > 4) note.length = 4;
+}
+
+const rangeAt = (ranges, i) => ranges.find((r) => i >= r.first && i <= r.last) || null;
+
+// Two syllables on one note. Within a word they run together ("lo-" and "co"
+// make "loco", "self=" and "made" make "self=made"); two words keep a "§"
+// between them, which the game shows as a space ("que§el").
+function glue(a, b) {
+  if (a.endsWith("-")) return a.slice(0, -1) + b;
+  if (a.endsWith("=")) return a + b;
+  return `${a}§${b}`;
+}
+
+// Two syllables on one note, or what's left when one of them is nothing.
+function joinOnto(target, incoming) {
+  if (isFree(incoming)) return { lyric: target, joined: false };
+  if (isFree(target)) return { lyric: incoming, joined: false };
+  return { lyric: glue(target, incoming), joined: true };
+}
+
+// ---------------------------------------------------------------------------
+// Words back out
+
+// The take's words as plain text, one phrase per line.
+export function lyricsText(vocals) {
+  const ctx = context(vocals);
+  if (!ctx) return "";
+  const lines = [];
+  for (const r of ctx.ranges) {
+    let s = "";
+    for (let i = r.first; i <= r.last; i += 1) {
+      const raw = lyricOf(ctx.notes[i]);
+      if (isSlide(raw)) continue;
+      // "que§el" is two syllables on one note; each keeps its own join mark.
+      for (const piece of raw.split("§")) {
+        const flags = getLyricFlags(piece);
+        if (flags & LyricSymbolFlags.HarmonyHidden) continue;
+        const text = stripForLyrics(piece).trim();
+        if (!text) continue;
+        s += text;
+        if (!(flags & JOIN_FLAGS)) s += " ";
+      }
+    }
+    s = s.trim();
+    if (s) lines.push(s);
+  }
+  return lines.join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// Fitting lyrics onto a take
+
+const SPLIT_PENALTY = 0.75;
+
+// Which lines go to which phrases, in order, every one used. A line can span
+// 1-3 phrases and 2-3 lines can share a phrase; the cost is how far the
+// syllable counts are from the note counts.
+function alignLines(lineCounts, slotCounts, maxSpan) {
+  const L = lineCounts.length;
+  const P = slotCounts.length;
+  const prefix = (arr) => arr.reduce((acc, v) => (acc.push(acc[acc.length - 1] + v), acc), [0]);
+  const sumS = prefix(lineCounts);
+  const sumN = prefix(slotCounts);
+  const cost = Array.from({ length: L + 1 }, () => new Array(P + 1).fill(Infinity));
+  const back = Array.from({ length: L + 1 }, () => new Array(P + 1).fill(null));
+  cost[0][0] = 0;
+  for (let i = 0; i <= L; i += 1) {
+    for (let j = 0; j <= P; j += 1) {
+      const here = cost[i][j];
+      if (!Number.isFinite(here)) continue;
+      if (i < L) {
+        for (let b = 1; b <= maxSpan && j + b <= P; b += 1) {
+          const c = here + Math.abs(lineCounts[i] - (sumN[j + b] - sumN[j])) + SPLIT_PENALTY * (b - 1);
+          if (c < cost[i + 1][j + b]) {
+            cost[i + 1][j + b] = c;
+            back[i + 1][j + b] = [i, j];
+          }
+        }
+      }
+      if (j < P) {
+        for (let a = 2; a <= maxSpan && i + a <= L; a += 1) {
+          const c = here + Math.abs(sumS[i + a] - sumS[i] - slotCounts[j]) + SPLIT_PENALTY * (a - 1);
+          if (c < cost[i + a][j + 1]) {
+            cost[i + a][j + 1] = c;
+            back[i + a][j + 1] = [i, j];
+          }
+        }
+      }
+    }
+  }
+  if (!Number.isFinite(cost[L][P])) return null;
+  const groups = [];
+  let i = L;
+  let j = P;
+  while (i > 0 || j > 0) {
+    const [pi, pj] = back[i][j];
+    groups.unshift({
+      lines: Array.from({ length: i - pi }, (_, k) => pi + k),
+      phrases: Array.from({ length: j - pj }, (_, k) => pj + k),
+    });
+    i = pi;
+    j = pj;
+  }
+  return groups;
+}
+
+// Cut a line's syllables between phrases at word ends, in proportion to their
+// notes.
+function splitAtWords(syllables, targets) {
+  if (targets.length === 1) return [syllables];
+  const ends = [];
+  for (let e = 1; e < syllables.length; e += 1) {
+    if (!(getLyricFlags(syllables[e - 1]) & JOIN_FLAGS)) ends.push(e);
+  }
+  const total = targets.reduce((a, b) => a + b, 0);
+  const parts = [];
+  let from = 0;
+  let acc = 0;
+  for (let p = 0; p < targets.length - 1; p += 1) {
+    acc += targets[p];
+    const want = total > 0 ? (acc / total) * syllables.length : ((p + 1) / targets.length) * syllables.length;
+    let cut = syllables.length;
+    let bestDistance = Infinity;
+    for (const e of ends) {
+      if (e <= from) continue;
+      const d = Math.abs(e - want);
+      if (d < bestDistance) {
+        bestDistance = d;
+        cut = e;
+      }
+    }
+    if (cut <= from) cut = Math.min(from, syllables.length);
+    parts.push(syllables.slice(from, cut));
+    from = cut;
+  }
+  parts.push(syllables.slice(from));
+  return parts;
+}
+
+// Lines to phrases by the times in an LRC: a line owns the phrases that start
+// from just before its stamp until just before the next one.
+function assignTimed(lyricLines, ranges, vocals) {
+  const tempoMap = buildTempoMap(vocals.sync || {}, vocals.resolution || 192);
+  const offset = Number(vocals.offset) || 0;
+  const EARLY = 0.6;
+  const starts = ranges.map((r) => tempoMap.tickToSeconds(r.startTick));
+  const at = lyricLines.map((l) => l.time - offset);
+  const last = lyricLines.length - 1;
+  const lastEnd = lyricLines[last].end != null ? lyricLines[last].end - offset : at[last] + 6;
+  const owner = starts.map((t) => {
+    for (let k = 0; k <= last; k += 1) {
+      const to = k < last ? at[k + 1] - EARLY : lastEnd;
+      if (t >= at[k] - EARLY && t < to) return k;
+    }
+    return -1;
+  });
+  const chunks = ranges.map(() => []);
+  const orphans = [];
+  lyricLines.forEach((line, k) => {
+    const own = owner.flatMap((o, j) => (o === k ? [j] : []));
+    if (!own.length) {
+      let nearest = 0;
+      for (let j = 1; j < starts.length; j += 1) {
+        if (Math.abs(starts[j] - at[k]) < Math.abs(starts[nearest] - at[k])) nearest = j;
+      }
+      orphans.push({ line: k, phrase: nearest });
+      return;
+    }
+    const parts = splitAtWords(line.syl, own.map((j) => ranges[j].slotCount));
+    own.forEach((j, p) => chunks[j].push({ line: k, syl: parts[p] }));
+  });
+  for (const { line, phrase } of orphans) chunks[phrase].push({ line, syl: lyricLines[line].syl });
+  return chunks.map((list) => list.sort((a, b) => a.line - b.line).flatMap((c) => c.syl));
+}
+
+// Put syllables on one phrase's notes. Returns whether the counts didn't match.
+function fitPhrase(notes, range, syllables, resolution, keepSlide = null) {
+  const talky = new Map();
+  const slots = [];
+  // Slides the take was made with stay; ones an earlier fit guessed are open
+  // again, so fitting twice gives the same words as fitting once.
+  // `keepSlide` (when given) says which slides came with the take; the rest,
+  // left by edits, are open too.
+  const kept = (i) => isSlide(lyricOf(notes[i])) && !notes[i][4] && (!keepSlide || keepSlide(i));
+  for (let i = range.first; i <= range.last; i += 1) {
+    const lyric = lyricOf(notes[i]);
+    talky.set(i, isTalky(lyric));
+    if (kept(i)) continue;
+    slots.push(i);
+    put(notes[i], talky.get(i) ? "#" : "");
+  }
+  for (let i = range.first; i <= range.last; i += 1) if (isSlide(lyricOf(notes[i]))) put(notes[i], "+");
+  const S = syllables.length;
+  const N = slots.length;
+  if (N === 0) return S > 0;
+  const write = (slot, text, guess) => put(notes[slot], talky.get(slot) ? `${text}#` : text, guess);
+  if (S === N) {
+    slots.forEach((slot, k) => write(slot, syllables[k], false));
+    return false;
+  }
+  if (S === 0) return true;
+  if (S < N) {
+    // Spare notes become slides: short ones that run on from the note before.
+    const wanted = N - S;
+    const candidates = [];
+    for (let k = 1; k < N; k += 1) {
+      const slot = slots[k];
+      if (talky.get(slot)) continue;
+      const before = slot > range.first ? notes[slot - 1] : null;
+      const gap = before ? notes[slot][0] - (before[0] + before[1]) : Infinity;
+      candidates.push({ k, legato: gap < resolution / 16 ? 0 : 1, length: notes[slot][1] });
+    }
+    candidates.sort((a, b) => a.legato - b.legato || a.length - b.length || a.k - b.k);
+    const slides = new Set(candidates.slice(0, wanted).map((c) => c.k));
+    let next = 0;
+    slots.forEach((slot, k) => {
+      if (slides.has(k)) put(notes[slot], "+", true);
+      else if (next < S) write(slot, syllables[next++], false);
+    });
+    return true;
+  }
+  // More syllables than notes: the last notes take two or more each.
+  const base = Math.floor(S / N);
+  const extra = S % N;
+  let next = 0;
+  slots.forEach((slot, k) => {
+    const take = base + (k >= N - extra ? 1 : 0);
+    const text = syllables.slice(next, next + take).reduce(glue);
+    next += take;
+    write(slot, text, take > 1);
+  });
+  return true;
+}
+
+function readLines(text, lang) {
+  const parsed = parseLyrics(text);
+  const useLang = lang || guessLanguage(parsed.lines.map((l) => l.text).join(" "));
+  const lyricLines = parsed.lines
+    .map((l) => ({ ...l, syl: lineSyllables(l.text, useLang) }))
+    .filter((l) => l.syl.length);
+  return { timed: parsed.timed, lang: useLang, lyricLines };
+}
+
+// Put lyric lines on a run of phrases (note ranges), in order. Returns the
+// positions in `ranges` that needed a guess or whose counts didn't match.
+function fitOnto(vocals, notes, ranges, lyricLines, timed, keepSlide = null) {
+  const resolution = vocals.resolution || 192;
+  const kept = (i) => isSlide(lyricOf(notes[i])) && !notes[i][4] && (!keepSlide || keepSlide(i));
+  for (const r of ranges) {
+    r.slotCount = 0;
+    for (let i = r.first; i <= r.last; i += 1) if (!kept(i)) r.slotCount += 1;
+  }
+  let perPhrase = ranges.map(() => []);
+  if (lyricLines.length && timed) {
+    perPhrase = assignTimed(lyricLines, ranges, vocals);
+  } else if (lyricLines.length) {
+    const lineCounts = lyricLines.map((l) => l.syl.length);
+    const slotCounts = ranges.map((r) => r.slotCount);
+    const groups = alignLines(lineCounts, slotCounts, 3) || alignLines(lineCounts, slotCounts, Math.max(lineCounts.length, slotCounts.length));
+    for (const group of groups || []) {
+      const all = group.lines.flatMap((k) => lyricLines[k].syl);
+      const parts = splitAtWords(all, group.phrases.map((j) => ranges[j].slotCount));
+      group.phrases.forEach((j, p) => {
+        perPhrase[j] = parts[p];
+      });
+    }
+  }
+  const flagged = [];
+  ranges.forEach((r, j) => {
+    const mismatch = fitPhrase(notes, r, perPhrase[j] || [], resolution, keepSlide);
+    let guessed = false;
+    for (let i = r.first; i <= r.last; i += 1) if (notes[i][4] === 1) guessed = true;
+    if (mismatch || guessed) flagged.push(j);
+  });
+  return flagged;
+}
+
+// Fit pasted lyrics (plain or LRC) onto the take. `flagged` lists the phrases
+// that needed a guess, or whose note count didn't match.
+export function fitLyrics(vocals, text, { lang } = {}) {
+  const { timed, lang: useLang, lyricLines } = readLines(text, lang);
+  const ctx = context(vocals);
+  if (!ctx || !ctx.ranges.length || !lyricLines.length) {
+    return { vocals, lang: useLang, lines: lyricLines.length, flagged: [] };
+  }
+  const flagged = fitOnto(vocals, ctx.notes, ctx.ranges, lyricLines, timed);
+  return { vocals: finish(vocals, ctx), lang: useLang, lines: lyricLines.length, flagged };
+}
+
+// Letters only, for matching what's on the notes against the lyrics.
+const plain = (s) => stripForLyrics(String(s)).toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+
+// How many of the lyrics' syllables the words in `done` (the notes so far,
+// as plain letters) used up. The last letters typed settle it, the nearest
+// place they end a syllable; a word typed by hand that isn't in the lyrics
+// falls back to the count of letters.
+function usedSyllables(syllables, done) {
+  if (!done) return 0;
+  const ends = [0];
+  let all = "";
+  for (const s of syllables) {
+    all += plain(s);
+    ends.push(all.length);
+  }
+  for (const size of [12, 6, 3]) {
+    const tail = done.slice(-size);
+    let best = -1;
+    for (let k = 1; k < ends.length; k += 1) {
+      if (ends[k] < tail.length || all.slice(ends[k] - tail.length, ends[k]) !== tail) continue;
+      if (best < 0 || Math.abs(ends[k] - done.length) < Math.abs(ends[best] - done.length)) best = k;
+    }
+    if (best >= 0) return best;
+  }
+  let best = 0;
+  for (let k = 1; k < ends.length; k += 1) if (Math.abs(ends[k] - done.length) < Math.abs(ends[best] - done.length)) best = k;
+  return best;
+}
+
+// "Fit the rest from here": the words before this note stay; the lyrics after
+// them are fitted again from this note on. After fixing one line by hand, the
+// lines after it follow. `slideTicks` (the ticks of the slides the take was
+// made with) opens up the slides edits left behind; the picked note always
+// gets a word.
+export function fitRest(vocals, text, noteIndex, { lang, slideTicks = null } = {}) {
+  const { timed, lang: useLang, lyricLines } = readLines(text, lang);
+  const ctx = context(vocals);
+  const r = ctx && rangeAt(ctx.ranges, noteIndex);
+  if (!r || !lyricLines.length) return { vocals, lang: useLang, flagged: [] };
+  const { notes, ranges } = ctx;
+  let done = "";
+  for (let i = 0; i < noteIndex; i += 1) if (!isSlide(lyricOf(notes[i]))) done += plain(lyricOf(notes[i]));
+  const stream = lyricLines.flatMap((line, k) => line.syl.map((s) => ({ k, s })));
+  const used = usedSyllables(stream.map((x) => x.s), done);
+  // What's left of the lyrics, line by line; the line it stopped in goes on
+  // from there.
+  const rest = [];
+  for (const { k, s } of stream.slice(used)) {
+    if (rest.length && rest[rest.length - 1].k === k) rest[rest.length - 1].syl.push(s);
+    else rest.push({ ...lyricLines[k], k, syl: [s] });
+  }
+  const targets = [{ ...r, first: noteIndex, startTick: notes[noteIndex][0] }];
+  for (const range of ranges) if (range.first > r.last) targets.push({ ...range });
+  const picked = notes[noteIndex];
+  const keepSlide = (i) => notes[i] !== picked && (!slideTicks || slideTicks.has(notes[i][0]));
+  const flagged = fitOnto(vocals, notes, targets, rest, timed, keepSlide).map((j) => targets[j].index);
+  return { vocals: finish(vocals, ctx), lang: useLang, flagged };
+}
+
+// ---------------------------------------------------------------------------
+// Editing
+
+// Everything on the notes of a phrase from `from` moves one later, `head`
+// takes the spot at `from`, and what falls off the end joins the last note.
+function shiftLater(notes, range, from, head) {
+  const old = [];
+  for (let i = range.first; i <= range.last; i += 1) old.push(lyricOf(notes[i]));
+  const at = (i) => old[i - range.first];
+  for (let i = from; i <= range.last; i += 1) put(notes[i], i === from ? head : at(i - 1));
+  const overflow = at(range.last);
+  if (!isFree(overflow)) {
+    const last = notes[range.last];
+    const { lyric } = joinOnto(lyricOf(last), overflow);
+    put(last, lyric, true);
+  }
+}
+
+// A word pushed off the end of phrase `r` starts the next phrase, whose words
+// move one note on (what falls off that one joins its last note). With no
+// phrase after, it joins `last`. `r.nextSize` is the next phrase's note count
+// (see withNext), so this works while notes are being taken out.
+function carryOn(notes, r, word, last) {
+  if (isFree(word)) return;
+  if (r.nextSize) {
+    const first = r.last + 1;
+    shiftLater(notes, { first, last: r.last + r.nextSize }, first, word);
+  } else {
+    put(last, joinOnto(lyricOf(last), word).lyric, true);
+  }
+}
+
+const withNext = (ranges, r) => {
+  const next = ranges[r.index + 1];
+  return { ...r, nextSize: next ? next.last - next.first + 1 : 0 };
+};
+
+// "->": this note's syllable and the rest of the phrase move one note later,
+// and this note holds the syllable before it.
+export function pushWords(vocals, noteIndex) {
+  const ctx = context(vocals);
+  const r = ctx && rangeAt(ctx.ranges, noteIndex);
+  if (!r) return vocals;
+  const old = lyricOf(ctx.notes[noteIndex]);
+  // A syllable on the last note starts the next phrase.
+  if (noteIndex === r.last && !isFree(old)) {
+    const span = withNext(ctx.ranges, r);
+    if (!span.nextSize || noteIndex === r.first) return vocals;
+    put(ctx.notes[noteIndex], "+");
+    carryOn(ctx.notes, span, old, ctx.notes[noteIndex]);
+    return finish(vocals, ctx);
+  }
+  for (let i = noteIndex; i <= r.last; i += 1) put(ctx.notes[i], lyricOf(ctx.notes[i]));
+  shiftLater(ctx.notes, r, noteIndex, noteIndex === r.first ? "" : "+");
+  return finish(vocals, ctx);
+}
+
+// "<-": this note's syllable and the rest of the phrase move one note earlier.
+// Two syllables a push crowded onto the phrase's last note (marked guessed)
+// spread back out, so a pull undoes a push. From a phrase's first note the
+// syllable goes back to the end of the phrase before.
+export function pullWords(vocals, noteIndex, { mark = true } = {}) {
+  const ctx = context(vocals);
+  const r = ctx && rangeAt(ctx.ranges, noteIndex);
+  if (!r) return vocals;
+  const back = noteIndex === r.first ? ctx.ranges[r.index - 1] : null;
+  if (noteIndex === r.first && !back) return vocals;
+  const { notes } = ctx;
+  const old = [];
+  for (let i = r.first; i <= r.last; i += 1) old.push(lyricOf(notes[i]));
+  const at = (i) => old[i - r.first];
+  const units = [];
+  for (let i = noteIndex; i <= r.last; i += 1) units.push(at(i));
+  const crowded = at(r.last);
+  const cut = crowded.lastIndexOf("§");
+  if (notes[r.last][4] && cut > 0) units.splice(units.length - 1, 1, crowded.slice(0, cut), crowded.slice(cut + 1));
+  const target = back ? back.last : noteIndex - 1;
+  const { lyric, joined } = joinOnto(lyricOf(notes[target]), units[0]);
+  put(notes[target], lyric, joined && mark);
+  for (let i = noteIndex; i <= r.last; i += 1) put(notes[i], units[i - noteIndex + 1] ?? "+");
+  return finish(vocals, ctx);
+}
+
+// Two syllables on one note: this note takes the next one too.
+export function mergeNext(vocals, noteIndex) {
+  const ctx = context(vocals);
+  const r = ctx && rangeAt(ctx.ranges, noteIndex);
+  if (!r || noteIndex + 1 > r.last) return vocals;
+  // Asked for, so not a guess.
+  return pullWords(vocals, noteIndex + 1, { mark: false });
+}
+
+// Undo of a merge: "a§b" keeps "a", and "b" starts the next note, pushing the
+// rest of the phrase along.
+export function splitNote(vocals, noteIndex) {
+  const ctx = context(vocals);
+  const r = ctx && rangeAt(ctx.ranges, noteIndex);
+  if (!r || noteIndex >= r.last) return vocals;
+  const lyric = lyricOf(ctx.notes[noteIndex]);
+  const cut = lyric.indexOf("§");
+  if (cut < 0) return vocals;
+  const head = lyric.slice(0, cut);
+  const tail = lyric.slice(cut + 1);
+  put(ctx.notes[noteIndex], head);
+  for (let i = noteIndex + 1; i <= r.last; i += 1) put(ctx.notes[i], lyricOf(ctx.notes[i]));
+  shiftLater(ctx.notes, r, noteIndex + 1, tail);
+  return finish(vocals, ctx);
+}
+
+// A word cut in two while typing ("wo|shiteiru" and "-"): this note keeps
+// `head`, and `tail` goes on to the next note. A next note that is free or
+// only holds a slide takes it; one with a word moves on with the rest of the
+// line. From a line's last note the tail starts the next line.
+export function splitWord(vocals, noteIndex, head, tail) {
+  const ctx = context(vocals);
+  const r = ctx && rangeAt(ctx.ranges, noteIndex);
+  if (!r || isFree(String(head ?? "")) || isFree(String(tail ?? ""))) return vocals;
+  const { notes } = ctx;
+  if (noteIndex === r.last) {
+    const span = withNext(ctx.ranges, r);
+    if (!span.nextSize) return vocals;
+    put(notes[noteIndex], head);
+    carryOn(notes, span, tail, notes[noteIndex]);
+    return finish(vocals, ctx);
+  }
+  put(notes[noteIndex], head);
+  const next = notes[noteIndex + 1];
+  if (isFree(lyricOf(next))) {
+    put(next, tail);
+  } else {
+    for (let i = noteIndex + 1; i <= r.last; i += 1) put(notes[i], lyricOf(notes[i]));
+    shiftLater(notes, r, noteIndex + 1, tail);
+  }
+  return finish(vocals, ctx);
+}
+
+// A held note carries the syllable before it ("+"). On: like pushing the
+// words. Off: the next syllable comes back onto this note.
+export function setHold(vocals, noteIndex, on) {
+  const ctx = context(vocals);
+  const r = ctx && rangeAt(ctx.ranges, noteIndex);
+  if (!r) return vocals;
+  const lyric = lyricOf(ctx.notes[noteIndex]);
+  if (on) return isSlide(lyric) ? vocals : pushWords(vocals, noteIndex);
+  if (!isSlide(lyric)) return vocals;
+  if (noteIndex === r.last) {
+    put(ctx.notes[noteIndex], "");
+    return finish(vocals, ctx);
+  }
+  return pullWords(vocals, noteIndex + 1);
+}
+
+// What a person typed for one note, symbols and all ("es-", "+", "hey#").
+export function setLyric(vocals, noteIndex, raw) {
+  const ctx = context(vocals);
+  if (!ctx || noteIndex < 0 || noteIndex >= ctx.notes.length) return vocals;
+  const lyric = String(raw ?? "").trim().replace(/\s+/g, "§");
+  put(ctx.notes[noteIndex], lyric);
+  return finish(vocals, ctx);
+}
+
+export function setTalky(vocals, noteIndex, on) {
+  const ctx = context(vocals);
+  if (!ctx || noteIndex < 0 || noteIndex >= ctx.notes.length) return vocals;
+  const note = ctx.notes[noteIndex];
+  const lyric = lyricOf(note);
+  if (isSlide(lyric)) return vocals;
+  if (on) {
+    if (isTalky(lyric)) return vocals;
+    put(note, `${lyric}#`);
+  } else {
+    if (!isTalky(lyric)) return vocals;
+    put(note, lyric.replace(/[#^*]+$/, ""));
+  }
+  return finish(vocals, ctx);
+}
+
+export function setPitch(vocals, noteIndex, pitch) {
+  const ctx = context(vocals);
+  const value = Math.round(Number(pitch));
+  if (!ctx || noteIndex < 0 || noteIndex >= ctx.notes.length || !Number.isFinite(value)) return vocals;
+  const note = ctx.notes[noteIndex];
+  note[2] = Math.min(PITCH_MAX, Math.max(PITCH_MIN, value));
+  if (note.length > 4) note.length = 4;
+  return finish(vocals, ctx);
+}
+
+// ---------------------------------------------------------------------------
+// Timing
+
+// The line's phrase marks in tick order.
+const marksOf = (line) => [...(line.phrases || [])].map((m) => m.slice()).sort((a, b) => a[0] - b[0]);
+
+// The shortest note a drag leaves: a 64th.
+export const minNoteTicks = (vocals) => Math.max(1, Math.round((vocals?.resolution || 192) / 16));
+
+// Where a note may go in time: between the notes beside it, and inside the
+// gap its phrase has between the phrases beside it. `mark` is its phrase's
+// place among the line's phrase marks (-1 without one).
+function boundsIn(ctx, noteIndex) {
+  const { notes } = ctx;
+  const note = notes[noteIndex];
+  const prev = notes[noteIndex - 1];
+  const next = notes[noteIndex + 1];
+  let min = prev ? prev[0] + prev[1] : 0;
+  let max = next ? next[0] : Infinity;
+  const marks = marksOf(ctx.line);
+  const mark = marks.findIndex(([tick, length]) => note[0] >= tick && note[0] < tick + length);
+  if (mark > 0) min = Math.max(min, marks[mark - 1][0] + marks[mark - 1][1]);
+  if (mark >= 0 && mark < marks.length - 1) max = Math.min(max, marks[mark + 1][0]);
+  // Notes the take already had overlapping stay where they are.
+  return { min: Math.min(min, note[0]), max: Math.max(max, note[0] + note[1]), marks, mark };
+}
+
+export function timingBounds(vocals, noteIndex) {
+  const ctx = context(vocals);
+  if (!ctx || !ctx.notes[noteIndex]) return null;
+  const { min, max } = boundsIn(ctx, noteIndex);
+  return { min, max };
+}
+
+// Move a note in time or change its length (and its pitch, when given), in
+// one step. It stays between its neighbours; its phrase grows to hold it.
+export function setTiming(vocals, noteIndex, tick, length, pitch = null) {
+  const ctx = context(vocals);
+  if (!ctx || !ctx.notes[noteIndex]) return vocals;
+  const { min, max, marks, mark } = boundsIn(ctx, noteIndex);
+  const note = ctx.notes[noteIndex];
+  const len = Math.max(Math.min(minNoteTicks(vocals), max - min), Math.min(Math.round(length), max - min));
+  const start = Math.max(min, Math.min(max - len, Math.round(tick)));
+  note[0] = start;
+  note[1] = len;
+  if (pitch != null && Number.isFinite(Number(pitch))) note[2] = Math.min(PITCH_MAX, Math.max(PITCH_MIN, Math.round(Number(pitch))));
+  let phrases = ctx.line.phrases;
+  if (mark >= 0) {
+    const [from, size] = marks[mark];
+    const to = Math.max(from + size, start + len);
+    const at = Math.min(from, start);
+    if (at !== from || to !== from + size) {
+      marks[mark] = [at, to - at];
+      phrases = marks;
+    }
+  }
+  if (phrases === ctx.line.phrases) return finish(vocals, ctx);
+  return { ...vocals, lines: vocals.lines.map((line, i) => (i === ctx.li ? { ...line, notes: ctx.notes, phrases } : line)) };
+}
+
+// The words from the note after `noteIndex` to the end of the phrase move one
+// note on; the last one carries into the next phrase (see carryOn).
+function moveOn(notes, r, noteIndex) {
+  const words = [];
+  for (let i = noteIndex + 1; i <= r.last; i += 1) words.push(lyricOf(notes[i]));
+  for (let i = noteIndex + 2; i <= r.last; i += 1) put(notes[i], words[i - noteIndex - 2]);
+  carryOn(notes, r, words[words.length - 1], r.last > noteIndex + 1 ? notes[r.last] : notes[noteIndex]);
+}
+
+// The note after `noteIndex` (in phrase range `r`, from withNext) goes into
+// it. Its word stays; the next note's word and the rest of the line move one
+// note on, so no word is lost.
+function joinInto(notes, r, noteIndex) {
+  const a = notes[noteIndex];
+  const b = notes[noteIndex + 1];
+  const la = lyricOf(a);
+  const lb = lyricOf(b);
+  a[1] = Math.max(a[1], b[0] + b[1] - a[0]);
+  if (isFree(lb)) {
+    // Nothing to carry.
+  } else if (la.trim() === "") {
+    put(a, lb);
+  } else {
+    moveOn(notes, r, noteIndex);
+  }
+  notes.splice(noteIndex + 1, 1);
+  r.last -= 1;
+}
+
+// The next note slides on from this one: it holds this note's syllable
+// ("+") and starts right where this one ends. A word it had moves on with
+// the rest of the line, as in joinInto.
+function slideInto(notes, r, noteIndex) {
+  const a = notes[noteIndex];
+  const b = notes[noteIndex + 1];
+  const lb = lyricOf(b);
+  if (b[0] > a[0] + a[1]) a[1] = b[0] - a[0];
+  if (!isFree(lb)) moveOn(notes, r, noteIndex);
+  put(b, "+");
+}
+
+// Two notes into one. At the same pitch: one note, running on to the end of
+// the next. At another pitch: a slide, the voice gliding from this note to
+// the next on one syllable. A slide already joined to this note (no gap, not
+// a guess) is part of it, so the join goes on to the note after the slide.
+export function joinNext(vocals, noteIndex) {
+  const ctx = context(vocals);
+  const r = ctx && rangeAt(ctx.ranges, noteIndex);
+  if (!r) return vocals;
+  const { notes } = ctx;
+  let k = noteIndex;
+  const joined = (x, y) => isSlide(lyricOf(y)) && !y[4] && y[2] !== x[2] && y[0] <= x[0] + x[1];
+  while (k < r.last && joined(notes[k], notes[k + 1])) k += 1;
+  if (k >= r.last) return vocals;
+  const a = notes[k];
+  const b = notes[k + 1];
+  const owner = lyricOf(notes[noteIndex]);
+  const glide = a[2] !== b[2] && owner.trim() !== "" && !isTalky(owner) && !isTalky(lyricOf(b));
+  if (glide) slideInto(notes, withNext(ctx.ranges, r), k);
+  else joinInto(notes, withNext(ctx.ranges, r), k);
+  return finish(vocals, ctx);
+}
+
+// A new note with no word yet, at `tick` and `pitch`, as long as `length`
+// or up to the next note. It fits between the notes around it (or nothing
+// is added). Inside a line it joins it; just outside one it joins the nearer
+// line (within two bars); else it starts a line of its own. Returns the
+// vocals and the new note's index.
+export function placeNote(vocals, tick, length, pitch) {
+  const ctx = context(vocals);
+  if (!ctx) return { vocals, index: -1 };
+  const { notes } = ctx;
+  const shortest = minNoteTicks(vocals);
+  const resolution = vocals.resolution || 192;
+  let index = notes.findIndex((note) => note[0] >= tick);
+  if (index < 0) index = notes.length;
+  const prev = notes[index - 1];
+  const next = notes[index];
+  const start = Math.max(Math.round(tick), prev ? prev[0] + prev[1] : 0);
+  const room = next ? next[0] - start : Infinity;
+  const len = Math.min(Math.max(shortest, Math.round(length)), room);
+  if (len < shortest) return { vocals, index: -1 };
+  const value = Math.min(PITCH_MAX, Math.max(PITCH_MIN, Math.round(Number(pitch) || 60)));
+  notes.splice(index, 0, [start, len, value, ""]);
+  const marks = marksOf(ctx.line);
+  const end = start + len;
+  if (!marks.length || marks.some(([at, size]) => start >= at && start < at + size)) {
+    if (!marks.length) return { vocals: withNotes(vocals, ctx.li, notes), index };
+    const inside = marks.findIndex(([at, size]) => start >= at && start < at + size);
+    const [at, size] = marks[inside];
+    marks[inside] = [at, Math.max(size, end - at)];
+  } else {
+    const before = [...marks].reverse().find(([at, size]) => at + size <= start);
+    const after = marks.find(([at]) => at >= end);
+    const gapBefore = before ? start - (before[0] + before[1]) : Infinity;
+    const gapAfter = after ? after[0] - end : Infinity;
+    const near = resolution * 8;
+    if (Math.min(gapBefore, gapAfter) > near) {
+      marks.push([start, len]);
+      marks.sort((a, b) => a[0] - b[0]);
+    } else if (gapBefore <= gapAfter) {
+      before[1] = end - before[0];
+    } else {
+      after[1] = after[0] + after[1] - start;
+      after[0] = start;
+    }
+  }
+  const phrases = marks;
+  return { vocals: { ...vocals, lines: vocals.lines.map((line, i) => (i === ctx.li ? { ...line, notes, phrases } : line)) }, index };
+}
+
+// A note nobody sings (a synth the model took for a voice) goes. Its word
+// isn't lost: the next note takes it when that one has none (or is a slide),
+// else the rest of the line moves one note on (see carryOn). The last note
+// of a line gives it to the note before; a line's only note, to the next
+// line. A line left with no notes goes too.
+export function deleteNote(vocals, noteIndex) {
+  const ctx = context(vocals);
+  const r = ctx && rangeAt(ctx.ranges, noteIndex);
+  if (!r) return vocals;
+  const { notes } = ctx;
+  const note = notes[noteIndex];
+  const word = lyricOf(note);
+  const span = withNext(ctx.ranges, r);
+  const before = noteIndex > r.first ? notes[noteIndex - 1] : null;
+  if (!isFree(word)) {
+    if (noteIndex < r.last) {
+      const words = [];
+      for (let i = noteIndex + 1; i <= r.last; i += 1) words.push(lyricOf(notes[i]));
+      put(notes[noteIndex + 1], word);
+      if (!isFree(words[0])) {
+        for (let i = noteIndex + 2; i <= r.last; i += 1) put(notes[i], words[i - noteIndex - 2]);
+        carryOn(notes, span, words[words.length - 1], notes[r.last]);
+      }
+    } else if (before) {
+      // The line's last note: the word stays in its line.
+      put(before, joinOnto(lyricOf(before), word).lyric, !isFree(lyricOf(before)));
+    } else {
+      carryOn(notes, span, word, before);
+    }
+  }
+  notes.splice(noteIndex, 1);
+  if (r.first !== r.last) return withNotes(vocals, ctx.li, notes);
+  const phrases = marksOf(ctx.line).filter(([tick, length]) => !(note[0] >= tick && note[0] < tick + length));
+  return { ...vocals, lines: vocals.lines.map((line, i) => (i === ctx.li ? { ...line, notes, phrases } : line)) };
+}
+
+// How far a note's ends may be stretched: back to just after the start of
+// the note before (which gets shorter), on to the start of the next phrase
+// (the notes in between get shorter, or go into this one).
+function stretchLimits(ctx, noteIndex, shortest) {
+  const { notes } = ctx;
+  const note = notes[noteIndex];
+  const r = rangeAt(ctx.ranges, noteIndex);
+  const prev = notes[noteIndex - 1];
+  const { marks, mark } = boundsIn(ctx, noteIndex);
+  let min = prev ? prev[0] + (noteIndex - 1 >= r.first ? shortest : prev[1]) : 0;
+  let max = r.last + 1 < notes.length ? notes[r.last + 1][0] : Infinity;
+  if (mark > 0) min = Math.max(min, marks[mark - 1][0] + marks[mark - 1][1]);
+  if (mark >= 0 && mark < marks.length - 1) max = Math.min(max, marks[mark + 1][0]);
+  return { min: Math.min(min, note[0]), max: Math.max(max, note[0] + note[1]), r, marks, mark };
+}
+
+export function stretchBounds(vocals, noteIndex) {
+  const ctx = context(vocals);
+  if (!ctx || !ctx.notes[noteIndex]) return null;
+  const { min, max } = stretchLimits(ctx, noteIndex, minNoteTicks(vocals));
+  return { min, max };
+}
+
+// Stretch a note by either end to [tick, tick + length]. Running into the
+// note before shortens it; running into the notes after shortens the one it
+// reaches and takes in the ones it covers (their words move on, see
+// joinInto). It never leaves its phrase.
+export function stretchNote(vocals, noteIndex, tick, length) {
+  const ctx = context(vocals);
+  if (!ctx || !ctx.notes[noteIndex]) return vocals;
+  const shortest = minNoteTicks(vocals);
+  const { notes } = ctx;
+  const { min, max, r, marks, mark } = stretchLimits(ctx, noteIndex, shortest);
+  const start = Math.max(min, Math.min(Math.round(tick), max - shortest));
+  const end = Math.min(max, Math.max(start + shortest, Math.round(tick + length)));
+  const prev = notes[noteIndex - 1];
+  if (prev && noteIndex - 1 >= r.first && prev[0] + prev[1] > start) prev[1] = Math.max(shortest, start - prev[0]);
+  const note = notes[noteIndex];
+  note[0] = start;
+  note[1] = end - start;
+  const range = withNext(ctx.ranges, r);
+  while (noteIndex < range.last) {
+    const next = notes[noteIndex + 1];
+    if (next[0] >= end) break;
+    if (next[0] + next[1] - end < shortest) {
+      joinInto(notes, range, noteIndex);
+      note[1] = Math.max(end, note[0] + note[1]) - start;
+    } else {
+      next[1] = next[0] + next[1] - end;
+      next[0] = end;
+      break;
+    }
+  }
+  let phrases = ctx.line.phrases;
+  if (mark >= 0) {
+    const [from, size] = marks[mark];
+    const at = Math.min(from, note[0]);
+    const to = Math.max(from + size, note[0] + note[1]);
+    if (at !== from || to !== from + size) {
+      marks[mark] = [at, to - at];
+      phrases = marks;
+    }
+  }
+  if (phrases === ctx.line.phrases) return finish(vocals, ctx);
+  return { ...vocals, lines: vocals.lines.map((line, i) => (i === ctx.li ? { ...line, notes, phrases } : line)) };
+}
+
+// "Looks right": drop the guess marks in one phrase.
+export function clearGuesses(vocals, phraseIndex) {
+  const ctx = context(vocals);
+  const r = ctx?.ranges[phraseIndex];
+  if (!r) return vocals;
+  for (let i = r.first; i <= r.last; i += 1) if (ctx.notes[i].length > 4) ctx.notes[i].length = 4;
+  return finish(vocals, ctx);
+}
+
+// The phrases that need a look. One entry per phrase, the most important
+// reason first: "empty" (no words where other phrases have some), "missing"
+// (a sung note with no word) or "guessed". first and last are the notes the
+// reason is about.
+export function lineIssues(vocals) {
+  const ctx = context(vocals);
+  if (!ctx) return [];
+  const { notes, ranges } = ctx;
+  const worded = ranges.map((r) => {
+    for (let i = r.first; i <= r.last; i += 1) if (hasWord(lyricOf(notes[i]))) return true;
+    return false;
+  });
+  if (!worded.some(Boolean)) return [];
+  const issues = [];
+  ranges.forEach((r, j) => {
+    if (!worded[j]) {
+      issues.push({ phrase: j, first: r.first, last: r.last, kind: "empty" });
+      return;
+    }
+    const missing = [];
+    const guessed = [];
+    for (let i = r.first; i <= r.last; i += 1) {
+      const lyric = lyricOf(notes[i]);
+      if (lyric.trim() === "" && !isTalky(lyric)) missing.push(i);
+      if (notes[i][4] === 1) guessed.push(i);
+    }
+    if (missing.length) issues.push({ phrase: j, first: missing[0], last: missing[missing.length - 1], kind: "missing" });
+    else if (guessed.length) issues.push({ phrase: j, first: guessed[0], last: guessed[guessed.length - 1], kind: "guessed" });
+  });
+  return issues;
+}

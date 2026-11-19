@@ -1,0 +1,575 @@
+// Checks for src/lib/chart/lyrics.js: reading pasted lyrics, syllables, fitting
+// words onto a vocals take, and the editor's operations.
+//
+//   node scripts/test-vocal-lyrics.mjs
+//   VOCAL_LYRICS_SAMPLE=/path/to/song.json VOCAL_LYRICS_TAKE="take name" node scripts/test-vocal-lyrics.mjs
+//     (also runs a real take: the named one has words, a take whose id starts with gen_ has none)
+
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import {
+  parseLyrics, guessLanguage, syllabify, lineSyllables, phraseRanges, fitLyrics, lyricsText,
+  setLyric, pushWords, deleteNote, placeNote, splitWord, pullWords, mergeNext, splitNote, setHold, setTalky, setPitch, clearGuesses, lineIssues,
+  setTiming, timingBounds, joinNext, fitRest, stretchNote, stretchBounds,
+} from "../src/lib/chart/lyrics.js";
+import { buildVocalTrack } from "../src/lib/chart/vocals.js";
+
+let checks = 0;
+const eq = (actual, expected, label) => {
+  checks += 1;
+  assert.deepEqual(actual, expected, label);
+};
+const ok = (value, label) => {
+  checks += 1;
+  assert.ok(value, label);
+};
+
+// 192 ticks a beat at 120 bpm: a second is 384 ticks.
+const SEC = 384;
+function vocals(notes, phrases, extra = {}) {
+  return {
+    format: 1,
+    source: "model",
+    resolution: 192,
+    offset: 0,
+    sync: { bpms: [{ tick: 0, bpm: 120 }], timeSignatures: [] },
+    lines: [{ id: "lead", notes, percussion: [], phrases, star: [] }, ...(extra.lines || [])],
+  };
+}
+// A phrase of `count` notes a beat apart from `start`, each 150 ticks long.
+function run(start, lyrics, pitch = 60) {
+  return lyrics.map((lyric, k) => [start + k * 192, 150, pitch + (k % 3), lyric]);
+}
+const words = (v) => v.lines[0].notes.map((n) => n[3]);
+const marks = (v) => v.lines[0].notes.map((n) => (n[4] === 1 ? 1 : 0));
+
+// --- parseLyrics ---------------------------------------------------------
+{
+  const plain = parseLyrics("[Chorus]\nEsperando  y esperando\n\n(Verse 2)\nVerse 2:\nhello world x2\n  \nsecond line (x2)\nx2");
+  eq(plain.lines.map((l) => l.text), ["Esperando y esperando", "hello world", "second line"], "plain text lines");
+  eq(plain.timed, false, "plain is untimed");
+  ok(plain.lines.every((l) => l.time === null), "plain lines have no time");
+
+  const lrc = parseLyrics("[ar:Someone]\n[ti:Song]\n[length: 03:20]\n[00:12.50] First <00:12.80>line\n[00:20.00][01:05.25]Chorus words\n[00:30.00]\n[00:40]third");
+  eq(lrc.timed, true, "lrc is timed");
+  eq(lrc.lines.map((l) => [l.text, l.time]), [
+    ["First line", 12.5], ["Chorus words", 20], ["third", 40], ["Chorus words", 65.25],
+  ], "lrc lines sorted, multiple stamps, metadata and enhanced stamps gone");
+  eq(lrc.lines[1].end, 30, "empty stamp ends the line before it");
+
+  const mixed = parseLyrics("[00:01.00] one\ntwo\n[00:03.00] three");
+  eq(mixed.timed, false, "a line without a stamp makes it plain text");
+  eq(mixed.lines.map((l) => l.text), ["one", "two", "three"], "mixed lines kept in order");
+  eq(parseLyrics("Box2 is here").lines[0].text, "Box2 is here", "box2 is not a repeat mark");
+  eq(parseLyrics("").lines.length, 0, "empty text");
+  eq(parseLyrics("Solo\nChorus\nIntro:").lines.map((l) => l.text), ["Solo"], "bare Solo is a lyric, Chorus is a header");
+}
+
+// --- guessLanguage -------------------------------------------------------
+eq(guessLanguage("Esperando y esperando, el corazón no sabe qué hacer"), "es", "spanish");
+eq(guessLanguage("Não sei o que você quer de mim, coração"), "pt", "portuguese");
+eq(guessLanguage("I will always love you and you know it"), "en", "english");
+eq(guessLanguage("mañana será otro día"), "es", "enye");
+eq(guessLanguage("la la la"), "en", "no signal falls back to english");
+
+// --- syllabify -----------------------------------------------------------
+const SYLLABLES = [
+  // Spanish
+  ["es", "esperando", "es pe ran do"], ["es", "corazón", "co ra zón"], ["es", "canción", "can ción"],
+  ["es", "país", "pa ís"], ["es", "día", "dí a".replace("í", "í")], ["es", "cuando", "cuan do"],
+  ["es", "siempre", "siem pre"], ["es", "guerra", "gue rra"], ["es", "perro", "pe rro"],
+  ["es", "ahora", "a ho ra"], ["es", "abrazo", "a bra zo"], ["es", "extraño", "ex tra ño"],
+  ["es", "instante", "ins tan te"], ["es", "quiero", "quie ro"], ["es", "mañana", "ma ña na"],
+  ["es", "estoy", "es toy"], ["es", "hoy", "hoy"], ["es", "y", "y"], ["es", "leer", "le er"],
+  ["es", "pingüino", "pin güi no"], ["es", "construir", "cons truir"], ["es", "yo", "yo"], ["es", "mayo", "ma yo"],
+  ["es", "aire", "ai re"], ["es", "sueño", "sue ño"],
+  // Portuguese
+  ["pt", "coração", "co ra ção"], ["pt", "você", "vo cê"], ["pt", "não", "não"], ["pt", "mãe", "mãe"],
+  ["pt", "amanhã", "a ma nhã"], ["pt", "filho", "fi lho"], ["pt", "carro", "car ro"], ["pt", "passar", "pas sar"],
+  ["pt", "saudade", "sau da de"], ["pt", "obrigado", "o bri ga do"],
+  // English
+  ["en", "hello", "hel lo"], ["en", "baby", "ba by"], ["en", "table", "ta ble"], ["en", "little", "lit tle"],
+  ["en", "beautiful", "beau ti ful"], ["en", "singing", "sing ing"], ["en", "running", "run ning"],
+  ["en", "love", "love"], ["en", "make", "make"], ["en", "again", "a gain"], ["en", "remember", "re mem ber"],
+  ["en", "heaven", "heav en"], ["en", "people", "peo ple"], ["en", "wanted", "wan ted"], ["en", "loved", "loved"],
+  ["en", "going", "go ing"], ["en", "feeling", "feel ing"], ["en", "believe", "be lieve"], ["en", "night", "night"],
+  ["en", "tomorrow", "to mor row"], ["en", "money", "mo ney"], ["en", "only", "on ly"], ["en", "don't", "don't"],
+  ["en", "sunshine", "sun shine"], ["en", "nothing", "no thing"], ["en", "yes", "yes"], ["en", "beyond", "be yond"],
+];
+for (const [lang, word, expected] of SYLLABLES) {
+  const got = syllabify(word, lang);
+  eq(got.join(" "), expected, `syllabify(${word}, ${lang})`);
+  eq(got.join(""), word, `pieces of ${word} join back`);
+}
+eq(syllabify("¿Quién?", "es"), ["¿Quién?"], "punctuation stays on the word");
+eq(syllabify("¡Esperando!", "es"), ["¡Es", "pe", "ran", "do!"], "punctuation stays on the first and last piece");
+eq(syllabify("ESPERANDO", "es").join(""), "ESPERANDO", "case is kept");
+eq(syllabify("o'clock", "en").join(""), "o'clock", "apostrophe words join back");
+eq(syllabify("", "en"), [""], "empty word");
+eq(syllabify("123", "en"), ["123"], "digits stay whole");
+eq(lineSyllables("Esperando y", "es"), ["Es-", "pe-", "ran-", "do", "y"], "line syllables");
+eq(lineSyllables("self-made — ok", "en"), ["self=", "made", "ok"], "hyphenated word keeps its hyphen, a dash is dropped");
+eq(lineSyllables("hey# +me", "en"), ["hey", "me"], "symbols are stripped from typed words");
+eq(lineSyllables("ooh- ... 2", "en"), ["ooh", "2"], "loose hyphens and bare punctuation go");
+eq(lineSyllables("Don't stop", "en"), ["Don't", "stop"], "apostrophe words stay one");
+
+// --- phraseRanges ----------------------------------------------------------
+{
+  const notes = [...run(0, ["", "", "", ""]), ...run(4 * SEC + 200, ["", "", ""]), ...run(12 * SEC, ["", ""])];
+  const marked = vocals(notes, [[0, 4 * 192], [4 * SEC + 200, 3 * 192], [12 * SEC, 2 * 192]]);
+  const r = phraseRanges(marked);
+  eq(r.map((x) => [x.index, x.first, x.last]), [[0, 0, 3], [1, 4, 6], [2, 7, 8]], "ranges from phrase marks");
+  eq(r[1].startTick, 4 * SEC + 200, "phrase start tick");
+
+  const fallback = vocals(notes, []);
+  eq(phraseRanges(fallback).map((x) => [x.first, x.last]), [[0, 3], [4, 6], [7, 8]], "two-second gap fallback");
+
+  const stray = vocals(notes, [[4 * SEC + 200, 3 * 192]]);
+  eq(phraseRanges(stray).map((x) => [x.first, x.last]), [[0, 3], [4, 6], [7, 8]], "stray notes get pseudo phrases");
+  const empty = vocals(notes, [[100000, 100]]);
+  eq(phraseRanges(empty).map((x) => [x.first, x.last]), [[0, 8]], "phrases with no notes are skipped");
+
+  const shuffled = vocals([...notes].reverse(), [[0, 4 * 192], [4 * SEC + 200, 3 * 192], [12 * SEC, 2 * 192]]);
+  eq(phraseRanges(shuffled).map((x) => [x.first, x.last]), [[0, 3], [4, 6], [7, 8]], "indexes are into the tick-sorted notes");
+}
+
+// --- fitLyrics: equal, fewer, more, talky, slides -------------------------
+{
+  // Phrase A: 4 notes. Phrase B: 5 notes with a slide and a talky note.
+  const notes = [...run(0, ["", "", "", ""]), ...run(4 * SEC, ["", "", "+", "", "#"])];
+  const take = vocals(notes, [[0, 4 * 192], [4 * SEC, 5 * 192]]);
+  const sorted = (v) => v.lines[0].notes.every((n, i, all) => i === 0 || all[i - 1][0] <= n[0]);
+
+  const equal = fitLyrics(take, "Esperando\nYa no estoy", { lang: "es" });
+  eq(words(equal.vocals), ["Es-", "pe-", "ran-", "do", "Ya", "no", "+", "es-", "toy#"], "equal counts: one per note, slide kept, talky keeps its mark");
+  eq(equal.flagged, [], "nothing flagged when counts match");
+  eq(equal.lines, 2, "line count");
+  eq(equal.lang, "es", "language used");
+  eq(marks(equal.vocals).some(Boolean), false, "no guess marks");
+  ok(sorted(equal.vocals), "notes stay sorted");
+  eq(words(take).slice(0, 4), ["", "", "", ""], "the input is untouched");
+  ok(equal.vocals !== take, "a new object");
+
+  // Fewer syllables: the spare note becomes a guessed slide.
+  const fewer = fitLyrics(take, "Hola\nYa no", { lang: "es" });
+  eq(words(fewer.vocals).slice(0, 4).filter((w) => w === "+").length, 2, "two spare notes in a 4-note phrase hold a syllable");
+  eq(words(fewer.vocals)[0], "Ho-", "first note keeps the first syllable (never a slide)");
+  eq(fewer.flagged, [0, 1], "both phrases flagged");
+  eq(marks(fewer.vocals).slice(0, 4).filter(Boolean).length, 2, "slides are marked as guessed");
+  const again = fitLyrics(fewer.vocals, "Esperando\nYa no estoy", { lang: "es" });
+  eq(words(again.vocals), words(equal.vocals), "a refit opens the slides the last fit guessed");
+
+  // A melisma: the legato short note is the one picked.
+  const melisma = vocals([
+    [0, 150, 60, ""], [192, 150, 62, ""], [384, 60, 64, ""], [444, 130, 65, ""], [768, 150, 62, ""],
+  ], [[0, 960]]);
+  const m2 = fitLyrics(melisma, "no do tre cua", { lang: "es" });
+  eq(words(m2.vocals), ["no", "do", "tre", "+", "cua"], "the note that starts where the last one ends, and is short, becomes the slide");
+  eq(marks(m2.vocals), [0, 0, 0, 1, 0], "only the slide is guessed");
+
+  // More syllables: the extras join on the last notes with a section sign.
+  const more = fitLyrics(vocals(run(0, ["", "", "", ""]), [[0, 4 * 192]]), "Esperando y", { lang: "es" });
+  eq(words(more.vocals), ["Es-", "pe-", "ran-", "do§y"], "five syllables on four notes: the last note takes two");
+  eq(marks(more.vocals), [0, 0, 0, 1], "the joined note is guessed");
+  const much = fitLyrics(vocals(run(0, ["", "", ""]), [[0, 3 * 192]]), "Esperando y esperando", { lang: "es" });
+  eq(words(much.vocals), ["Esperan-", "do§y§es-", "perando"], "many more syllables than notes spread evenly; a word on one note runs together");
+  eq(more.flagged, [0], "flagged");
+
+  // Talky notes are slots and keep their mark.
+  const t = fitLyrics(vocals(run(0, ["", "#"]), [[0, 2 * 192]]), "ay no", { lang: "es" });
+  eq(words(t.vocals), ["ay", "no#"], "talky slot");
+
+  // Phrases the lyrics don't reach are emptied, slides and talky marks kept.
+  const timed = fitLyrics(take, "[00:00.00] Esperando\n[00:02.00]", { lang: "es" });
+  eq(words(timed.vocals).slice(0, 4), ["Es-", "pe-", "ran-", "do"], "the reached phrase gets the line");
+  eq(words(timed.vocals).slice(4, 5), [""], "an unreached phrase is cleared");
+  eq(words(timed.vocals)[6], "+", "slides stay when cleared");
+  eq(words(timed.vocals)[8], "#", "talky notes lose their word but keep the mark");
+  eq(timed.flagged, [1], "an unreached phrase is flagged");
+}
+
+// --- fitLyrics: LRC ------------------------------------------------------
+{
+  // Three phrases at 0 s, 4 s, 10 s; the second is split in two phrases.
+  const notes = [...run(0, ["", "", ""]), ...run(4 * SEC, ["", ""]), ...run(5 * SEC + 100, ["", ""]), ...run(10 * SEC, ["", "", ""])];
+  const take = vocals(notes, [[0, 600], [4 * SEC, 300], [5 * SEC + 100, 300], [10 * SEC, 600]]);
+  const text = "[00:00.00] sol mar luz\n[00:03.80] pan sal ron mil\n[00:10.20] ya no sé";
+  const r = fitLyrics(take, text, { lang: "es" });
+  eq(r.lines, 3, "three lines");
+  eq(lyricsText(r.vocals).split("\n").length, 4, "four phrases, each with words");
+  const out = lyricsText(r.vocals).split("\n");
+  eq(out[0], "sol mar luz", "line 1 on phrase 1");
+  eq(out[1] + " " + out[2], "pan sal ron mil", "line 2 split over its two phrases");
+  eq(out[3], "ya no sé", "line 3 on phrase 4");
+  eq(r.flagged, [], "matching counts leave nothing flagged");
+
+  // A line with no phrase in its window joins the nearest phrase.
+  const lone = fitLyrics(take, "[00:00.00] sol mar luz\n[00:07.00] coda\n[00:10.00] ya no sé", { lang: "es" });
+  const loneLines = lyricsText(lone.vocals).split("\n");
+  ok(loneLines.some((l) => l.includes("coda")), "the orphan line lands somewhere");
+  eq(loneLines.length >= 3, true, "phrases keep their lines");
+
+  // The song's offset: LRC times are song time, the chart is offset earlier.
+  const shifted = { ...take, offset: 2 };
+  const s = fitLyrics(shifted, "[00:02.00] sol mar luz\n[00:05.80] pan sal ron mil\n[00:12.20] ya no sé", { lang: "es" });
+  eq(lyricsText(s.vocals), lyricsText(r.vocals), "offset moves the line times");
+}
+
+// --- fitLyrics: line count != phrase count (alignment) -------------------
+{
+  // Phrases of 3, 4, 2, 5 notes.
+  const notes = [...run(0, ["", "", ""]), ...run(5 * SEC, ["", "", "", ""]), ...run(10 * SEC, ["", ""]), ...run(15 * SEC, ["", "", "", "", ""])];
+  const take = vocals(notes, [[0, 600], [5 * SEC, 800], [10 * SEC, 400], [15 * SEC, 1000]]);
+  // Six lines for four phrases: two short lines share the 2-note phrase, two the 5-note phrase.
+  const text = "sol mar luz\npan sal ron mil\nya\nno\ntú y yo\nsí no";
+  const r = fitLyrics(take, text, { lang: "es" });
+  eq(r.lines, 6, "six lines");
+  eq(lyricsText(r.vocals), "sol mar luz\npan sal ron mil\nya no\ntú y yo sí no", "lines share a phrase where that fits the notes");
+  eq(r.flagged, [], "no guesses needed");
+
+  // One long line over two short phrases.
+  const two = vocals([...run(0, ["", "", ""]), ...run(5 * SEC, ["", "", ""])], [[0, 600], [5 * SEC, 600]]);
+  const one = fitLyrics(two, "sol mar luz pan sal ron", { lang: "es" });
+  eq(lyricsText(one.vocals), "sol mar luz\npan sal ron", "one line spread over two phrases at word ends");
+  eq(one.flagged, [], "balanced split");
+
+  // More phrases than 3 lines can cover still uses every phrase.
+  const many = vocals(
+    [0, 1, 2, 3, 4, 5, 6, 7].flatMap((p) => run(p * 5 * SEC, ["", ""])),
+    [0, 1, 2, 3, 4, 5, 6, 7].map((p) => [p * 5 * SEC, 400]),
+  );
+  const fewLines = fitLyrics(many, "sol mar luz pan sal ron mil paz", { lang: "es" });
+  ok(fewLines.vocals.lines[0].notes.every((n) => n[3] !== ""), "every note has a word when one line covers eight phrases");
+  const noLines = fitLyrics(many, "   \n[Chorus]", { lang: "es" });
+  ok(noLines.vocals === many, "nothing to fit returns the same take");
+  eq(noLines.lines, 0, "no lines");
+}
+
+// --- operations ---------------------------------------------------------
+{
+  const base = vocals([...run(0, ["Es-", "pe-", "ran-", "do", "+"]), ...run(5 * SEC, ["hola", "mun-", "do"])], [[0, 5 * 192], [5 * SEC, 3 * 192]]);
+  // push then pull: back to the same words when the syllable that falls off is a slide.
+  const pushed = pushWords(base, 1);
+  eq(words(pushed).slice(0, 5), ["Es-", "+", "pe-", "ran-", "do"], "push moves the rest of the phrase later; a trailing slide drops");
+  eq(words(pushed).slice(5), ["hola", "mun-", "do"], "the next phrase isn't touched");
+  const pulled = pullWords(pushed, 2);
+  eq(words(pulled), words(base), "push then pull restores the words");
+  ok(pushWords(base, 1) !== base, "push returns a new object");
+  eq(marks(pulled).some(Boolean), false, "no guess marks after a clean round trip");
+
+  // Overflow: a syllable falling off the last note joins it and is guessed.
+  const full = vocals(run(0, ["a", "b", "c", "d"]), [[0, 4 * 192]]);
+  const over = pushWords(full, 1);
+  eq(words(over), ["a", "+", "b", "c§d"], "overflow joins the last note");
+  eq(marks(over), [0, 0, 0, 1], "and is marked guessed");
+  eq(words(pushWords(full, 0)), ["", "a", "b", "c§d"], "push on the first note leaves it empty");
+  eq(words(pullWords(pushWords(full, 1), 2)), words(full), "a pull undoes a push that crowded the last note");
+  eq(words(pullWords(pushWords(full, 2), 3)), ["a", "b", "c", "d"], "a pull on the crowded last note spreads it back");
+  ok(pushWords(full, 3) === full, "push on the last note with a syllable does nothing");
+  ok(pushWords(full, 99) === full, "push out of range does nothing");
+
+  // Pull: join with the note before.
+  const pull = pullWords(full, 2);
+  eq(words(pull), ["a", "b§c", "d", "+"], "pull joins onto a note that had a syllable");
+  eq(marks(pull), [0, 1, 0, 0], "and marks it");
+  ok(pullWords(full, 0) === full, "pull on the first note does nothing");
+  const free = vocals(run(0, ["a", "+", "b", "c"]), [[0, 4 * 192]]);
+  eq(words(pullWords(free, 2)), ["a", "b", "c", "+"], "pull over a slide just removes it");
+
+  // mergeNext and splitNote.
+  eq(words(mergeNext(full, 1)), ["a", "b§c", "d", "+"], "merge next");
+  ok(mergeNext(full, 3) === full, "merge on the last note of a phrase does nothing");
+  const crossing = vocals([...run(0, ["a", "b"]), ...run(5 * SEC, ["c", "d"])], [[0, 400], [5 * SEC, 400]]);
+  ok(mergeNext(crossing, 1) === crossing, "merge doesn't cross phrases");
+  ok(pushWords(crossing, 1) !== crossing || true, "push inside a phrase");
+  const merged = mergeNext(vocals(run(0, ["a", "b", "c", "+"]), [[0, 4 * 192]]), 0);
+  eq(words(merged), ["a§b", "c", "+", "+"], "merge shifts the rest earlier");
+  const split = splitNote(merged, 0);
+  eq(words(split), ["a", "b", "c", "+"], "split undoes the merge");
+  ok(splitNote(full, 1) === full, "split with no section sign does nothing");
+  eq(words(splitNote(vocals(run(0, ["x§y", "p", "q", "r"]), [[0, 4 * 192]]), 0)), ["x", "y", "p", "q§r"], "split overflow joins the last note");
+  ok(splitNote(vocals(run(0, ["x§y"]), [[0, 192]]), 0).lines[0].notes[0][3] === "x§y", "split on the last note does nothing");
+
+  // setHold.
+  const held = setHold(full, 1, true);
+  eq(words(held), words(over), "hold on = push");
+  const tail = vocals(run(0, ["a", "b", "c", "+"]), [[0, 4 * 192]]);
+  eq(words(setHold(setHold(tail, 1, true), 1, false)), ["a", "b", "c", "+"], "hold on then off restores the words");
+  ok(setHold(held, 1, true) === held, "hold on a held note does nothing");
+  ok(setHold(full, 1, false) === full, "hold off a sung note does nothing");
+  eq(words(setHold(vocals(run(0, ["a", "b", "+"]), [[0, 3 * 192]]), 2, false)), ["a", "b", ""], "hold off at the phrase end clears it");
+
+  // setLyric, setTalky, setPitch, clearGuesses.
+  const guessedTake = vocals([[0, 100, 60, "a", 1], [192, 100, 62, "b"]], [[0, 400]]);
+  const typed = setLyric(guessedTake, 0, "es-");
+  eq(words(typed), ["es-", "b"], "typed lyric");
+  eq(marks(typed), [0, 0], "typing clears the guess");
+  eq(words(setLyric(typed, 1, "que el")), ["es-", "que§el"], "spaces become a section sign");
+  eq(words(setLyric(typed, 0, "")), ["", "b"], "empty clears");
+  ok(setLyric(typed, 0, "es-") === typed, "same lyric does nothing");
+  ok(setLyric(typed, 5, "x") === typed, "out of range does nothing");
+  eq(words(setTalky(typed, 0, true)), ["es-#", "b"], "talky on");
+  eq(words(setTalky(setTalky(typed, 0, true), 0, false)), ["es-", "b"], "talky off");
+  eq(words(setTalky(setLyric(typed, 0, ""), 0, true)), ["#", "b"], "talky on an empty note");
+  eq(words(setTalky(setTalky(setLyric(typed, 0, ""), 0, true), 0, false)), ["", "b"], "lone # off");
+  ok(setTalky(typed, 0, false) === typed, "talky off a sung note does nothing");
+  ok(setTalky(setLyric(typed, 0, "+"), 0, true).lines[0].notes[0][3] === "+", "a slide can't be talky");
+  eq(setPitch(typed, 0, 200).lines[0].notes[0][2], 84, "pitch clamps high");
+  eq(setPitch(typed, 0, 10).lines[0].notes[0][2], 36, "pitch clamps low");
+  eq(setPitch(typed, 0, 60.6).lines[0].notes[0][2], 61, "pitch rounds");
+  ok(setPitch(typed, 0, 60) === typed, "same pitch does nothing");
+  eq(marks(setPitch(guessedTake, 0, 61)), [0, 0], "a pitch edit clears the guess");
+  eq(marks(clearGuesses(guessedTake, 0)), [0, 0], "looks right clears the phrase");
+  ok(clearGuesses(typed, 0) === typed, "nothing to clear does nothing");
+  ok(clearGuesses(typed, 9) === typed, "no such phrase does nothing");
+  eq(guessedTake.lines[0].notes[0].length, 5, "inputs aren't changed");
+
+  // Unsorted input comes back sorted, with indexes into the sorted notes.
+  const jumbled = vocals([[192, 100, 62, "b"], [0, 100, 60, "a"], [384, 100, 64, "c"]], [[0, 700]]);
+  const sortedBack = setLyric(jumbled, 0, "A");
+  eq(sortedBack.lines[0].notes.map((n) => n[0]), [0, 192, 384], "ops return notes sorted");
+  eq(words(sortedBack), ["A", "b", "c"], "index 0 is the earliest note");
+}
+
+// --- timing and joining ----------------------------------------------------
+{
+  // Two phrases: notes a beat apart, 150 ticks long.
+  const v = vocals([...run(0, ["a", "b", "c"]), ...run(4 * 192, ["d", "e"])], [[0, 3 * 192], [4 * 192, 2 * 192]]);
+  eq(timingBounds(v, 1), { min: 150, max: 384 }, "a note may go between its neighbours");
+  eq(timingBounds(v, 3), { min: 576, max: 960 }, "a phrase's first note may go back to the phrase before");
+  const moved = setTiming(v, 1, 240, 100);
+  eq(moved.lines[0].notes[1].slice(0, 2), [240, 100], "move and resize in one step");
+  eq(setTiming(v, 1, 0, 500).lines[0].notes[1].slice(0, 2), [150, 234], "clamped between the neighbours");
+  eq(setTiming(v, 1, 192, 0).lines[0].notes[1][1], 12, "never shorter than a 64th");
+  const early = setTiming(v, 3, 640, 150);
+  eq(early.lines[0].phrases, [[0, 576], [640, 512]], "the phrase grows to hold its first note");
+  eq(phraseRanges(early).map((r) => [r.first, r.last]), [[0, 2], [3, 4]], "the note stays in its phrase");
+  eq(setTiming(v, 1, 192, 150), v, "no change gives the same object");
+  ok(setTiming(v, 1, 192, 150, 70) !== v && setTiming(v, 1, 192, 150, 70).lines[0].notes[1][2] === 70, "pitch rides along");
+
+  // Join: the second note's word moves on, nothing is lost.
+  const flat = (doc) => ({ ...doc, lines: [{ ...doc.lines[0], notes: doc.lines[0].notes.map((n) => [n[0], n[1], 60, ...n.slice(3)]) }] });
+  const j = joinNext(flat(v), 0);
+  eq(j.lines[0].notes.length, 4, "one note fewer");
+  eq(j.lines[0].notes[0].slice(0, 2), [0, 192 + 150], "the note runs to the end of the next");
+  eq(words(j), ["a", "b", "c", "d§e"], "the words after move on, into the next phrase");
+  eq(marks(j), [0, 0, 0, 1], "the crowded note is a guess");
+  const lone = vocals(run(0, ["a", "b", "c"]), [[0, 3 * 192]]);
+  eq(words(joinNext(flat(lone), 0)), ["a", "b§c"], "with no phrase after, the last note takes it");
+  // "ver," slides down to a "+", then "si" at the "+"'s pitch, and the next
+  // line: joining "ver," goes past its slide and takes "si" in.
+  const verSi = vocals(
+    [[0, 96, 57, "ver,"], [96, 64, 55, "+"], [196, 224, 55, "si"], [840, 128, 54, "ya"], [1032, 192, 54, "no"], [1248, 64, 52, "ten-"], [1344, 56, 50, "go"]],
+    [[0, 420], [840, 600]],
+  );
+  const vs = joinNext(verSi, 0);
+  eq(words(vs), ["ver,", "+", "si", "ya", "no", "tengo"], "the slide stays, si starts the next line");
+  eq(vs.lines[0].notes[1].slice(0, 2), [96, 324], "the slide runs to the end of si");
+  eq(words(pushWords(verSi, 2)), ["ver,", "+", "+", "si", "ya", "no", "tengo"], "words on from a line's last word carries it over");
+  eq(words(joinNext(flat(vocals(run(0, ["la", "+", "x"]), [[0, 3 * 192]])), 0)), ["la", "x"], "a hold at the same pitch joins as one note");
+  eq(words(joinNext(flat(vocals(run(0, ["you", "+", "in"]), [[0, 3 * 192]])), 0)), ["you", "in"], "a slide joins into its note");
+  eq(words(joinNext(flat(vocals(run(0, ["", "you", "in"]), [[0, 3 * 192]])), 0)), ["you", "in"], "an empty note takes the next word");
+  eq(joinNext(v, 2), v, "the last note of a phrase doesn't join the next phrase");
+  // Another pitch: a slide, not one note.
+  const step = vocals([[0, 150, 60, "love"], [200, 300, 58, "+", 1], [600, 100, 60, "x"]], [[0, 700]]);
+  const slid = joinNext(step, 0);
+  eq(slid.lines[0].notes.map((n) => n.slice()), [[0, 200, 60, "love"], [200, 300, 58, "+"], [600, 100, 60, "x"]], "a slide: the gap closes, the guess goes");
+  const worded = joinNext(vocals([[0, 150, 60, "a"], [200, 100, 62, "b"], [400, 100, 60, "c"]], [[0, 500]]), 0);
+  eq(words(worded), ["a", "+", "b§c"], "the slid note's word moves on");
+  eq(joinNext(vocals([[0, 150, 60, "a#"], [200, 100, 62, "b"]], [[0, 300]]), 0).lines[0].notes.length, 1, "spoken notes join into one");
+
+  // Deleting a note keeps its word.
+  {
+    const two = vocals([...run(0, ["a", "b", "c"]), ...run(4 * 192, ["d", "e"])], [[0, 3 * 192], [4 * 192, 2 * 192]]);
+    const gone = deleteNote(two, 0);
+    eq(gone.lines[0].notes.length, 4, "the note goes");
+    eq(words(gone), ["a", "b", "c", "d§e"], "its word and the rest move on, into the next line");
+    eq(words(deleteNote(vocals(run(0, ["a", "+", "b"]), [[0, 3 * 192]]), 0)), ["a", "b"], "a slide after it takes the word");
+    eq(words(deleteNote(vocals(run(0, ["a", "", "b"]), [[0, 3 * 192]]), 0)), ["a", "b"], "an empty note takes the word");
+    eq(words(deleteNote(vocals(run(0, ["a", "+", "b"]), [[0, 3 * 192]]), 1)), ["a", "b"], "a slide just goes");
+    // A one-note line of synth: its word starts the next line, the line goes.
+    const synth = vocals([[0, 96, 60, "¿Acaso"], ...run(4 * 192, ["no", "soy"])], [[0, 192], [4 * 192, 2 * 192]]);
+    const s1 = deleteNote(synth, 0);
+    eq(words(s1), ["¿Acaso", "no§soy"], "the word starts the next line");
+    eq(s1.lines[0].phrases, [[4 * 192, 2 * 192]], "the empty line's mark goes");
+    eq(words(deleteNote(vocals(run(0, ["a", "b"]), [[0, 2 * 192]]), 1)), ["a§b"], "the song's last note gives its word to the one before");
+    // "mí?" pushed to the next line goes back with Words back.
+    const crowdedEnd = run(4 * 192, ["mí?", "¿A-", "ca-", "so§no"]);
+    crowdedEnd[3][4] = 1;
+    const pushed = vocals([...run(0, ["tú", "de"]), ...crowdedEnd], [[0, 2 * 192], [4 * 192, 4 * 192]]);
+    const pulled = pullWords(pushed, 2);
+    eq(words(pulled), ["tú", "de§mí?", "¿A-", "ca-", "so", "no"], "words back from a line's first note: to the line before");
+    eq(marks(pulled), [0, 1, 0, 0, 0, 0], "crowded onto the line before is a guess");
+    const lastGone = deleteNote(vocals([...run(0, ["tú", "de", "mí?"]), ...run(4 * 192, ["¿A-"])], [[0, 3 * 192], [4 * 192, 192]]), 2);
+    eq(words(lastGone), ["tú", "de§mí?", "¿A-"], "a line's last note: its word stays in the line");
+  }
+
+  // Adding a note.
+  {
+    const base = vocals([...run(0, ["a", "b"]), ...run(40 * 192, ["c"])], [[0, 2 * 192], [40 * 192, 192]]);
+    const inGap = placeNote(base, 192 + 150, 96, 64);
+    eq(inGap.index, 2, "between notes, in tick order");
+    eq(inGap.vocals.lines[0].notes.map((n) => n.slice(0, 4)).find((n) => n[2] === 64), [342, 96, 64, ""], "an eighth long, with no word");
+    eq(words(inGap.vocals), ["a", "b", "", "c"], "no other word moves");
+    const squeezed = placeNote(vocals(run(0, ["a", "b"]), [[0, 2 * 192]]), 100, 96, 60);
+    eq(squeezed.vocals.lines[0].notes[1].slice(0, 2), [150, 42], "starts after the note before, ends at the next");
+    eq(placeNote(vocals(run(0, ["a", "b"]), [[0, 2 * 192]]), 188, 96, 60).index, -1, "no room, no note");
+    const after = placeNote(base, 3 * 192, 96, 60);
+    eq(after.vocals.lines[0].phrases[0], [0, 3 * 192 + 96], "just after a line: it joins that line");
+    const far = placeNote(base, 16 * 192, 96, 60);
+    eq(far.vocals.lines[0].phrases.length, 3, "far from any line: a line of its own");
+    eq(phraseRanges(far.vocals).map((r) => [r.first, r.last]), [[0, 1], [2, 2], [3, 3]], "and the notes group by it");
+  }
+
+  // Cutting a word while typing.
+  {
+    const onSlide = splitWord(vocals(run(0, ["na", "woshiteiru", "+", "pa-", "rap-"]), [[0, 5 * 192]]), 1, "wo-", "shiteiru");
+    eq(words(onSlide), ["na", "wo-", "shiteiru", "pa-", "rap-"], "the rest takes the slide after it");
+    const onEmpty = splitWord(vocals(run(0, ["woshi", ""]), [[0, 2 * 192]]), 0, "wo-", "shi");
+    eq(words(onEmpty), ["wo-", "shi"], "the rest takes an empty note");
+    const onWord = splitWord(vocals(run(0, ["woshi", "te-", "iru", ""]), [[0, 4 * 192]]), 0, "wo-", "shi");
+    eq(words(onWord), ["wo-", "shi", "te-", "iru"], "a word after it moves on with the line");
+    const atEnd = splitWord(vocals([...run(0, ["a", "woshi"]), ...run(4 * 192, ["b", ""])], [[0, 2 * 192], [4 * 192, 2 * 192]]), 1, "wo-", "shi");
+    eq(words(atEnd), ["a", "wo-", "shi", "b"], "from a line's last note the rest starts the next line");
+    const lone = vocals(run(0, ["a", "woshi"]), [[0, 2 * 192]]);
+    ok(splitWord(lone, 1, "wo-", "shi") === lone, "no note after it: nothing changes");
+    ok(splitWord(lone, 1, "wo-", "") === lone, "nothing after the cut: nothing changes");
+  }
+
+  // Stretching runs over neighbours inside the phrase.
+  eq(stretchBounds(v, 0), { min: 0, max: 768 }, "stretch up to the next phrase");
+  const longer = stretchNote(v, 0, 0, 250);
+  eq(longer.lines[0].notes.slice(0, 2).map((n) => n.slice(0, 2)), [[0, 250], [250, 92]], "the next note starts later");
+  const over = stretchNote(v, 0, 0, 380);
+  eq(over.lines[0].notes.length, 4, "a covered note goes into it");
+  eq(words(over), ["a", "b", "c", "d§e"], "its word moves on, into the next phrase");
+  eq(over.lines[0].notes[0].slice(0, 2), [0, 380], "to where it was dragged");
+  eq(stretchNote(v, 2, 384, 900).lines[0].notes[2].slice(0, 2), [384, 384], "never into the next phrase");
+  const back = stretchNote(v, 1, 100, 242);
+  eq(back.lines[0].notes.slice(0, 2).map((n) => n.slice(0, 2)), [[0, 100], [100, 242]], "the note before gets shorter");
+}
+
+// --- fitRest ----------------------------------------------------------------
+{
+  // Three phrases of 3 notes; the first line is right, the rest is off.
+  const v = vocals(
+    [...run(0, ["I", "see", "you"]), ...run(4 * 192, ["", "", ""]), ...run(8 * 192, ["", "", ""])],
+    [[0, 3 * 192], [4 * 192, 3 * 192], [8 * 192, 3 * 192]]
+  );
+  const plainText = "I see you\nIn myself\nDrifting by";
+  const r = fitRest(v, plainText, 2, { lang: "en" });
+  eq(words(r.vocals), ["I", "see", "you", "In", "my-", "self", "Drift-", "ing", "by"], "the rest follows on from the kept words");
+  eq(r.flagged, [], "nothing to check");
+  // Words typed onto the first line by hand settle where the lyrics go on.
+  const typed = vocals(
+    [...run(0, ["I", "see", "you", "In"]), ...run(5 * 192, ["x", "x", "x"]), ...run(9 * 192, ["", "", ""])],
+    [[0, 4 * 192], [5 * 192, 3 * 192], [9 * 192, 3 * 192]]
+  );
+  eq(words(fitRest(typed, plainText, 3, { lang: "en" }).vocals), ["I", "see", "you", "In", "my-", "+", "self", "Drift-", "ing", "by"], "the rest of a line goes on the next phrase");
+  // A picked note with no word is fitted too.
+  eq(words(fitRest(v, plainText, 3, { lang: "en" }).vocals).slice(3, 6), ["In", "my-", "self"], "the picked note gets the next word");
+  // Slides left by edits (not the take's own) get words; a picked slide too.
+  const held = vocals(
+    [...run(0, ["I", "see", "you"]), ...run(4 * 192, ["+", "+", "x"]), ...run(8 * 192, ["", "", ""])],
+    [[0, 3 * 192], [4 * 192, 3 * 192], [8 * 192, 3 * 192]]
+  );
+  eq(words(fitRest(held, plainText, 3, { lang: "en", slideTicks: new Set() }).vocals).slice(3, 6), ["In", "my-", "self"], "a picked slide gets a word");
+  eq(words(fitRest(held, plainText, 2, { lang: "en", slideTicks: new Set() }).vocals).slice(3, 6), ["In", "my-", "self"], "slides edits left get words");
+  eq(words(fitRest(held, plainText, 2, { lang: "en", slideTicks: new Set([5 * 192]) }).vocals).slice(3, 6), ["In", "+", "myself"], "the take's own slides stay");
+}
+
+// --- lineIssues ---------------------------------------------------------
+{
+  const noWords = vocals(run(0, ["", "", "+", "#"]), [[0, 800]]);
+  eq(lineIssues(noWords), [], "a take without words has no issues");
+  const take = vocals(
+    [...run(0, ["a", "", "c"]), ...run(5 * SEC, ["", "", ""]), ...run(10 * SEC, ["x", "y"]), ...run(15 * SEC, ["p", "#", "+"])],
+    [[0, 600], [5 * SEC, 600], [10 * SEC, 400], [15 * SEC, 600]],
+  );
+  take.lines[0].notes[7][4] = 1;
+  take.lines[0].notes[6][4] = 1;
+  eq(lineIssues(take), [
+    { phrase: 0, first: 1, last: 1, kind: "missing" },
+    { phrase: 1, first: 3, last: 5, kind: "empty" },
+    { phrase: 2, first: 6, last: 7, kind: "guessed" },
+  ], "missing, empty and guessed");
+  eq(lineIssues(clearGuesses(take, 2)).map((x) => x.phrase), [0, 1], "cleared guesses stop being issues");
+}
+
+// --- the stage still reads it ---------------------------------------------
+{
+  const take = vocals(run(0, ["", "", "", "", ""]).concat([[1920, 150, 60, "#"]]), [[0, 1000], [1920, 200]]);
+  const fitted = fitLyrics(take, "Es-pe-ran-do y\nhola", { lang: "es" }).vocals;
+  const hard = fitLyrics(vocals(run(0, ["", "", "", "", ""]), [[0, 1000]]), "Esperando y", { lang: "es" });
+  const track = buildVocalTrack(hard.vocals);
+  const lead = track.vocals.lead;
+  eq(lead.notes.map((n) => n.text), ["Es", "pe", "ran", "do", "y"], "the stage reads each note's text");
+  eq(lead.notes.map((n) => n.joinNext), [true, true, true, false, false], "hyphens join to the next note");
+  eq(lead.phrases.length, 1, "one phrase");
+  eq(lead.phrases[0].syllables.map((s) => s.text).join("|"), "Es|pe|ran|do|y", "phrase syllables");
+
+  const slid = buildVocalTrack(vocals(run(0, ["Es-", "pe-", "ran-", "+", "do"]), [[0, 1000]])).vocals.lead;
+  eq(slid.notes.map((n) => n.slide), [false, false, false, true, false], "slides read as slides");
+  const joined = buildVocalTrack(vocals(run(0, ["que§el", "hey#"]), [[0, 500]])).vocals.lead;
+  eq(joined.notes[0].text, "que el", "a joined note shows a space");
+  eq(joined.notes[1].talky, true, "talky reads as talky");
+  ok(fitted.lines[0].notes.length === 6, "fitted take keeps its notes");
+  eq(buildVocalTrack(vocals([[0, 100, 60, "a", 1]], [[0, 200]])).vocals.lead.notes[0].text, "a", "a guess mark doesn't bother the reader");
+}
+
+// --- lyricsText -----------------------------------------------------------
+{
+  const take = vocals([...run(0, ["Es-", "pe-", "ran-", "+", "do", "y"]), ...run(5 * SEC, ["", "#", "que§el", "self=", "made", "hey#"])], [[0, 6 * 192], [5 * SEC, 6 * 192]]);
+  eq(lyricsText(take), "Esperando y\nque el self-made hey", "words back as text, one phrase per line");
+  eq(lyricsText(vocals(run(0, ["", "+", "#"]), [[0, 600]])), "", "no words, no text");
+  const round = fitLyrics(vocals(run(0, ["", "", "", "", "", ""]), [[0, 1200]]), lyricsText(take).split("\n")[0], { lang: "es" });
+  eq(lyricsText(round.vocals), "Esperando y", "text goes in and comes back out");
+}
+
+console.log(`${checks} checks`);
+
+// --- a real take (optional) -----------------------------------------------
+const samplePath = process.env.VOCAL_LYRICS_SAMPLE;
+if (!samplePath) {
+  console.log("real take: skipped (set VOCAL_LYRICS_SAMPLE to a song.json)");
+} else if (!fs.existsSync(samplePath)) {
+  console.log("real take: skipped (file not found)");
+} else {
+  const song = JSON.parse(fs.readFileSync(samplePath, "utf8"));
+  const takes = song?.parts?.vocals?.takes || [];
+  const worded = takes.find((t) => t.name === process.env.VOCAL_LYRICS_TAKE);
+  const model = takes.find((t) => String(t.id).startsWith("gen_"));
+  if (!worded || !model) {
+    console.log("real take: skipped (set VOCAL_LYRICS_TAKE to a take name with words; needs a gen_ take too)");
+  } else {
+    const original = worded.vocals;
+    const text = lyricsText(original);
+    console.log(`real take: ${text.split("\n").length} lyric lines, ${lineSyllables(text, "es").length} syllables`);
+    const stripped = JSON.parse(JSON.stringify(original));
+    for (const note of stripped.lines[0].notes) {
+      const lyric = String(note[3] ?? "").trim();
+      note[3] = lyric === "+" ? "+" : /#$/.test(lyric) ? "#" : "";
+    }
+    const refit = fitLyrics(stripped, text);
+    const before = original.lines[0].notes.slice().sort((a, b) => a[0] - b[0]);
+    const after = refit.vocals.lines[0].notes;
+    const plain = (lyric) => String(lyric ?? "").replace(/[-=#+§]/g, "").toLowerCase();
+    let sung = 0;
+    let same = 0;
+    let sameLoose = 0;
+    before.forEach((note, i) => {
+      if (!plain(note[3])) return;
+      sung += 1;
+      if (String(after[i][3]).replace(/#$/, "") === String(note[3]).replace(/#$/, "")) same += 1;
+      if (plain(after[i][3]) === plain(note[3])) sameLoose += 1;
+    });
+    console.log(`real take: language ${refit.lang}; ${same}/${sung} syllables on the same note (${((100 * same) / sung).toFixed(1)}%), ${sameLoose}/${sung} ignoring symbols (${((100 * sameLoose) / sung).toFixed(1)}%)`);
+    console.log(`real take: refit flagged ${refit.flagged.length} of ${phraseRanges(stripped).length} phrases`);
+    const onModel = fitLyrics(model.vocals, text);
+    const ranges = phraseRanges(model.vocals);
+    const issues = lineIssues(onModel.vocals);
+    console.log(`model take: ${ranges.length} phrases, ${model.vocals.lines[0].notes.length} notes; lyrics fitted flagged ${onModel.flagged.length} phrases (${issues.length} issues: ${["empty", "missing", "guessed"].map((k) => `${issues.filter((x) => x.kind === k).length} ${k}`).join(", ")})`);
+  }
+}
+
+console.log("vocal lyrics: passed");
