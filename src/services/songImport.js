@@ -7,6 +7,7 @@ import {
 // media path-backed until the main process copies it into project storage.
 
 import { parseChart } from "../lib/chart/parseChart.js";
+import { readMidiVocals } from "../lib/chart/vocals.js";
 import { buildPlayableTrack } from "../lib/chart/tempoMap.js";
 import { DIFF } from "../data/difficultyMetadata.js";
 import { t } from "../i18n/index.js";
@@ -104,15 +105,27 @@ export async function importSongFolder(fileList, { difficulty = "expert" } = {})
   const bgVideoFile = find((n) => namedLike(n, VIDEO_STEMS, VIDEO_EXTS));
   const bgImageFile = find((n) => namedLike(n, BACKGROUND_STEMS, IMAGE_EXTS));
 
-  if (!chartFile) {
-    if (midFile) {
-      throw new Error(t("This song only has a notes.mid. For now, songs need a notes.chart."));
-    }
-    throw new Error(t("No notes.chart found in the selected folder."));
-  }
+  if (!chartFile && !midFile) throw new Error(t("No notes.chart found in the selected folder."));
   if (!audioFile) throw new Error(t("No audio file found in the selected folder."));
 
   const ini = iniFile ? parseSongIni(await iniFile.text()) : {};
+  // Pitched vocals live in a notes.mid (a .chart only holds lyrics). They're
+  // kept with the song as its vocals part.
+  let vocals = null;
+  if (midFile) {
+    try {
+      vocals = readMidiVocals(new Uint8Array(await midFile.arrayBuffer()), { offset: (Number(ini.delay) || 0) / 1000 });
+    } catch {
+      vocals = null;
+    }
+  }
+  // Only a notes.mid: its vocals come in, on a song with no chart yet.
+  // (Reading its other parts isn't built yet.)
+  if (!chartFile) {
+    if (!vocals) throw new Error(t("This song only has a notes.mid. For now, songs need a notes.chart."));
+    return { vocalsOnly: true, ini, vocals, audioBlob: audioFile, albumBlob: artFile || null, warnings };
+  }
+
   const chartText = await chartFile.text();
   const chart = parseChart(chartText);
 
@@ -187,6 +200,7 @@ export async function importSongFolder(fileList, { difficulty = "expert" } = {})
     // Raw, structured-cloneable pieces for persisting to the song library.
     // (File objects are Blobs, so they store directly in IndexedDB.)
     chartText,
+    vocals,
     audioBlob: audioFile,
     albumBlob,
     backgroundBlob: bgVideoFile || bgImageFile || null,
@@ -197,6 +211,7 @@ export async function importSongFolder(fileList, { difficulty = "expert" } = {})
 // gets its separation back from the mel tables it carried; without them (or
 // when they don't fit the models here) the song separates on its next run.
 export async function saveImportedSong(result) {
+  if (result.vocalsOnly) return saveVocalsOnlySong(result);
   const saved = await saveSongRecord(recordFromImport(result));
   const tables = result.restore?.tables || [];
   if (!tables.length) return saved;
@@ -216,6 +231,27 @@ export async function saveImportedSong(result) {
     /* separates on the next run */
   }
   return saved;
+}
+
+// A song folder with only a notes.mid: the song with no guitar chart yet,
+// named from its song.ini, with the vocals the notes.mid holds.
+async function saveVocalsOnlySong({ ini, vocals, audioBlob, albumBlob }) {
+  const mediaInfo = await readMediaFileMetadata(audioBlob, { skipVideoThumbnail: true });
+  const record = buildSourceReplacementRecord({
+    file: audioBlob,
+    mediaInfo: { ...mediaInfo, albumBlob: albumBlob || mediaInfo.albumBlob || null },
+  });
+  const named = (value) => String(value || "").trim();
+  record.meta = {
+    ...record.meta,
+    title: named(ini.name) || record.meta.title,
+    artist: named(ini.artist) || record.meta.artist,
+    album: named(ini.album) || record.meta.album,
+    year: named(ini.year) || record.meta.year,
+    genre: named(ini.genre) || record.meta.genre,
+  };
+  record.parts = { vocals: { imported: vocals } };
+  return saveSongRecord(record);
 }
 
 // Saves a song's audio or video as a project with no chart yet, ready to

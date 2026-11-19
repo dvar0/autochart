@@ -373,6 +373,8 @@ export function parseChart(text) {
   }
 
   return {
+    // The text this was parsed from, so a playable track can hand it to play mode.
+    sourceText: text,
     song,
     sync,
     events,
