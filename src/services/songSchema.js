@@ -193,6 +193,8 @@ export function createSongFromImport(result) {
         : null,
     },
   };
+  // Vocals from the folder's notes.mid.
+  if (result.vocals) record.parts = { vocals: { imported: result.vocals } };
   if (result.restore) return restoredRecord(record, result.restore);
   return { ...record, versions: normalizeVersions(record) };
 }
@@ -232,6 +234,8 @@ function restoredRecord(record, { project, activeVersionId, editedChart, dropped
     chart: dropped ? { text: "" } : project.chart?.text ? project.chart : record.chart,
     arrangements: Array.isArray(project.arrangements) ? project.arrangements : [],
     provenance: project.provenance || null,
+    // Drums and bass takes; the folder's own vocals stay.
+    parts: { ...(record.parts || {}), ...(project.parts && typeof project.parts === "object" ? project.parts : {}) },
     versions,
   };
   return { ...restored, versions: normalizeVersions(restored) };

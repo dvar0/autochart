@@ -118,6 +118,18 @@ export function exportableTables(record, version) {
     .map(([stemSet, set]) => ({ stemSet, path: String(set.melTables.path) }));
 }
 
+// The parts a project file carries besides guitar: their takes, final slots
+// and imported takes removed or renamed.
+const PROJECT_PARTS = ["drums", "bass"];
+
+function exportedParts(parts) {
+  const out = {};
+  for (const part of PROJECT_PARTS) {
+    if (parts?.[part] && typeof parts[part] === "object") out[part] = parts[part];
+  }
+  return out;
+}
+
 // autochart.json for an export of `version` with this notes.chart text.
 // stemSets: the tables files written beside it.
 export async function buildProjectFile(record, { version = null, chartText, stemSets = [] }) {
@@ -131,6 +143,7 @@ export async function buildProjectFile(record, { version = null, chartText, stem
     versions: record.versions || [],
     arrangements: record.arrangements || [],
     provenance: record.provenance || null,
+    parts: exportedParts(record.parts),
   });
   return JSON.stringify({
     format: FORMAT,
@@ -239,11 +252,22 @@ export async function restoreProject(file, chartText) {
   const chart = file.project.chart;
   const twin = chart?.text ? all.find((version) => version.chart?.text === chart.text) : null;
   const chartDelay = exportedLeadIn - (twin ? versionLeadInMs(twin) : 0);
+  // The parts' takes come back the same way.
+  const parts = {};
+  for (const part of PROJECT_PARTS) {
+    const saved = file.project.parts?.[part];
+    if (!saved || typeof saved !== "object") continue;
+    const takes = (Array.isArray(saved.takes) ? saved.takes : [])
+      .filter((take) => take && take.id && versionLeadInMs(take) <= exportedLeadIn)
+      .map((take) => onExportedAudio(take, exportedLeadIn - versionLeadInMs(take)));
+    parts[part] = { ...saved, takes };
+  }
   return {
     project: {
       ...file.project,
       chart: chart?.text && chartDelay > 0 ? { ...chart, text: delayChart(chart.text, chartDelay).chartText } : chart,
       versions,
+      parts,
     },
     activeVersionId: exportedId,
     editedChart,

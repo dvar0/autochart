@@ -248,6 +248,7 @@
     "shared/chartWriter.js",
     "shared/finalSlots.js",
     "shared/generatedVersion.js",
+    "shared/partTracks.js",
     "shared/projectFile.js",
     "shared/sng.js",
     "shared/timingSignature.js",

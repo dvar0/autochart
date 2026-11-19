@@ -941,6 +941,17 @@ function generatedWith(meta) {
   return generators.includes(LITE_GENERATOR_ID) ? "Generated with Autochart (Fretformer 2 Lite)." : "Generated with Autochart.";
 }
 
+// The loading phrase of a chart with AI-generated parts. Guitar alone keeps
+// the phrase exports have always had (isAutochartExportIni knows it).
+function aiLoadingPhrase(meta) {
+  const guitar = meta.autochart_generated_difficulties || "";
+  const others = [["drums", meta.autochart_generated_drums], ["bass", meta.autochart_generated_bass]].filter(([, list]) => list);
+  if (!others.length) return `Contains AI-generated guitar difficulties: ${guitar}. ${generatedWith(meta)}`;
+  const parts = [["guitar", guitar], ...others].filter(([, list]) => list)
+    .map(([name, list]) => `${name} (${String(list).split(",").join(", ")})`);
+  return `Contains AI-generated ${parts.join(", ")}. ${generatedWith(meta)}`;
+}
+
 function buildSongIni(meta, settings, resources = {}) {
   const lines = ["[song]"];
   const iniValue = (value) => String(value ?? "").replace(/\r\n?|[\n\u2028\u2029]/g, " ").trim();
@@ -954,12 +965,14 @@ function buildSongIni(meta, settings, resources = {}) {
     ["autochart_provenance_version", meta.autochart_provenance_version],
     ["autochart_ai_generated", meta.autochart_ai_generated],
     ["autochart_generated_difficulties", meta.autochart_generated_difficulties],
+    ["autochart_generated_drums", meta.autochart_generated_drums],
+    ["autochart_generated_bass", meta.autochart_generated_bass],
     ["autochart_generator", meta.autochart_generator],
     // Marks the folder as an Autochart export so a later export may replace it.
     ["autochart_export", "1"],
-    ["loading_phrase", meta.autochart_ai_generated === "true"
-      ? `Contains AI-generated guitar difficulties: ${meta.autochart_generated_difficulties}. ${generatedWith(meta)}`
-      : ""],
+    ["loading_phrase", meta.autochart_ai_generated === "true" ? aiLoadingPhrase(meta) : ""],
+    // Drums are 4-lane pro: the games read the cymbal marks only with this.
+    ["pro_drums", resources.proDrums ? "True" : ""],
     ["song_length", meta.durationSec ? Math.round(meta.durationSec * 1000) : ""],
     // No diff_guitar/diff_band tier: YARG and Clone Hero parse those as integer
     // star tiers (0-6) and we have no honest tier for a generated chart, so the
@@ -1172,9 +1185,17 @@ async function chartForExport(song, versionId) {
   if (!chartText) throw new Error("Selected chart version has no notes.chart data.");
 
   const { exportChartMetadata } = await import("../shared/chartProvenance.js");
-  const metadata = exportChartMetadata(version || { ...song, chart: { text: chartText } }, song.meta, versions);
+  const { withPartTracks } = await import("../shared/partTracks.js");
+  const { versionLeadInMs } = await import("../shared/projectFile.js");
+  // The drums and bass in their final slots join the chart.
+  const merged = withPartTracks(chartText, song, versionLeadInMs(version));
+  const metadata = exportChartMetadata(
+    version ? { ...version, chart: { ...version.chart, text: merged.chartText } } : { ...song, chart: { text: merged.chartText } },
+    song.meta, versions, merged.parts
+  );
   return {
     chartText: metadata.chartText,
+    parts: merged.parts,
     songMeta: metadata.meta,
     settings: { ...(song.settings || {}), ...(version?.settings || {}) },
     meta: version?.meta || {},
@@ -1464,6 +1485,7 @@ async function exportSongToFolder(userDataPath, songId, destDir, options = {}) {
     // The exported audio has silence prepended, but the source video does not.
     // Clone Hero and YARG use negative values to delay video playback.
     videoStartTime: bg?.type === "video" && leadInSilenceMs > 0 ? -leadInSilenceMs : 0,
+    proDrums: exportChart.parts.drums.difficulties.length > 0 && !exportChart.parts.drums.orange,
   };
   const exportedDurationSec = Number(exportChart.meta?.durationSec) > 0
     ? Number(exportChart.meta.durationSec) + (leadInSilenceMs - takeLeadInMs) / 1000

@@ -73,7 +73,8 @@ function importedPartTakes(text, part, durationSec) {
         settings: { difficulty },
         meta: { durationSec: Math.max(durationSec || 0, last?.time || 0), noteCount: track.notes.length },
         track,
-        // The chart the part came from; exporting other parts isn't built yet.
+        // The chart the part came from (the export reads its track from it:
+        // shared/partTracks.js).
         chart: { text },
       };
     });

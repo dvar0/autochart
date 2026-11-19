@@ -14,11 +14,18 @@ export function chartDifficulties(text = "") {
   return DIFFICULTIES.filter((difficulty) => new RegExp(`^[ \t]*\\[${difficulty}Single\\][ \t]*$`, "im").test(text));
 }
 
+// Parts besides guitar an export marks one by one (autochart_generated_drums).
+const MARKED_PARTS = ["drums", "bass"];
+
 export function provenanceFromMetadata(metadata, text = "") {
   if (String(metadata.autochart_ai_generated).toLowerCase() !== "true") return null;
   const listed = String(metadata.autochart_generated_difficulties || "").toLowerCase().split(",").map((s) => s.trim());
+  // Exports from before the list existed marked every guitar difficulty; one
+  // that lists only other parts' has no AI guitar.
+  const unlisted = !listed.some((s) => DIFFICULTIES.includes(s)) &&
+    !MARKED_PARTS.some((part) => String(metadata[`autochart_generated_${part}`] || "").trim());
   return {
-    generatedDifficulties: chartDifficulties(text).filter((d) => !listed.some((s) => DIFFICULTIES.includes(s)) || listed.includes(d)),
+    generatedDifficulties: chartDifficulties(text).filter((d) => unlisted || listed.includes(d)),
     generators: String(metadata.autochart_generator || "").split(",").map((s) => s.trim()).filter(Boolean),
   };
 }
@@ -100,12 +107,47 @@ export function updateChartMetadata(text, fields) {
   });
 }
 
-export function exportChartMetadata(version, songMeta = {}, versions = []) {
+// The song.ini / [Song] marks for an export's AI-generated content: guitar's
+// difficulties as before, and each other part's (partTracks.js withPartTracks).
+function exportFields(provenance, parts = {}) {
+  const fields = provenanceFields(provenance);
+  const generators = [...provenance.generators];
+  let generated = provenance.generatedDifficulties.length > 0;
+  for (const part of MARKED_PARTS) {
+    const listed = parts[part]?.generatedDifficulties || [];
+    fields[`autochart_generated_${part}`] = listed.join(",");
+    if (!listed.length) continue;
+    generated = true;
+    generators.push(...(parts[part].generators || []));
+  }
+  if (generated) {
+    fields.autochart_provenance_version = "1";
+    fields.autochart_ai_generated = "true";
+    fields.autochart_generator = unique(generators).join(",");
+  }
+  return { fields, generated };
+}
+
+// Whether a chart has tracks no model made: a guitar difficulty or another
+// part's track the provenance doesn't list.
+function hasHumanTracks(text, provenance, parts = {}) {
+  if (chartDifficulties(text).some((d) => !provenance.generatedDifficulties.includes(d))) return true;
+  const suffixes = { Drums: "drums", DoubleBass: "bass" };
+  for (const [, difficulty, track] of text.matchAll(/^[ \t]*\[(Easy|Medium|Hard|Expert)(\w+)\][ \t]*$/gm)) {
+    if (track === "Single") continue;
+    const part = suffixes[track];
+    if (!part || !parts[part]?.generatedDifficulties?.includes(difficulty.toLowerCase())) return true;
+  }
+  return false;
+}
+
+// `parts`: what withPartTracks says about the drums and bass in the chart.
+export function exportChartMetadata(version, songMeta = {}, versions = [], parts = {}) {
   const text = version.chart?.text || "";
   const provenance = chartProvenance(version, versions);
   const original = chartSongMetadata(text);
-  const generated = provenance.generatedDifficulties.length > 0;
-  const mixed = generated && (chartDifficulties(text).some((d) => !provenance.generatedDifficulties.includes(d)) || /^[ \t]*\[(?:Easy|Medium|Hard|Expert)(?!Single\])\w+\][ \t]*$/m.test(text));
+  const { fields, generated } = exportFields(provenance, parts);
+  const mixed = generated && hasHumanTracks(text, provenance, parts);
   const originalCredit = clean(songMeta.charter || original.charter);
   let charter = originalCredit;
   if (generated) {
@@ -115,7 +157,6 @@ export function exportChartMetadata(version, songMeta = {}, versions = []) {
   }
   // Old generated outputs used AI as a placeholder genre, never as music genre.
   const genre = songMeta.genre ?? (generated && original.genre === "AI" ? "" : original.genre || "");
-  const fields = provenanceFields(provenance);
   return {
     chartText: updateChartMetadata(text, { Charter: charter, Genre: genre, ...fields }),
     meta: { ...songMeta, charter, genre, ...fields },
