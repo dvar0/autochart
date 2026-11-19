@@ -1,0 +1,138 @@
+{
+ "id": "guitar-practice-slow",
+ "songDir": "../guitar-basic",
+ "instrument": "FiveFretGuitar",
+ "difficulty": "Expert",
+ "songSpeed": 0.7,
+ "practice": {
+  "startTick": 1152,
+  "endTick": 1920
+ },
+ "frames": {
+  "start": 2,
+  "end": 6,
+  "dt": 0.016
+ },
+ "inputs": [
+  {
+   "t": 2.975,
+   "a": 0,
+   "v": true
+  },
+  {
+   "t": 2.975,
+   "a": 2,
+   "v": true
+  },
+  {
+   "t": 3,
+   "a": 7,
+   "v": true
+  },
+  {
+   "t": 3.04,
+   "a": 7,
+   "v": false
+  },
+  {
+   "t": 3.12,
+   "a": 0,
+   "v": false
+  },
+  {
+   "t": 3.12,
+   "a": 2,
+   "v": false
+  },
+  {
+   "t": 3.475,
+   "a": 1,
+   "v": true
+  },
+  {
+   "t": 3.475,
+   "a": 3,
+   "v": true
+  },
+  {
+   "t": 3.5,
+   "a": 7,
+   "v": true
+  },
+  {
+   "t": 3.54,
+   "a": 7,
+   "v": false
+  },
+  {
+   "t": 3.62,
+   "a": 1,
+   "v": false
+  },
+  {
+   "t": 3.62,
+   "a": 3,
+   "v": false
+  },
+  {
+   "t": 3.975,
+   "a": 0,
+   "v": true
+  },
+  {
+   "t": 3.975,
+   "a": 1,
+   "v": true
+  },
+  {
+   "t": 3.975,
+   "a": 2,
+   "v": true
+  },
+  {
+   "t": 4,
+   "a": 7,
+   "v": true
+  },
+  {
+   "t": 4.04,
+   "a": 7,
+   "v": false
+  },
+  {
+   "t": 4.12,
+   "a": 0,
+   "v": false
+  },
+  {
+   "t": 4.12,
+   "a": 1,
+   "v": false
+  },
+  {
+   "t": 4.12,
+   "a": 2,
+   "v": false
+  },
+  {
+   "t": 4.475,
+   "a": 4,
+   "v": true
+  },
+  {
+   "t": 4.5,
+   "a": 7,
+   "v": true
+  },
+  {
+   "t": 4.54,
+   "a": 7,
+   "v": false
+  },
+  {
+   "t": 4.62,
+   "a": 4,
+   "v": false
+  }
+ ]
+}

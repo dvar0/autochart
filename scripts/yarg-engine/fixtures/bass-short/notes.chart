@@ -1,0 +1,32 @@
+[Song]
+{
+  Name = "Bass Short"
+  Artist = "Autochart Fixtures"
+  Resolution = 480
+  Offset = 0
+}
+[SyncTrack]
+{
+  0 = TS 4
+  0 = B 100000
+}
+[Events]
+{
+  0 = E "section Start"
+}
+[ExpertDoubleBass]
+{
+  1920 = N 0 0
+  2400 = N 1 240
+  2880 = N 2 0
+  3360 = N 3 0
+  3840 = N 0 0
+  3840 = N 3 0
+  4320 = N 7 0
+  4800 = N 1 0
+  4872 = N 2 0
+  4944 = N 1 0
+  5760 = N 4 960
+  6720 = N 0 0
+  7200 = N 2 0
+}

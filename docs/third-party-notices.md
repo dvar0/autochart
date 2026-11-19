@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-Last updated: 2026-08-20
+Last updated: 2026-11-17
 
 Autochart includes the software and model artifacts listed below. Autochart's
 own license does not replace the licenses of these components.
@@ -82,6 +82,22 @@ The same bundle embeds two components with distinct notices:
 - Use: Application-side streaming ZIP inspection and extraction.
 
 The applicable license text is reproduced by the MIT License section below.
+
+## YARG.Core
+
+- Upstream: https://github.com/YARC-Official/YARG.Core
+- Copyright: YARC and YARG.Core contributors
+- License: LGPL-3.0; full text in `docs/lgpl-3.0.txt`, which supplements the
+  GNU GPL 3.0 in `docs/gpl-3.0.txt`.
+- Use: play mode judges hits with a JavaScript translation of YARG.Core's
+  five-fret guitar and drums gameplay engines and its chart loading
+  (`src/lib/play/yarg/`). Those files stay under the LGPL-3.0, and each one names
+  the YARG.Core source file it comes from.
+
+YARG.Core's chart parser is based on the Moonscraper Chart Editor parser
+(https://github.com/FireFox2000000/Moonscraper-Chart-Editor), copyright 2016-2021
+Alexander Ong, BSD-3-Clause; license text in `docs/moonscraper-bsd.txt`. The
+translated parser files are in `src/lib/play/yarg/moonscraperChartParser/`.
 
 ## FFmpeg, libogg, libvorbis, libvpx and dav1d
 
