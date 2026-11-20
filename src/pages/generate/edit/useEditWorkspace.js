@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { alikeRegenPicks, mostAlikeRecordPicks } from "./alike.js";
 import { buildEditorPreviewTrack } from "./chartEditor.js";
 import { handEditedRegions } from "./editorReducer.js";
+import useStagePlacing from "../useStagePlacing.js";
 import {
   barEndTick,
   barIndexAt,
@@ -39,7 +40,9 @@ function readTries() {
 // for the note tools. Each tab keeps its selection while the other is open,
 // and the roll only answers to the open tab. Every change autosaves into the
 // edited draft take; the source take is never touched.
-export default function useEditWorkspace(project, highwayRef, visible = true) {
+// `stageOn` lets the stage edit this part's notes (off for drums and vocals,
+// whose editors have their own).
+export default function useEditWorkspace(project, highwayRef, visible = true, keysOn = true, stageOn = true) {
   const {
     editor,
     workTab,
@@ -423,6 +426,86 @@ export default function useEditWorkspace(project, highwayRef, visible = true) {
     focusTick(span.startTick);
   };
 
+  // ---- the stage edits too ----
+  // On the Edit tab the highway works like the roll: the pointer shows the
+  // note a click adds, a click on a gem picks its chord, a drag moves it and a
+  // right-click takes that fret off; Ctrl+click adds an open note. Picked
+  // chords wear a ring.
+  const stageEditing = active && stageOn && tab === "edit" && Boolean(doc);
+  const noteByMs = useMemo(() => {
+    const map = new Map();
+    if (doc) for (const note of doc.notes) map.set(Math.round(doc.tempoMap.tickToSeconds(note.tick) * 1000), note);
+    return map;
+  }, [doc]);
+  const noteOf = (found) => {
+    const note = found ? noteByMs.get(Math.round(found.time * 1000)) : null;
+    if (!note) return null;
+    return found.lane === "open" ? (note.open ? note : null) : note.lanes.includes(found.lane) ? note : null;
+  };
+  const ghostChord = (tick, lanes, open) => ({
+    time: doc.tempoMap.tickToSeconds(tick),
+    frets: open ? [] : lanes,
+    open,
+    kind: "strum",
+    sustain: 0,
+  });
+  const selectedIdSet = useMemo(() => new Set(editor.selectedNoteIds), [editor.selectedNoteIds]);
+  useStagePlacing(highwayRef, stageEditing, {
+    lanes: 5,
+    barLane: "open",
+    tempoMap: doc?.tempoMap || null,
+    resolution: doc?.resolution || 192,
+    snap: editor.snap,
+    ghost: (tick, lane) => {
+      if (!doc) return null;
+      const there = doc.notes.find((note) => note.tick === tick);
+      if (there && (lane === "open" ? there.open : there.lanes.includes(lane))) return null;
+      return ghostChord(tick, lane === "open" ? [] : [lane], lane === "open");
+    },
+    add: (tick, lane) => {
+      applyEditorChange({ type: "addNote", tick, lane, sustain: 0 });
+      if (editor.selectedNoteIds.length) applyEditorChange({ type: "clearSelection" });
+    },
+    pick: (found, mode) => {
+      const note = noteOf(found);
+      if (!note) return;
+      if (mode === "toggle") applyEditorChange({ type: "select", noteIds: [note.id], additive: true });
+      else if (mode === "only" || !selectedIdSet.has(note.id)) applyEditorChange({ type: "select", noteIds: [note.id] });
+    },
+    moveGhost: (found, dTick, dLane) => {
+      const note = noteOf(found);
+      if (!note) return null;
+      const lanes = [...new Set(note.lanes.map((lane) => Math.max(0, Math.min(4, lane + dLane))))];
+      return ghostChord(Math.max(0, note.tick + dTick), lanes, note.open);
+    },
+    move: (found, dTick, dLane) => {
+      const note = noteOf(found);
+      if (!note) return;
+      const ids = selectedIdSet.has(note.id) ? editor.selectedNoteIds : [note.id];
+      applyEditorChange({ type: "moveNotes", ids, deltaTick: dTick, deltaLane: dLane });
+    },
+    erase: (found) => {
+      const note = noteOf(found);
+      if (note) applyEditorChange({ type: "removeLane", id: note.id, lane: found.lane });
+    },
+    clear: () => applyEditorChange({ type: "clearSelection" }),
+  });
+  useEffect(() => {
+    const h = highwayRef.current;
+    if (!h?.markNotes || !stageOn) return;
+    if (!stageEditing || !doc) {
+      h.markNotes(null);
+      return;
+    }
+    const list = [];
+    for (const note of selectedNotes) {
+      const time = doc.tempoMap.tickToSeconds(note.tick);
+      if (note.open) list.push({ time, lane: "open" });
+      for (const lane of note.lanes) list.push({ time, lane });
+    }
+    h.markNotes(list);
+  }, [stageEditing, stageOn, selectedNotes, doc, highwayRef]);
+
   const removeArea = (region) => setRegions(subtractSpan(regions, region));
   const boxSelect = (noteIds, additive) => applyEditorChange({ type: "select", noteIds, additive });
 
@@ -447,7 +530,8 @@ export default function useEditWorkspace(project, highwayRef, visible = true) {
   const keyActions = useRef({});
   keyActions.current = { tab, togglePlay, noteAction, redoSelection, regions, pending, canLoop, clearSelection, jumpSection, confirm, confirmOverwrite, cancelOverwrite, openWorkTab };
   useEffect(() => {
-    if (!active) return undefined;
+    // Another part's editor (drums) has its own keys on the same tabs.
+    if (!active || !keysOn) return undefined;
     const onKey = (e) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
       const a = keyActions.current;
@@ -496,7 +580,7 @@ export default function useEditWorkspace(project, highwayRef, visible = true) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [active, redoEditorChange, undoEditorChange]);
+  }, [active, keysOn, redoEditorChange, undoEditorChange]);
 
   useEffect(() => {
     if (!helpOpen) return undefined;

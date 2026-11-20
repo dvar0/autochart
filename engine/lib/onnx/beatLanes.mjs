@@ -35,6 +35,8 @@ export const STAR_END_TOKEN = 173;
 export const LANE_SECTION_NONE = 174;
 export const LANE_SECTION_BASE = 175;
 export const LANE_SECTION_START = 186;
+// one past the last section marker token (the manifest's STRUCTURE_VOCAB_SIZE)
+const SECTION_MARKER_END = SECTION_BASE + (LANE_SECTION_START - LANE_SECTION_BASE);
 export const LANE_SOLO_IN = 187;
 export const LANE_SOLO_START = 188;
 export const LANE_STAR_IN = 189;
@@ -274,6 +276,95 @@ export function mergeLanes(notes, lanes) {
     for (const [index, marker] of list) out.splice(index, 0, marker);
     return heads[b].concat(out);
   });
+}
+
+// Structure markers a beat's tokens can hold: everything mergeLanes writes
+// into the stream (solo ends and starts, section labels, star power edges).
+function isStructureMarker(token) {
+  return (SOLO_START_TOKEN <= token && token <= SOLO_END_TOKEN)
+    || (SECTION_BASE <= token && token < SECTION_MARKER_END)
+    || token === STAR_START_TOKEN
+    || token === STAR_END_TOKEN;
+}
+
+// A full chart event stream (BOS, prefix, BEAT-separated beats, EOS) back into
+// its parts: the prefix without BOS, the per-beat note tokens and the
+// per-beat structure lane, following the training lane split. The inverse of
+// joinStream(prefix, mergeLanes(notes, lanes)) for streams mergeLanes wrote:
+// the markers sit where mergeLanes puts them, so joining the split back
+// together reproduces such a stream token for token. `lost` counts what the
+// lane can't hold exactly: a star phrase starting or ending more than
+// LANE_STAR_SKIPS notes into its beat, several phrases starting inside one
+// beat, or two phrases ending inside one beat (the one case the round trip
+// can't reproduce; see the note in the loop).
+export function splitBeatStream(tokens) {
+  const stream = Array.from(tokens, Number);
+  const beatsAt = [];
+  for (let i = 0; i < stream.length; i += 1) if (stream[i] === BEAT_TOKEN) beatsAt.push(i);
+  if (!beatsAt.length) throw new Error("splitBeatStream: the stream has no beats");
+  let end = stream.indexOf(EOS_TOKEN);
+  if (end < 0) end = stream.length;
+  const prefix = stream.slice(0, beatsAt[0]).filter((t) => t !== BOS_TOKEN);
+  const bounds = [...beatsAt, end];
+  const notes = [];
+  const lanes = [];
+  const lost = { starSkipClipped: 0, starMultiPhraseBeat: 0, starMultiEndBeat: 0 };
+  let section = null;
+  let solo = false;
+  let star = false;
+  for (let i = 0; i < beatsAt.length; i += 1) {
+    const beat = stream.slice(bounds[i] + 1, bounds[i + 1]);
+    const flags = [];
+    if (beat.includes(SOLO_END_TOKEN)) solo = false;
+    let label = null;
+    for (const t of beat) {
+      if (SECTION_BASE <= t && t < SECTION_MARKER_END) label = t - SECTION_BASE;
+    }
+    if (label != null) {
+      section = label;
+      flags.push(LANE_SECTION_START);
+    }
+    const soloStart = beat.includes(SOLO_START_TOKEN);
+    if (soloStart) solo = true;
+    if (solo) flags.push(LANE_SOLO_IN);
+    if (soloStart) flags.push(LANE_SOLO_START);
+    // star power: how many of the beat's note events sit before a START and
+    // after an END; several phrases inside one beat can't be held (the last wins)
+    let events = 0;
+    for (const t of beat) if (POS_BASE <= t && t < NOTE_BASE) events += 1;
+    if (beat.filter((t) => t === STAR_START_TOKEN).length > 1) lost.starMultiPhraseBeat += 1;
+    // two phrases ending in one beat can't be held (the lane has one end-skip
+    // value per beat; the last end wins), so the round trip loses that beat's
+    // markers. Streams the model writes very rarely hold two ends in a beat.
+    if (beat.filter((t) => t === STAR_END_TOKEN).length > 1) lost.starMultiEndBeat += 1;
+    let seen = 0;
+    let startK = null;
+    let endJ = null;
+    let inside = star;
+    for (const t of beat) {
+      if (POS_BASE <= t && t < NOTE_BASE) seen += 1;
+      else if (t === STAR_START_TOKEN) {
+        startK = seen;
+        inside = true;
+        star = true;
+      } else if (t === STAR_END_TOKEN) {
+        endJ = events - seen;
+        star = false;
+      }
+    }
+    if (inside) flags.push(LANE_STAR_IN);
+    if (endJ != null && endJ > 0) {
+      if (endJ >= LANE_STAR_SKIPS) lost.starSkipClipped += 1;
+      flags.push(LANE_STAR_END_SKIP + Math.min(endJ, LANE_STAR_SKIPS - 1));
+    }
+    if (startK != null) {
+      if (startK >= LANE_STAR_SKIPS) lost.starSkipClipped += 1;
+      flags.push(LANE_STAR_START + Math.min(startK, LANE_STAR_SKIPS - 1));
+    }
+    lanes.push([section == null ? LANE_SECTION_NONE : LANE_SECTION_BASE + section, ...flags]);
+    notes.push(beat.filter((t) => !isStructureMarker(t)));
+  }
+  return { prefix, notes, lanes, lost };
 }
 
 // Star power phrases as [first note, last note] grid ticks (48 per beat) from

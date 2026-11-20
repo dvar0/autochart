@@ -38,6 +38,18 @@ export default function EditHelp({ tab }) {
           <dt><Kbd>Ctrl</Kbd> + {t("wheel")}</dt><dd>{t("Zoom")}</dd>
         </dl>
       )}
+      <div className="insp-eyebrow">{t("HIGHWAY")}</div>
+      <dl className="insp-keys">
+        {tab !== "regen" && (
+          <>
+            <dt>{t("Click")}</dt><dd>{t("Add a note")}</dd>
+            <dt><Kbd>Ctrl</Kbd> + {t("click")}</dt><dd>{t("Add an open note")}</dd>
+            <dt>{t("Click or drag a note")}</dt><dd>{t("Pick or move it")}</dd>
+            <dt>{t("Right-click a note")}</dt><dd>{t("Delete")}</dd>
+          </>
+        )}
+        <dt>{t("Wheel")}</dt><dd>{t("Step through the song")}</dd>
+      </dl>
       <div className="insp-eyebrow">{t("KEYS")}</div>
       <dl className="insp-keys">
         <dt><Kbd>Tab</Kbd></dt><dd>{t("Inpaint / Edit")}</dd>

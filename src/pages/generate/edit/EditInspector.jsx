@@ -24,7 +24,7 @@ const NOTE_ACTIONS = [
   { id: "split", label: msg("Split chord"), icon: I.cut, needsChord: true },
 ];
 
-const SNAP_OPTIONS = ["off", "1/4", "1/8", "1/12", "1/16", "1/24", "1/32"];
+export const SNAP_OPTIONS = ["off", "1/4", "1/8", "1/12", "1/16", "1/24", "1/32"];
 
 // When a press of Inpaint ran: the time today, else the date and time.
 function runTime(at) {

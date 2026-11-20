@@ -224,6 +224,23 @@ function applyOperation(state, action) {
       }
       return commit(state, withNotes(doc, notes));
     }
+    case "removeLane": {
+      // One fret off a chord (the stage's right-click); the last one, or an
+      // open note, takes the note.
+      const note = doc.notes.find((n) => n.id === action.id);
+      if (!note) return state;
+      const keep = action.lane === "open" ? [] : note.lanes.filter((lane) => lane !== action.lane);
+      if (keep.length === note.lanes.length && action.lane !== "open") return state;
+      let notes;
+      if (!keep.length) notes = doc.notes.filter((n) => n.id !== note.id);
+      else {
+        const sustainsByLane = {};
+        for (const lane of keep) sustainsByLane[lane] = note.sustainsByLane[lane] || 0;
+        notes = doc.notes.map((n) => (n.id === note.id ? { ...note, lanes: keep, sustainsByLane } : n));
+      }
+      const nextDoc = withNotes(doc, notes);
+      return { ...commit(state, nextDoc), selectedNoteIds: pruneNoteSelection(state.selectedNoteIds, nextDoc) };
+    }
     case "toggleTap": {
       const ids = new Set(action.ids);
       if (!ids.size) return state;
@@ -405,7 +422,7 @@ function applyOperation(state, action) {
 // Note changes made by hand. Star power and solo ranges are left out: a
 // regenerate never replaces them.
 const HAND_EDITS = new Set([
-  "moveNotes", "deleteNotes", "eraseGesture", "addNote", "toggleTap", "toggleForce",
+  "moveNotes", "deleteNotes", "eraseGesture", "addNote", "removeLane", "toggleTap", "toggleForce",
   "paintNoteFlag", "setSustain", "quantizeSelection", "splitChords",
 ]);
 

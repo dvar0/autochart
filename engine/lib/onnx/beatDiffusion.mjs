@@ -14,7 +14,7 @@
 import { createGraphSession, createRawSession, tensor, runSession, loadTables, sessionDevice } from "./runtime.mjs";
 import { kvCacheGatherGraph } from "./kvCacheGatherGraph.mjs";
 import { PAD_TOKEN, BOS_TOKEN, EOS_TOKEN, POS_BASE, NOTE_BASE, OPEN_TOKEN } from "./chartEventStream.mjs";
-import { joinStream, mergeLanes, barSpans, noteContent, roundHalfEven } from "./beatLanes.mjs";
+import { joinStream, mergeLanes, barSpans, noteContent, roundHalfEven, splitBeatStream } from "./beatLanes.mjs";
 import { DRUM_INSTRUMENT, isDrumNoteLevel } from "./drumTokens.mjs";
 import { disposeGpuTensor } from "./transcribe.mjs";
 
@@ -233,7 +233,7 @@ function topPIndices(probs, topP) {
 }
 
 // Temperature + top-p sampling over one row (blocked = -Infinity).
-function sampleRow(row, temperature, topP, rng) {
+export function sampleRow(row, temperature, topP, rng) {
   const t = Math.max(temperature, 1e-8);
   let max = -Infinity;
   for (let i = 0; i < row.length; i += 1) if (row[i] > max) max = row[i];
@@ -276,7 +276,9 @@ export class BeatDiffusionDecoder {
     this.vocab = Number(config.vocabSize);
     this.structureLane = config.structureLane !== false;
     // which tokens the repeats check counts as a bar's notes
-    this.isNoteLevel = config.instrument === DRUM_INSTRUMENT ? isDrumNoteLevel : undefined;
+    // (vocals: every POS and vocal token, as for drums)
+    this.isNoteLevel = config.instrument === DRUM_INSTRUMENT ? isDrumNoteLevel
+      : config.instrument === "vocals" ? (t) => t >= POS_BASE && t < this.vocab : undefined;
     // the drum model's head graph has no lane input
     const headInputs = this.s.head.inputNames;
     this.headLane = Array.isArray(headInputs) ? headInputs.includes("lane") : this.structureLane;
@@ -708,6 +710,7 @@ export class BeatDiffusionDecoder {
     reviseSteps = SAMPLER_DEFAULTS.reviseSteps,
     gumbelScale = SAMPLER_DEFAULTS.gumbelScale,
     laneTemperature = null, laneTopP = null,
+    laneWriter = null, // async () -> { lanes, noteLanes }: writes the structure instead of the writer
     onProgress = null, onDetail = null, trace = null,
   }) {
     const cond = prefix.filter((t) => t !== BOS_TOKEN);
@@ -725,7 +728,8 @@ export class BeatDiffusionDecoder {
       barStarts && barStarts.length ? barStarts : Array.from({ length: Math.ceil(n / 4) }, (_, i) => i * 4), n,
     );
     // progress: the writer's beats, the draft steps, each revision's scoring and refill
-    const units = { structure: this.structureLane ? n : 0, draft: draftSteps * Math.max(1, n / 8), revise: reviseRounds * (8 + reviseSteps) * Math.max(1, n / 16) };
+    // (the section model writes the structure in about a second: counted as a draft step)
+    const units = { structure: this.structureLane ? (laneWriter ? Math.max(1, n / 8) : n) : 0, draft: draftSteps * Math.max(1, n / 8), revise: reviseRounds * (8 + reviseSteps) * Math.max(1, n / 16) };
     const totalUnits = units.structure + units.draft + units.revise;
     const report = (phase, before, frac, beats) => {
       if (onProgress) onProgress({ phase, fraction: Math.min(1, (before + frac) / totalUnits), beats });
@@ -751,6 +755,10 @@ export class BeatDiffusionDecoder {
     const empty = new Array(n).fill(null);
     let beats;
     let lanes;
+    let markerLanes = null;
+    if (laneWriter && !(this.structureLane && structureOrder === "first")) {
+      throw new Error("laneWriter needs a structure-lane model drafting in order first");
+    }
     if (!this.structureLane) {
       lanes = empty;
       beats = await this.fill(audioStates, empty, lanes, prefixes, batch, {
@@ -758,9 +766,19 @@ export class BeatDiffusionDecoder {
         onStep: fillStep(0, (s, total, current) => report("draft", 0, (units.draft * s) / total, current)),
       });
     } else if (structureOrder === "first") {
-      lanes = await this.writeStructure(audioStates, empty, prefixes, batch, {
-        ...laneKw, onStep: writerStep(0, null),
-      });
+      if (laneWriter) {
+        // the section model writes the structure: the notes are charted in
+        // its lane with v2 labels, the markers keep its own
+        const written = await laneWriter();
+        lanes = written.noteLanes;
+        markerLanes = written.lanes;
+        report("structure", 0, units.structure, null);
+        detail({ kind: "layout", written: n, total: n, lanes: markerLanes });
+      } else {
+        lanes = await this.writeStructure(audioStates, empty, prefixes, batch, {
+          ...laneKw, onStep: writerStep(0, null),
+        });
+      }
       beats = await this.fill(audioStates, empty, lanes, prefixes, batch, {
         ...kw, steps: draftSteps, gumbelScale,
         onStep: fillStep(0, (s, total, current) => report("draft", units.structure, (units.draft * s) / total, current)),
@@ -776,7 +794,7 @@ export class BeatDiffusionDecoder {
     } else {
       throw new Error("structure-writer models draft in order first or notes_first");
     }
-    const stream = (notes) => joinStream(cond, this.structureLane ? mergeLanes(notes, lanes) : notes);
+    const stream = (notes) => joinStream(cond, this.structureLane ? mergeLanes(notes, markerLanes || lanes) : notes);
     if (trace) {
       trace.draft = stream(beats);
       trace.revisedBars = [];
@@ -827,14 +845,180 @@ export class BeatDiffusionDecoder {
     }
     return stream(beats);
   }
+
+  // Inpaint an existing chart: `notes` and `lanes` (splitBeatStream of its
+  // tokens) with the beats in `holes` ([start, end) spans) re-charted from the
+  // audio, the rest of the chart as context on both sides. The structure is
+  // never rewritten: the lanes stay as they are, as context and as the output
+  // markers (conditionLanes, v2Lane(lanes) when a section model wrote the
+  // markers, is what the notes are charted in). Same draft and revise passes
+  // as generate, but only bars that overlap a hole are ever redrawn, and only
+  // beats inside a hole are ever re-hidden: nothing outside the holes changes.
+  async inpaint({
+    audioStates, nBeats, prefix, uncondPrefix = null, guidanceScale = 1.0,
+    temperature = 0.95, topP = 0.98, rng = null, barStarts = null,
+    notes, lanes, conditionLanes = null, holes = [],
+    draftSteps = SAMPLER_DEFAULTS.draftSteps,
+    reviseRounds = SAMPLER_DEFAULTS.reviseRounds,
+    reviseFraction = SAMPLER_DEFAULTS.reviseFraction,
+    reviseSteps = SAMPLER_DEFAULTS.reviseSteps,
+    gumbelScale = SAMPLER_DEFAULTS.gumbelScale,
+    onProgress = null, onDetail = null, trace = null,
+  }) {
+    if (!this.structureLane) throw new Error("beat diffusion: inpainting needs a structure-lane model");
+    if (!Array.isArray(notes) || !Array.isArray(lanes) || notes.length !== nBeats || lanes.length !== nBeats) {
+      throw new Error("beat diffusion: inpainting needs the chart's notes and lanes for every beat");
+    }
+    const condLanes = conditionLanes || lanes;
+    const cond = prefix.filter((t) => t !== BOS_TOKEN);
+    const guidance = uncondPrefix && guidanceScale !== 1.0 ? Number(guidanceScale) : 1.0;
+    const prefixRows = guidance === 1.0 ? [cond] : [cond, uncondPrefix.filter((t) => t !== BOS_TOKEN)];
+    if (new Set(prefixRows.map((r) => r.length)).size !== 1) {
+      throw new Error("the cond and uncond prefixes must have the same length");
+    }
+    const batch = prefixRows.length;
+    const prefixes = int64(prefixRows.flat(), [batch, cond.length]);
+    const greedy = !(temperature > 0) && !(gumbelScale > 0);
+    if (!greedy && !rng) throw new Error("beat diffusion: sampling needs an rng");
+    const n = nBeats;
+    const bars = barSpans(
+      barStarts && barStarts.length ? barStarts : Array.from({ length: Math.ceil(n / 4) }, (_, i) => i * 4), n,
+    );
+    const spans = [];
+    for (const hole of holes) {
+      const start = Math.max(0, Math.trunc(Number(hole && hole[0])));
+      const end = Math.min(n, Math.trunc(Number(hole && hole[1])));
+      if (Number.isFinite(start) && Number.isFinite(end) && end > start) spans.push([start, end]);
+    }
+    const inHole = new Uint8Array(n);
+    for (const [start, end] of spans) for (let b = start; b < end; b += 1) inHole[b] = 1;
+    // the bars a redraw may ever touch: those overlapping a hole
+    const holeBars = [];
+    const holeBarSet = new Set();
+    bars.forEach(([s, e], i) => {
+      if (spans.some(([hs, he]) => hs < e && s < he)) {
+        holeBars.push(i);
+        holeBarSet.add(i);
+      }
+    });
+    const units = { draft: draftSteps * Math.max(1, n / 8), revise: reviseRounds * (8 + reviseSteps) * Math.max(1, n / 16) };
+    const totalUnits = units.draft + units.revise;
+    const report = (phase, before, frac, beats) => {
+      if (onProgress) onProgress({ phase, fraction: Math.min(1, (before + frac) / totalUnits), beats });
+    };
+    const detail = (event) => { if (onDetail) onDetail(event); };
+    const fillStep = (round, onReport) => (s, total, current, info) => {
+      onReport(s, total, current);
+      detail({ kind: "step", round, step: s, total, ...info });
+    };
+    const kw = { temperature, topP, rng, guidance };
+    let hidden = notes.map((beat, b) => (inHole[b] ? null : beat));
+    let beats = await this.fill(audioStates, hidden, condLanes, prefixes, batch, {
+      ...kw, steps: draftSteps, gumbelScale,
+      onStep: fillStep(0, (s, total, current) => report("draft", 0, (units.draft * s) / total, current)),
+    });
+    const stream = (current) => joinStream(cond, mergeLanes(current, lanes));
+    if (trace) {
+      trace.draft = stream(beats);
+      trace.revisedBars = [];
+    }
+    const roundUnits = units.revise / Math.max(1, reviseRounds);
+    for (let round = 0; round < reviseRounds; round += 1) {
+      const before = units.draft + round * roundUnits;
+      const fraction = reviseFraction / 2 ** round;
+      detail({ kind: "check", round: round + 1 });
+      const scores = await this.scoreBeats(audioStates, beats, condLanes, prefixes, batch, guidance);
+      const holeBarScores = new Float32Array(holeBars.length);
+      holeBars.forEach((bar, k) => {
+        const [s, e] = bars[bar];
+        let sum = 0;
+        for (let b = s; b < e; b += 1) sum = fround(sum + scores[b]);
+        holeBarScores[k] = fround(sum / fround(e - s));
+      });
+      report("revise", before, roundUnits / 2, beats);
+      const nPick = Math.min(holeBars.length, Math.max(1, roundHalfEven(fraction * holeBars.length)));
+      const picked = new Set(stableOrder(holeBarScores, false).slice(0, nPick).map((k) => holeBars[k]));
+      const weakest = new Set(picked);
+      // exact repeats of a picked bar are re-masked with it, but only bars
+      // that overlap a hole are ever added
+      const byContent = new Map();
+      bars.forEach(([s, e], i) => {
+        const { key, hasNotes } = noteContent(beats, s, e, this.isNoteLevel);
+        if (!hasNotes) return;
+        if (!byContent.has(key)) byContent.set(key, []);
+        byContent.get(key).push(i);
+      });
+      for (const group of byContent.values()) {
+        if (group.some((i) => picked.has(i))) for (const i of group) if (holeBarSet.has(i)) picked.add(i);
+      }
+      hidden = beats.slice();
+      for (const i of picked) {
+        const [s, e] = bars[i];
+        for (let b = s; b < e; b += 1) if (inHole[b]) hidden[b] = null;
+      }
+      detail({
+        kind: "redraw",
+        round: round + 1,
+        picked: [...weakest].sort((a, b) => a - b).map((i) => bars[i]),
+        repeats: [...picked].filter((i) => !weakest.has(i)).sort((a, b) => a - b).map((i) => bars[i]),
+      });
+      if (trace) trace.revisedBars.push([...picked].map((i) => bars[i]).sort((a, b) => a[0] - b[0] || a[1] - b[1]));
+      beats = await this.fill(audioStates, hidden, condLanes, prefixes, batch, {
+        ...kw, steps: reviseSteps, gumbelScale: 0,
+        onStep: fillStep(round + 1, (s, total, current) => report("revise", before + roundUnits / 2, (roundUnits / 2) * (s / total), current)),
+      });
+    }
+    return stream(beats);
+  }
+
+  // The prefix rows a decode with guidance runs, as generate/inpaint build
+  // them, for callers that score a decode's result afterwards.
+  prefixFeeds(prefix, uncondPrefix, guidanceScale) {
+    const cond = prefix.filter((t) => t !== BOS_TOKEN);
+    const guidance = uncondPrefix && guidanceScale !== 1.0 ? Number(guidanceScale) : 1.0;
+    const prefixRows = guidance === 1.0 ? [cond] : [cond, uncondPrefix.filter((t) => t !== BOS_TOKEN)];
+    if (new Set(prefixRows.map((r) => r.length)).size !== 1) {
+      throw new Error("the cond and uncond prefixes must have the same length");
+    }
+    return { prefixes: int64(prefixRows.flat(), [prefixRows.length, cond.length]), batch: prefixRows.length, guidance };
+  }
+
+  // One inpaint try with its per-hole score: runs inpaint(), then scores
+  // every beat of the refilled chart (scoreBeats under the same prefixes) and
+  // averages it over each hole's beats. `seam` in the app's result is that
+  // mean; higher is better.
+  async inpaintScored(options) {
+    const { prefixes, batch, guidance } = this.prefixFeeds(options.prefix, options.uncondPrefix, options.guidanceScale);
+    const tokens = await this.inpaint(options);
+    const { notes } = splitBeatStream(tokens);
+    const scores = await this.scoreBeats(
+      options.audioStates, notes, options.conditionLanes || options.lanes, prefixes, batch, guidance,
+    );
+    const holeScores = [];
+    for (const hole of options.holes || []) {
+      const start = Math.max(0, Math.trunc(Number(hole && hole[0])));
+      const end = Math.min(notes.length, Math.trunc(Number(hole && hole[1])));
+      let sum = 0;
+      for (let b = start; b < end; b += 1) sum = fround(sum + scores[b]);
+      holeScores.push(fround(sum / fround(Math.max(end - start, 1))));
+    }
+    return { tokens, holeScores };
+  }
 }
 
 // The audio states for a song's beat_mel [1, nBeats, C, 80, 32] (caller disposes).
 export async function encodeAudio(sessions, beatMel, nBeats, channels) {
+  return (await encodeAudioOutputs(sessions, beatMel, nBeats, channels)).states;
+}
+
+// The same, with the encoder output before audio_proj (audio_encoded, on the
+// CPU) when the graph has it: the section model reads that. encoded is null
+// for a graph without it.
+export async function encodeAudioOutputs(sessions, beatMel, nBeats, channels) {
   const out = await runSession(sessions.audio, {
     beat_mel: tensor("float32", beatMel, [1, nBeats, channels, 80, 32]),
   });
-  return out.audio_states;
+  return { states: out.audio_states, encoded: out.audio_encoded || null };
 }
 
 export { isTensorLike };

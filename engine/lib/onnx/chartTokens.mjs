@@ -22,9 +22,33 @@ import {
   SUS_BASE,
   N_DESCRIPTORS,
   DESC_AUTO_BIN,
+  KIND_HOPO_TOKEN,
+  SUS_NEXT_BASE,
+  SUS_NEXT_GAPS,
+  SUS_ABS_BASE,
+  SUS_ABS_TICKS,
+  naturalHopo,
   difficultyToken,
   descriptorToken,
 } from "./chartEventStream.mjs";
+import {
+  joinStream,
+  mergeLanes,
+  LANE_SECTION_NONE,
+  LANE_SECTION_BASE,
+  LANE_SECTION_START,
+  LANE_SOLO_IN,
+  LANE_SOLO_START,
+  LANE_STAR_IN,
+  LANE_STAR_START,
+  LANE_STAR_END_SKIP,
+  LANE_STAR_SKIPS,
+} from "./beatLanes.mjs";
+
+// Chart format v2's own constants (chartEventStream keeps the token ids here;
+// these two are only used by the v2 rules below).
+const SUS_NEXT_CAP_TICKS = 8 * TICKS_PER_BEAT;
+const SUS_MIN_TICKS = SUS_ABS_TICKS[0];
 
 const TRACK_BY_DIFFICULTY = { expert: "ExpertSingle", hard: "HardSingle", medium: "MediumSingle", easy: "EasySingle" };
 
@@ -223,6 +247,249 @@ function encodeStream(events, nBeats, { difficulty, bins = null, solos = [], sec
   return tokens;
 }
 
+// ---- beat-diffusion reading (chart format v2) ----
+// Ports of the training repo's chart_to_stream_events_v2 (with
+// source_grid_ticks, _natural_hopo, _floor_abs), read_star_power and
+// star_power_grid, laid out as the beat lanes: the notes per beat and the
+// structure lane per beat exactly where mergeLanes puts their markers.
+
+// read_star_power: `S 2 <length>` phrases of one track as (tick, length).
+function starPowerPhrases(lines) {
+  const out = [];
+  for (const line of lines) {
+    const m = line.match(/^\s*(\d+)\s*=\s*S\s+2\s+(\d+)\s*$/);
+    if (m) out.push([Number(m[1]), Math.max(1, Number(m[2]))]);
+  }
+  return out.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+}
+
+// One track's notes as Python's parse + chart_to_stream_events see them: per
+// chart tick the nudged grid tick (source_grid_ticks), the fret bitmap, flags
+// and the exact sustain in grid ticks, unquantized. Modifier-only ticks never
+// occupy a grid tick; ticks past nBeats are dropped by the caller.
+function chartGridRows(lines, resolution) {
+  const byTick = new Map();
+  const modifiers = new Map();
+  for (const line of lines) {
+    const m = line.match(/^(\d+)\s*=\s*N\s+(\d+)\s+(\d+)/);
+    if (!m) continue;
+    const tick = Number(m[1]);
+    const fret = Number(m[2]);
+    const sustain = Number(m[3]);
+    if (fret === 5 || fret === 6) {
+      if (!modifiers.has(tick)) modifiers.set(tick, new Set());
+      modifiers.get(tick).add(fret === 5 ? "hopo" : "tap");
+      continue;
+    }
+    if (!(fret <= 4 || fret === 7)) continue;
+    let entry = byTick.get(tick);
+    if (!entry) {
+      entry = { frets: new Set(), open: false, sustain: 0 };
+      byTick.set(tick, entry);
+    }
+    if (fret === 7) entry.open = true;
+    else entry.frets.add(fret);
+    entry.sustain = Math.max(entry.sustain, sustain);
+  }
+  const res = Math.max(1, resolution);
+  const grid = new Map();
+  const occupied = new Set();
+  for (const tick of [...byTick.keys()].sort((a, b) => a - b)) {
+    let gridTick = pyRound((tick * TICKS_PER_BEAT) / res);
+    while (occupied.has(gridTick)) gridTick += 1;
+    occupied.add(gridTick);
+    grid.set(tick, gridTick);
+  }
+  const rows = [];
+  for (const [tick, gridTick] of grid) {
+    const entry = byTick.get(tick);
+    let bitmap = 0;
+    for (const fret of entry.frets) bitmap |= 1 << fret;
+    const isOpen = entry.open && bitmap === 0;
+    if (bitmap === 0 && !isOpen) continue;
+    const mods = modifiers.get(tick) || new Set();
+    rows.push({
+      beat: Math.floor(gridTick / TICKS_PER_BEAT),
+      tick: gridTick % TICKS_PER_BEAT,
+      bitmap,
+      is_open: isOpen,
+      is_hopo: mods.has("hopo"),
+      is_tap: mods.has("tap"),
+      sustain_grid: (entry.sustain * TICKS_PER_BEAT) / res,
+    });
+  }
+  return { rows, grid };
+}
+
+function floorAbsSustain(length) {
+  let best = 0;
+  for (const value of SUS_ABS_TICKS) if (value <= length + 1e-6) best = value;
+  return best;
+}
+
+// chart_to_stream_events_v2: the v1 rows with each note's effective HOPO kind
+// and its sustain as a hold to the next onset minus a gap, or a floored
+// absolute length. Floats included.
+function v2Events(rows) {
+  const gridOf = (row) => row.beat * TICKS_PER_BEAT + row.tick;
+  const out = [];
+  let prev = null;
+  for (let i = 0; i < rows.length; i += 1) {
+    const e = rows[i];
+    const hopoKind = naturalHopo(prev, e) !== Boolean(e.is_hopo) && !e.is_tap;
+    prev = e;
+    const v = {
+      beat: e.beat, tick: e.tick, bitmap: e.bitmap, is_open: e.is_open,
+      is_hopo: false, is_tap: e.is_tap, hopo_kind: hopoKind,
+      sustain_ticks: 0, sus_next_gap: 0,
+    };
+    const length = e.sustain_grid;
+    if (length >= SUS_MIN_TICKS) {
+      const g0 = gridOf(e);
+      const next = i + 1 < rows.length ? rows[i + 1] : null;
+      const nextG = next ? gridOf(next) : null;
+      const gap = nextG == null ? null : nextG - g0 - length;
+      if (nextG != null && nextG - g0 <= SUS_NEXT_CAP_TICKS && gap >= -2 && gap <= 24.5) {
+        const pick = gap <= SUS_NEXT_GAPS[SUS_NEXT_GAPS.length - 1]
+          ? SUS_NEXT_GAPS.find((g) => g >= Math.max(gap, 0) - 1e-6)
+          : SUS_NEXT_GAPS[SUS_NEXT_GAPS.length - 1];
+        if (pick != null && nextG - g0 - pick >= SUS_MIN_TICKS) v.sus_next_gap = pick;
+      } else {
+        // The training encoder also caps an absolute hold before the next
+        // same-lane note (a held lane can't be re-pressed; human charts never
+        // do it, so the cap never bites there). A model-written chart can
+        // hold over one, and reading back the chart's own length is the truth.
+        v.sustain_ticks = floorAbsSustain(length);
+      }
+    }
+    out.push(v);
+  }
+  return out;
+}
+
+// The kept v2 events as per-beat note-lane tokens (encode_events, v2 branch).
+function v2NoteTokens(events, nBeats) {
+  const kept = events.filter((e) => e.beat < nBeats);
+  const notes = Array.from({ length: nBeats }, () => []);
+  for (const e of kept) {
+    const tokens = notes[e.beat];
+    tokens.push(POS_BASE + e.tick);
+    if (e.hopo_kind && !e.is_tap) tokens.push(KIND_HOPO_TOKEN);
+    if (e.is_tap) tokens.push(MOD_TAP_TOKEN);
+    tokens.push(e.is_open ? OPEN_TOKEN : NOTE_BASE + e.bitmap - 1);
+    if (e.sus_next_gap) tokens.push(SUS_NEXT_BASE + SUS_NEXT_GAPS.indexOf(e.sus_next_gap));
+    else if (e.sustain_ticks) tokens.push(SUS_ABS_BASE + SUS_ABS_TICKS.indexOf(e.sustain_ticks));
+  }
+  return { notes, kept };
+}
+
+// read_sections with the v2 name rules but without merging same-type
+// neighbours: every named marker starts a section, so the chart's own section
+// list survives the read (the note model's conditioning lane merges them
+// again, v2Lane).
+function chartSectionMarks(eventLines, resolution, sectionTypes) {
+  const res = Math.max(1, resolution);
+  const byBeat = new Map();
+  for (const line of eventLines) {
+    const m = line.match(SECTION_EVENT);
+    if (!m) continue;
+    const type = normalizeSectionName(m[2] || m[3], "v2");
+    const index = sectionTypes.indexOf(type);
+    if (index >= 0) byBeat.set(pyRound(Number(m[1]) / res), index);
+  }
+  return [...byBeat.entries()].sort((a, b) => a[0] - b[0]);
+}
+
+// star_power_grid over the note grid, then each phrase's first and last kept
+// event: [first beat, notes of that beat before it, last beat, notes after it].
+function starPhraseSpans(phrases, grid, kept) {
+  const gridOf = (e) => e.beat * TICKS_PER_BEAT + e.tick;
+  const noteTicks = [...grid.keys()].sort((a, b) => a - b);
+  const spans = [];
+  for (const [tick, length] of phrases) {
+    const inside = [];
+    for (const n of noteTicks) {
+      if (n >= tick && n < tick + length) inside.push(grid.get(n));
+    }
+    if (!inside.length) continue;
+    const first = Math.min(...inside);
+    const last = Math.max(...inside) + 1;
+    const events = kept.filter((e) => gridOf(e) >= first && gridOf(e) < last);
+    if (!events.length) continue;
+    const firstEvent = events[0];
+    const lastEvent = events[events.length - 1];
+    const before = kept.filter((e) => e.beat === firstEvent.beat && gridOf(e) < gridOf(firstEvent)).length;
+    const after = kept.filter((e) => e.beat === lastEvent.beat && gridOf(e) > gridOf(lastEvent)).length;
+    spans.push({ firstBeat: firstEvent.beat, skip: before, lastBeat: lastEvent.beat, leave: after });
+  }
+  return spans;
+}
+
+// The structure lane per beat from the chart's markers (eventsLane's layout):
+// the active section's type, a start flag per section marker, solo flags from
+// the solo spans, star flags wrapping each phrase's notes. A skip or leave of
+// 8 notes or more is clipped to 7 (counted in lost).
+function structureLanes(nBeats, sectionMarks, solos, starSpans) {
+  const sectionStart = new Map(sectionMarks);
+  const soloIn = new Uint8Array(nBeats);
+  const soloFirst = new Set();
+  for (const [start, end] of solos) {
+    if (start >= nBeats) continue;
+    soloFirst.add(start);
+    const stop = Math.min(end == null ? nBeats : end, nBeats);
+    for (let b = Math.max(0, start); b < stop; b += 1) soloIn[b] = 1;
+  }
+  const starIn = new Uint8Array(nBeats);
+  const starFirst = new Map();
+  const starLast = new Map();
+  let starSkipsClipped = 0;
+  for (const { firstBeat, skip, lastBeat, leave } of starSpans) {
+    if (firstBeat >= nBeats) continue;
+    const last = Math.min(lastBeat, nBeats - 1);
+    for (let b = firstBeat; b <= last; b += 1) starIn[b] = 1;
+    if (skip >= LANE_STAR_SKIPS || leave >= LANE_STAR_SKIPS) starSkipsClipped += 1;
+    starFirst.set(firstBeat, Math.min(skip, LANE_STAR_SKIPS - 1));
+    if (leave) starLast.set(last, Math.min(leave, LANE_STAR_SKIPS - 1));
+  }
+  const lanes = [];
+  let label = LANE_SECTION_NONE;
+  for (let b = 0; b < nBeats; b += 1) {
+    if (sectionStart.has(b)) label = LANE_SECTION_BASE + sectionStart.get(b);
+    const flags = [];
+    if (sectionStart.has(b)) flags.push(LANE_SECTION_START);
+    if (soloIn[b]) flags.push(LANE_SOLO_IN);
+    if (soloFirst.has(b)) flags.push(LANE_SOLO_START);
+    if (starIn[b]) flags.push(LANE_STAR_IN);
+    if (starLast.has(b)) flags.push(LANE_STAR_END_SKIP + starLast.get(b));
+    if (starFirst.has(b)) flags.push(LANE_STAR_START + starFirst.get(b));
+    lanes.push([label, ...flags]);
+  }
+  return { lanes, starSkipsClipped };
+}
+
+// One difficulty of a .chart as a beat-diffusion chart: per-beat v2 note
+// tokens and structure lanes with the markers exactly where mergeLanes puts
+// them, plus the stream they build, so splitBeatStream reads it back.
+// `prefix` is the model prefix without BOS (difficulty, knobs, flags);
+// `structure` the manifest's structure block (its SECTION_TYPES label the
+// lanes). Events at or past nBeats are dropped, as encode_events does.
+function readBeatDiffusionStream(chartText, difficulty, { nBeats, prefix = [], structure = null } = {}) {
+  const sections = parseChartSections(chartText);
+  const resolution = chartResolution(sections.Song);
+  const track = sections[TRACK_BY_DIFFICULTY[difficulty] || TRACK_BY_DIFFICULTY.expert] || [];
+  const sectionTypes = structure && Array.isArray(structure.SECTION_TYPES) ? structure.SECTION_TYPES.map(String) : [];
+  const { rows, grid } = chartGridRows(track, resolution);
+  const events = v2Events(rows);
+  const { notes, kept } = v2NoteTokens(events, Math.max(1, Math.trunc(Number(nBeats) || 0)));
+  const beats = notes.length;
+  const sectionMarks = sectionTypes.length ? chartSectionMarks(sections.Events || [], resolution, sectionTypes) : [];
+  const solos = soloSpans(track, resolution);
+  const starSpans = starPhraseSpans(starPowerPhrases(track), grid, kept);
+  const { lanes, starSkipsClipped } = structureLanes(beats, sectionMarks, solos, starSpans);
+  const tokens = joinStream(prefix, mergeLanes(notes, lanes));
+  return { tokens, notes, lanes, lost: { starSkipsClipped } };
+}
+
 // ---- descriptors (v2): the three Regenerate's style picks move ----
 
 const DESCRIPTOR_BIN_EDGES_V2 = {
@@ -340,6 +607,7 @@ export {
   pyRound,
   readChartStream,
   encodeStream,
+  readBeatDiffusionStream,
   normalizeSectionName,
   computeDescriptors,
   descriptorBin,
