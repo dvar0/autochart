@@ -238,6 +238,42 @@ function usePartTakes(project, part, imported) {
     ...patch,
   });
 
+  const savePartEdit = (take, { noteCount, settings = {}, patch, extra = null }) => {
+    const now = Date.now();
+    const own = generated.find((item) => item.id === take.id);
+    if (own?.meta?.edited) {
+      save({
+        takes: generated.map((item) => (item.id === take.id
+          ? { ...item, updatedAt: now, meta: { ...item.meta, noteCount }, ...patch(item) }
+          : item)),
+        ...(extra || {}),
+      });
+      return take.id;
+    }
+    const id = newVersionId("edit");
+    const copy = {
+      id,
+      name: nextEditName({ name: take.meta?.customName || take.name }, takes.map((item) => item.name)),
+      source: "generated",
+      status: "charted",
+      part,
+      parentId: take.id,
+      createdAt: now,
+      updatedAt: now,
+      settings: { ...(take.settings || {}), ...settings, model: "Edited" },
+      meta: { ...(own?.meta || {}), durationSec: take.meta?.durationSec || 0, noteCount, edited: true, editedFromId: take.id },
+      ...patch(null),
+    };
+    delete copy.meta.customName;
+    save({
+      takes: [...generated, copy],
+      slots: Object.fromEntries(Object.entries(slots).map(([key, value]) => [key, value === take.id ? id : value])),
+      ...(extra || {}),
+    });
+    setSelectedId(id);
+    return id;
+  };
+
   return {
     id: part,
     takes,
@@ -257,52 +293,18 @@ function usePartTakes(project, part, imported) {
       }
       save({ takes: nextTakes, meta });
     },
-    // A hand edit of a vocals take. The first one makes "<name> Edit 1" (the
-    // take it came from stays as it was, as on guitar) and moves the final
-    // slots the source held onto it; later ones change that copy. Returns
-    // the edited take's id.
-    // `extra`: more of the part to save with it (the song's lyrics).
-    saveVocals: (take, vocals, extra = null) => {
-      const noteCount = vocals.lines?.[0]?.notes?.filter((note) => note[3] !== "+").length || 0;
-      const now = Date.now();
-      const own = generated.find((item) => item.id === take.id);
-      if (own?.meta?.edited) {
-        save({
-          takes: generated.map((item) => (item.id === take.id
-            ? { ...item, updatedAt: now, meta: { ...item.meta, noteCount }, vocals }
-            : item)),
-          ...(extra || {}),
-        });
-        return take.id;
-      }
-      const id = newVersionId("edit");
-      const copy = {
-        id,
-        name: nextEditName({ name: take.meta?.customName || take.name }, takes.map((item) => item.name)),
-        source: "generated",
-        status: "charted",
-        part,
-        parentId: take.id,
-        createdAt: now,
-        updatedAt: now,
-        settings: { ...(take.settings || {}), model: "Edited" },
-        meta: { ...(own?.meta || {}), durationSec: take.meta?.durationSec || 0, noteCount, edited: true, editedFromId: take.id, customName: undefined },
-        vocals,
-      };
-      delete copy.meta.customName;
-      save({
-        takes: [...generated, copy],
-        slots: Object.fromEntries(Object.entries(slots).map(([key, value]) => [key, value === take.id ? id : value])),
-        ...(extra || {}),
-      });
-      setSelectedId(id);
-      return id;
-    },
-    // A hand edit of a drum take, given as the take's new `.chart` text (an
-    // imported take's copy holds the whole imported chart). Copies and slots
-    // as saveVocals does: the first edit makes "<name> Edit 1" and moves the
-    // final slots the source held onto it; later ones change that copy.
-    // Returns the edited take's id.
+    // A hand edit of a take: `patch(item)` is what changes in it (item is
+    // null for the copy). The first edit makes "<name> Edit 1" (the take it
+    // came from stays as it was, as on guitar) and moves the final slots the
+    // source held onto it; later ones change that copy. Returns the edited
+    // take's id. `extra`: more of the part to save with it.
+    saveVocals: (take, vocals, extra = null) => savePartEdit(take, {
+      noteCount: vocals.lines?.[0]?.notes?.filter((note) => note[3] !== "+").length || 0,
+      patch: () => ({ vocals }),
+      extra,
+    }),
+    // A drum take's new `.chart` text (an imported take's copy holds the
+    // whole imported chart).
     saveDrums: (take, chartText) => {
       const difficulty = getVersionDifficulty(take);
       let noteCount = 0;
@@ -311,37 +313,7 @@ function usePartTakes(project, part, imported) {
       } catch {
         noteCount = 0;
       }
-      const now = Date.now();
-      const own = generated.find((item) => item.id === take.id);
-      if (own?.meta?.edited) {
-        save({
-          takes: generated.map((item) => (item.id === take.id
-            ? { ...item, updatedAt: now, meta: { ...item.meta, noteCount }, chart: { ...item.chart, text: chartText } }
-            : item)),
-        });
-        return take.id;
-      }
-      const id = newVersionId("edit");
-      const copy = {
-        id,
-        name: nextEditName({ name: take.meta?.customName || take.name }, takes.map((item) => item.name)),
-        source: "generated",
-        status: "charted",
-        part,
-        parentId: take.id,
-        createdAt: now,
-        updatedAt: now,
-        settings: { ...(take.settings || {}), difficulty, model: "Edited" },
-        meta: { ...(own?.meta || {}), durationSec: take.meta?.durationSec || 0, noteCount, edited: true, editedFromId: take.id },
-        chart: { text: chartText },
-      };
-      delete copy.meta.customName;
-      save({
-        takes: [...generated, copy],
-        slots: Object.fromEntries(Object.entries(slots).map(([key, value]) => [key, value === take.id ? id : value])),
-      });
-      setSelectedId(id);
-      return id;
+      return savePartEdit(take, { noteCount, settings: { difficulty }, patch: (item) => ({ chart: { ...item?.chart, text: chartText } }) });
     },
     remove: (list) => {
       const ids = new Set([].concat(list).map((take) => take.id));

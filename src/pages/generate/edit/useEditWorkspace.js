@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { alikeRegenPicks, mostAlikeRecordPicks } from "./alike.js";
 import { buildEditorPreviewTrack } from "./chartEditor.js";
 import { handEditedRegions } from "./editorReducer.js";
@@ -30,6 +30,12 @@ function readTries() {
   }
 }
 
+// The stage's time and length, kept outside React state so a tick re-renders
+// only what shows it (the transport, the roll), not the whole page.
+export function usePlayhead(store) {
+  return useSyncExternalStore(store.subscribe, store.get);
+}
+
 // State and actions behind the Inpaint and Edit tabs. It lives at the page
 // level, beside the shared preview highway, so a trip to the Generate tab
 // keeps a running regenerate, the style knobs, the loop and the playhead.
@@ -49,11 +55,29 @@ export default function useEditWorkspace(project, highwayRef, visible = true, ke
     applyEditorChange,
     undoEditorChange,
     redoEditorChange,
-    setEditorPlayhead,
+    editorPlayingSink,
   } = project;
   const active = visible && workTab !== "generate";
   const tab = workTab !== "generate" ? workTab : "regen";
   const doc = editor.doc;
+  const [snap, setSnap] = useState("1/16");
+  const [playing, setPlaying] = useState(false);
+  const [duration, setDuration] = useState(0);
+  const playhead = useMemo(() => {
+    let value = { time: 0, duration: 0 };
+    const listeners = new Set();
+    return {
+      get: () => value,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      set: (next) => {
+        value = next;
+        listeners.forEach((listener) => listener());
+      },
+    };
+  }, []);
   const rollApiRef = useRef(null);
   const jobRef = useRef(null);
 
@@ -90,9 +114,9 @@ export default function useEditWorkspace(project, highwayRef, visible = true, ke
 
   const songEndTick = useMemo(() => {
     if (!doc) return 0;
-    const seconds = Math.max(doc.durationSec || 0, editor.playhead.duration || 0);
+    const seconds = Math.max(doc.durationSec || 0, duration);
     return Math.ceil(doc.tempoMap.secondsToTick(seconds));
-  }, [doc, editor.playhead.duration]);
+  }, [doc, duration]);
   const bars = useMemo(() => buildBarGrid(doc, songEndTick), [doc?.sync, doc?.resolution, songEndTick]); // eslint-disable-line react-hooks/exhaustive-deps
   const sections = useMemo(() => sectionsFromDoc(doc, songEndTick, bars), [doc?.events, songEndTick, bars]); // eslint-disable-line react-hooks/exhaustive-deps
   const redos = doc?.redos || [];
@@ -195,17 +219,39 @@ export default function useEditWorkspace(project, highwayRef, visible = true, ke
   useEffect(() => {
     if (!doc) return;
     activeLoopRef.current = -1;
-    updateActiveLoop(loopAt(doc.tempoMap.secondsToTick(editor.playhead.time || 0)));
+    updateActiveLoop(loopAt(doc.tempoMap.secondsToTick(playhead.get().time)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loops]);
 
   // ---- playback ----
+  // A take opened (or closed) starts the clock over.
+  const sessionKey = doc?.chartText;
+  useEffect(() => {
+    playhead.set({ time: 0, duration: doc?.durationSec || 0 });
+    setDuration(doc?.durationSec || 0);
+    if (!doc) setPlaying(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionKey]);
+  useEffect(() => {
+    editorPlayingSink.current = setPlaying;
+    return () => {
+      editorPlayingSink.current = null;
+    };
+  }, [editorPlayingSink]);
+  useEffect(() => {
+    if (!visible) setPlaying(false);
+  }, [visible]);
+
   // The highway keeps playing across tabs. Coming back, the roll and the song
   // map pick up wherever it is.
   useEffect(() => {
     if (!active) return undefined;
     const progress = highwayRef.current?.getProgress?.();
-    if (progress) setEditorPlayhead({ time: progress.time, duration: progress.duration || doc?.durationSec || 0 });
+    if (progress) {
+      const length = progress.duration || doc?.durationSec || 0;
+      playhead.set({ time: progress.time, duration: length });
+      setDuration(length);
+    }
     const frame = requestAnimationFrame(() => {
       if (!doc) return;
       rollApiRef.current?.scrollToTick(doc.tempoMap.secondsToTick(progress?.time || 0));
@@ -214,10 +260,7 @@ export default function useEditWorkspace(project, highwayRef, visible = true, ke
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, doc?.chartText]);
 
-  useEffect(() => {
-    if (!editor.seekRequest) return;
-    highwayRef.current?.seek?.(editor.seekRequest.seconds);
-  }, [editor.seekRequest, highwayRef]);
+  const seekTime = useCallback((seconds) => highwayRef.current?.seek?.(Math.max(0, seconds)), [highwayRef]);
 
   const togglePlay = useCallback(() => {
     const preview = highwayRef.current;
@@ -229,7 +272,8 @@ export default function useEditWorkspace(project, highwayRef, visible = true, ke
   // Playing across the playing loop's end wraps to its start. A jump (a seek
   // or scrub) lands wherever it lands, and the loop there takes over.
   const onProgress = useCallback((time, duration) => {
-    setEditorPlayhead({ time, duration });
+    playhead.set({ time, duration });
+    setDuration(duration);
     const prev = lastTimeRef.current;
     lastTimeRef.current = time;
     if (!doc || !loopsRef.current.length) return;
@@ -243,7 +287,7 @@ export default function useEditWorkspace(project, highwayRef, visible = true, ke
       }
     }
     updateActiveLoop(loopAt(doc.tempoMap.secondsToTick(time)));
-  }, [doc, setEditorPlayhead, highwayRef, loopAt, updateActiveLoop]);
+  }, [doc, playhead, highwayRef, loopAt, updateActiveLoop]);
 
   const seekTick = useCallback((tick) => {
     if (!doc) return;
@@ -271,7 +315,7 @@ export default function useEditWorkspace(project, highwayRef, visible = true, ke
   // after a section starts goes back past it, like a music player's back.
   const jumpSection = useCallback((dir) => {
     if (!doc || !sections.length) return;
-    const now = doc.tempoMap.secondsToTick(editor.playhead.time || 0);
+    const now = doc.tempoMap.secondsToTick(playhead.get().time);
     const grace = (doc.resolution || 192) * 2;
     const starts = sections.map((s) => s.startTick);
     const target = dir > 0
@@ -280,7 +324,7 @@ export default function useEditWorkspace(project, highwayRef, visible = true, ke
     if (target == null) return;
     seekTick(target);
     rollApiRef.current?.scrollToTick(target, "start");
-  }, [doc, sections, editor.playhead.time, seekTick]);
+  }, [doc, sections, playhead, seekTick]);
 
   const focusTick = useCallback((tick) => {
     rollApiRef.current?.scrollToTick(tick, "start");
@@ -344,7 +388,6 @@ export default function useEditWorkspace(project, highwayRef, visible = true, ke
   useEffect(() => () => jobRef.current?.cancel(), []);
 
   // Another take opened: nothing from the last one carries over.
-  const sessionKey = doc?.chartText;
   useEffect(() => {
     jobRef.current?.cancel();
     setLoopOn(false);
@@ -446,7 +489,7 @@ export default function useEditWorkspace(project, highwayRef, visible = true, ke
     barLane: "open",
     tempoMap: doc?.tempoMap || null,
     resolution: doc?.resolution || 192,
-    snap: editor.snap,
+    snap,
     ghost: (tick, lane) => {
       if (!doc) return null;
       const there = doc.notes.find((note) => note.tick === tick);
@@ -506,8 +549,8 @@ export default function useEditWorkspace(project, highwayRef, visible = true, ke
     if (!ids.length || !doc) return;
     if (action === "tap") applyEditorChange({ type: "toggleTap", ids });
     else if (action === "force") applyEditorChange({ type: "toggleForce", ids });
-    else if (action === "quantize") applyEditorChange({ type: "quantizeSelection", ids, snap: editor.snap === "off" ? "1/16" : editor.snap });
-    else if (action === "split") applyEditorChange({ type: "splitChords", ids, snap: editor.snap });
+    else if (action === "quantize") applyEditorChange({ type: "quantizeSelection", ids, snap: snap === "off" ? "1/16" : snap });
+    else if (action === "split") applyEditorChange({ type: "splitChords", ids, snap });
     else if (action === "delete") applyEditorChange({ type: "deleteSelection" });
     else if (action === "starPower" || action === "solo") {
       const picked = doc.notes.filter((note) => ids.includes(note.id));
@@ -515,7 +558,7 @@ export default function useEditWorkspace(project, highwayRef, visible = true, ke
       const endTick = Math.max(...picked.map((n) => n.tick + Math.max(0, ...Object.values(n.sustainsByLane), 0))) + Math.round(doc.resolution / 8);
       applyEditorChange({ type: "addRange", kind: action, startTick, endTick });
     }
-  }, [applyEditorChange, doc, editor.selectedNoteIds, editor.snap]);
+  }, [applyEditorChange, doc, editor.selectedNoteIds, snap]);
 
   // ---- keyboard ----
   const keyActions = useRef({});
@@ -625,6 +668,11 @@ export default function useEditWorkspace(project, highwayRef, visible = true, ke
     confirm,
     confirmOverwrite,
     cancelOverwrite,
+    snap,
+    setSnap,
+    playing,
+    playhead,
+    seekTime,
     rollApiRef,
     onProgress,
     togglePlay,

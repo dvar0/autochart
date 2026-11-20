@@ -24,8 +24,7 @@ import {
 } from "../../../lib/chart/lyrics.js";
 import { t } from "../../../i18n/index.js";
 import { lyricSetPatch } from "./LyricSets.jsx";
-
-const HISTORY_CAP = 100;
+import { pushHistory, travelHistory } from "../edit/editFrame.jsx";
 
 // What a lyric shows in the roll: the syllable without its symbols, and
 // what the symbols say.
@@ -64,7 +63,7 @@ export function readLyric(raw = "") {
 export default function useVocalEditor(project, parts, highwayRef, active) {
   const vocals = parts.vocals;
   const take = vocals.takes.find((item) => item.id === vocals.selectedId) || null;
-  const [session, setSession] = useState({ takeId: "", doc: null, past: [], future: [] });
+  const [session, setSession] = useState({ key: "", doc: null, past: [], future: [] });
   const [selected, setSelected] = useState(null);
   const [typing, setTyping] = useState(null); // { index, text, fresh }
   const [loopOn, setLoopOn] = useState(false);
@@ -80,14 +79,14 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
   // edited copy taking over from its source keeps the one we have.
   useEffect(() => {
     if (!take) return;
-    if (take.id === sessionRef.current.takeId) return;
+    if (take.id === sessionRef.current.key) return;
     const raw = take.vocals || null;
-    setSession({ takeId: take.id, doc: raw, past: [], future: [] });
+    setSession({ key: take.id, doc: raw, past: [], future: [] });
     setSelected(null);
     setTyping(null);
   }, [take]);
 
-  const doc = session.takeId === take?.id ? session.doc : take?.vocals || null;
+  const doc = session.key === take?.id ? session.doc : take?.vocals || null;
   const track = useMemo(() => {
     if (!doc) return null;
     try {
@@ -117,12 +116,7 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     const next = op(current.doc);
     if (!next || next === current.doc) return false;
     const id = saveVocals(take, next, extra);
-    const updated = {
-      takeId: id || current.takeId,
-      doc: next,
-      past: [...current.past, current.doc].slice(-HISTORY_CAP),
-      future: [],
-    };
+    const updated = pushHistory(current, next, id || current.key);
     sessionRef.current = updated;
     setSession(updated);
     return true;
@@ -132,11 +126,8 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     const current = sessionRef.current;
     const from = back ? current.past : current.future;
     if (!from.length || !take) return;
-    const target = from[from.length - 1];
-    const id = saveVocals(take, target);
-    const updated = back
-      ? { takeId: id || current.takeId, doc: target, past: current.past.slice(0, -1), future: [...current.future, current.doc] }
-      : { takeId: id || current.takeId, doc: target, past: [...current.past, current.doc], future: current.future.slice(0, -1) };
+    const id = saveVocals(take, from[from.length - 1]);
+    const updated = travelHistory(current, back, id || current.key);
     sessionRef.current = updated;
     setSession(updated);
     setTyping(null);
@@ -561,8 +552,8 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     seek,
     seconds,
     ticks,
-    canUndo: session.past.length > 0 && session.takeId === take?.id,
-    canRedo: session.future.length > 0 && session.takeId === take?.id,
+    canUndo: session.past.length > 0 && session.key === take?.id,
+    canRedo: session.future.length > 0 && session.key === take?.id,
     undo: () => travel(true),
     redo: () => travel(false),
   };

@@ -15,8 +15,8 @@ import { t } from "../../i18n/index.js";
 // at once (the Library has usually drawn it already); while the title or
 // artist is being typed it follows once typing pauses, so each keystroke
 // doesn't draw (and keep) a cover.
-function useGeneratedCover(details, enabled, typing) {
-  const seed = enabled && (details.title || details.artist) ? coverArtSeed(details.title, details.artist) : null;
+// The seed once typing pauses (400 ms); with `typing` off it follows at once.
+export function useSettledSeed(seed, typing) {
   const [settled, setSettled] = useState(seed);
   useEffect(() => {
     if (seed === settled) return undefined;
@@ -27,6 +27,12 @@ function useGeneratedCover(details, enabled, typing) {
     const timer = setTimeout(() => setSettled(seed), 400);
     return () => clearTimeout(timer);
   }, [seed, settled, typing]);
+  return settled;
+}
+
+function useGeneratedCover(details, enabled, typing) {
+  const seed = enabled && (details.title || details.artist) ? coverArtSeed(details.title, details.artist) : null;
+  const settled = useSettledSeed(seed, typing);
   return useCoverArt(typing ? settled : seed);
 }
 

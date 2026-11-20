@@ -7,7 +7,7 @@ import WorkTabs from "../WorkTabs.jsx";
 import VocalRoll, { issueLabel } from "./VocalRoll.jsx";
 import { VOCAL_LANGUAGES } from "./LyricSets.jsx";
 import { readLyric } from "./useVocalEditor.js";
-import { fmtTime } from "../useGenerateProject.js";
+import { EditToolbar, useHighwayClock, useNudge } from "../edit/editFrame.jsx";
 
 // The vocals Edit tab: the guitar editor's layout (toolbar and roll under the
 // stage, tools in the rail) with tools for words. A take's words come from
@@ -64,19 +64,8 @@ function LineMap({ ed, highwayRef, active }) {
 }
 
 export function VocalEditTimeline({ project, ed, highwayRef, active }) {
-  const [playing, setPlaying] = useState(false);
-  // The roll's own clock can't tell the button when the stage stops.
-  useEffect(() => {
-    if (!active) return undefined;
-    const timer = setInterval(() => setPlaying(Boolean(highwayRef.current?.isPlaying?.())), 150);
-    return () => clearInterval(timer);
-  }, [active, highwayRef]);
-  const [time, setTime] = useState(0);
-  useEffect(() => {
-    if (!active) return undefined;
-    const timer = setInterval(() => setTime(highwayRef.current?.getTime?.() ?? 0), 250);
-    return () => clearInterval(timer);
-  }, [active, highwayRef]);
+  // The roll draws its own clock; this one is for the button and the time.
+  const clock = useHighwayClock(highwayRef, active, 0.25);
   // Hear the voice alone (the separated vocals stem), or the whole song.
   // The roll shows the voice's waveform (or the stem picked on the stage).
   const stems = useStageStems(project, { takeLead: 0, chartOffset: Number(ed.track?.song?.offset) || 0, audio: false, look: "vocals" });
@@ -84,27 +73,21 @@ export function VocalEditTimeline({ project, ed, highwayRef, active }) {
 
   return (
     <section className="edit-timeline vedit-timeline">
-      <div className="edit-toolbar">
-        <div className="edit-transport">
-          <button className="transport-btn" onClick={ed.togglePlay} disabled={!ed.take} title={t("Play / pause (Space)")}>
-            {playing ? <><I.pause aria-hidden="true" /> {t("Pause")}</> : <><I.play aria-hidden="true" /> {t("Play")}</>}
-          </button>
-          <button
-            className={"transport-btn ghost edit-loop" + (ed.loopOn ? " on" : "")}
-            onClick={ed.toggleLoop}
-            disabled={!ed.phrases.length}
-            aria-pressed={ed.loopOn}
-            title={t("Loop the line you're on")}
-          >
-            <I.loop aria-hidden="true" /> {t("Loop line")}
-          </button>
-          <span className="transport-time">{fmtTime(time)}</span>
-        </div>
-        <div className="edit-map">
-          <LineMap ed={ed} highwayRef={highwayRef} active={active} />
-          <span className="transport-time">{fmtTime(ed.track?.duration)}</span>
-        </div>
-        <div className="edit-view-controls">
+      <EditToolbar
+        playing={clock.playing}
+        onPlay={ed.togglePlay}
+        playDisabled={!ed.take}
+        loop={{
+          on: ed.loopOn,
+          onClick: ed.toggleLoop,
+          disabled: !ed.phrases.length,
+          title: t("Loop the line you're on"),
+          label: t("Loop line"),
+        }}
+        time={clock.time}
+        duration={ed.track?.duration}
+        map={<LineMap ed={ed} highwayRef={highwayRef} active={active} />}
+        before={(
           <div className="segmented vedit-hear" role="group" aria-label={t("Hear")}>
             <button
               className={voice ? "" : "active"}
@@ -125,28 +108,16 @@ export function VocalEditTimeline({ project, ed, highwayRef, active }) {
               {t("Voice")}
             </button>
           </div>
-          <div className="edit-zoom">
-            <button onClick={() => ed.zoomAtRef.current?.(0.8)} aria-label={t("Zoom out")} title={t("Zoom out")}><I.minus /></button>
-            <button onClick={() => ed.zoomAtRef.current?.(1.25)} aria-label={t("Zoom in")} title={t("Zoom in")}><I.plus /></button>
-          </div>
-          <div className="edit-menu-wrap" onPointerDown={(e) => e.stopPropagation()}>
-            <button
-              className="edit-icon-btn"
-              onClick={() => ed.setHelpOpen((v) => !v)}
-              aria-expanded={ed.helpOpen}
-              aria-label={t("Mouse and keys")}
-              title={t("Mouse and keys")}
-            >
-              ?
-            </button>
-            {ed.helpOpen && <VocalHelp onClose={() => ed.setHelpOpen(false)} />}
-          </div>
-          <div className="edit-history">
-            <button onClick={ed.undo} disabled={!ed.canUndo} title={t("Undo (Ctrl+Z)")}><I.undo aria-hidden="true" /> {t("Undo")}</button>
-            <button onClick={ed.redo} disabled={!ed.canRedo} title={t("Redo (Ctrl+Shift+Z)")}><I.redo aria-hidden="true" /> {t("Redo")}</button>
-          </div>
-        </div>
-      </div>
+        )}
+        zoom={{
+          out: () => ed.zoomAtRef.current?.(0.8),
+          in: () => ed.zoomAtRef.current?.(1.25),
+          outTitle: t("Zoom out"),
+          inTitle: t("Zoom in"),
+        }}
+        help={{ open: ed.helpOpen, toggle: () => ed.setHelpOpen((v) => !v), content: <VocalHelp onClose={() => ed.setHelpOpen(false)} /> }}
+        history={{ undo: ed.undo, redo: ed.redo, canUndo: ed.canUndo, canRedo: ed.canRedo }}
+      />
       <div className="edit-roll vedit-roll">
         <VocalRoll ed={ed} highwayRef={highwayRef} active={active} stem={stems.stemGraph} />
       </div>
@@ -252,12 +223,6 @@ function Spoken() {
       <path d="M2 8h2.2M6.9 8h2.2M11.8 8H14" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
     </svg>
   );
-}
-
-function useNudge() {
-  const [nudge, setNudge] = useState(0);
-  const needs = (ready, run) => () => (ready ? run() : setNudge((n) => n + 1));
-  return [nudge, needs];
 }
 
 export function VocalEditRail({ project, ed }) {

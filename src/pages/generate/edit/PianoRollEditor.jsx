@@ -1,7 +1,12 @@
-import { useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import useAppTheme from "../../../hooks/useAppTheme.js";
 import { FRET_COLORS, OPEN_NOTE_COLOR } from "../../../data/notePalette.js";
 import { snapTicks } from "./chartEditor.js";
+import { usePlayhead } from "./useEditWorkspace.js";
+import {
+  BAR_ROW_H, BOX_SELECT_MIN_DRAG, EDGE_GRAB, SCROLLBAR_H, SECTION_ROW_H, laneHeightFor, paintBackdrop, paintBarNumbers, paintBoxSelect,
+  paintGrid, paintLoopBracket, paintPlayhead, paintRulerBase, paintSections, readRollColors, sizeRollCanvas, startBarNumbers, useRollFrame,
+} from "./rollFrame.js";
 import {
   barIndexAt,
   extendToEnd,
@@ -38,16 +43,10 @@ import { stemStyleFor, useStemStyles } from "../../../highway/stemStyle.js";
 // select notes, drag a note to move it, drag its right end to stretch a
 // sustain, right-click or right-drag to delete; the bar row only seeks.
 
-const SECTION_ROW_H = 24;
-const BAR_ROW_H = 22;
 const SP_H = 20;
 const SOLO_H = 20;
-// Room for the horizontal scrollbar, so it never covers the solo strip.
-const SCROLLBAR_H = 14;
-const EDGE_GRAB = 5;
 const SUSTAIN_GRAB = 7;
 const SELECTION_GRAB = 6;
-const BOX_SELECT_MIN_DRAG = 3;
 const REGION_MIN_DRAG = 4;
 // The "to the end" arrow just past a picked area's end, in the bar row.
 const EXTEND_GAP = 8;
@@ -79,10 +78,6 @@ function layoutFor(laneH) {
     tailH: Math.round(laneH * 0.22),
   };
 }
-
-export const laneHeightFor = (viewportH) => (viewportH >= 1000 ? 40 : viewportH >= 820 ? 36 : 32);
-
-export { alpha, drawRoundRect, drawStemWave, mixWithWhite } from "../../../highway/stemDraw.js";
 
 // One note's body as the guitar roll draws it, shared with the drums roll so
 // both read as one family: a vertical gradient of the lane's color, a hairline
@@ -177,30 +172,36 @@ export default function PianoRollEditor({
   activeLoop = -1,
   apiRef,
   onViewChange,
+  playheadStore,
+  snap,
+  playing,
+  onSeek,
 }) {
-  const { editor, applyEditorChange, requestEditorSeek } = project;
+  const { editor, applyEditorChange } = project;
+  const playhead = usePlayhead(playheadStore);
   const doc = editor.doc;
-  const [pxPerBeat, setPxPerBeat] = useState(56);
-  const [layout, setLayout] = useState(() => layoutFor(laneHeightFor(window.innerHeight)));
-
-  const rootRef = useRef(null);
-  const containerRef = useRef(null);
-  const canvasRef = useRef(null);
-  const scrollLeftRef = useRef(0);
+  const {
+    pxPerBeat, pxPerTick, layout, rootRef, containerRef, canvasRef, scrollLeftRef, pxPerBeatRef, layoutRef, docRef,
+    drawRef, scheduleDraw, onScroll, toLocal,
+  } = useRollFrame({
+    doc,
+    unitFor: laneHeightFor,
+    layoutFor,
+    fit: (width) => Math.max(32, Math.min(72, Math.round(width / 32))),
+    apiRef,
+    onViewChange,
+  });
   const dragRef = useRef(null);
   const hoverRef = useRef(null);
-  const rafRef = useRef(0);
 
   // Fresh-prop refs so the once-bound pointer handlers never read stale state.
-  const docRef = useRef(doc);
   const editorRef = useRef(editor);
-  const pxPerBeatRef = useRef(pxPerBeat);
-  const layoutRef = useRef(layout);
   const viewRef = useRef({ mode, bars, sections, regions, pending, loops, activeLoop, songEnd: 0 });
-  docRef.current = doc;
+  const snapRef = useRef(snap);
+  const playheadRef = useRef(playhead);
   editorRef.current = editor;
-  pxPerBeatRef.current = pxPerBeat;
-  layoutRef.current = layout;
+  snapRef.current = snap;
+  playheadRef.current = playhead;
   viewRef.current = { mode, bars, sections, regions, pending, loops, activeLoop, songEnd: songEndBarTick(bars, songEndTick) };
 
   // The stem picked on the stage, drawn faintly behind the lanes.
@@ -216,11 +217,10 @@ export default function PianoRollEditor({
   stemStyleRef.current = stemStyle;
 
   const resolution = doc?.resolution || 192;
-  const pxPerTick = pxPerBeat / resolution;
 
   const snapTick = useCallback(
     (tick) => {
-      const step = snapTicks(docRef.current?.resolution || 192, editorRef.current.snap);
+      const step = snapTicks(docRef.current?.resolution || 192, snapRef.current);
       if (!step) return Math.max(0, Math.round(tick));
       return Math.max(0, Math.round(tick / step) * step);
     },
@@ -271,26 +271,10 @@ export default function PianoRollEditor({
     const ppt = pxPerBeatRef.current / (activeDoc.resolution || 192);
     const viewW = container.clientWidth || 1;
     const editorH = L.editorH;
-    const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.floor(viewW * dpr);
-    canvas.height = Math.floor(L.totalH * dpr);
-    canvas.style.width = `${viewW}px`;
-    canvas.style.height = `${L.totalH}px`;
-    canvas.style.left = `${scrollLeft}px`;
-    const ctx = canvas.getContext("2d");
+    const ctx = sizeRollCanvas(canvas, viewW, L.totalH, scrollLeft);
     if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const app = canvas.closest(".ac-app");
-    const dark = app?.dataset.theme === "dark";
-    const vars = getComputedStyle(app || document.documentElement);
-    const surface = vars.getPropertyValue("--surface").trim() || (dark ? "#313a52" : "#f7f7ff");
-    const surface2 = vars.getPropertyValue("--surface-2").trim() || (dark ? "#3d4761" : "#e3e7f4");
-    const border = vars.getPropertyValue("--border").trim() || (dark ? "#505a76" : "#a7b2d4");
-    const borderSoft = vars.getPropertyValue("--border-soft").trim() || (dark ? "#404b66" : "#c7cfe7");
-    const textDim = vars.getPropertyValue("--text-dim").trim() || (dark ? "#aeb6cc" : "#535a7c");
-    const purple = vars.getPropertyValue("--purple").trim() || (dark ? "#92a3d3" : "#4a4585");
-    const purpleBri = vars.getPropertyValue("--purple-bri").trim() || purple;
-    const orange = vars.getPropertyValue("--orange").trim() || "#ea76cb";
+    const c = readRollColors(canvas);
+    const { dark, surface, textDim, purple, purpleBri, orange } = c;
 
     const tickToX = (tick) => tick * ppt - scrollLeft;
     const startTick = scrollLeft / ppt;
@@ -302,60 +286,11 @@ export default function PianoRollEditor({
     const pendingJob = view.pending;
     const inPending = (tick) => pendingJob?.regions.some((r) => tick >= r.startTick && tick < r.endTick);
 
-    ctx.clearRect(0, 0, viewW, L.totalH);
-
-    const bgGrad = ctx.createLinearGradient(0, 0, 0, editorH);
-    bgGrad.addColorStop(0, dark ? "#252d40" : surface);
-    bgGrad.addColorStop(1, surface2);
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(0, 0, viewW, editorH);
-
-    // Lane backgrounds.
-    for (let lane = 0; lane < 5; lane += 1) {
-      const y = L.rulerH + lane * L.laneH;
-      ctx.fillStyle = lane % 2 === 0
-        ? (dark ? "rgba(255,255,255,0.018)" : "rgba(255,255,255,0.22)")
-        : (dark ? "rgba(255,255,255,0.045)" : "rgba(74,69,133,0.035)");
-      ctx.fillRect(0, y, viewW, L.laneH);
-      ctx.strokeStyle = alpha(borderSoft, dark ? 0.6 : 0.75);
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(0, y + L.laneH - 0.5);
-      ctx.lineTo(viewW, y + L.laneH - 0.5);
-      ctx.stroke();
-    }
+    paintBackdrop(ctx, c, viewW, L, L.laneH);
 
     drawStemWave(ctx, stemRef.current, stemStyleRef.current, activeDoc.tempoMap, tickToX, startTick, endTick, L.rulerH, 5 * L.laneH, dark);
 
-    // Grid lines (snap subdivisions, beats, bars).
-    const snapStep = snapTicks(activeDoc.resolution, editorRef.current.snap);
-    const drawGridLines = (step, color, width) => {
-      if (!step || step * ppt < 4) return;
-      ctx.strokeStyle = color;
-      ctx.lineWidth = width;
-      const first = Math.floor(startTick / step) * step;
-      ctx.beginPath();
-      for (let tick = first; tick <= endTick; tick += step) {
-        const x = Math.round(tickToX(tick)) + 0.5;
-        ctx.moveTo(x, L.rulerH);
-        ctx.lineTo(x, editorH);
-      }
-      ctx.stroke();
-    };
-    if (snapStep && snapStep < activeDoc.resolution) {
-      drawGridLines(snapStep, dark ? "rgba(255,255,255,0.035)" : "rgba(74,69,133,0.035)", 1);
-    }
-    drawGridLines(activeDoc.resolution, dark ? "rgba(255,255,255,0.075)" : "rgba(74,69,133,0.065)", 1);
-    ctx.strokeStyle = alpha(purple, dark ? 0.42 : 0.28);
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    for (const barTick of view.bars) {
-      if (barTick < startTick - 1 || barTick > endTick + 1) continue;
-      const x = Math.round(tickToX(barTick)) + 0.5;
-      ctx.moveTo(x, L.rulerH);
-      ctx.lineTo(x, editorH);
-    }
-    ctx.stroke();
+    paintGrid(ctx, c, tickToX, startTick, endTick, ppt, activeDoc.resolution, snapTicks(activeDoc.resolution, snapRef.current), view.bars, L.rulerH, editorH);
 
     // Redo regions: selected (solid purple) and in-flight (sweeping).
     const drawRegionBand = (region, fill, edge) => {
@@ -543,33 +478,10 @@ export default function PianoRollEditor({
     }
 
     // Pending box-select preview.
-    if (drag?.kind === "boxSelect") {
-      const x = Math.min(drag.startX, drag.curX);
-      const y = Math.max(L.rulerH, Math.min(drag.startY, drag.curY));
-      const w = Math.abs(drag.curX - drag.startX);
-      const h = Math.max(0, Math.min(L.spY, Math.max(drag.startY, drag.curY)) - y);
-      if (w > 0 && h > 0) {
-        ctx.fillStyle = alpha(purple, dark ? 0.16 : 0.12);
-        ctx.fillRect(x, y, w, h);
-        ctx.strokeStyle = alpha(purple, dark ? 0.92 : 0.72);
-        ctx.lineWidth = 1.5;
-        ctx.setLineDash([5, 4]);
-        ctx.strokeRect(Math.round(x) + 0.5, Math.round(y) + 0.5, Math.round(w), Math.round(h));
-        ctx.setLineDash([]);
-      }
-    }
+    if (drag?.kind === "boxSelect") paintBoxSelect(ctx, c, drag, L.rulerH, L.spY);
 
     // Ruler: section row on top, bar numbers below.
-    ctx.fillStyle = dark ? "rgba(35,42,59,0.97)" : "rgba(247,247,255,0.97)";
-    ctx.fillRect(0, 0, viewW, L.rulerH);
-    ctx.strokeStyle = alpha(border, 0.55);
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(0, L.rulerH - 0.5);
-    ctx.lineTo(viewW, L.rulerH - 0.5);
-    ctx.moveTo(0, SECTION_ROW_H + BAR_ROW_H - 0.5);
-    ctx.lineTo(viewW, SECTION_ROW_H + BAR_ROW_H - 0.5);
-    ctx.stroke();
+    paintRulerBase(ctx, c, viewW);
 
     // Regenerated areas get an orange edge along the top of the lanes (faint
     // while showing the original). Tries are switched from the side panel.
@@ -581,31 +493,10 @@ export default function PianoRollEditor({
       ctx.fillRect(x, L.rulerH, w, 4);
     }
 
-    ctx.font = "700 11px Inter, system-ui, sans-serif";
-    for (const section of view.sections) {
-      const x1 = tickToX(section.startTick);
-      const x2 = tickToX(section.endTick);
-      if (x2 < 0 || x1 > viewW) continue;
-      const selected = regionsCover(shownRegions, section);
-      const left = Math.max(x1 + 2, 0);
-      const width = Math.max(0, x2 - 2 - left);
-      ctx.fillStyle = alpha(section.color, selected ? 0.95 : dark ? 0.32 : 0.26);
-      drawRoundRect(ctx, left, 3, width, SECTION_ROW_H - 5, 7);
-      if (width > 30) {
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(left, 0, width - 6, SECTION_ROW_H);
-        ctx.clip();
-        ctx.fillStyle = selected ? "#fff" : dark ? "#e8ecfa" : "#2b2f4d";
-        ctx.fillText(section.name, left + 8, 16);
-        ctx.restore();
-      }
-    }
+    paintSections(ctx, c, view.sections, tickToX, viewW, shownRegions);
 
     // Bar numbers; thin out when bars get narrow.
-    const barW = (view.bars[1] - view.bars[0] || activeDoc.resolution * 4) * ppt;
-    const every = barW >= 34 ? 1 : barW >= 16 ? 2 : barW >= 8 ? 4 : 8;
-    ctx.font = "600 10px 'JetBrains Mono', ui-monospace, monospace";
+    const every = startBarNumbers(ctx, view.bars, activeDoc.resolution, ppt);
     drawOrigin(SECTION_ROW_H, BAR_ROW_H);
     for (const region of shownRegions) {
       const x = tickToX(region.startTick);
@@ -613,26 +504,16 @@ export default function PianoRollEditor({
       ctx.fillStyle = isLifted(region) ? lifted : alpha(purpleBri, 0.9);
       drawRoundRect(ctx, x + 1, SECTION_ROW_H + 2, Math.max(2, w - 2), BAR_ROW_H - 4, 6);
     }
-    view.bars.forEach((barTick, index) => {
-      if (index % every) return;
-      const x = tickToX(barTick);
-      if (x < -40 || x > viewW + 4) return;
+    paintBarNumbers(ctx, c, view.bars, tickToX, viewW, every, (barTick) => {
       const selected = shownRegions.some((r) => barTick >= r.startTick && barTick < r.endTick);
       const onLifted = selected && preview?.active && barTick >= preview.active.startTick && barTick < preview.active.endTick;
-      ctx.fillStyle = onLifted ? "#2b2f4d" : selected ? "#fff" : textDim;
-      ctx.fillText(String(index + 1), x + 4, SECTION_ROW_H + 15);
+      return onLifted ? "#2b2f4d" : selected ? "#fff" : textDim;
     });
 
     // Loop brackets along the bottom of the bar row; the playing one is
     // solid, the others wait faintly.
     view.loops.forEach((loop, index) => {
-      const x1 = tickToX(loop.startTick);
-      const x2 = tickToX(loop.endTick);
-      if (x2 < 0 || x1 > viewW) return;
-      ctx.fillStyle = index === view.activeLoop ? orange : alpha(orange, 0.4);
-      ctx.fillRect(x1, SECTION_ROW_H + BAR_ROW_H - 3, x2 - x1, 3);
-      ctx.fillRect(x1, SECTION_ROW_H + 4, 2, BAR_ROW_H - 4);
-      ctx.fillRect(x2 - 2, SECTION_ROW_H + 4, 2, BAR_ROW_H - 4);
+      paintLoopBracket(ctx, loop, tickToX, viewW, index === view.activeLoop ? orange : alpha(orange, 0.4));
     });
 
     // Grips on the selection's ends in the bar row, where nothing covers
@@ -691,49 +572,17 @@ export default function PianoRollEditor({
     }
 
     // Playhead.
-    const playTick = activeDoc.tempoMap.secondsToTick(editorRef.current.playhead.time || 0);
-    const px = tickToX(playTick);
-    if (px >= 0 && px <= viewW) {
-      ctx.strokeStyle = orange;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(px, SECTION_ROW_H);
-      ctx.lineTo(px, editorH);
-      ctx.stroke();
-      ctx.fillStyle = orange;
-      ctx.beginPath();
-      ctx.moveTo(px - 6, SECTION_ROW_H);
-      ctx.lineTo(px + 6, SECTION_ROW_H);
-      ctx.lineTo(px, SECTION_ROW_H + 8);
-      ctx.fill();
-    }
+    const playTick = activeDoc.tempoMap.secondsToTick(playheadRef.current.time);
+    paintPlayhead(ctx, c, tickToX(playTick), viewW, editorH);
   }, []);
 
-  const scheduleDraw = useCallback(() => {
-    if (rafRef.current) return;
-    rafRef.current = requestAnimationFrame(() => {
-      rafRef.current = 0;
-      draw();
-    });
-  }, [draw]);
-
-  const reportView = useCallback(() => {
-    const container = containerRef.current;
-    const activeDoc = docRef.current;
-    if (!container || !activeDoc || !onViewChange) return;
-    const ppt = pxPerBeatRef.current / (activeDoc.resolution || 192);
-    onViewChange({ startTick: container.scrollLeft / ppt, endTick: (container.scrollLeft + container.clientWidth) / ppt });
-  }, [onViewChange]);
+  drawRef.current = draw;
 
   // Redraw on any state that affects the picture.
   const theme = useAppTheme();
   useEffect(() => {
     scheduleDraw();
-  }, [stems.stemGraph, stemStyle, doc, editor.revision, editor.selectedNoteIds, editor.selectedRangeIds, editor.playhead, editor.snap, pxPerBeat, layout, mode, bars, sections, regions, pending, loops, activeLoop, theme, scheduleDraw]);
-
-  useEffect(() => {
-    reportView();
-  }, [pxPerBeat, layout, doc, reportView]);
+  }, [stems.stemGraph, stemStyle, doc, editor.revision, editor.selectedNoteIds, editor.selectedRangeIds, playhead, snap, pxPerBeat, layout, mode, bars, sections, regions, pending, loops, activeLoop, theme, scheduleDraw]);
 
   // Keep the sweep animating while a redo is in flight.
   useEffect(() => {
@@ -747,92 +596,20 @@ export default function PianoRollEditor({
     return () => cancelAnimationFrame(frame);
   }, [pending, draw]);
 
-  useEffect(() => {
-    const root = rootRef.current;
-    if (!root || typeof ResizeObserver === "undefined") return undefined;
-    const observer = new ResizeObserver(() => {
-      const laneH = laneHeightFor(window.innerHeight);
-      setLayout((prev) => (prev.laneH === laneH ? prev : layoutFor(laneH)));
-      scheduleDraw();
-      reportView();
-    });
-    observer.observe(root);
-    return () => observer.disconnect();
-  }, [scheduleDraw, reportView]);
-
-  // Open at a zoom that fits about eight bars of 4/4 across the roll.
-  const fittedRef = useRef(false);
-  useEffect(() => {
-    const container = containerRef.current;
-    if (fittedRef.current || !container?.clientWidth) return;
-    fittedRef.current = true;
-    setPxPerBeat(Math.max(32, Math.min(72, Math.round(container.clientWidth / 32))));
-  });
-
   // Follow the playhead while playing (paused during an active drag gesture).
   useEffect(() => {
     const container = containerRef.current;
     if (!container || !doc || dragRef.current) return;
-    if (!editor.playing) return;
-    const playTick = doc.tempoMap.secondsToTick(editor.playhead.time || 0);
+    if (!playing) return;
+    const playTick = doc.tempoMap.secondsToTick(playhead.time);
     const px = playTick * pxPerTick - container.scrollLeft;
     const viewW = container.clientWidth;
     if (px < viewW * 0.15 || px > viewW * 0.75) {
       container.scrollLeft = Math.max(0, playTick * pxPerTick - viewW * 0.3);
     }
-  }, [editor.playhead, editor.playing, doc, pxPerTick]);
-
-  const onScroll = useCallback(() => {
-    scrollLeftRef.current = containerRef.current?.scrollLeft || 0;
-    scheduleDraw();
-    reportView();
-  }, [scheduleDraw, reportView]);
-
-  useImperativeHandle(apiRef, () => ({
-    scrollToTick(tick, align = "center") {
-      const container = containerRef.current;
-      if (!container) return;
-      const offset = align === "start" ? container.clientWidth * 0.12 : container.clientWidth / 2;
-      container.scrollLeft = Math.max(0, tick * pxPerTick - offset);
-    },
-    zoom(factor) {
-      setPxPerBeat((v) => Math.max(12, Math.min(260, Math.round(v * factor))));
-    },
-  }), [pxPerTick]);
-
-  // A plain wheel scrolls the roll sideways (a sideways wheel or trackpad
-  // swipe already does); Ctrl/Cmd + wheel zooms around the pointer.
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return undefined;
-    const onWheel = (e) => {
-      if (!e.ctrlKey && !e.metaKey) {
-        if (e.shiftKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
-        e.preventDefault();
-        container.scrollLeft += e.deltaMode === 1 ? e.deltaY * 32 : e.deltaY;
-        return;
-      }
-      e.preventDefault();
-      const rect = container.getBoundingClientRect();
-      const offsetX = e.clientX - rect.left;
-      const activeDoc = docRef.current;
-      const res = activeDoc?.resolution || 192;
-      const anchorTick = (container.scrollLeft + offsetX) / (pxPerBeatRef.current / res);
-      const next = Math.max(12, Math.min(260, Math.round(pxPerBeatRef.current * (e.deltaY < 0 ? 1.15 : 1 / 1.15))));
-      setPxPerBeat(next);
-      requestAnimationFrame(() => {
-        container.scrollLeft = Math.max(0, anchorTick * (next / res) - offsetX);
-      });
-    };
-    container.addEventListener("wheel", onWheel, { passive: false });
-    return () => container.removeEventListener("wheel", onWheel);
-  }, []);
+  }, [playhead, playing, doc, pxPerTick]);
 
   // ---- pointer interactions ----
-  const toLocal = (e) => {
-    const rect = canvasRef.current.getBoundingClientRect();
-    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
-  };
   const xToTick = (x) => Math.max(0, (scrollLeftRef.current + x) / pxPerTick);
   const timeAtTick = (tick) => doc.tempoMap.tickToSeconds(tick);
 
@@ -1092,7 +869,7 @@ export default function PianoRollEditor({
       if (section) {
         onPickSection?.(section);
       } else {
-        requestEditorSeek(timeAtTick(tick));
+        onSeek(timeAtTick(tick));
       }
       dragRef.current = { kind: "noop" };
       return;
@@ -1269,15 +1046,15 @@ export default function PianoRollEditor({
     } else if (drag.kind === "selectionMove") {
       canvasRef.current.style.cursor = "grab";
       if (drag.moved) onSetSelection?.(moveRegion(bars, regions, drag.index, barIndexAt(bars, drag.curTick) - barIndexAt(bars, drag.startTick)));
-      else requestEditorSeek(timeAtTick(drag.startTick));
+      else onSeek(timeAtTick(drag.startTick));
     } else if (drag.kind === "paint") {
       if (drag.moved || drag.clickToggles) {
         onSetSelection?.(paintRegions(bars, regions, drag.anchorTick, drag.curTick, drag.erase));
       } else {
-        requestEditorSeek(timeAtTick(drag.anchorTick));
+        onSeek(timeAtTick(drag.anchorTick));
       }
     } else if (drag.kind === "seek") {
-      requestEditorSeek(timeAtTick(drag.tick));
+      onSeek(timeAtTick(drag.tick));
     } else if (drag.kind === "move" && drag.moved && (drag.deltaTick || drag.deltaLane)) {
       applyEditorChange({ type: "moveNotes", ids: drag.ids, deltaTick: drag.deltaTick, deltaLane: drag.deltaLane });
     } else if (drag.kind === "sustain") {

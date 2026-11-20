@@ -634,6 +634,11 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   // new for a beat. Cleared on a timer.
   const [justGeneratedId, setJustGeneratedId] = useState("");
   const justGeneratedTimer = useRef(null);
+  const flashJustGenerated = useCallback((id) => {
+    setJustGeneratedId(id);
+    clearTimeout(justGeneratedTimer.current);
+    justGeneratedTimer.current = setTimeout(() => setJustGeneratedId(""), 1700);
+  }, []);
   const [advancedSettingsOpen, setAdvancedSettingsOpen] = useState(false);
   // The take whose settings were last loaded with "Use settings", plus the
   // controls it loaded, so the console can say whether they still match.
@@ -726,10 +731,9 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const [editorDraftVersionId, setEditorDraftVersionId] = useState("");
   const [editorDirty, setEditorDirty] = useState(false);
   const [editorSavedAt, setEditorSavedAt] = useState(0);
-  const [editorSnap, setEditorSnap] = useState("1/16");
-  const [editorPlayhead, setEditorPlayhead] = useState({ time: 0, duration: 0 });
-  const [editorSeekRequest, setEditorSeekRequest] = useState(null);
-  const [editorPlaying, setEditorPlaying] = useState(false);
+  // The Edit workspace owns the play flag; the stage reports into it here.
+  const editorPlayingSink = useRef(null);
+  const setEditorPlaying = useCallback((playing) => editorPlayingSink.current?.(playing), []);
   const editorSavingRef = useRef(false);
   // Edits made this session whose place in the final chart isn't saved yet.
   const editSlotsUnsavedRef = useRef(new Set());
@@ -773,7 +777,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   useEffect(() => {
     if (!visible) {
       previewPlayingRef.current = false;
-      setEditorPlaying(false);
     }
   }, [visible]);
 
@@ -874,9 +877,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         const newest = versions.filter((version) => version.source === "generated").at(-1);
         if (newest && watched) {
           if (!previewPlayingRef.current && previewModeRef.current !== "compare") setSingleVersion(newest.id);
-          setJustGeneratedId(newest.id);
-          if (justGeneratedTimer.current) clearTimeout(justGeneratedTimer.current);
-          justGeneratedTimer.current = setTimeout(() => setJustGeneratedId(""), 1700);
+          flashJustGenerated(newest.id);
         }
       } catch (error) {
         console.warn("[generation] Could not add the queue's take:", error);
@@ -959,10 +960,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     setLiveStageFocused(false);
     setPreviewAudioError("");
     setJustGeneratedId("");
-    if (justGeneratedTimer.current) {
-      clearTimeout(justGeneratedTimer.current);
-      justGeneratedTimer.current = null;
-    }
+    clearTimeout(justGeneratedTimer.current);
     if (!importedSong) {
       revokeObjectUrlRef(pendingAlbumUrlRef);
       revokeObjectUrlRef(pendingBgUrlRef);
@@ -2015,9 +2013,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
           pendingSeedSongIdRef.current = null;
           onGeneratedSong?.(payload);
         }
-        setJustGeneratedId(result.savedVersion.id);
-        if (justGeneratedTimer.current) clearTimeout(justGeneratedTimer.current);
-        justGeneratedTimer.current = setTimeout(() => setJustGeneratedId(""), 1700);
+        flashJustGenerated(result.savedVersion.id);
         setStatusMsg(t("Generated {take} as a new take.", { take: result.savedVersion.name }));
         onSaved?.();
       } else if (result.chartText) {
@@ -2109,9 +2105,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         }
         setSourceArtifacts(nextSourceArtifacts);
         setFinalSlots(nextFinalSlots);
-        setJustGeneratedId(generated.id);
-        if (justGeneratedTimer.current) clearTimeout(justGeneratedTimer.current);
-        justGeneratedTimer.current = setTimeout(() => setJustGeneratedId(""), 1700);
+        flashJustGenerated(generated.id);
         setStatusMsg(t("Generated {take} as a new take.", { take: generated.name }));
         onSaved?.();
       } else {
@@ -2632,9 +2626,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     };
   }, [genRun?.analysisAudioPath, genRun?.leadInSilenceMs, genRun?.finishedAt, sourceAudioBuffer]);
 
-  useEffect(() => () => {
-    if (justGeneratedTimer.current) clearTimeout(justGeneratedTimer.current);
-  }, []);
+  useEffect(() => () => clearTimeout(justGeneratedTimer.current), []);
 
   // ----- takes deck orchestration -----
 
@@ -2711,9 +2703,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     setEditorDraftVersionId("");
     setEditorDirty(false);
     setEditorSavedAt(0);
-    setEditorPlayhead({ time: 0, duration: 0 });
-    setEditorSeekRequest(null);
-    setEditorPlaying(false);
   }
 
   const editorVersionOptions = localVersions.length ? localVersions : versionOptions;
@@ -2739,8 +2728,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     setEditorDraftVersionId(editingExistingDraft ? version.id : "");
     setEditorDirty(false);
     setEditorSavedAt(editingExistingDraft ? version.updatedAt || 0 : 0);
-    setEditorPlayhead({ time: 0, duration: doc.durationSec || 0 });
-    setEditorSeekRequest(null);
     setSingleVersion(versionId);
     setPreviewMode("single");
     setStatusMsg("");
@@ -2773,8 +2760,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
 
   const undoEditorChange = () => applyEditorChange({ type: "undo" });
   const redoEditorChange = () => applyEditorChange({ type: "redo" });
-  const requestEditorSeek = (seconds) =>
-    setEditorSeekRequest({ seconds: Math.max(0, Number(seconds) || 0), nonce: Date.now() + Math.random() });
 
   // Edits autosave into the draft take; `quiet` saves skip the busy state and
   // status line so typing in the editor never flickers the rest of the app.
@@ -3025,12 +3010,8 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     revision: editorState.revision,
     canUndo: editorState.past.length > 0,
     canRedo: editorState.future.length > 0,
-    snap: editorSnap,
     dirty: editorDirty,
     savedAt: editorSavedAt,
-    playhead: editorPlayhead,
-    seekRequest: editorSeekRequest,
-    playing: editorPlaying,
     sourceVersion: editorSourceVersion,
     draftVersion: editorDraftVersion,
     previewTrack: editorPreviewTrack,
@@ -3139,12 +3120,10 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     hasEditorSession,
     openWorkTab,
     editBlockedReason,
-    requestEditorSeek,
     setEditorPlaying,
+    editorPlayingSink,
     undoEditorChange,
     redoEditorChange,
-    setEditorSnap,
-    setEditorPlayhead,
     demucsArtifacts,
     activeDemucsId,
     activeDemucsArtifact,

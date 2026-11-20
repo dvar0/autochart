@@ -1,11 +1,15 @@
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import useAppTheme from "../../../hooks/useAppTheme.js";
 import { DRUM_COLORS, KICK_COLOR } from "../../../data/notePalette.js";
 import { DIFF } from "../../../data/difficultyMetadata.js";
 import { t } from "../../../i18n/index.js";
 import { stemStyleFor, useStemStyles } from "../../../highway/stemStyle.js";
+import { alpha, drawRoundRect, drawStemWave } from "../../../highway/stemDraw.js";
 import { snapTicks } from "../edit/chartEditor.js";
-import { alpha, drawRoundRect, drawStemWave, laneHeightFor } from "../edit/PianoRollEditor.jsx";
+import {
+  BAR_ROW_H, BOX_SELECT_MIN_DRAG, EDGE_GRAB, SCROLLBAR_H, SECTION_ROW_H, laneHeightFor, paintBackdrop, paintBarNumbers, paintBoxSelect,
+  paintGrid, paintLoopBracket, paintPlayhead, paintRulerBase, paintSections, readRollColors, sizeRollCanvas, startBarNumbers, useRollFrame,
+} from "../edit/rollFrame.js";
 import { useStageStems } from "../StageStems.jsx";
 import { DRUM_ROWS, canCymbal, laneOfRow, rowOfLane } from "./useDrumEditor.js";
 
@@ -25,12 +29,7 @@ import { DRUM_ROWS, canCymbal, laneOfRow, rowOfLane } from "./useDrumEditor.js";
 // guitar's do: drag to make one, drag it to move it, drag its ends to
 // stretch it, right-click to take it away.
 
-const SECTION_ROW_H = 24;
-const BAR_ROW_H = 22;
 const STRIP_H = 20;
-const SCROLLBAR_H = 14;
-const EDGE_GRAB = 5;
-const BOX_SELECT_MIN_DRAG = 3;
 const MOVE_MIN_DRAG = 3;
 
 const SP_COLOR = "#36c5f0";
@@ -223,30 +222,40 @@ function regionAtY(L, y) {
 const rowCenterY = (L, row) => L.rulerH + row * L.rowH + L.rowH / 2;
 
 export default function DrumRoll({ project, ed, highwayRef, active }) {
-  const [pxPerBeat, setPxPerBeat] = useState(56);
-  const [layout, setLayout] = useState(() => layoutFor(rowsForViewport(window.innerHeight)));
-  const rootRef = useRef(null);
-  const containerRef = useRef(null);
-  const canvasRef = useRef(null);
-  const scrollLeftRef = useRef(0);
+  const doc = ed.doc;
+  const {
+    pxPerBeat, pxPerTick, layout, rootRef, containerRef, canvasRef, scrollLeftRef, pxPerBeatRef, layoutRef,
+    drawRef, scheduleDraw, onScroll, toLocal,
+  } = useRollFrame({
+    doc,
+    unitFor: rowsForViewport,
+    layoutFor,
+    fit: (width) => Math.max(48, Math.min(140, Math.round(width / 16))),
+    apiRef: ed.rollApiRef,
+    // A hit picked on the stage comes into view on the roll.
+    extraApi: (containerRef, pxPerTick) => ({
+      reveal(tick) {
+        const container = containerRef.current;
+        if (!container) return;
+        const px = tick * pxPerTick;
+        if (px < container.scrollLeft + 30 || px > container.scrollLeft + container.clientWidth - 30) {
+          container.scrollTo({ left: Math.max(0, px - container.clientWidth * 0.3), behavior: "smooth" });
+        }
+      },
+    }),
+    onViewChange: ed.setView,
+  });
   const dragRef = useRef(null);
   const hoverRef = useRef(null);
   const hoverHitRef = useRef(null);
   const pointerRef = useRef(null);
-  const rafRef = useRef(0);
   const drawnTimeRef = useRef(-1);
 
   // Fresh-prop refs so the once-bound pointer handlers never read stale state.
   const edRef = useRef(ed);
   edRef.current = ed;
-  const pxPerBeatRef = useRef(pxPerBeat);
-  pxPerBeatRef.current = pxPerBeat;
-  const layoutRef = useRef(layout);
-  layoutRef.current = layout;
 
-  const doc = ed.doc;
   const resolution = doc?.resolution || 192;
-  const pxPerTick = pxPerBeat / resolution;
   const theme = useAppTheme();
 
   // The stem picked on the stage, drawn faintly behind the rows.
@@ -325,25 +334,10 @@ export default function DrumRoll({ project, ed, highwayRef, active }) {
     const scrollLeft = scrollLeftRef.current;
     const ppt = pxPerBeatRef.current / activeDoc.resolution;
     const viewW = container.clientWidth || 1;
-    const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.floor(viewW * dpr);
-    canvas.height = Math.floor(L.totalH * dpr);
-    canvas.style.width = `${viewW}px`;
-    canvas.style.height = `${L.totalH}px`;
-    canvas.style.left = `${scrollLeft}px`;
-    const ctx = canvas.getContext("2d");
+    const ctx = sizeRollCanvas(canvas, viewW, L.totalH, scrollLeft);
     if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const app = canvas.closest(".ac-app");
-    const dark = app?.dataset.theme === "dark";
-    const vars = getComputedStyle(app || document.documentElement);
-    const surface = vars.getPropertyValue("--surface").trim() || (dark ? "#313a52" : "#f7f7ff");
-    const surface2 = vars.getPropertyValue("--surface-2").trim() || (dark ? "#3d4761" : "#e3e7f4");
-    const border = vars.getPropertyValue("--border").trim() || (dark ? "#505a76" : "#a7b2d4");
-    const borderSoft = vars.getPropertyValue("--border-soft").trim() || (dark ? "#404b66" : "#c7cfe7");
-    const textDim = vars.getPropertyValue("--text-dim").trim() || (dark ? "#aeb6cc" : "#535a7c");
-    const purple = vars.getPropertyValue("--purple").trim() || (dark ? "#92a3d3" : "#4a4585");
-    const orange = vars.getPropertyValue("--orange").trim() || "#ea76cb";
+    const c = readRollColors(canvas);
+    const { dark, borderSoft, purple, orange } = c;
 
     const toX = (tick) => tick * ppt - scrollLeft;
     const startTick = scrollLeft / ppt;
@@ -351,57 +345,11 @@ export default function DrumRoll({ project, ed, highwayRef, active }) {
     const sel = e.selectedSet;
     const drag = dragRef.current;
 
-    ctx.clearRect(0, 0, viewW, L.totalH);
-    const bgGrad = ctx.createLinearGradient(0, 0, 0, L.editorH);
-    bgGrad.addColorStop(0, dark ? "#252d40" : surface);
-    bgGrad.addColorStop(1, surface2);
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(0, 0, viewW, L.editorH);
-
-    // Row backgrounds, as guitar's lanes.
-    for (let row = 0; row < 5; row += 1) {
-      const y = L.rulerH + row * L.rowH;
-      ctx.fillStyle = row % 2 === 0
-        ? (dark ? "rgba(255,255,255,0.018)" : "rgba(255,255,255,0.22)")
-        : (dark ? "rgba(255,255,255,0.045)" : "rgba(74,69,133,0.035)");
-      ctx.fillRect(0, y, viewW, L.rowH);
-      ctx.strokeStyle = alpha(borderSoft, dark ? 0.6 : 0.75);
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(0, y + L.rowH - 0.5);
-      ctx.lineTo(viewW, y + L.rowH - 0.5);
-      ctx.stroke();
-    }
+    paintBackdrop(ctx, c, viewW, L, L.rowH);
 
     drawStemWave(ctx, stemRef.current, stemStyleRef.current, activeDoc.tempoMap, toX, startTick, endTick, L.rulerH, 5 * L.rowH, dark);
 
-    // Grid lines (snap subdivisions, beats, bars).
-    const snapStep = snapTicks(activeDoc.resolution, e.snap);
-    const drawGridLines = (step, color) => {
-      if (!step || step * ppt < 4) return;
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 1;
-      const first = Math.floor(startTick / step) * step;
-      ctx.beginPath();
-      for (let tick = first; tick <= endTick; tick += step) {
-        const x = Math.round(toX(tick)) + 0.5;
-        ctx.moveTo(x, L.rulerH);
-        ctx.lineTo(x, L.editorH);
-      }
-      ctx.stroke();
-    };
-    if (snapStep && snapStep < activeDoc.resolution) drawGridLines(snapStep, dark ? "rgba(255,255,255,0.035)" : "rgba(74,69,133,0.035)");
-    drawGridLines(activeDoc.resolution, dark ? "rgba(255,255,255,0.075)" : "rgba(74,69,133,0.065)");
-    ctx.strokeStyle = alpha(purple, dark ? 0.42 : 0.28);
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    for (const barTick of e.bars) {
-      if (barTick < startTick - 1 || barTick > endTick + 1) continue;
-      const x = Math.round(toX(barTick)) + 0.5;
-      ctx.moveTo(x, L.rulerH);
-      ctx.lineTo(x, L.editorH);
-    }
-    ctx.stroke();
+    paintGrid(ctx, c, toX, startTick, endTick, ppt, activeDoc.resolution, snapTicks(activeDoc.resolution, e.snap), e.bars, L.rulerH, L.editorH);
 
     // Strips: star power, drum fills, solos. A block also washes the rows
     // above it, so what it covers reads at a glance.
@@ -548,144 +496,27 @@ export default function DrumRoll({ project, ed, highwayRef, active }) {
     }
 
     // Box select.
-    if (drag?.kind === "boxSelect") {
-      const x = Math.min(drag.startX, drag.curX);
-      const y = Math.max(L.rulerH, Math.min(drag.startY, drag.curY));
-      const w = Math.abs(drag.curX - drag.startX);
-      const h = Math.max(0, Math.min(L.spY, Math.max(drag.startY, drag.curY)) - y);
-      if (w > 0 && h > 0) {
-        ctx.fillStyle = alpha(purple, dark ? 0.16 : 0.12);
-        ctx.fillRect(x, y, w, h);
-        ctx.strokeStyle = alpha(purple, dark ? 0.92 : 0.72);
-        ctx.lineWidth = 1.5;
-        ctx.setLineDash([5, 4]);
-        ctx.strokeRect(Math.round(x) + 0.5, Math.round(y) + 0.5, Math.round(w), Math.round(h));
-        ctx.setLineDash([]);
-      }
-    }
+    if (drag?.kind === "boxSelect") paintBoxSelect(ctx, c, drag, L.rulerH, L.spY);
 
     // Ruler: section row on top, bar numbers below.
-    ctx.fillStyle = dark ? "rgba(35,42,59,0.97)" : "rgba(247,247,255,0.97)";
-    ctx.fillRect(0, 0, viewW, L.rulerH);
-    ctx.strokeStyle = alpha(border, 0.55);
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(0, L.rulerH - 0.5);
-    ctx.lineTo(viewW, L.rulerH - 0.5);
-    ctx.moveTo(0, SECTION_ROW_H + BAR_ROW_H - 0.5);
-    ctx.lineTo(viewW, SECTION_ROW_H + BAR_ROW_H - 0.5);
-    ctx.stroke();
-
-    ctx.font = "700 11px Inter, system-ui, sans-serif";
-    for (const section of e.sections) {
-      const x1 = toX(section.startTick);
-      const x2 = toX(section.endTick);
-      if (x2 < 0 || x1 > viewW) continue;
-      const left = Math.max(x1 + 2, 0);
-      const width = Math.max(0, x2 - 2 - left);
-      ctx.fillStyle = alpha(section.color, dark ? 0.32 : 0.26);
-      drawRoundRect(ctx, left, 3, width, SECTION_ROW_H - 5, 7);
-      if (width > 30) {
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(left, 0, width - 6, SECTION_ROW_H);
-        ctx.clip();
-        ctx.fillStyle = dark ? "#e8ecfa" : "#2b2f4d";
-        ctx.fillText(section.name, left + 8, 16);
-        ctx.restore();
-      }
-    }
-
-    // Bar numbers; thin out when bars get narrow.
-    const barW = (e.bars[1] - e.bars[0] || activeDoc.resolution * 4) * ppt;
-    const every = barW >= 34 ? 1 : barW >= 16 ? 2 : barW >= 8 ? 4 : 8;
-    ctx.font = "600 10px 'JetBrains Mono', ui-monospace, monospace";
-    ctx.fillStyle = textDim;
-    e.bars.forEach((barTick, index) => {
-      if (index % every) return;
-      const x = toX(barTick);
-      if (x < -40 || x > viewW + 4) return;
-      ctx.fillText(String(index + 1), x + 4, SECTION_ROW_H + 15);
-    });
+    paintRulerBase(ctx, c, viewW);
+    paintSections(ctx, c, e.sections, toX, viewW, null);
+    paintBarNumbers(ctx, c, e.bars, toX, viewW, startBarNumbers(ctx, e.bars, activeDoc.resolution, ppt));
 
     // The loop's bracket along the bottom of the bar row.
-    if (e.loop) {
-      const x1 = toX(e.loop.startTick);
-      const x2 = toX(e.loop.endTick);
-      if (x2 >= 0 && x1 <= viewW) {
-        ctx.fillStyle = orange;
-        ctx.fillRect(x1, SECTION_ROW_H + BAR_ROW_H - 3, x2 - x1, 3);
-        ctx.fillRect(x1, SECTION_ROW_H + 4, 2, BAR_ROW_H - 4);
-        ctx.fillRect(x2 - 2, SECTION_ROW_H + 4, 2, BAR_ROW_H - 4);
-      }
-    }
+    if (e.loop) paintLoopBracket(ctx, e.loop, toX, viewW, orange);
 
     // Playhead.
     const time = highwayRef.current?.getTime?.() ?? 0;
     drawnTimeRef.current = time;
-    const px = toX(activeDoc.tempoMap.secondsToTick(time));
-    if (px >= 0 && px <= viewW) {
-      ctx.strokeStyle = orange;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(px, SECTION_ROW_H);
-      ctx.lineTo(px, L.editorH);
-      ctx.stroke();
-      ctx.fillStyle = orange;
-      ctx.beginPath();
-      ctx.moveTo(px - 6, SECTION_ROW_H);
-      ctx.lineTo(px + 6, SECTION_ROW_H);
-      ctx.lineTo(px, SECTION_ROW_H + 8);
-      ctx.fill();
-    }
+    paintPlayhead(ctx, c, toX(activeDoc.tempoMap.secondsToTick(time)), viewW, L.editorH);
   }, [highwayRef]);
-
-  const scheduleDraw = useCallback(() => {
-    if (rafRef.current) return;
-    rafRef.current = requestAnimationFrame(() => {
-      rafRef.current = 0;
-      draw();
-    });
-  }, [draw]);
-
-  const reportView = useCallback(() => {
-    const container = containerRef.current;
-    const activeDoc = edRef.current.doc;
-    if (!container || !activeDoc) return;
-    const ppt = pxPerBeatRef.current / activeDoc.resolution;
-    edRef.current.setView({ startTick: container.scrollLeft / ppt, endTick: (container.scrollLeft + container.clientWidth) / ppt });
-  }, []);
+  drawRef.current = draw;
 
   // Redraw on any state that affects the picture.
   useEffect(() => {
     scheduleDraw();
   }, [stems.stemGraph, stemStyle, doc, ed.hits, ed.ranges, ed.selected, ed.snap, ed.loop, ed.bars, ed.sections, pxPerBeat, layout, theme, scheduleDraw]);
-  useEffect(() => {
-    reportView();
-  }, [pxPerBeat, layout, doc, reportView]);
-
-  useEffect(() => {
-    const root = rootRef.current;
-    if (!root || typeof ResizeObserver === "undefined") return undefined;
-    const observer = new ResizeObserver(() => {
-      const rowH = rowsForViewport(window.innerHeight);
-      setLayout((prev) => (prev.rowH === rowH ? prev : layoutFor(rowH)));
-      scheduleDraw();
-      reportView();
-    });
-    observer.observe(root);
-    return () => observer.disconnect();
-  }, [scheduleDraw, reportView, doc]);
-
-  // Open at about four bars of 4/4 across: closer than guitar's roll, so a
-  // 16th-note groove has room between its hits.
-  const fittedRef = useRef(false);
-  useEffect(() => {
-    const container = containerRef.current;
-    if (fittedRef.current || !container?.clientWidth) return;
-    fittedRef.current = true;
-    setPxPerBeat(Math.max(48, Math.min(140, Math.round(container.clientWidth / 16))));
-  });
 
   // The playhead follows the stage every frame, and the roll follows the
   // playhead while it plays.
@@ -710,66 +541,7 @@ export default function DrumRoll({ project, ed, highwayRef, active }) {
     return () => cancelAnimationFrame(raf);
   }, [active, doc, highwayRef, draw]);
 
-  const onScroll = useCallback(() => {
-    scrollLeftRef.current = containerRef.current?.scrollLeft || 0;
-    scheduleDraw();
-    reportView();
-  }, [scheduleDraw, reportView]);
-
-  useImperativeHandle(ed.rollApiRef, () => ({
-    scrollToTick(tick, align = "center") {
-      const container = containerRef.current;
-      if (!container) return;
-      const offset = align === "start" ? container.clientWidth * 0.12 : container.clientWidth / 2;
-      container.scrollLeft = Math.max(0, tick * pxPerTick - offset);
-    },
-    // A hit picked on the stage comes into view on the roll.
-    reveal(tick) {
-      const container = containerRef.current;
-      if (!container) return;
-      const px = tick * pxPerTick;
-      if (px < container.scrollLeft + 30 || px > container.scrollLeft + container.clientWidth - 30) {
-        container.scrollTo({ left: Math.max(0, px - container.clientWidth * 0.3), behavior: "smooth" });
-      }
-    },
-    zoom(factor) {
-      setPxPerBeat((v) => Math.max(12, Math.min(260, Math.round(v * factor))));
-    },
-  }), [pxPerTick]);
-
-  // A plain wheel scrolls the roll sideways; Ctrl/Cmd + wheel zooms around
-  // the pointer.
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return undefined;
-    const onWheel = (e) => {
-      if (!e.ctrlKey && !e.metaKey) {
-        if (e.shiftKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
-        e.preventDefault();
-        container.scrollLeft += e.deltaMode === 1 ? e.deltaY * 32 : e.deltaY;
-        return;
-      }
-      e.preventDefault();
-      const rect = container.getBoundingClientRect();
-      const offsetX = e.clientX - rect.left;
-      const res = edRef.current.doc?.resolution || 192;
-      const anchorTick = (container.scrollLeft + offsetX) / (pxPerBeatRef.current / res);
-      const next = Math.max(12, Math.min(260, Math.round(pxPerBeatRef.current * (e.deltaY < 0 ? 1.15 : 1 / 1.15))));
-      setPxPerBeat(next);
-      requestAnimationFrame(() => {
-        container.scrollLeft = Math.max(0, anchorTick * (next / res) - offsetX);
-      });
-    };
-    container.addEventListener("wheel", onWheel, { passive: false });
-    return () => container.removeEventListener("wheel", onWheel);
-  }, [doc]);
-
   // ---- pointer interactions ----
-  const toLocal = (e) => {
-    const rect = canvasRef.current.getBoundingClientRect();
-    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
-  };
-
   const hitAtPoint = (x, y) => {
     const e = edRef.current;
     const region = regionAtY(layoutRef.current, y);

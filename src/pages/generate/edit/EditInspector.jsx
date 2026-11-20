@@ -37,7 +37,7 @@ function runTime(at) {
 }
 
 export default function EditInspector({ project, ws }) {
-  const { editor, setEditorSnap, statusMsg, busyAction } = project;
+  const { statusMsg, busyAction } = project;
   // statusMsg stays put on the Generate rail; here it clears itself.
   const [toast, setToast] = useState("");
   useEffect(() => {
@@ -85,8 +85,8 @@ export default function EditInspector({ project, ws }) {
         <NotesTab
           bars={ws.bars}
           selectedNotes={ws.selectedNotes}
-          snap={editor.snap}
-          onSnap={setEditorSnap}
+          snap={ws.snap}
+          onSnap={ws.setSnap}
           onNoteAction={ws.noteAction}
         />
       )}

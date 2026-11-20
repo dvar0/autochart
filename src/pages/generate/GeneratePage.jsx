@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import useCoverAccent from "../../hooks/useCoverAccent.js";
 import { coverArtSeed } from "../../lib/coverArt/render.js";
 import useGenerateProject from "./useGenerateProject.js";
 import useParts from "./parts.jsx";
 import { PartEditRail, PartEditTimeline } from "./DrumStage.jsx";
 import { FINAL_SLOT_ORDER, getVersionDifficulty } from "../../services/finalChart.js";
-import ProjectBar from "./ProjectBar.jsx";
+import ProjectBar, { useSettledSeed } from "./ProjectBar.jsx";
 import PreviewStage from "./PreviewStage.jsx";
 import TakesDeck from "./TakesDeck.jsx";
 import Console from "./Console.jsx";
@@ -47,11 +47,7 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
   const { title, artist } = project.details || {};
   const named = Boolean(project.songId || project.sourceAudioFile) && Boolean(title || artist);
   const seed = named ? coverArtSeed(title, artist) : null;
-  const [tintSeed, setTintSeed] = useState(seed);
-  useEffect(() => {
-    const timer = setTimeout(() => setTintSeed(seed), 400);
-    return () => clearTimeout(timer);
-  }, [seed]);
+  const tintSeed = useSettledSeed(seed, true);
   const { tint } = useCoverAccent({ cover: project.albumUrl, artSeed: tintSeed }, theme);
 
   // A project begun from the web Start page arrives with its song file. (Under

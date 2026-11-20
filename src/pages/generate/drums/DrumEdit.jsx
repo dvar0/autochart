@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { DRUM_COLORS, KICK_COLOR } from "../../../data/notePalette.js";
 import { I } from "../../../icons.jsx";
 import { msg, t, tn } from "../../../i18n/index.js";
@@ -7,7 +7,7 @@ import EditOverview from "../edit/EditOverview.jsx";
 import { SNAP_OPTIONS } from "../edit/EditInspector.jsx";
 import WorkTabs from "../WorkTabs.jsx";
 import DrumRoll from "./DrumRoll.jsx";
-import { fmtTime } from "../useGenerateProject.js";
+import { EditToolbar, useHighwayClock, useNudge } from "../edit/editFrame.jsx";
 
 // The drums Edit tab: the guitar editor's layout (toolbar and roll under the
 // stage, tools in the rail) with a row for each pad and the kick, and tools
@@ -29,22 +29,7 @@ function overviewDoc(ed) {
 }
 
 export function DrumEditTimeline({ project, ed, highwayRef, active }) {
-  const [clock, setClock] = useState({ time: 0, playing: false, duration: 0 });
-  // The stage's clock: the time, whether it plays, and its length.
-  useEffect(() => {
-    if (!active) return undefined;
-    let raf = 0;
-    const frame = () => {
-      raf = requestAnimationFrame(frame);
-      const h = highwayRef.current;
-      const time = h?.getTime?.() ?? 0;
-      const playing = Boolean(h?.isPlaying?.());
-      const duration = h?.getProgress?.()?.duration || 0;
-      setClock((now) => (Math.abs(now.time - time) < 0.02 && now.playing === playing && now.duration === duration ? now : { time, playing, duration }));
-    };
-    raf = requestAnimationFrame(frame);
-    return () => cancelAnimationFrame(raf);
-  }, [active, highwayRef]);
+  const clock = useHighwayClock(highwayRef, active);
 
   const doc = useMemo(() => overviewDoc(ed), [ed.doc, ed.hits, ed.take]); // eslint-disable-line react-hooks/exhaustive-deps
   const loops = useMemo(() => (ed.loop ? [ed.loop] : []), [ed.loop]);
@@ -53,70 +38,49 @@ export function DrumEditTimeline({ project, ed, highwayRef, active }) {
 
   return (
     <section className="edit-timeline drum-edit-timeline">
-      <div className="edit-toolbar">
-        <div className="edit-transport">
-          <button className="transport-btn" onClick={ed.togglePlay} disabled={!ed.doc} title={t("Play / pause (Space)")}>
-            {clock.playing ? <><I.pause aria-hidden="true" /> {t("Pause")}</> : <><I.play aria-hidden="true" /> {t("Play")}</>}
-          </button>
-          <button
-            className={"transport-btn ghost edit-loop" + (ed.loopOn ? " on" : "")}
-            onClick={ed.toggleLoop}
-            disabled={!ed.canLoop}
-            aria-pressed={ed.loopOn}
-            title={ed.selectedHits.length ? t("Loop the bars you picked (L)") : t("Loop the section the playhead is in (L)")}
-          >
-            <I.loop aria-hidden="true" /> {t("Loop")}
-          </button>
-          <span className="transport-time">{fmtTime(clock.time)}</span>
-        </div>
-
-        <div className="edit-map">
-          {doc ? (
-            <EditOverview
-              doc={doc}
-              bars={ed.bars}
-              sections={ed.sections}
-              regions={[]}
-              pending={null}
-              loops={loops}
-              activeLoop={0}
-              view={ed.view}
-              playheadTick={playheadTick}
-              endTick={ed.songEndTick}
-              onScrub={ed.scrub}
-              onSection={(section) => ed.focusTick(section.startTick)}
-              laneColors={mapColors}
-              openColor={KICK_COLOR}
-            />
-          ) : (
-            <div className="song-map drum-map-empty" aria-hidden="true" />
-          )}
-          <span className="transport-time">{fmtTime(clock.duration || ed.take?.meta?.durationSec)}</span>
-        </div>
-
-        <div className="edit-view-controls">
-          <div className="edit-zoom">
-            <button onClick={() => ed.rollApiRef.current?.zoom(0.8)} disabled={!ed.doc} aria-label={t("Zoom out")} title={t("Zoom out (−)")}><I.minus /></button>
-            <button onClick={() => ed.rollApiRef.current?.zoom(1.25)} disabled={!ed.doc} aria-label={t("Zoom in")} title={t("Zoom in (+)")}><I.plus /></button>
-          </div>
-          <div className="edit-menu-wrap" onPointerDown={(e) => e.stopPropagation()}>
-            <button
-              className="edit-icon-btn"
-              onClick={() => ed.setHelpOpen((v) => !v)}
-              aria-expanded={ed.helpOpen}
-              aria-label={t("Mouse and keys")}
-              title={t("Mouse and keys")}
-            >
-              ?
-            </button>
-            {ed.helpOpen && <DrumHelp />}
-          </div>
-          <div className="edit-history">
-            <button onClick={ed.undo} disabled={!ed.canUndo} title={t("Undo (Ctrl+Z)")}><I.undo aria-hidden="true" /> {t("Undo")}</button>
-            <button onClick={ed.redo} disabled={!ed.canRedo} title={t("Redo (Ctrl+Shift+Z)")}><I.redo aria-hidden="true" /> {t("Redo")}</button>
-          </div>
-        </div>
-      </div>
+      <EditToolbar
+        playing={clock.playing}
+        onPlay={ed.togglePlay}
+        playDisabled={!ed.doc}
+        loop={{
+          on: ed.loopOn,
+          onClick: ed.toggleLoop,
+          disabled: !ed.canLoop,
+          title: ed.selectedHits.length ? t("Loop the bars you picked (L)") : t("Loop the section the playhead is in (L)"),
+          label: t("Loop"),
+        }}
+        time={clock.time}
+        duration={clock.duration || ed.take?.meta?.durationSec}
+        map={doc ? (
+          <EditOverview
+            doc={doc}
+            bars={ed.bars}
+            sections={ed.sections}
+            regions={[]}
+            pending={null}
+            loops={loops}
+            activeLoop={0}
+            view={ed.view}
+            playheadTick={playheadTick}
+            endTick={ed.songEndTick}
+            onScrub={ed.scrub}
+            onSection={(section) => ed.focusTick(section.startTick)}
+            laneColors={mapColors}
+            openColor={KICK_COLOR}
+          />
+        ) : (
+          <div className="song-map drum-map-empty" aria-hidden="true" />
+        )}
+        zoom={{
+          out: () => ed.rollApiRef.current?.zoom(0.8),
+          in: () => ed.rollApiRef.current?.zoom(1.25),
+          disabled: !ed.doc,
+          outTitle: t("Zoom out (−)"),
+          inTitle: t("Zoom in (+)"),
+        }}
+        help={{ open: ed.helpOpen, toggle: () => ed.setHelpOpen((v) => !v), content: <DrumHelp /> }}
+        history={{ undo: ed.undo, redo: ed.redo, canUndo: ed.canUndo, canRedo: ed.canRedo }}
+      />
 
       <div className="edit-roll drum-edit-roll">
         <DrumRoll project={project} ed={ed} highwayRef={highwayRef} active={active} />
@@ -201,12 +165,6 @@ const TOOL_TIPS = {
   solo: msg("A solo over these hits"),
   quantize: msg("Move these hits onto the grid"),
 };
-
-function useNudge() {
-  const [nudge, setNudge] = useState(0);
-  const needs = (ready, run) => () => (ready ? run() : setNudge((n) => n + 1));
-  return [nudge, needs];
-}
 
 export function DrumEditRail({ project, ed }) {
   const [nudge, needsSelection] = useNudge();

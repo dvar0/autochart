@@ -18,8 +18,7 @@ import { parseChart } from "../../../lib/chart/parseChart.js";
 import { snapTicks } from "../edit/chartEditor.js";
 import useStagePlacing from "../useStagePlacing.js";
 import { barEndTick, barIndexAt, buildBarGrid, sectionsFromDoc } from "../edit/editRegions.js";
-
-const HISTORY_CAP = 100;
+import { pushHistory, travelHistory } from "../edit/editFrame.jsx";
 
 const SECTION_EVENT = /^section\s/i;
 
@@ -117,8 +116,7 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
   const selectedSet = useMemo(() => new Set(selected), [selected]);
   const selectedHits = useMemo(() => hits.filter((hit) => selectedSet.has(hit.id)), [hits, selectedSet]);
 
-  const snap = project.editor.snap;
-  const setSnap = project.setEditorSnap;
+  const [snap, setSnap] = useState("1/16");
 
   const durationSec = take?.meta?.durationSec || 0;
   const songEndTick = useMemo(() => {
@@ -183,13 +181,7 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     if (!next || next === state.doc) return false;
     const text = writeDrumDoc(state.text, difficulty, next);
     const id = saveDrums(source, text);
-    const updated = {
-      key: `${id || source.id}:${difficulty}`,
-      text: state.text,
-      doc: next,
-      past: [...state.past, state.doc].slice(-HISTORY_CAP),
-      future: [],
-    };
+    const updated = pushHistory(state, next, `${id || source.id}:${difficulty}`);
     sessionRef.current = updated;
     setSession(updated);
     // Hits that are gone leave the selection.
@@ -205,13 +197,7 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     if (!from.length || !source || state.key !== `${source.id}:${difficulty}`) return;
     const target = from[from.length - 1];
     const id = saveDrums(source, writeDrumDoc(state.text, difficulty, target));
-    const updated = {
-      key: `${id || source.id}:${difficulty}`,
-      text: state.text,
-      doc: target,
-      past: back ? state.past.slice(0, -1) : [...state.past, state.doc],
-      future: back ? [...state.future, state.doc] : state.future.slice(0, -1),
-    };
+    const updated = travelHistory(state, back, `${id || source.id}:${difficulty}`);
     sessionRef.current = updated;
     setSession(updated);
     const alive = new Set(target.hits.map((hit) => hit.id));
