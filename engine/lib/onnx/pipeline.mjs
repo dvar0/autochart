@@ -11,19 +11,20 @@ import { mdStage, loadMdBeatSessions, detectMdBeats } from "./mdBeat.mjs";
 import { CHANNEL_ORDER, DEFAULT_REF_ONLY_MIXES, loadMelSession, runMelGraph, buildBeatMel, stemMelTables } from "./buildBeatMel.mjs";
 import { melRecipe, tableChannels, roundMelTables } from "./melTables.mjs";
 import { computePrefixBias } from "./prefixTables.mjs";
-import { loadEncoderSessions, loadDecoderSession, generate, makeRng } from "./transcribe.mjs";
+import { loadEncoderSessions, loadDecoderSession, runEncoder, generate, makeRng, disposeGpuTensor } from "./transcribe.mjs";
 import { generateWithForcedSolo } from "./forceSolo.mjs";
 import * as stream from "./chartEventStream.mjs";
 import { BEAT_DIFFUSION_ROLES, BeatDiffusionDecoder, beatDiffusionStage, encodeAudio, encodeAudioOutputs, loadBeatDiffusion } from "./beatDiffusion.mjs";
 import { audioFeatures, eventCounts, loadSectionModel, sectionModelStage, v2Lane, writeSections } from "./sectionModel.mjs";
 import { LANE_VOCAB_KEYS, barStartBeats, beatNotes, decodeStarPower, joinStream, laneMarks, laneStarPhrases, mergeLanes, splitBeatStream, starPowerChartLines } from "./beatLanes.mjs";
-import { readBeatDiffusionStream } from "./chartTokens.mjs";
-import { disposeGpuTensor } from "./transcribe.mjs";
+import { readBeatDiffusionStream, readChartStream, encodeStream, spliceTrackNotes } from "./chartTokens.mjs";
+import { loadFimDecoderSession, inpaint as runFimInpaint, fillEvents } from "./inpaint.mjs";
 import { stemLevels, framePower, melStemLevels } from "./songMap.mjs";
 import { separateMelStudent, studentRecipe, loadStudentSession, usesMelStudent } from "./stemStudent.mjs";
 import { averageMono } from "./resample.mjs";
 import { partTrackSection } from "../../../shared/chartWriter.js";
-import { NPS_BIN_COUNT, npsBin } from "../transcriberSettings.mjs";
+import { sourceChartBeatGrid } from "../chartTiming.mjs";
+import { NPS_BIN_COUNT, SOURCE_CHART_DETECTOR, npsBin } from "../transcriberSettings.mjs";
 import {
   DRUM_INSTRUMENT, DRUM_VOCAB_KEYS, drumBeatHits, drumBoardNotes, drumChartText, drumDifficultyToken, drumHitCount, drumNoteLines,
   isDrumModel, splitDrumStream,
@@ -34,7 +35,9 @@ import {
 } from "./vocalTokens.mjs";
 import { isVocalLmModel, lmEvents, writeVocalTake } from "./vocalLm.mjs";
 
+export const TRANSCRIBER_RATE = 22050;
 const VOCAB_KEYS = ["DIFF_BASE", "DESC_BASE", "N_DESCRIPTORS", "DESCRIPTOR_BIN_COUNT", "VOCAB_SIZE"];
+const ZERO_DECODE_ISSUES = Object.freeze({ orphanModifiers: 0, orphanPositions: 0, notesWithoutPosition: 0, duplicatePositions: 0 });
 
 // Demucs over stereo audio at orch.sampleRate. Returns the folded stems.
 // onStems gets each finished stretch's stem levels (songMap.mjs).
@@ -112,6 +115,40 @@ export function beatDetectorFor(manifest, requested = null) {
 
 export const BEAT_DETECTOR_IDS = Object.freeze({ beat_this: "beat_this_ft_v4_onnx", md: "md_beat_this_v1_onnx" });
 
+function detectedBeats(detected, { smooth, detector }) {
+  const activeBeatTimes = smooth ? detected.beatTimes : detected.rawBeatTimes;
+  return {
+    beatTimes: Float64Array.from(activeBeatTimes),
+    downbeatTimes: Float64Array.from(detected.downbeatTimes),
+    rawBeatTimes: Float64Array.from(detected.rawBeatTimes),
+    smoothedBeatTimes: smooth ? Float64Array.from(detected.beatTimes) : new Float64Array(0),
+    nLeadIn: smooth ? detected.nLeadIn : 0,
+    tempoBpm: medianBpm(activeBeatTimes),
+    timingMode: smooth ? "smoothed" : "raw",
+    detector,
+    syncLines: null,
+  };
+}
+
+// Timing straight from an imported chart's [SyncTrack], shared by desktop and web.
+export function sourceChartBeats(chartText, audioDuration) {
+  const grid = sourceChartBeatGrid(chartText, { audioDuration });
+  const beatTimes = Float64Array.from(grid.beatTimes);
+  return {
+    beatTimes,
+    downbeatTimes: Float64Array.from(grid.downbeatTimes),
+    rawBeatTimes: beatTimes,
+    smoothedBeatTimes: new Float64Array(0),
+    nLeadIn: 0,
+    tempoBpm: medianBpm(beatTimes),
+    timingMode: "source-chart",
+    detector: SOURCE_CHART_DETECTOR,
+    syncLines: grid.syncLines,
+    resolution: grid.resolution,
+    offset: grid.offset,
+  };
+}
+
 // Beat This over mono audio at the beat stage's rate (22.05 kHz).
 // detector: "beat_this" or "md" (see beatDetectorFor).
 export async function detectTiming({
@@ -127,20 +164,8 @@ export async function detectTiming({
   const detected = await detectBeats(mono, manifest, sessions, orch, {
     log, smooth, onSmoothingStart, onSmoothingError, onChunk,
   });
-  const activeBeatTimes = smooth ? detected.beatTimes : detected.rawBeatTimes;
-  const timingMode = smooth ? "smoothed" : "raw";
-  const beats = {
-    beatTimes: Float64Array.from(activeBeatTimes),
-    downbeatTimes: Float64Array.from(detected.downbeatTimes),
-    rawBeatTimes: Float64Array.from(detected.rawBeatTimes),
-    smoothedBeatTimes: smooth ? Float64Array.from(detected.beatTimes) : new Float64Array(0),
-    nLeadIn: smooth ? detected.nLeadIn : 0,
-    tempoBpm: medianBpm(activeBeatTimes),
-    timingMode,
-    detector: "beat_this_ft_v4_onnx",
-    syncLines: null,
-  };
-  if (log) log(`beat: using ${timingMode} timing grid (${beats.beatTimes.length} beats)`);
+  const beats = detectedBeats(detected, { smooth, detector: BEAT_DETECTOR_IDS.beat_this });
+  if (log) log(`beat: using ${beats.timingMode} timing grid (${beats.beatTimes.length} beats)`);
   return { beats, device: executionProvider, orch };
 }
 
@@ -150,20 +175,8 @@ async function detectMdTiming({ manifest, device, mono, smooth, log, onDevice, o
   if (onDevice) onDevice(sessions.device);
   const raw = await detectMdBeats(mono, manifest, sessions, { log, onChunk });
   const detected = await finishBeats(raw.beatTimes, raw.downbeatTimes, orch, { log, smooth, onSmoothingStart, onSmoothingError });
-  const activeBeatTimes = smooth ? detected.beatTimes : detected.rawBeatTimes;
-  const timingMode = smooth ? "smoothed" : "raw";
-  const beats = {
-    beatTimes: Float64Array.from(activeBeatTimes),
-    downbeatTimes: Float64Array.from(detected.downbeatTimes),
-    rawBeatTimes: Float64Array.from(detected.rawBeatTimes),
-    smoothedBeatTimes: smooth ? Float64Array.from(detected.beatTimes) : new Float64Array(0),
-    nLeadIn: smooth ? detected.nLeadIn : 0,
-    tempoBpm: medianBpm(activeBeatTimes),
-    timingMode,
-    detector: BEAT_DETECTOR_IDS.md,
-    syncLines: null,
-  };
-  if (log) log(`beat (md): using ${timingMode} timing grid (${beats.beatTimes.length} beats)`);
+  const beats = detectedBeats(detected, { smooth, detector: BEAT_DETECTOR_IDS.md });
+  if (log) log(`beat (md): using ${beats.timingMode} timing grid (${beats.beatTimes.length} beats)`);
   return { beats, device: sessions.device, orch };
 }
 
@@ -263,6 +276,131 @@ export async function prefixBiasMaker(manifest) {
   return { prefixBiasOf, descPrefixScan };
 }
 
+function canInpaintBeatDiffusion(manifest) {
+  if (!beatDiffusionStage(manifest) || isDrumModel(manifest) || isVocalModel(manifest)) return false;
+  const modelConfig = transcriberStageOf(manifest).modelConfig || {};
+  return modelConfig.structureLane !== false
+    && (modelConfig.laneFormat || "beat") === "beat"
+    && instrumentOf(manifest) === "guitar";
+}
+
+// One check for whether a manifest can inpaint, and which path runs.
+export function requireInpaintMode(manifest, { allowFim = true, label = null } = {}) {
+  if (canInpaintBeatDiffusion(manifest)) return "beat-diffusion";
+  if (allowFim && transcriberStageOf(manifest).fim) return "fim";
+  throw new Error(label ? `${label} can't regenerate part of a chart.` : "inpaint isn't available for this model");
+}
+
+function validateChannels(modelConfig, channelOrder) {
+  if (modelConfig.inChannels != null && Number(modelConfig.inChannels) !== channelOrder.length) {
+    throw new Error(`transcription: model expects ${modelConfig.inChannels} channels but the manifest orders ${channelOrder.length}`);
+  }
+}
+
+function validateVocab(vocab, expected, label = "") {
+  const prefix = label ? `${label} model` : "model";
+  for (const [key, value] of Object.entries(expected)) {
+    if (vocab[key] != null && Number(vocab[key]) !== value) {
+      throw new Error(`transcription: ${prefix} vocab ${key}=${vocab[key]} does not match the engine (${value})`);
+    }
+  }
+}
+
+function resolveDescriptorNames(vocab, knobNames) {
+  const descNames = Array.isArray(vocab.DESCRIPTOR_NAMES) && vocab.DESCRIPTOR_NAMES.length
+    ? vocab.DESCRIPTOR_NAMES.map(String)
+    : stream.DESCRIPTOR_NAMES;
+  if (descNames.join(",") !== knobNames.join(",")) {
+    throw new Error(`transcription: model knobs (${descNames.join(", ")}) do not match generator knobs (${knobNames.join(", ")})`);
+  }
+  return descNames;
+}
+
+function knobBinsOf(descNames, primary, fallback = null) {
+  return descNames.map((name) => {
+    const raw = primary?.[name] != null ? primary[name] : fallback?.[name];
+    if (raw == null) return stream.DESC_AUTO_BIN;
+    const n = Math.trunc(Number(raw));
+    return Number.isFinite(n) ? Math.max(0, Math.min(6, n)) : stream.DESC_AUTO_BIN;
+  });
+}
+
+function resolveSyncLines(syncLines, beatTimes, resolution) {
+  return Array.isArray(syncLines) && syncLines.length
+    ? syncLines
+    : stream.beatsToSyncLines(beatTimes, resolution, 0.5);
+}
+
+function beatDiffusionDevice(model, device) {
+  return Object.values(model.sessions).map((s) => sessionDevice(s, device)).includes("cpu")
+    ? "cpu"
+    : sessionDevice(model.sessions.head, device) || device;
+}
+
+function samplerForRun(stage) {
+  const sampler = { ...(stage.sampler || {}) };
+  delete sampler.temperature;
+  delete sampler.topP;
+  return sampler;
+}
+
+function beatDiffusionPrefix({ difficulty, descNames, bins, structure, solos, npsBase, nps, guidanceScale }) {
+  const flags = stream.structurePrefixTokens(structure, { solos });
+  const npsTokens = (value) => (npsBase != null ? [npsBase + npsBin(value)] : []);
+  // The model's prefix has no BOS; the stream it returns starts with one.
+  const prefixTokens = [stream.difficultyToken(difficulty), ...bins.map((b, k) => stream.descriptorToken(k, b)), ...flags, ...npsTokens(nps)];
+  // With every knob on auto the two rows are the same, so guidance is skipped.
+  const useCfg = guidanceScale > 1.0 && (bins.some((b) => b !== stream.DESC_AUTO_BIN) || nps != null);
+  const uncondPrefixTokens = useCfg
+    ? [stream.difficultyToken(difficulty), ...descNames.map((_, k) => stream.descriptorToken(k, stream.DESC_AUTO_BIN)), ...flags, ...npsTokens(null)]
+    : null;
+  return { prefixTokens, useCfg, uncondPrefixTokens };
+}
+
+// Bar spans in ticks -> sorted, merged beat holes inside the song.
+function regionsToHoles(regions, resolution, nBeats) {
+  const holes = [];
+  const spans = (Array.isArray(regions) ? regions : [])
+    .map((r) => [Math.max(0, Math.floor(Number(r.startTick) / resolution)), Math.min(nBeats, Math.ceil(Number(r.endTick) / resolution))])
+    .filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && b > a)
+    .sort((x, y) => x[0] - y[0]);
+  for (const span of spans) {
+    const last = holes[holes.length - 1];
+    if (last && span[0] <= last[1]) last[1] = Math.max(last[1], span[1]);
+    else holes.push(span.slice());
+  }
+  if (!holes.length) throw new Error("Pick bars inside the song to regenerate.");
+  return holes;
+}
+
+function makePartialEmitter({ onPartial, nBeats, resolution, syncLines, offset, instrument = "guitar" }) {
+  let sequence = 0;
+  let lastPartialAt = 0;
+  return (progress, done, contentOf) => {
+    if (!onPartial) return;
+    const now = Date.now();
+    if (!done && now - lastPartialAt < 400) return;
+    lastPartialAt = now;
+    const { eventCount, noteLines = [], decodeIssues = ZERO_DECODE_ISSUES } = contentOf(progress);
+    sequence += 1;
+    onPartial({
+      sequence,
+      complete: done,
+      done,
+      phase: progress.phase,
+      ...(instrument !== "guitar" ? { instrument } : {}),
+      committedBeats: done ? nBeats : Math.floor(progress.fraction * nBeats),
+      totalBeats: nBeats,
+      tokenCount: 0,
+      eventCount,
+      noteLineCount: noteLines.length,
+      noteLines,
+      decodeIssues,
+      ...(sequence === 1 ? { timing: { resolution, syncLines, offset } } : {}),
+    });
+  };
+}
+
 // Mel features, prefix, then the autoregressive decode. fullMono and
 // stemMonos are 22.05 kHz mono (melTables, when stored, stand in for
 // stemMonos); beats carries the grid the chart is built on.
@@ -273,11 +411,7 @@ export async function transcribe({
   beatTimes, resolution, offset = 0, syncLines = null,
   log = null, onDevice = null, onPartial = null, onDiffusion = null,
 }) {
-  // Inpainting runs in transcribeBeatDiffusion (guitar models with a
-  // structure lane); every other model refuses it up front.
-  if (settings.inpaint && !(beatDiffusionStage(manifest) && !isDrumModel(manifest) && !isVocalModel(manifest))) {
-    throw new Error("inpaint isn't available for this model");
-  }
+  if (settings.inpaint) requireInpaintMode(manifest, { allowFim: false });
   if (isVocalLmModel(manifest)) {
     return transcribeVocalLm({
       manifest, device, settings, fullMono, stemMonos, melTables, audioDuration,
@@ -301,23 +435,12 @@ export async function transcribe({
   const maxBeats = Number(modelConfig.maxBeats || 1280);
   const channelOrder = transcriberChannels(manifest);
   const refOnlyMixes = transcriberRefMixes(manifest);
-  if (modelConfig.inChannels != null && Number(modelConfig.inChannels) !== channelOrder.length) {
-    throw new Error(`transcription: model expects ${modelConfig.inChannels} channels but the manifest orders ${channelOrder.length}`);
-  }
+  validateChannels(modelConfig, channelOrder);
   const vocab = transcriberStage.vocab || {};
   // The token layout is compiled into chartEventStream.mjs; refuse a model
   // whose manifest disagrees instead of feeding it the wrong prefix ids.
-  for (const key of VOCAB_KEYS) {
-    if (vocab[key] != null && Number(vocab[key]) !== stream[key]) {
-      throw new Error(`transcription: model vocab ${key}=${vocab[key]} does not match the engine (${stream[key]})`);
-    }
-  }
-  const descNames = Array.isArray(vocab.DESCRIPTOR_NAMES) && vocab.DESCRIPTOR_NAMES.length
-    ? vocab.DESCRIPTOR_NAMES.map(String)
-    : stream.DESCRIPTOR_NAMES;
-  if (descNames.join(",") !== knobNames.join(",")) {
-    throw new Error(`transcription: model knobs (${descNames.join(", ")}) do not match generator knobs (${knobNames.join(", ")})`);
-  }
+  validateVocab(vocab, Object.fromEntries(VOCAB_KEYS.map((key) => [key, stream[key]])));
+  const descNames = resolveDescriptorNames(vocab, knobNames);
   const descriptorTrained = Boolean(transcriberStage && transcriberStage.prefixConditioning);
 
   // Silence, or a clip shorter than a beat, leaves nothing to chart.
@@ -327,9 +450,7 @@ export async function transcribe({
   }
   const melSession = await loadMelSession(manifest, device);
   if (onDevice) onDevice(sessionDevice(melSession, device));
-  const finalSyncLines = Array.isArray(syncLines) && syncLines.length
-    ? syncLines
-    : stream.beatsToSyncLines(beatTimes, resolution, 0.5);
+  const finalSyncLines = resolveSyncLines(syncLines, beatTimes, resolution);
   if (log) log(`transcription: building beat_mel (${beatTimes.length - 1} beats, audio ${audioDuration.toFixed(1)}s)`);
   const { beatMel, beatMask, nBeats, nFramesFinal, refDb } = await buildBeatMel({
     melSession,
@@ -346,14 +467,7 @@ export async function transcribe({
   const beatMelShape = [1, nBeats, channelOrder.length, 80, 32];
   if (log) log(`transcription: beat_mel shape [${beatMelShape.join(", ")}] nFrames=${nFramesFinal} refDb=${refDb.toFixed(3)}`);
 
-  const knobs = settings.knobs || {};
-  const bins = descNames.map((name) => {
-    const v = knobs[name];
-    if (v == null) return stream.DESC_AUTO_BIN; // auto
-    const n = Math.trunc(Number(v));
-    if (!Number.isFinite(n)) return stream.DESC_AUTO_BIN;
-    return Math.max(0, Math.min(6, n));
-  });
+  const bins = knobBinsOf(descNames, settings.knobs);
   const prefixTokens = [stream.BOS_TOKEN, stream.difficultyToken(settings.difficulty)];
   for (let knex = 0; knex < descNames.length; knex += 1) {
     prefixTokens.push(stream.descriptorToken(knex, bins[knex]));
@@ -534,24 +648,11 @@ async function transcribeBeatDiffusion({
   const maxBeats = Number(modelConfig.maxBeats || 1280);
   const channelOrder = transcriberChannels(manifest);
   const refOnlyMixes = transcriberRefMixes(manifest);
-  if (modelConfig.inChannels != null && Number(modelConfig.inChannels) !== channelOrder.length) {
-    throw new Error(`transcription: model expects ${modelConfig.inChannels} channels but the manifest orders ${channelOrder.length}`);
-  }
+  validateChannels(modelConfig, channelOrder);
   const vocab = stage.vocab || {};
-  for (const key of VOCAB_KEYS) {
-    if (vocab[key] != null && Number(vocab[key]) !== stream[key]) {
-      throw new Error(`transcription: model vocab ${key}=${vocab[key]} does not match the engine (${stream[key]})`);
-    }
-  }
-  for (const [key, value] of Object.entries(LANE_VOCAB_KEYS)) {
-    if (vocab[key] != null && Number(vocab[key]) !== value) {
-      throw new Error(`transcription: model vocab ${key}=${vocab[key]} does not match the engine (${value})`);
-    }
-  }
-  const descNames = (vocab.DESCRIPTOR_NAMES || stream.DESCRIPTOR_NAMES).map(String);
-  if (descNames.join(",") !== knobNames.join(",")) {
-    throw new Error(`transcription: model knobs (${descNames.join(", ")}) do not match generator knobs (${knobNames.join(", ")})`);
-  }
+  validateVocab(vocab, Object.fromEntries(VOCAB_KEYS.map((key) => [key, stream[key]])));
+  validateVocab(vocab, LANE_VOCAB_KEYS);
+  const descNames = resolveDescriptorNames(vocab, knobNames);
   // Models trained with the NPS knob read it as the prefix's last token.
   const npsBase = vocab.NPS_BASE != null ? Number(vocab.NPS_BASE) : null;
   if (npsBase != null && vocab.NPS_AUTO_BIN != null && Number(vocab.NPS_AUTO_BIN) !== NPS_BIN_COUNT) {
@@ -560,9 +661,7 @@ async function transcribeBeatDiffusion({
 
   const melSession = await loadMelSession(manifest, device);
   if (onDevice) onDevice(sessionDevice(melSession, device));
-  const finalSyncLines = Array.isArray(syncLines) && syncLines.length
-    ? syncLines
-    : stream.beatsToSyncLines(beatTimes, resolution, 0.5);
+  const finalSyncLines = resolveSyncLines(syncLines, beatTimes, resolution);
   if (log) log(`transcription: building beat_mel (${beatTimes.length - 1} beats, audio ${audioDuration.toFixed(1)}s)`);
   const { beatMel, nBeats, nFramesFinal, refDb } = await buildBeatMel({
     melSession,
@@ -585,11 +684,8 @@ async function transcribeBeatDiffusion({
   const chartFormat = chartFormatOf(manifest);
 
   // Inpainting (dev/test): refill the holes of an existing chart's tokens with
-  // this song's audio. Structure-lane beat-diffusion guitar models only.
+  // this song's audio (eligibility already checked in transcribe).
   const inpaint = settings.inpaint || null;
-  if (inpaint && (modelConfig.structureLane === false || (modelConfig.laneFormat || "beat") !== "beat" || instrument !== "guitar")) {
-    throw new Error("inpaint isn't available for this model");
-  }
   let inpaintParts = null;
   if (inpaint) {
     inpaintParts = splitBeatStream(inpaint.tokens || []);
@@ -601,35 +697,20 @@ async function transcribeBeatDiffusion({
     }
   }
 
-  const knobs = settings.knobs || {};
-  const bins = descNames.map((name) => {
-    const v = knobs[name];
-    if (v == null) return stream.DESC_AUTO_BIN;
-    const n = Math.trunc(Number(v));
-    return Number.isFinite(n) ? Math.max(0, Math.min(6, n)) : stream.DESC_AUTO_BIN;
-  });
+  const bins = knobBinsOf(descNames, settings.knobs);
   const structure = stage.structure || null;
-  const flags = stream.structurePrefixTokens(structure, { solos: settings.solos });
   const nps = npsBase != null ? settings.nps ?? null : null;
   if (settings.nps != null && npsBase == null && log) log("transcription: this model has no NPS knob; ignored");
-  const npsTokens = (value) => (npsBase != null ? [npsBase + npsBin(value)] : []);
-  // The model's prefix has no BOS; the stream it returns starts with one.
-  const prefixTokens = [stream.difficultyToken(settings.difficulty), ...bins.map((b, k) => stream.descriptorToken(k, b)), ...flags, ...npsTokens(nps)];
-  // With every knob on auto the two rows are the same, so guidance is skipped.
-  const useCfg = settings.guidanceScale > 1.0 && (bins.some((b) => b !== stream.DESC_AUTO_BIN) || nps != null);
-  const uncondPrefixTokens = useCfg
-    ? [stream.difficultyToken(settings.difficulty), ...descNames.map((_, k) => stream.descriptorToken(k, stream.DESC_AUTO_BIN)), ...flags, ...npsTokens(null)]
-    : null;
+  const { prefixTokens, useCfg, uncondPrefixTokens } = beatDiffusionPrefix({
+    difficulty: settings.difficulty, descNames, bins, structure, solos: settings.solos, npsBase, nps, guidanceScale: settings.guidanceScale,
+  });
   if (settings.forceSolo && log) log("transcription: force-a-solo is not available for this model; ignored");
 
   const model = await loadBeatDiffusion(manifest, device, log);
-  const executionProvider = Object.values(model.sessions).map((s) => sessionDevice(s, device)).includes("cpu")
-    ? "cpu" : sessionDevice(model.sessions.head, device) || device;
+  const executionProvider = beatDiffusionDevice(model, device);
   if (onDevice) onDevice(executionProvider);
   // the take's own temperature and top-p, not the model's defaults
-  const sampler = { ...(stage.sampler || {}) };
-  delete sampler.temperature;
-  delete sampler.topP;
+  const sampler = samplerForRun(stage);
   const greedy = settings.temperature <= 0;
   // inpainting keeps the chart's own structure, so no lane writer runs
   const laneWriter = inpaint ? null : await sectionLaneWriter({ manifest, settings, structure, sampler, nBeats, barStarts, greedy, log });
@@ -637,38 +718,21 @@ async function transcribeBeatDiffusion({
     log(`transcription: beat diffusion (device=${executionProvider}, ${greedy ? "greedy" : "sampled"}, T=${settings.temperature}, top_p=${settings.topP}, seed=${settings.seed}, ${useCfg ? `CFG w=${settings.guidanceScale}` : "no CFG"}${npsBase != null ? `, NPS ${nps ?? "auto"}` : ""}, draft ${sampler.draftSteps} steps, ${sampler.reviseRounds} revisions, ${barStarts.length} bars)`);
   }
 
-  let sequence = 0;
-  let lastPartialAt = 0;
-  const emitPartial = ({ phase, fraction, beats }, done = false) => {
-    if (!onPartial) return;
-    const now = Date.now();
-    if (!done && now - lastPartialAt < 400) return;
-    lastPartialAt = now;
+  const sendPartial = makePartialEmitter({ onPartial, nBeats, resolution, syncLines: finalSyncLines, offset, instrument });
+  const emitPartial = (progress, done = false) => sendPartial(progress, done, ({ beats }) => {
     const shown = beats ? beats.map((b) => b || []) : new Array(nBeats).fill([]);
     const { events, issues } = stream.decodeTokens(joinStream(prefixTokens, shown), { chartFormat });
-    const noteLines = stream.flattenNoteLines(stream.eventsToChartNotes(events, resolution));
-    sequence += 1;
-    onPartial({
-      sequence,
-      complete: done,
-      done,
-      phase,
-      ...(instrument !== "guitar" ? { instrument } : {}),
-      committedBeats: done ? nBeats : Math.floor(fraction * nBeats),
-      totalBeats: nBeats,
-      tokenCount: 0,
+    return {
       eventCount: events.length,
-      noteLineCount: noteLines.length,
-      noteLines,
+      noteLines: stream.flattenNoteLines(stream.eventsToChartNotes(events, resolution)),
       decodeIssues: {
         orphanModifiers: issues.orphan_modifiers,
         orphanPositions: issues.orphan_positions,
         notesWithoutPosition: issues.notes_without_position,
         duplicatePositions: issues.duplicate_positions,
       },
-      ...(sequence === 1 ? { timing: { resolution, syncLines: finalSyncLines, offset } } : {}),
-    });
-  };
+    };
+  });
 
   const t0 = Date.now();
   const { states: audioStates, encoded } = await encodeAudioOutputs(model.sessions, beatMel, nBeats, channelOrder.length);
@@ -730,51 +794,40 @@ async function transcribeBeatDiffusion({
   };
 }
 
-// The Inpaint tab on a beat-diffusion model: the take's chart is read back
-// into its note and structure lanes (chartTokens.mjs readBeatDiffusionStream)
-// on the chart's own tempo map, the picked regions become beat holes, and
-// every hole is refilled `tries` times over one audio encoding. Each try is
-// scored per hole with the decoder's own likelihood (scoreBeats, averaged
-// over the hole's beats); the best try per hole wins. `regions` comes back in
-// the fill-in model's result shape: per region every try's note lines and
-// seam score, and the chosen one. knobs are the request's picks; anything it
-// leaves out falls back to the job's settings, then auto.
-export async function inpaintBeatDiffusion({
+// Regenerate (inpaint) bar spans of an existing chart on the chart's own tempo
+// map. Shared by the desktop and browser hosts for both fill-in-the-middle
+// (Fretformer 2 / Lite) and beat-diffusion models: both build the beat grid
+// and mel features, turn tick regions into merged beat holes, run `tries`
+// candidates with 150 ms throttled progress, pick the best try per hole, and
+// return the spliced chart alongside every region's tries and scores.
+export async function inpaintChart({
   manifest, device, settings, knobs = {}, knobNames, seed = settings.seed,
   chartText, difficulty, regions, tries = 1,
-  fullMono, melTables = null, audioDuration,
-  beatTimes, resolution, syncLines = null,
+  fullMono, melTables = null, label = null,
   log = null, onDevice = null, onProgress = null,
 }) {
+  const mode = requireInpaintMode(manifest, { label });
+  if (!Number.isInteger(tries) || tries < 1 || tries > 8) {
+    throw new Error(`inpaint: tries must be an integer from 1 to 8 (got ${tries})`);
+  }
   const stage = transcriberStageOf(manifest);
   const modelConfig = stage.modelConfig || {};
+  const structure = stage.structure || null;
   const channelOrder = transcriberChannels(manifest);
   const refOnlyMixes = transcriberRefMixes(manifest);
-  const instrument = instrumentOf(manifest);
-  if (isDrumModel(manifest) || isVocalModel(manifest)
-    || modelConfig.structureLane === false || (modelConfig.laneFormat || "beat") !== "beat"
-    || instrument !== "guitar") {
-    throw new Error("inpaint isn't available for this model");
-  }
   const vocab = stage.vocab || {};
-  for (const [key, value] of Object.entries(LANE_VOCAB_KEYS)) {
-    if (vocab[key] != null && Number(vocab[key]) !== value) {
-      throw new Error(`transcription: model vocab ${key}=${vocab[key]} does not match the engine (${value})`);
-    }
+  let descNames = null;
+  if (mode === "beat-diffusion") {
+    validateVocab(vocab, LANE_VOCAB_KEYS);
+    descNames = resolveDescriptorNames(vocab, knobNames);
   }
-  const descNames = (vocab.DESCRIPTOR_NAMES || stream.DESCRIPTOR_NAMES).map(String);
-  if (descNames.join(",") !== knobNames.join(",")) {
-    throw new Error(`transcription: model knobs (${descNames.join(", ")}) do not match generator knobs (${knobNames.join(", ")})`);
-  }
-  const npsBase = vocab.NPS_BASE != null ? Number(vocab.NPS_BASE) : null;
-  const structure = stage.structure || null;
-  const chartFormat = chartFormatOf(manifest);
 
+  const audioDuration = fullMono.length / TRANSCRIBER_RATE;
+  const grid = sourceChartBeatGrid(chartText, { audioDuration });
+  const resolution = grid.resolution;
+  const beatTimes = Float64Array.from(grid.beatTimes);
   const melSession = await loadMelSession(manifest, device);
-  const finalSyncLines = Array.isArray(syncLines) && syncLines.length
-    ? syncLines
-    : stream.beatsToSyncLines(beatTimes, resolution, 0.5);
-  const { beatMel, nBeats } = await buildBeatMel({
+  const { beatMel, beatMask, nBeats } = await buildBeatMel({
     melSession,
     fullMono22050: fullMono,
     stemMonos22050: {},
@@ -786,140 +839,206 @@ export async function inpaintBeatDiffusion({
     refOnlyMixes,
     log,
   });
-  const barStarts = barStartBeats(finalSyncLines, resolution, nBeats);
 
-  // Bar spans in ticks -> merged beat holes inside the song, as the fill-in path.
-  const holes = [];
-  const spans = (Array.isArray(regions) ? regions : [])
-    .map((r) => [Math.max(0, Math.floor(Number(r.startTick) / resolution)), Math.min(nBeats, Math.ceil(Number(r.endTick) / resolution))])
-    .filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && b > a)
-    .sort((x, y) => x[0] - y[0]);
-  for (const span of spans) {
-    const last = holes[holes.length - 1];
-    if (last && span[0] <= last[1]) last[1] = Math.max(last[1], span[1]);
-    else holes.push(span.slice());
-  }
-  if (!holes.length) throw new Error("Pick bars inside the song to regenerate.");
-
-  const bins = descNames.map((name) => {
-    const raw = knobs && knobs[name] != null ? knobs[name] : (settings.knobs || {})[name];
-    const n = Math.trunc(Number(raw));
-    return raw != null && Number.isFinite(n) ? Math.max(0, Math.min(6, n)) : stream.DESC_AUTO_BIN;
-  });
-  const flags = stream.structurePrefixTokens(structure, { solos: settings.solos });
-  const nps = npsBase != null ? (settings.nps ?? null) : null;
-  const npsTokens = (value) => (npsBase != null ? [npsBase + npsBin(value)] : []);
-  const prefixTokens = [stream.difficultyToken(difficulty), ...bins.map((b, k) => stream.descriptorToken(k, b)), ...flags, ...npsTokens(nps)];
-  const useCfg = settings.guidanceScale > 1.0 && (bins.some((b) => b !== stream.DESC_AUTO_BIN) || nps != null);
-  const uncondPrefixTokens = useCfg
-    ? [stream.difficultyToken(difficulty), ...descNames.map((_, k) => stream.descriptorToken(k, stream.DESC_AUTO_BIN)), ...flags, ...npsTokens(null)]
-    : null;
-
-  // the chart as the model sees it
-  const read = readBeatDiffusionStream(chartText, difficulty, { nBeats, prefix: prefixTokens, structure });
-  if (log) log(`inpaint: read the chart back as ${nBeats} beats, ${holes.length} span(s)${read.lost.starSkipsClipped ? `, ${read.lost.starSkipsClipped} star power skip(s) clipped` : ""}`);
-
-  const model = await loadBeatDiffusion(manifest, device, log);
-  const executionProvider = Object.values(model.sessions).map((s) => sessionDevice(s, device)).includes("cpu")
-    ? "cpu" : sessionDevice(model.sessions.head, device) || device;
-  if (onDevice) onDevice(executionProvider);
-  const sampler = { ...(stage.sampler || {}) };
-  delete sampler.temperature;
-  delete sampler.topP;
-  const greedy = settings.temperature <= 0;
-  const candidates = Math.max(1, Math.min(8, Math.trunc(Number(tries)) || 1));
-  // the notes are charted in the lane the model trained on when a section
-  // model wrote the markers
-  const condLanes = sectionModelStage(manifest) ? v2Lane(read.lanes) : read.lanes;
-
-  // A try's hole note lines: decode the whole refilled chart (v2 HOPO kinds
-  // and holds resolve against the notes around each hole), keep each hole's beats.
-  const linesOf = (tokens) => {
-    const { events } = stream.decodeTokens(tokens, { chartFormat });
-    return holes.map(([start, end]) => stream.flattenNoteLines(
-      stream.eventsToChartNotes(events.filter((e) => e.beat >= start && e.beat < end), resolution),
-    ));
-  };
-  const holeBeats = holes.map(([start, end]) => end - start);
-  const totalWork = holeBeats.reduce((sum, n) => sum + n, 0) * candidates;
+  const holes = regionsToHoles(regions, resolution, nBeats);
+  const holeBeats = holes.map(([a, b]) => b - a);
+  const totalWork = holeBeats.reduce((sum, n) => sum + n, 0) * tries;
   const regionOf = (hole, noteLines) => ({ startTick: hole[0] * resolution, endTick: hole[1] * resolution, noteLines });
-  const tryLines = [];
-  const trySeams = [];
-  let shown = holes.map(() => []);
   let lastSent = 0;
-  const send = (tryIndex, fraction, lines) => {
+  const shouldSend = (force = false) => {
+    if (!onProgress) return false;
     const now = Date.now();
-    if (now - lastSent < 150 && fraction < 1) return;
+    if (!force && now - lastSent < 150) return false;
     lastSent = now;
-    if (lines) shown = lines;
-    if (onProgress) onProgress({
-      done: Math.min(totalWork, Math.round(totalWork * ((tryIndex + fraction) / candidates))),
-      total: totalWork,
-      hole: 0,
-      holes: holes.length,
-      candidate: tryIndex,
-      candidates,
-      regions: holes.map((hole, h) => regionOf(hole, shown[h])),
-    });
+    return true;
   };
 
-  const t0 = Date.now();
-  const { states: audioStates } = await encodeAudioOutputs(model.sessions, beatMel, nBeats, channelOrder.length);
-  const decoder = new BeatDiffusionDecoder(model);
-  try {
-    if (log) log(`inpaint: ${holes.length} span(s) over ${nBeats} beats, ${candidates} tries each, seed ${seed}, device ${executionProvider}`);
-    for (let k = 0; k < candidates; k += 1) {
-      const { tokens, holeScores } = await decoder.inpaintScored({
-        audioStates,
-        nBeats,
-        prefix: prefixTokens,
-        uncondPrefix: uncondPrefixTokens,
-        guidanceScale: useCfg ? settings.guidanceScale : 1.0,
-        temperature: settings.temperature,
-        topP: settings.topP,
-        rng: makeRng((Number(seed) + k) >>> 0),
-        barStarts,
-        notes: read.notes,
-        lanes: read.lanes,
-        conditionLanes: condLanes,
-        holes,
-        ...sampler,
-        gumbelScale: greedy ? 0 : sampler.gumbelScale,
-        onProgress: ({ fraction, beats }) => {
-          if (!beats) return;
-          const merged = joinStream(prefixTokens, mergeLanes(beats.map((b) => b || []), read.lanes));
-          send(k, fraction, linesOf(merged));
-        },
+  let executionProvider;
+  let regionsOut;
+  let holesOut;
+  if (mode === "beat-diffusion") {
+    const finalSyncLines = resolveSyncLines(grid.syncLines, beatTimes, resolution);
+    const barStarts = barStartBeats(finalSyncLines, resolution, nBeats);
+    const npsBase = vocab.NPS_BASE != null ? Number(vocab.NPS_BASE) : null;
+    const bins = knobBinsOf(descNames, knobs, settings.knobs);
+    const nps = npsBase != null ? (settings.nps ?? null) : null;
+    const { prefixTokens, useCfg, uncondPrefixTokens } = beatDiffusionPrefix({
+      difficulty, descNames, bins, structure, solos: settings.solos, npsBase, nps, guidanceScale: settings.guidanceScale,
+    });
+    const chartFormat = chartFormatOf(manifest);
+
+    // the chart as the model sees it
+    const read = readBeatDiffusionStream(chartText, difficulty, { nBeats, prefix: prefixTokens, structure });
+    if (log) log(`inpaint: read the chart back as ${nBeats} beats, ${holes.length} span(s)${read.lost.starSkipsClipped ? `, ${read.lost.starSkipsClipped} star power skip(s) clipped` : ""}`);
+
+    const model = await loadBeatDiffusion(manifest, device, log);
+    executionProvider = beatDiffusionDevice(model, device);
+    if (onDevice) onDevice(executionProvider);
+    const sampler = samplerForRun(stage);
+    const greedy = settings.temperature <= 0;
+    // the notes are charted in the lane the model trained on when a section
+    // model wrote the markers
+    const condLanes = sectionModelStage(manifest) ? v2Lane(read.lanes) : read.lanes;
+
+    // A try's hole note lines: decode the whole refilled chart (v2 HOPO kinds
+    // and holds resolve against the notes around each hole), keep each hole's beats.
+    const linesOf = (tokens) => {
+      const { events } = stream.decodeTokens(tokens, { chartFormat });
+      return holes.map(([start, end]) => stream.flattenNoteLines(
+        stream.eventsToChartNotes(events.filter((e) => e.beat >= start && e.beat < end), resolution),
+      ));
+    };
+    const tryLines = [];
+    const trySeams = [];
+    let shown = holes.map(() => []);
+    const send = (tryIndex, fraction, lines) => {
+      if (!shouldSend(fraction >= 1)) return;
+      if (lines) shown = lines;
+      onProgress({
+        done: Math.min(totalWork, Math.round(totalWork * ((tryIndex + fraction) / tries))),
+        total: totalWork,
+        hole: 0,
+        holes: holes.length,
+        candidate: tryIndex,
+        candidates: tries,
+        regions: holes.map((hole, h) => regionOf(hole, shown[h])),
       });
-      tryLines.push(linesOf(tokens));
-      trySeams.push(holeScores);
-      send(k, 1, tryLines[tryLines.length - 1]);
+    };
+
+    const t0 = Date.now();
+    const { states: audioStates } = await encodeAudioOutputs(model.sessions, beatMel, nBeats, channelOrder.length);
+    const decoder = new BeatDiffusionDecoder(model);
+    try {
+      if (log) log(`inpaint: ${holes.length} span(s) over ${nBeats} beats, ${tries} tries each, seed ${seed}, device ${executionProvider}`);
+      for (let k = 0; k < tries; k += 1) {
+        const { tokens, holeScores } = await decoder.inpaintScored({
+          audioStates,
+          nBeats,
+          prefix: prefixTokens,
+          uncondPrefix: uncondPrefixTokens,
+          guidanceScale: useCfg ? settings.guidanceScale : 1.0,
+          temperature: settings.temperature,
+          topP: settings.topP,
+          rng: makeRng((Number(seed) + k) >>> 0),
+          barStarts,
+          notes: read.notes,
+          lanes: read.lanes,
+          conditionLanes: condLanes,
+          holes,
+          ...sampler,
+          gumbelScale: greedy ? 0 : sampler.gumbelScale,
+          onProgress: ({ fraction, beats }) => {
+            if (!beats) return;
+            const merged = joinStream(prefixTokens, mergeLanes(beats.map((b) => b || []), read.lanes));
+            send(k, fraction, linesOf(merged));
+          },
+        });
+        tryLines.push(linesOf(tokens));
+        trySeams.push(holeScores);
+        send(k, 1, tryLines[tryLines.length - 1]);
+      }
+    } finally {
+      disposeGpuTensor(audioStates);
     }
-  } finally {
-    disposeGpuTensor(audioStates);
-  }
-  const chosen = holes.map((_, h) => {
-    let best = 0;
-    for (let k = 1; k < candidates; k += 1) if (trySeams[k][h] > trySeams[best][h]) best = k;
-    return best;
-  });
-  if (log) log(`inpaint: ${candidates} tries in ${((Date.now() - t0) / 1000).toFixed(1)}s (graph calls ${JSON.stringify(decoder.calls)})`);
-  return {
-    device: executionProvider,
-    nBeats,
-    regions: holes.map(([start, end], h) => ({
+    const chosen = holes.map((_, h) => {
+      let best = 0;
+      for (let k = 1; k < tries; k += 1) if (trySeams[k][h] > trySeams[best][h]) best = k;
+      return best;
+    });
+    if (log) log(`inpaint: ${tries} tries in ${((Date.now() - t0) / 1000).toFixed(1)}s (graph calls ${JSON.stringify(decoder.calls)})`);
+    regionsOut = holes.map(([start, end], h) => ({
       startTick: start * resolution,
       endTick: end * resolution,
       chosen: chosen[h],
       tries: tryLines.map((lines, k) => ({ noteLines: lines[h], seam: trySeams[k][h] })),
-    })),
-    holes: holes.map(([startBeat, endBeat], h) => ({
+    }));
+    holesOut = holes.map(([startBeat, endBeat], h) => ({
       startBeat,
       endBeat,
       chosen: chosen[h],
       seams: trySeams.map((seams) => seams[h]),
-    })),
-    tries: candidates,
+    }));
+  } else {
+    const parsed = readChartStream(chartText, difficulty, {
+      sectionTypes: structure ? structure.SECTION_TYPES : [],
+      sectionLabels: stage.fim.sectionLabels,
+    });
+    const tokens = encodeStream(parsed.events, nBeats, {
+      difficulty,
+      solos: parsed.solos,
+      sections: parsed.sections,
+      structure,
+      sectionFlag: Boolean(structure && structure.mode === "solo_sections"),
+    });
+    const { prefixBiasOf } = await prefixBiasMaker(manifest);
+    const encoderSession = await loadEncoderSessions(manifest, device);
+    const session = await loadFimDecoderSession(manifest, device);
+    executionProvider = sessionDevice(session, device);
+    if (onDevice) onDevice(executionProvider);
+    const encoderCtx = await runEncoder(encoderSession, beatMel, beatMask, nBeats);
+
+    // Chosen fills so far, so progress shows finished holes beside the one being written.
+    const kept = [];
+    const linesOf = (fillTokens, startBeat) =>
+      stream.flattenNoteLines(stream.eventsToChartNotes(fillEvents(fillTokens, startBeat), resolution));
+    let decoded;
+    try {
+      if (log) log(`inpaint: ${holes.length} span(s) over ${nBeats} beats, ${tries} tries each, seed ${seed}, device ${executionProvider}`);
+      decoded = await runFimInpaint({
+        manifest,
+        session,
+        encoderCtx,
+        nBeats,
+        tokens,
+        holes,
+        knobs,
+        knobNames,
+        makePrefixBias: prefixBiasOf,
+        guidanceScale: settings.guidanceScale,
+        temperature: Number(stage.fim.temperature ?? settings.temperature),
+        topP: Number(stage.fim.topP ?? settings.topP),
+        rng: makeRng(seed),
+        candidates: tries,
+        onProgress: ({ hole, candidate, beats, fill }) => {
+          if (!shouldSend()) return;
+          const before = holeBeats.slice(0, hole).reduce((sum, n) => sum + n, 0) * tries;
+          onProgress({
+            done: before + candidate * holeBeats[hole] + beats,
+            total: totalWork,
+            hole,
+            holes: holes.length,
+            candidate,
+            candidates: tries,
+            regions: [...kept, regionOf(holes[hole], linesOf(fill, holes[hole][0]))],
+          });
+        },
+        onHole: (fill) => kept.push(regionOf([fill.startBeat, fill.endBeat], linesOf(fill.fills[fill.chosen], fill.startBeat))),
+        log,
+      });
+    } finally {
+      for (const t of [encoderCtx.alignedMemory, encoderCtx.crossK, encoderCtx.crossV]) disposeGpuTensor(t);
+    }
+    regionsOut = decoded.holes.map((hole) => ({
+      startTick: hole.startBeat * resolution,
+      endTick: hole.endBeat * resolution,
+      chosen: hole.chosen,
+      tries: hole.fills.map((fill, i) => ({ noteLines: linesOf(fill, hole.startBeat), seam: hole.seams[i] })),
+    }));
+    holesOut = decoded.holes.map(({ startBeat, endBeat, chosen, seams, cfg, bins }) => ({ startBeat, endBeat, chosen, seams, cfg, bins }));
+  }
+
+  return {
+    device: executionProvider,
+    nBeats,
+    chartText: spliceTrackNotes(chartText, difficulty, regionsOut.map((r) => ({ ...r, noteLines: r.tries[r.chosen].noteLines }))),
+    inpaint: {
+      difficulty,
+      resolution,
+      seed,
+      regions: regionsOut,
+      holes: holesOut,
+      tries,
+    },
   };
 }
 
@@ -941,24 +1060,15 @@ async function transcribeDrums({
   const maxBeats = Number(modelConfig.maxBeats || 1280);
   const channelOrder = transcriberChannels(manifest);
   const refOnlyMixes = transcriberRefMixes(manifest);
-  if (modelConfig.inChannels != null && Number(modelConfig.inChannels) !== channelOrder.length) {
-    throw new Error(`transcription: model expects ${modelConfig.inChannels} channels but the manifest orders ${channelOrder.length}`);
-  }
+  validateChannels(modelConfig, channelOrder);
   const vocals = isVocalModel(manifest);
   const instrument = vocals ? VOCAL_INSTRUMENT : DRUM_INSTRUMENT;
-  const vocab = stage.vocab || {};
-  for (const [key, value] of Object.entries(vocals ? VOCAL_VOCAB_KEYS : DRUM_VOCAB_KEYS)) {
-    if (vocab[key] != null && Number(vocab[key]) !== value) {
-      throw new Error(`transcription: ${instrument} model vocab ${key}=${vocab[key]} does not match the engine (${value})`);
-    }
-  }
+  validateVocab(stage.vocab || {}, vocals ? VOCAL_VOCAB_KEYS : DRUM_VOCAB_KEYS, instrument);
   const split = vocals ? splitVocalStream : splitDrumStream;
   const countOf = vocals ? (beats) => vocalNoteCount(vocalGrid(beats)) : drumHitCount;
   const melSession = await loadMelSession(manifest, device);
   if (onDevice) onDevice(sessionDevice(melSession, device));
-  const finalSyncLines = Array.isArray(syncLines) && syncLines.length
-    ? syncLines
-    : stream.beatsToSyncLines(beatTimes, resolution, 0.5);
+  const finalSyncLines = resolveSyncLines(syncLines, beatTimes, resolution);
   if (log) log(`transcription: building beat_mel (${beatTimes.length - 1} beats, audio ${audioDuration.toFixed(1)}s)`);
   const { beatMel, nBeats, nFramesFinal, refDb } = await buildBeatMel({
     melSession, fullMono22050: fullMono, stemMonos22050: stemMonos, melTables,
@@ -973,43 +1083,22 @@ async function transcribeDrums({
   const prefixTokens = [vocals ? vocalSourceToken("official") : drumDifficultyToken(settings.difficulty)];
 
   const model = await loadBeatDiffusion(manifest, device, log);
-  const executionProvider = Object.values(model.sessions).map((s) => sessionDevice(s, device)).includes("cpu")
-    ? "cpu" : sessionDevice(model.sessions.head, device) || device;
+  const executionProvider = beatDiffusionDevice(model, device);
   if (onDevice) onDevice(executionProvider);
-  const sampler = { ...(stage.sampler || {}) };
-  delete sampler.temperature;
-  delete sampler.topP;
+  const sampler = samplerForRun(stage);
   const greedy = settings.temperature <= 0;
   if (log) {
     log(`transcription: ${instrument} beat diffusion (device=${executionProvider}, ${greedy ? "greedy" : "sampled"}, T=${settings.temperature}, top_p=${settings.topP}, seed=${settings.seed}, draft ${sampler.draftSteps} steps, ${sampler.reviseRounds} revisions, ${barStarts.length} bars)`);
   }
 
-  let sequence = 0;
-  let lastPartialAt = 0;
-  const emitPartial = ({ phase, fraction, beats }, done = false) => {
-    if (!onPartial) return;
-    const now = Date.now();
-    if (!done && now - lastPartialAt < 400) return;
-    lastPartialAt = now;
+  const sendPartial = makePartialEmitter({ onPartial, nBeats, resolution, syncLines: finalSyncLines, offset, instrument });
+  const emitPartial = (progress, done = false) => sendPartial(progress, done, ({ beats }) => {
     const shown = beats ? beats.map((b) => b || []) : [];
-    const noteLines = vocals ? [] : drumNoteLines(shown, resolution);
-    sequence += 1;
-    onPartial({
-      sequence,
-      complete: done,
-      done,
-      phase,
-      instrument,
-      committedBeats: done ? nBeats : Math.floor(fraction * nBeats),
-      totalBeats: nBeats,
-      tokenCount: 0,
+    return {
       eventCount: countOf(shown),
-      noteLineCount: noteLines.length,
-      noteLines,
-      decodeIssues: { orphanModifiers: 0, orphanPositions: 0, notesWithoutPosition: 0, duplicatePositions: 0 },
-      ...(sequence === 1 ? { timing: { resolution, syncLines: finalSyncLines, offset } } : {}),
-    });
-  };
+      noteLines: vocals ? [] : drumNoteLines(shown, resolution),
+    };
+  });
 
   const t0 = Date.now();
   const audioStates = await encodeAudio(model.sessions, beatMel, nBeats, channelOrder.length);
@@ -1074,9 +1163,7 @@ async function transcribeVocalLm({
   const refOnlyMixes = transcriberRefMixes(manifest);
   const live = diffusionEvents(onDiffusion, null, vocalBoardNotes, VOCAL_INSTRUMENT);
   const melSession = await loadMelSession(manifest, device);
-  const finalSyncLines = Array.isArray(syncLines) && syncLines.length
-    ? syncLines
-    : stream.beatsToSyncLines(beatTimes, resolution, 0.5);
+  const finalSyncLines = resolveSyncLines(syncLines, beatTimes, resolution);
   if (log) log(`transcription: building beat_mel (${beatTimes.length - 1} beats, audio ${audioDuration.toFixed(1)}s)`);
   const { beatMel, nBeats, nFramesFinal, refDb, db } = await buildBeatMel({
     melSession, fullMono22050: fullMono, stemMonos22050: stemMonos, melTables,
@@ -1086,8 +1173,6 @@ async function transcribeVocalLm({
   const beatMelShape = [1, nBeats, channelOrder.length, 80, 32];
   live.plan(nBeats, beatTimes, barStartBeats(finalSyncLines, resolution, nBeats));
 
-  let sequence = 0;
-  let lastPartialAt = 0;
   // The notes written so far (slides aside, as a take counts them), from the
   // board's events: each beat's notes as it's written, then as it's placed.
   const notesAt = new Map();
@@ -1103,28 +1188,8 @@ async function transcribeVocalLm({
     }
     onDiffusion?.(event);
   };
-  const emitPartial = ({ phase, fraction }, done = false) => {
-    if (!onPartial) return;
-    const now = Date.now();
-    if (!done && now - lastPartialAt < 400) return;
-    lastPartialAt = now;
-    sequence += 1;
-    onPartial({
-      sequence,
-      complete: done,
-      done,
-      phase,
-      instrument: VOCAL_INSTRUMENT,
-      committedBeats: done ? nBeats : Math.floor(fraction * nBeats),
-      totalBeats: nBeats,
-      tokenCount: 0,
-      eventCount: noteCount,
-      noteLineCount: 0,
-      noteLines: [],
-      decodeIssues: { orphanModifiers: 0, orphanPositions: 0, notesWithoutPosition: 0, duplicatePositions: 0 },
-      ...(sequence === 1 ? { timing: { resolution, syncLines: finalSyncLines, offset } } : {}),
-    });
-  };
+  const sendPartial = makePartialEmitter({ onPartial, nBeats, resolution, syncLines: finalSyncLines, offset, instrument: VOCAL_INSTRUMENT });
+  const emitPartial = (progress, done = false) => sendPartial(progress, done, () => ({ eventCount: noteCount }));
 
   const take = await writeVocalTake({
     manifest, device, mono: fullMono, vocalDb: db.vocals, fullDb: db.full, nMels: 80, nFrames: nFramesFinal,
@@ -1293,4 +1358,85 @@ export function chartFromTokens({ tokens, structure, nBeats, resolution, syncLin
     ...(bass ? { track: partTrackSection(BASS_INSTRUMENT, difficulty) } : {}),
   });
   return { text, noteLineCount, events, issues, structureMarks };
+}
+
+export function chartMetadataOf(job) {
+  return {
+    title: String(job.title || job.metadata?.title || "Untitled").trim() || "Untitled",
+    artist: String(job.metadata?.artist || "Unknown Artist").trim() || "Unknown Artist",
+    charter: String(job.metadata?.charter || "Autochart").trim() || "Autochart",
+  };
+}
+
+export function partialChartEvent(job, partial) {
+  return {
+    type: "partial_chart",
+    schemaVersion: 1,
+    stage: "transcription",
+    songKey: job.jobId,
+    songName: job.title || job.metadata?.title || "Autochart",
+    ...partial,
+  };
+}
+
+export function buildDecoderSettings(settings, transcription) {
+  return {
+    difficulty: settings.difficulty,
+    temperature: settings.temperature,
+    topP: settings.topP,
+    seed: settings.seed,
+    guidanceScale: settings.guidanceScale,
+    knobs: settings.knobs,
+    knobsActive: settings.knobsActive,
+    descriptorTrained: transcription.descriptorTrained,
+  };
+}
+
+export function buildGenerationReport({
+  job, generatorLabel, backend, manifest, settings, transcription, chart, beats, audioDuration, timingExtra = null, extra = null,
+}) {
+  const { tokens, structure, forceSolo, forcedSolo, nBeats, descNames, bins, useCfg } = transcription;
+  return {
+    schemaVersion: 1,
+    generatorId: job.generatorId,
+    generatorLabel,
+    backend,
+    model: manifest.profileId || null,
+    difficulty: settings.difficulty,
+    temperature: settings.temperature,
+    top_p: settings.topP,
+    seed: settings.seed,
+    descriptor_knobs: transcription.descriptorTrained && descNames
+      ? Object.fromEntries(descNames.map((name, i) => [name, bins[i] === stream.DESC_AUTO_BIN ? "auto" : bins[i]]))
+      : null,
+    guidance_scale: useCfg ? settings.guidanceScale : null,
+    structure: structure
+      ? {
+          solos_flag: settings.solos,
+          force_solo: forceSolo,
+          forced_solo: forcedSolo,
+          solos: chart.structureMarks.solos,
+          sections: chart.structureMarks.sections,
+          ...(chart.structureMarks.starPower ? { star_power: chart.structureMarks.starPower } : {}),
+        }
+      : null,
+    event_count: chart.events.length,
+    note_line_count: chart.noteLineCount,
+    token_stats: {
+      n_tokens: tokens.length,
+      generation_seconds: transcription.stats?.generationSeconds,
+      n_beats: nBeats,
+    },
+    timing: {
+      detector: beats.detector || BEAT_DETECTOR_IDS.beat_this,
+      timingMode: beats.timingMode,
+      smoothing: settings.smoothing,
+      nBeats: beats.beatTimes.length - 1,
+      nLeadIn: beats.nLeadIn,
+      tempoBpm: beats.tempoBpm,
+      audioDuration,
+      ...(timingExtra || {}),
+    },
+    ...(extra || {}),
+  };
 }

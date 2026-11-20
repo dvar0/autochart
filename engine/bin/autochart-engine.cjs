@@ -5,13 +5,12 @@ const path = require("path");
 const crypto = require("crypto");
 const demucsWorkspaceSafety = require("../../electron/demucsWorkspace.cjs");
 const { inspectVerifiedFile, readVerifiedFile, removeVerifiedPath, writeVerifiedAtomic } = require("../../electron/fileSafety.cjs");
-const { createGenerationLifecycle, createResultPersistence, failureStageDetails } = require("../lib/generationStages.cjs");
+const { createGenerationLifecycle, createResultPersistence } = require("../lib/generationStages.cjs");
 const {
   chartBpms,
   chartKeyValue,
   chartResolution,
   parseChartSections,
-  sourceChartBeatGrid,
   tickToSeconds,
 } = require("../lib/chartTiming.mjs");
 const { finishProcess } = require("../lib/finishProcess.cjs");
@@ -19,14 +18,12 @@ const {
   DEFAULT_TRANSCRIBER_SETTINGS,
   MD_TIMING_DETECTOR,
   SOURCE_CHART_DETECTOR,
-  SOURCE_CHART_TIMING_DETECTOR,
-  booleanValue,
   descriptorKnobNames,
   effectiveTranscriberGeneration,
   integerValue,
   normalizeDifficulty,
   normalizeTranscriberSettings,
-  numberValue,
+  plainObject,
   textValue,
 } = require("../lib/transcriberSettings.mjs");
 
@@ -55,7 +52,6 @@ const DEFAULT_STEM_CACHE_SUBDIR = "stems";
 const STEM_CACHE_SUBDIR_RE = /^stems_[a-z0-9_]{1,48}$/;
 // Detected timing uses 192 ticks per beat; imported charts retain their resolution.
 const CHART_OUTPUT_RESOLUTION = 192;
-const ONNX_GENERATOR_ID = "autochart.fretformer.v1-onnx";
 
 function emit(event) {
   process.stdout.write(`${JSON.stringify({ time: Date.now(), ...event })}\n`);
@@ -64,24 +60,6 @@ function emit(event) {
 function shortStableKey(job) {
   if (job.audioSha256) return String(job.audioSha256);
   return crypto.createHash("sha1").update(String(job.audioPath || "audio")).digest("hex");
-}
-
-function plainObject(value) {
-  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
-}
-
-function platformObject(value) {
-  const object = plainObject(value);
-  const current = plainObject(object[CURRENT_PLATFORM]);
-  if (Object.keys(current).length) return current;
-  return plainObject(object.default);
-}
-
-function platformValue(value, fallback = null) {
-  if (value == null) return fallback;
-  if (typeof value === "string") return value;
-  const object = plainObject(value);
-  return object[CURRENT_PLATFORM] ?? object.default ?? fallback;
 }
 
 function platformList(value) {
@@ -131,9 +109,8 @@ function demucsCacheSlug(job) {
 
 function timingCacheKey(settings) {
   const detector = safeKeyPart(settings.timingDetector || settings.detector || DEFAULT_TRANSCRIBER_SETTINGS.timingDetector);
-  const bpm = safeKeyPart(settings.bpmTolerance ?? 0);
   const raw = settings.timingRaw ? "_rawdet" : "";
-  return `${detector}${raw}_refiner_v1_bpm${bpm}`;
+  return `${detector}${raw}_refiner_v1_bpm0`;
 }
 
 function transcriberTimingCacheKey(settings, sourceChartKey = "") {
@@ -197,13 +174,6 @@ async function readJsonIfExists(filePath) {
     if (err?.code === "ENOENT") return null;
     throw err;
   }
-}
-
-async function copyFileIfExists(source, destination) {
-  if (!(await exists(source))) return false;
-  await fs.mkdir(path.dirname(destination), { recursive: true });
-  await fs.copyFile(source, destination);
-  return true;
 }
 
 async function assertFileExists(filePath, label) {
@@ -391,20 +361,11 @@ async function onnxSeparate(job, jobPath, { command, generator = null }) {
     path.join(workspace, stemCacheSubdir(separationGenerator), cacheSlug)
   );
   const prepareResultPath = path.join(outputDir, "demucs_prepare.json");
-  const logPath = path.join(outputDir, "engine.log");
 
   await fs.mkdir(outputDir, { recursive: true });
   await demucsWorkspaceSafety.ensureContainedDirectory(cacheDir, workspace, { create: false });
   await demucsWorkspaceSafety.ensureContainedDirectory(cacheDir, stemDir, { create: false });
   emit({ type: "log", stage: "demucs", stream: "stdout", message: `demucs: sessions requested on ${requestedDevice}` });
-
-  const sourceSeparation = {
-    id: job.demucsSeparation?.id || DEFAULT_DEMUCS_ID,
-    name: job.demucsSeparation?.name || "Default separation",
-    profile: job.demucsSeparation?.profile || `Standard Demucs (ONNX ${orch.model})`,
-    sourceTransform: job.sourceTransform || job.demucsSeparation?.sourceTransform || null,
-    sourceVariantKey: job.sourceTransform?.key || job.demucsSeparation?.sourceVariantKey || "lead-in:0",
-  };
 
   // A separation is kept as its mel tables; the stems stay only when asked
   // for (job.keepStems, or job.needStems to listen to them).
@@ -837,23 +798,7 @@ async function beatsFromSourceChart(job, jobPath, { onnxLib, cacheDir, timingDir
   });
   emit({ type: "log", stage: "timing", stream: "stdout", message: `timing: reading [SyncTrack] from ${chartPath}` });
   const audioDuration = await onnxLib.decodeDurationSeconds(audioPath);
-  const grid = sourceChartBeatGrid(chartFile.data.toString("utf8"), {
-    audioDuration,
-  });
-  const beatTimes = Float64Array.from(grid.beatTimes);
-  const beats = {
-    beatTimes,
-    downbeatTimes: Float64Array.from(grid.downbeatTimes),
-    rawBeatTimes: beatTimes,
-    smoothedBeatTimes: new Float64Array(0),
-    nLeadIn: 0,
-    tempoBpm: onnxLib.medianBpm(beatTimes),
-    timingMode,
-    detector: SOURCE_CHART_DETECTOR,
-    syncLines: grid.syncLines,
-    resolution: grid.resolution,
-    offset: grid.offset,
-  };
+  const beats = onnxLib.sourceChartBeats(chartFile.data.toString("utf8"), audioDuration);
   emit({
     type: "log",
     stage: "timing",
@@ -864,8 +809,8 @@ async function beatsFromSourceChart(job, jobPath, { onnxLib, cacheDir, timingDir
   const payload = {
     schemaVersion: 1,
     detector: SOURCE_CHART_DETECTOR,
-    resolution: grid.resolution,
-    offset: grid.offset,
+    resolution: beats.resolution,
+    offset: beats.offset,
     beatTimes: Array.from(beats.beatTimes),
     downbeatTimes: Array.from(beats.downbeatTimes),
     rawBeatTimes: Array.from(beats.rawBeatTimes),
@@ -997,7 +942,6 @@ async function onnxDetectBeats(job, jobPath, opts = {}) {
   }
   const detectorLabel = beatDetector === "md" ? "md_beat_this_v1" : "beat_this_ft_v4";
 
-  const outputDir = path.resolve(job.outputDir);
   if (!job.demucsWorkspace) throw new Error("Electron did not provide a Demucs workspace.");
   const cacheDir = path.resolve(job.cacheDir);
   const workspace = await demucsWorkspaceSafety.ensureContainedDirectory(
@@ -1015,7 +959,6 @@ async function onnxDetectBeats(job, jobPath, opts = {}) {
     path.join(timingRoot, timingKey)
   );
   const beatsJsonPath = path.join(timingDir, "beats.json");
-  const logPath = path.join(outputDir, "engine.log");
 
   await demucsWorkspaceSafety.ensureContainedDirectory(cacheDir, timingDir, { create: false });
   if (!usesSourceChartTiming) {
@@ -1169,10 +1112,8 @@ async function onnxDetectBeats(job, jobPath, opts = {}) {
 
 // The mix as the transcriber reads it: mono 22.05 kHz.
 async function decodeFullMono(onnxLib, audioPath) {
-  const fullStereo = await onnxLib.decodeStereoF32(audioPath, { sampleRate: 22050 });
-  const fullMono = new Float32Array(fullStereo.length);
-  for (let i = 0; i < fullStereo.length; i += 1) fullMono[i] = 0.5 * (fullStereo.left[i] + fullStereo.right[i]);
-  return fullMono;
+  const fullStereo = await onnxLib.decodeStereoF32(audioPath, { sampleRate: onnxLib.TRANSCRIBER_RATE });
+  return onnxLib.averageMono(fullStereo.left, fullStereo.right);
 }
 
 // One stem as the transcriber reads it, mono 22.05 kHz. stem is its WAV bytes
@@ -1187,10 +1128,8 @@ async function decodeStemMono(onnxLib, name, stem) {
       maxBytes: 2 * 1024 * 1024 * 1024,
     })).data;
   }
-  const s = await onnxLib.decodeStereoF32Buffer(wav, { sampleRate: 22050 });
-  const mono = new Float32Array(s.length);
-  for (let i = 0; i < s.length; i += 1) mono[i] = 0.5 * (s.left[i] + s.right[i]);
-  return mono;
+  const s = await onnxLib.decodeStereoF32Buffer(wav, { sampleRate: onnxLib.TRANSCRIBER_RATE });
+  return onnxLib.averageMono(s.left, s.right);
 }
 
 // Makes a separation's mel tables from its stems and stores them in its stem
@@ -1353,34 +1292,18 @@ async function generateOnnx(job, jobPath, { lifecycle = createGenerationLifecycl
           requestedDevice: transcriberDevice,
         });
       },
-      onPartial: (partial) => emit({
-        type: "partial_chart",
-        schemaVersion: 1,
-        stage: "transcription",
-        songKey: job.jobId,
-        songName: job.title || (job.metadata && job.metadata.title) || "Autochart",
-        ...partial,
-      }),
+      onPartial: (partial) => emit(onnxLib.partialChartEvent(job, partial)),
       // beat-diffusion models: every step, for the live score
       onDiffusion: (detail) => emit({ type: "beat_diffusion", stage: "transcription", ...detail }),
     });
-    const { tokens, structure, forceSolo, forcedSolo, syncLines, nBeats, descNames, bins, useCfg } = transcription;
+    const { tokens, structure, syncLines, nBeats } = transcription;
     // A song longer than the model reads, or denser than it writes, gets a
     // chart that stops short; the take's chart validation says so.
     const { warnings: chartWarnings, chartedUntil } = onnxLib.chartLengthWarnings({
       manifest, tokens, nBeats, beatTimes, audioDuration,
     });
     for (const message of chartWarnings) emit({ type: "log", stage: "transcription", stream: "stderr", message: `warning: ${message}` });
-    const decoderSettings = {
-      difficulty: settings.difficulty,
-      temperature: settings.temperature,
-      topP: settings.topP,
-      seed: settings.seed,
-      guidanceScale: settings.guidanceScale,
-      knobs: settings.knobs,
-      knobsActive: settings.knobsActive,
-      descriptorTrained: transcription.descriptorTrained,
-    };
+    const decoderSettings = onnxLib.buildDecoderSettings(settings, transcription);
     emit({
       type: "stage",
       stage: "transcription",
@@ -1394,27 +1317,23 @@ async function generateOnnx(job, jobPath, { lifecycle = createGenerationLifecycl
     const result = await lifecycle.runStage("chart", async () => {
       activeGenerationStage = "chart";
       emit({ type: "stage", stage: "chart", status: "running", backend: "onnxruntime-node" });
-    const chartMetadata = {
-      title: String(job.title || job.metadata?.title || "Untitled").trim() || "Untitled",
-      artist: String(job.metadata?.artist || "Unknown Artist").trim() || "Unknown Artist",
-      charter: String(job.metadata?.charter || "Autochart").trim() || "Autochart",
-    };
     const chartDir = path.join(outputDir, "chart");
     const chartPath = path.join(chartDir, "notes.chart");
     await fs.mkdir(chartDir, { recursive: true });
-    const { text: chartText, noteLineCount, events, issues, structureMarks, vocals } = onnxLib.chartFromTokens({
+    const chart = onnxLib.chartFromTokens({
       tokens,
       structure,
       nBeats,
       resolution,
       syncLines,
       offset,
-      metadata: chartMetadata,
+      metadata: onnxLib.chartMetadataOf(job),
       difficulty: settings.difficulty,
       chartFormat: onnxLib.chartFormatOf(manifest),
       instrument: onnxLib.instrumentOf(manifest),
       vocalTake: transcription.vocalTake || null,
     });
+    const { text: chartText, noteLineCount, events, issues, vocals } = chart;
     await writeVerifiedAtomic(chartPath, chartText, {
       rootDirectory: outputDir,
       label: "Chart output",
@@ -1431,82 +1350,52 @@ async function generateOnnx(job, jobPath, { lifecycle = createGenerationLifecycl
       emit({ type: "log", stage: "chart", stream: "stdout", message: `chart: wrote ${tokensPath} (${tokens.length} tokens, ${nBeats} beats)` });
     }
     const reportPath = path.join(chartDir, "full_song_report.json");
-    const fullReport = {
-      schemaVersion: 1,
-      generatorId: job.generatorId,
+    const fullReport = onnxLib.buildGenerationReport({
+      job,
       generatorLabel: generator.label,
       backend: "onnxruntime-node",
-      model: manifest.profileId || null,
-      difficulty: settings.difficulty,
-      temperature: settings.temperature,
-      top_p: settings.topP,
-      seed: settings.seed,
-      strip_sustains: false,
-      descriptor_conditioning: decoderSettings.descriptorTrained,
-      descriptor_knobs: decoderSettings.descriptorTrained
-        ? descNames.reduce((map, name, idx) => {
-            map[name] = bins[idx] === onnxLib.DESC_AUTO_BIN ? "auto" : bins[idx];
-            return map;
-          }, {})
-        : null,
-      guidance_scale: useCfg ? settings.guidanceScale : null,
-      structure: structure
-        ? {
-            solos_flag: settings.solos,
-            force_solo: forceSolo,
-            forced_solo: forcedSolo,
-            solos: structureMarks.solos,
-            sections: structureMarks.sections,
-            ...(structureMarks.starPower ? { star_power: structureMarks.starPower } : {}),
-          }
-        : null,
-      event_count: events.length,
-      note_line_count: noteLineCount,
-      token_stats: {
-        n_tokens: tokens.length,
-        generation_seconds: transcription.stats.generationSeconds,
-        n_beats: nBeats,
-      },
-      decode_issues: {
-        orphan_modifiers: issues.orphan_modifiers,
-        orphan_positions: issues.orphan_positions,
-        notes_without_position: issues.notes_without_position,
-        duplicate_positions: issues.duplicate_positions,
-        details: issues.details.slice(0, 5),
-      },
-      chart_validation: {
-        has_notes_chart: await exists(chartPath),
-        chart_path: chartPath,
-        note_line_count: noteLineCount,
-        event_count: events.length,
-        ...(chartWarnings.length ? { warnings: chartWarnings, charted_until_seconds: chartedUntil } : {}),
-      },
-      timing: {
-        detector: beatStage.beats.detector || "beat_this_ft_v4_onnx",
-        timingMode: beatStage.beats.timingMode,
-        smoothing: settings.smoothing,
-        nBeats: beatTimes.length - 1,
+      manifest,
+      settings,
+      transcription,
+      chart,
+      beats: { ...beatStage.beats, beatTimes },
+      audioDuration,
+      timingExtra: {
         rawBeatCount: beatStage.beats.rawBeatTimes.length,
         smoothedBeatCount: beatStage.beats.smoothedBeatTimes.length,
-        nLeadIn: beatStage.beats.nLeadIn,
-        tempoBpm: beatStage.beats.tempoBpm,
         downbeatCount: beatStage.beats.downbeatTimes.length,
         path: timingOutputPath,
-        audioDuration,
       },
-      prefix: transcription.prefix,
-      featureBuild: {
-        ...transcription.featureBuild,
-        demucsModel: demucsStage.demucsModel || null,
+      extra: {
+        descriptor_conditioning: decoderSettings.descriptorTrained,
+        decode_issues: {
+          orphan_modifiers: issues.orphan_modifiers,
+          orphan_positions: issues.orphan_positions,
+          notes_without_position: issues.notes_without_position,
+          duplicate_positions: issues.duplicate_positions,
+          details: issues.details.slice(0, 5),
+        },
+        chart_validation: {
+          has_notes_chart: await exists(chartPath),
+          chart_path: chartPath,
+          note_line_count: noteLineCount,
+          event_count: events.length,
+          ...(chartWarnings.length ? { warnings: chartWarnings, charted_until_seconds: chartedUntil } : {}),
+        },
+        prefix: transcription.prefix,
+        featureBuild: {
+          ...transcription.featureBuild,
+          demucsModel: demucsStage.demucsModel || null,
+        },
+        generatedStats: null,
+        // A vocals take's pitched notes (a .chart can't hold them): the song's
+        // saved vocals form, kept with the take.
+        ...(vocals ? { vocals } : {}),
+        // A model that writes words: whether lyrics were pasted, the language
+        // and the lines it wrote.
+        ...(transcription.lyrics ? { lyrics: transcription.lyrics } : {}),
       },
-      generatedStats: null,
-      // A vocals take's pitched notes (a .chart can't hold them): the song's
-      // saved vocals form, kept with the take.
-      ...(vocals ? { vocals } : {}),
-      // A model that writes words: whether lyrics were pasted, the language
-      // and the lines it wrote.
-      ...(transcription.lyrics ? { lyrics: transcription.lyrics } : {}),
-    };
+    });
     fullReport.generatedStats = await chartTimingStats(chartPath);
     await writeVerifiedAtomic(
       reportPath,
@@ -1642,15 +1531,10 @@ async function generateOnnx(job, jobPath, { lifecycle = createGenerationLifecycl
   }
 }
 
-// Maps hardwareMode then legacy device fields -> ONNX EP (gpu alias -> webgpu; auto probes WebGPU).
-// Regenerate: new notes for bar spans of an existing chart with the
-// fill-in-the-middle model, on the chart's own tempo map (no beat tracking).
+// Regenerate: new notes for bar spans of an existing chart on the chart's own
+// tempo map (no beat tracking), shared with the browser via pipeline.inpaintChart.
 // job.inpaint: { chartText, difficulty, regions: [{ startTick, endTick }],
 // knobs: { [knobName]: 0..6 } (missing = auto), tries: 1..8, seed }.
-// A beat-diffusion model takes its own branch (pipeline.mjs
-// inpaintBeatDiffusion) instead of the fill-in model; both write the chart
-// with each region's chosen try spliced in and return every try's note lines
-// and seam score per region.
 async function inpaintOnnx(job, jobPath, { lifecycle = createGenerationLifecycle({ emit }) } = {}) {
   const generator = await resolveGeneratorConfig(job.generatorId, job);
   const onnxLib = require("../lib/onnx");
@@ -1677,172 +1561,38 @@ async function inpaintOnnx(job, jobPath, { lifecycle = createGenerationLifecycle
     const result = await lifecycle.runStage("transcription", async () => {
       emit({ type: "stage", stage: "transcription", status: "running", backend: "onnxruntime-node" });
       const manifest = await onnxLib.loadModelsManifest(ENGINE_ROOT, job);
-      let regions;
-      let holesOut;
-      let triesOut;
-      let resolution;
-      if (onnxLib.beatDiffusionStage(manifest)) {
-        // A beat-diffusion model re-charts the picked bars itself (pipeline.mjs
-        // inpaintBeatDiffusion): the chart is read back into its beats, every
-        // region refilled per try over one audio encoding, each try scored.
-        const runtime = await resolveOnnxTranscriberDevice(job, onnxLib, manifest, resolveOnnxDevice(job));
-        emit({
-          type: "log",
-          stage: "transcription",
-          stream: "stdout",
-          message: `transcription: sessions requested on ${runtime.device}${runtime.note ? ` (${runtime.note})` : ""}`,
-        });
-        const fullMono = await decodeFullMono(onnxLib, audioPath);
-        const audioDuration = fullMono.length / 22050;
-        const grid = sourceChartBeatGrid(chartText, { audioDuration });
-        const decoded = await onnxLib.inpaintBeatDiffusion({
-          manifest,
-          device: runtime.device,
-          settings,
-          seed,
-          knobs: plainObject(request.knobs),
-          knobNames: descriptorKnobNames(generator),
-          chartText,
-          difficulty,
-          regions: Array.isArray(request.regions) ? request.regions : [],
-          tries: integerValue(request.tries, 1, { min: 1, max: 8 }),
-          fullMono,
-          melTables: demucsStage.melTables || null,
-          audioDuration,
-          beatTimes: Float64Array.from(grid.beatTimes),
-          resolution: grid.resolution,
-          syncLines: grid.syncLines,
-          log: (m) => emit({ type: "log", stage: "transcription", stream: "stdout", message: m }),
-          onDevice: (device) => {
-            executionProvider = device;
-            emit({ type: "stage", stage: "transcription", status: "running", backend: "onnxruntime-node", device, requestedDevice: runtime.device });
-          },
-          onProgress: (progress) => emit({ type: "inpaint_progress", ...progress }),
-        });
-        executionProvider = executionProvider || decoded.device;
-        regions = decoded.regions;
-        holesOut = decoded.holes;
-        triesOut = decoded.tries;
-        resolution = grid.resolution;
-        emit({ type: "stage", stage: "transcription", status: "completed", backend: "onnxruntime-node", device: executionProvider });
-      } else {
-        const stage = manifest.stages.transcriber;
-        if (!stage.fim) throw new Error(`${generator.label} can't regenerate part of a chart.`);
-        const modelConfig = stage.modelConfig || {};
-        const structure = stage.structure || null;
-        const channelOrder = stage.channelOrder.map(String);
-        const knobNames = descriptorKnobNames(generator);
-
-        const fullMono = await decodeFullMono(onnxLib, audioPath);
-        const audioDuration = fullMono.length / 22050;
-        const grid = sourceChartBeatGrid(chartText, { audioDuration });
-        resolution = grid.resolution;
-        const runtime = await resolveOnnxTranscriberDevice(job, onnxLib, manifest, resolveOnnxDevice(job));
-        const melSession = await onnxLib.loadMelSession(manifest, runtime.device);
-        const { beatMel, beatMask, nBeats } = await onnxLib.buildBeatMel({
-          melSession,
-          fullMono22050: fullMono,
-          stemMonos22050: {},
-          melTables: demucsStage.melTables || null,
-          beatTimes: Float64Array.from(grid.beatTimes),
-          maxBeats: Number(modelConfig.maxBeats || 1280),
-          audioDuration,
-          channelOrder,
-          refOnlyMixes: stage.refOnlyMixes || onnxLib.DEFAULT_REF_ONLY_MIXES,
-          log: (m) => emit({ type: "log", stage: "transcription", stream: "stdout", message: m }),
-        });
-
-        // Bar spans in ticks -> merged beat holes inside the song.
-        const holes = [];
-        const spans = (Array.isArray(request.regions) ? request.regions : [])
-          .map((r) => [Math.max(0, Math.floor(Number(r.startTick) / resolution)), Math.min(nBeats, Math.ceil(Number(r.endTick) / resolution))])
-          .filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && b > a)
-          .sort((x, y) => x[0] - y[0]);
-        for (const span of spans) {
-          const last = holes[holes.length - 1];
-          if (last && span[0] <= last[1]) last[1] = Math.max(last[1], span[1]);
-          else holes.push(span.slice());
-        }
-        if (!holes.length) throw new Error("Pick bars inside the song to regenerate.");
-
-        const stream = onnxLib.readChartStream(chartText, difficulty, {
-          sectionTypes: structure ? structure.SECTION_TYPES : [],
-          sectionLabels: stage.fim.sectionLabels,
-        });
-        const tokens = onnxLib.encodeStream(stream.events, nBeats, {
-          difficulty,
-          solos: stream.solos,
-          sections: stream.sections,
-          structure,
-          sectionFlag: Boolean(structure && structure.mode === "solo_sections"),
-        });
-        const { prefixBiasOf } = await onnxLib.prefixBiasMaker(manifest);
-
-        const encoderSession = await onnxLib.loadEncoderSessions(manifest, runtime.device);
-        const session = await onnxLib.loadFimDecoderSession(manifest, runtime.device);
-        executionProvider = onnxLib.sessionDevice ? onnxLib.sessionDevice(session, runtime.device) : runtime.device;
-        emit({ type: "stage", stage: "transcription", status: "running", backend: "onnxruntime-node", device: executionProvider });
-        const encoderCtx = await onnxLib.runEncoder(encoderSession, beatMel, beatMask, nBeats);
-
-        const candidates = integerValue(request.tries, 1, { min: 1, max: 8 });
-        const holeBeats = holes.map(([a, b]) => b - a);
-        const totalWork = holeBeats.reduce((sum, n) => sum + n, 0) * candidates;
-        // Chosen fills so far, so progress shows finished holes beside the one being written.
-        const kept = [];
-        const linesOf = (fillTokens, startBeat) =>
-          onnxLib.flattenNoteLines(onnxLib.eventsToChartNotes(onnxLib.fillEvents(fillTokens, startBeat), resolution));
-        const regionOf = (hole, noteLines) => ({ startTick: hole[0] * resolution, endTick: hole[1] * resolution, noteLines });
-        let lastSent = 0;
-        let decoded;
-        try {
-          emit({ type: "log", stage: "transcription", stream: "stdout", message: `inpaint: ${holes.length} span(s) over ${nBeats} beats, ${candidates} tries each, seed ${seed}, device ${executionProvider}` });
-          decoded = await onnxLib.inpaint({
-            manifest,
-            session,
-            encoderCtx,
-            nBeats,
-            tokens,
-            holes,
-            knobs: plainObject(request.knobs),
-            knobNames,
-            makePrefixBias: prefixBiasOf,
-            guidanceScale: settings.guidanceScale,
-            temperature: Number(stage.fim.temperature ?? settings.temperature),
-            topP: Number(stage.fim.topP ?? settings.topP),
-            rng: onnxLib.makeRng(seed),
-            candidates,
-            onProgress: ({ hole, candidate, beats, fill }) => {
-              const now = Date.now();
-              if (now - lastSent < 150) return;
-              lastSent = now;
-              const before = holeBeats.slice(0, hole).reduce((sum, n) => sum + n, 0) * candidates;
-              emit({
-                type: "inpaint_progress",
-                done: before + candidate * holeBeats[hole] + beats,
-                total: totalWork,
-                hole,
-                holes: holes.length,
-                candidate,
-                candidates,
-                regions: [...kept, regionOf(holes[hole], linesOf(fill, holes[hole][0]))],
-              });
-            },
-            onHole: (fill) => kept.push(regionOf([fill.startBeat, fill.endBeat], linesOf(fill.fills[fill.chosen], fill.startBeat))),
-            log: (m) => emit({ type: "log", stage: "transcription", stream: "stdout", message: m }),
-          });
-        } finally {
-          for (const t of [encoderCtx.alignedMemory, encoderCtx.crossK, encoderCtx.crossV]) onnxLib.disposeGpuTensor(t);
-        }
-        emit({ type: "stage", stage: "transcription", status: "completed", backend: "onnxruntime-node", device: executionProvider });
-        regions = decoded.holes.map((hole) => ({
-          startTick: hole.startBeat * resolution,
-          endTick: hole.endBeat * resolution,
-          chosen: hole.chosen,
-          tries: hole.fills.map((fill, i) => ({ noteLines: linesOf(fill, hole.startBeat), seam: hole.seams[i] })),
-        }));
-        holesOut = decoded.holes.map(({ startBeat, endBeat, chosen, seams, cfg, bins }) => ({ startBeat, endBeat, chosen, seams, cfg, bins }));
-        triesOut = candidates;
-      }
+      onnxLib.requireInpaintMode(manifest, { label: generator.label });
+      const runtime = await resolveOnnxTranscriberDevice(job, onnxLib, manifest, resolveOnnxDevice(job));
+      emit({
+        type: "log",
+        stage: "transcription",
+        stream: "stdout",
+        message: `transcription: sessions requested on ${runtime.device}${runtime.note ? ` (${runtime.note})` : ""}`,
+      });
+      const fullMono = await decodeFullMono(onnxLib, audioPath);
+      const decoded = await onnxLib.inpaintChart({
+        manifest,
+        device: runtime.device,
+        settings,
+        seed,
+        knobs: plainObject(request.knobs),
+        knobNames: descriptorKnobNames(generator),
+        chartText,
+        difficulty,
+        regions: Array.isArray(request.regions) ? request.regions : [],
+        tries: request.tries ?? 1,
+        fullMono,
+        melTables: demucsStage.melTables || null,
+        label: generator.label,
+        log: (m) => emit({ type: "log", stage: "transcription", stream: "stdout", message: m }),
+        onDevice: (device) => {
+          executionProvider = device;
+          emit({ type: "stage", stage: "transcription", status: "running", backend: "onnxruntime-node", device, requestedDevice: runtime.device });
+        },
+        onProgress: (progress) => emit({ type: "inpaint_progress", ...progress }),
+      });
+      executionProvider = executionProvider || decoded.device;
+      emit({ type: "stage", stage: "transcription", status: "completed", backend: "onnxruntime-node", device: executionProvider });
 
       activeStage = "chart";
       return lifecycle.runStage("chart", async () => {
@@ -1850,7 +1600,7 @@ async function inpaintOnnx(job, jobPath, { lifecycle = createGenerationLifecycle
         const chartDir = path.join(outputDir, "chart");
         const chartPath = path.join(chartDir, "notes.chart");
         await fs.mkdir(chartDir, { recursive: true });
-        await writeVerifiedAtomic(chartPath, onnxLib.spliceTrackNotes(chartText, difficulty, regions.map((r) => ({ ...r, noteLines: r.tries[r.chosen].noteLines }))), {
+        await writeVerifiedAtomic(chartPath, decoded.chartText, {
           rootDirectory: outputDir,
           label: "Chart output",
         });
@@ -1866,14 +1616,7 @@ async function inpaintOnnx(job, jobPath, { lifecycle = createGenerationLifecycle
           chartPath,
           reportPath: null,
           logPath: path.join(outputDir, "engine.log"),
-          inpaint: {
-            difficulty,
-            resolution,
-            seed,
-            regions,
-            holes: holesOut,
-            tries: triesOut,
-          },
+          inpaint: decoded.inpaint,
           provenance: {
             kind: "autochart-engine-onnx-inpaint",
             jobPath,
