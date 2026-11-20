@@ -51,8 +51,7 @@ export default function useLibraryFolderGate() {
     try {
       result = await chooseCloneHeroLibraryFolder();
     } catch (err) {
-      // Electron prefixes IPC exceptions with the internal channel name.
-      const message = String(err?.message || "").replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
+      const message = String(err?.message || "");
       setState({ open: true, error: message || t("Could not set the songs folder.") });
       return;
     }

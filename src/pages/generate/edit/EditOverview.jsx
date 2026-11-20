@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { FRET_COLORS } from "../../../data/notePalette.js";
 import { barEndTick, regionsCover, regionsOverlap } from "./editRegions.js";
+import { fmtTime } from "../useGenerateProject.js";
 
 // The whole song in two bands that share one playhead. The top band is the
 // song's sections: clicking one hands it to the screen (which picks or unpicks
@@ -33,11 +34,6 @@ function barProfile(doc, bars) {
 
 // How close (in px) the pointer must be to a section start to snap to it.
 const SNAP_PX = 8;
-
-function fmtTime(seconds) {
-  const s = Math.max(0, Math.floor(seconds || 0));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-}
 
 export default function EditOverview({ doc, bars, sections, regions, lifted = null, origin = null, pending, loops = [], activeLoop = -1, view, playheadTick, endTick, onScrub, onSection, laneColors = FRET_COLORS, openColor = "#a66be3" }) {
   const canvasRef = useRef(null);

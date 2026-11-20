@@ -135,7 +135,7 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
             </>
           ) : editing && other ? (
             <>
-              <PartEditTimeline part={other.id} take={partTake} difficulty={partDifficulty} />
+              <PartEditTimeline take={partTake} difficulty={partDifficulty} />
               <PartEditRail part={other.id} project={project} take={partTake} difficulty={partDifficulty} />
             </>
           ) : editing ? (

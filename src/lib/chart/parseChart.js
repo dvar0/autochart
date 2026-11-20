@@ -9,29 +9,9 @@
 //   - `S` lines are star-power phrases interleaved in the note track
 //   - lines may carry trailing whitespace
 
-// Maps a `.chart` difficulty track name to a friendly difficulty key.
-export const TRACK_BY_DIFFICULTY = {
-  expert: "ExpertSingle",
-  hard: "HardSingle",
-  medium: "MediumSingle",
-  easy: "EasySingle",
-};
+import { BASS_TRACK_BY_DIFFICULTY, DRUM_TRACK_BY_DIFFICULTY, TRACK_BY_DIFFICULTY } from "../../../shared/partTracks.js";
 
-// Maps a difficulty to its `.chart` drum track.
-export const DRUM_TRACK_BY_DIFFICULTY = {
-  expert: "ExpertDrums",
-  hard: "HardDrums",
-  medium: "MediumDrums",
-  easy: "EasyDrums",
-};
-
-// Maps a difficulty to its `.chart` bass track (five frets, like guitar).
-export const BASS_TRACK_BY_DIFFICULTY = {
-  expert: "ExpertDoubleBass",
-  hard: "HardDoubleBass",
-  medium: "MediumDoubleBass",
-  easy: "EasyDoubleBass",
-};
+export { BASS_TRACK_BY_DIFFICULTY, DRUM_TRACK_BY_DIFFICULTY, TRACK_BY_DIFFICULTY };
 
 // Special "fret" numbers that are modifier flags rather than playable lanes.
 const FRET_FORCE = 5;

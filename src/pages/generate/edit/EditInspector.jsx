@@ -5,6 +5,7 @@ import WorkTabs from "../WorkTabs.jsx";
 import { barNumberLabel, inpaintRuns, redoLabel, regionsCover, tryName } from "./editRegions.js";
 import { TRIES_OPTIONS } from "./useEditWorkspace.js";
 import { formatDate, msg, t, tn } from "../../../i18n/index.js";
+import { fmtTime } from "../useGenerateProject.js";
 
 // The right rail on the Inpaint (pick bars, make new takes of them) and
 // Edit (change single notes) tabs. The tab also sets what the piano roll
@@ -33,11 +34,6 @@ function runTime(at) {
   const time = formatDate(date, { hour: "numeric", minute: "2-digit" });
   if (date.toDateString() === new Date().toDateString()) return time;
   return `${formatDate(date, { month: "short", day: "numeric" })}, ${time}`;
-}
-
-function fmtTime(seconds) {
-  const s = Math.max(0, Math.floor(seconds || 0));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
 export default function EditInspector({ project, ws }) {

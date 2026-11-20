@@ -3,6 +3,7 @@ import { DRUM_COLORS, FRET_COLORS, KICK_COLOR, OPEN_NOTE_COLOR, STEM_COLORS } fr
 import { vocalPitchRange } from "./liveDiffusion.js";
 import { sectionKind } from "./edit/editRegions.js";
 import { progressAt, STEM_LANES } from "./liveScore.js";
+import { fmtTime } from "./useGenerateProject.js";
 
 // The song while a run gets ready (liveScore.js): rows of time, read like a
 // page. The mix starts as one grey waveform; as the separation gets through
@@ -150,11 +151,6 @@ function shade(hex, amount, alpha = 1) {
   const n = Number.parseInt(hex.slice(1), 16);
   const mix = (v) => Math.round(v + (255 - v) * amount);
   return `rgba(${mix((n >> 16) & 255)},${mix((n >> 8) & 255)},${mix(n & 255)},${alpha})`;
-}
-
-function fmtTime(seconds) {
-  const s = Math.max(0, Math.round(seconds));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
 // As many rows as make both the lanes and the time as roomy as they can be.

@@ -75,7 +75,6 @@ const LINE_PATTERN = /^\s*(\d+)\s*=\s*(\S+)\s*(.*?)\s*$/;
 
 // Order of a line within its tick: hits (kick, red to green, each pad before
 // its flag), then star power and fills, then solo markers, then the rest.
-const ORDER_SPAN = 20;
 const ORDER_PHRASE = 20;
 const ORDER_SOLO = 30;
 const ORDER_OTHER = 40;

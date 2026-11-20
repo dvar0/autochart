@@ -164,7 +164,6 @@ const PAD_SHAPES = {
   },
   cymbal: cymbalDisc,
 };
-const noteStyle = () => PAD_SHAPES;
 
 // A hit painted at less than full strength (the ghost) is drawn whole on a
 // scratch canvas and laid on at that strength, so its own layers don't show
@@ -303,7 +302,7 @@ export default function DrumRoll({ project, ed, highwayRef, active }) {
   // has before the next hit on its pad so a fast run stays apart.
   const sizeOf = (hit, cymbal) => {
     const L = layoutRef.current;
-    const kind = hit.lane === "kick" ? L.kick : noteStyle().dims(L.rowH)[cymbal ? "cymbal" : "tom"];
+    const kind = hit.lane === "kick" ? L.kick : PAD_SHAPES.dims(L.rowH)[cymbal ? "cymbal" : "tom"];
     const room = (gapsRef.current.get(hit.id) ?? Infinity) * (pxPerBeatRef.current / (edRef.current.doc?.resolution || 192));
     const w = Math.max(kind.min, Math.min(kind.w, room - 4));
     // A pad's hit gets shorter with its width (down to two thirds), so a close
@@ -458,10 +457,9 @@ export default function DrumRoll({ project, ed, highwayRef, active }) {
 
     // ---- hits ----
     // A tom or cymbal is painted by the note style (above), in the pad's color.
-    const style = noteStyle();
     const paintPad = (hit, x, cy, a, selected, hovered, size) => {
       const cymbal = hit.lane !== "kick" && hit.cymbal && canCymbal(hit.lane);
-      const draw = cymbal ? style.cymbal : style.tom;
+      const draw = cymbal ? PAD_SHAPES.cymbal : PAD_SHAPES.tom;
       const o = { w: size.w, h: size.h, color: rowColor(hit.lane), selected, hover: hovered, dark, purple };
       if (a < 1) paintFaint(ctx, a, x, cy, size.w, size.h, (c, px, py) => draw(c, { ...o, x: px, y: py }));
       else draw(ctx, { ...o, x, y: cy });

@@ -6,18 +6,13 @@ import { barNumberLabel } from "../edit/editRegions.js";
 import EditOverview from "../edit/EditOverview.jsx";
 import { SNAP_OPTIONS } from "../edit/EditInspector.jsx";
 import WorkTabs from "../WorkTabs.jsx";
-import { CymbalMark, KickMark } from "../DrumStage.jsx";
 import DrumRoll from "./DrumRoll.jsx";
+import { fmtTime } from "../useGenerateProject.js";
 
 // The drums Edit tab: the guitar editor's layout (toolbar and roll under the
 // stage, tools in the rail) with a row for each pad and the kick, and tools
 // for what drums have: cymbals, the 2x kick, star power, fills and solos.
 // Drums have no Inpaint, so its tab is off.
-
-function fmtTime(seconds) {
-  const s = Math.max(0, Math.floor(seconds || 0));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-}
 
 // The roll's hits in the song map's shape: each hit a note on its pad, the
 // kick as the "open" bar, in the drum colors.
@@ -169,6 +164,23 @@ function DrumHelp() {
         <dt><Kbd>Esc</Kbd></dt><dd>{t("Clear the selection")}</dd>
       </dl>
     </div>
+  );
+}
+
+// Small marks for the drum tools: a cymbal (flat hexagon) and a double kick.
+function CymbalMark() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M1.5 8 4.5 4.5h7L14.5 8l-3 3.5h-7Z" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+    </svg>
+  );
+}
+function KickMark() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <rect x="1.5" y="4" width="13" height="3" rx="1.5" fill="currentColor" />
+      <rect x="1.5" y="9" width="13" height="3" rx="1.5" fill="currentColor" opacity=".55" />
+    </svg>
   );
 }
 

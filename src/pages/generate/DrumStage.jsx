@@ -1,31 +1,17 @@
 import { useMemo } from "react";
 import DensityStrip from "../../highway/DensityStrip.jsx";
-import { DRUM_COLORS, FRET_COLORS, KICK_COLOR, OPEN_NOTE_COLOR } from "../../data/notePalette.js";
+import { FRET_COLORS, OPEN_NOTE_COLOR } from "../../data/notePalette.js";
 import { I } from "../../icons.jsx";
 import { DIFF } from "../../data/difficultyMetadata.js";
 import { msg, t } from "../../i18n/index.js";
 import { PartIcon } from "./parts.jsx";
 import { takeCardName } from "./takeNames.js";
 import WorkTabs from "./WorkTabs.jsx";
+import { fmtTime } from "./useGenerateProject.js";
 
-const LANES = DRUM_COLORS;
-const KICK = KICK_COLOR;
-
-function fmtTime(seconds) {
-  const total = Math.max(0, Math.round(seconds || 0));
-  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
-}
-
-// The Edit and Inpaint tabs on drums and bass: a piano roll with one row per
-// pad or fret (kick or open at the bottom, as players read it), cymbals as
-// diamonds. For now it holds eight bars from the take's first note, still.
-const DRUM_ROWS = [
-  { lane: 3, label: msg("Green"), color: LANES[3] },
-  { lane: 2, label: msg("Blue"), color: LANES[2] },
-  { lane: 1, label: msg("Yellow"), color: LANES[1] },
-  { lane: 0, label: msg("Red"), color: LANES[0] },
-  { lane: -1, label: msg("Kick"), color: KICK },
-];
+// The Edit and Inpaint tabs on bass: a piano roll with one row per fret (open
+// at the bottom, as players read it). For now it holds eight bars from the
+// take's first note, still.
 const BASS_ROWS = [
   { lane: 4, label: msg("Orange"), color: FRET_COLORS[4] },
   { lane: 3, label: msg("Blue"), color: FRET_COLORS[3] },
@@ -36,8 +22,8 @@ const BASS_ROWS = [
 ];
 const ROLL_BARS = 8;
 
-// [sixteenth, lane, cymbal] for the eight bars from the take's first note;
-// a kick or an open note is lane -1.
+// [sixteenth, lane] for the eight bars from the take's first note; an open
+// note is lane -1.
 function rollNotes(track) {
   const notes = track?.notes || [];
   if (!notes.length) return [];
@@ -50,19 +36,18 @@ function rollNotes(track) {
     if (note.tick < start) continue;
     if (note.tick >= end) break;
     const at = ((note.tick - start) / resolution) * 4;
-    if (note.kick || note.open) marks.push([at, -1, false]);
-    for (const lane of note.frets) marks.push([at, lane, note.cymbals?.includes(lane)]);
+    if (note.kick || note.open) marks.push([at, -1]);
+    for (const lane of note.frets) marks.push([at, lane]);
   }
   return marks;
 }
 
-// The bottom of Inpaint and Edit on drums or bass: the guitar editor's
-// toolbar, all of it off for now, over the still roll.
-export function PartEditTimeline({ part = "drums", take, difficulty }) {
-  const ROLL_ROWS = part === "bass" ? BASS_ROWS : DRUM_ROWS;
-  const rowH = part === "bass" ? 22 : 26;
+// The bottom of Inpaint and Edit on bass: the guitar editor's toolbar, all of
+// it off for now, over the still roll.
+export function PartEditTimeline({ take, difficulty }) {
+  const rowH = 22;
   const w = 1000;
-  const h = ROLL_ROWS.length * rowH;
+  const h = BASS_ROWS.length * rowH;
   const step = w / (ROLL_BARS * 16);
   const notes = take?.track?.notes || [];
   const duration = take?.meta?.durationSec || 0;
@@ -94,12 +79,12 @@ export function PartEditTimeline({ part = "drums", take, difficulty }) {
         {take ? (
           <div className="drum-roll-box">
             <div className="drum-roll-labels">
-              {ROLL_ROWS.map((row) => (
+              {BASS_ROWS.map((row) => (
                 <span key={row.lane} style={{ "--row": row.color }}>{t(row.label)}</span>
               ))}
             </div>
-            <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="drum-roll-svg" aria-label={part === "bass" ? t("Bass piano roll") : t("Drum piano roll")}>
-              {ROLL_ROWS.map((row, index) => (
+            <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="drum-roll-svg" aria-label={t("Bass piano roll")}>
+              {BASS_ROWS.map((row, index) => (
                 <rect key={row.lane} x={0} y={index * rowH} width={w} height={rowH} fill={row.color} fillOpacity={index % 2 ? 0.05 : 0.09} />
               ))}
               {Array.from({ length: ROLL_BARS * 4 + 1 }, (_, beat) => (
@@ -107,13 +92,13 @@ export function PartEditTimeline({ part = "drums", take, difficulty }) {
               ))}
             </svg>
             <div className="drum-roll-notes">
-              {rollMarks.map(([at, lane, cymbal], index) => {
-                const row = ROLL_ROWS.findIndex((item) => item.lane === lane);
+              {rollMarks.map(([at, lane], index) => {
+                const row = BASS_ROWS.findIndex((item) => item.lane === lane);
                 return (
                   <i
                     key={index}
-                    className={cymbal ? "cymbal" : lane === -1 ? part === "bass" ? "open" : "kick" : ""}
-                    style={{ left: `${(at / (ROLL_BARS * 16)) * 100}%`, top: `${((row + 0.5) / ROLL_ROWS.length) * 100}%`, "--row": ROLL_ROWS[row].color }}
+                    className={lane === -1 ? "open" : ""}
+                    style={{ left: `${(at / (ROLL_BARS * 16)) * 100}%`, top: `${((row + 0.5) / BASS_ROWS.length) * 100}%`, "--row": BASS_ROWS[row].color }}
                   />
                 );
               })}
@@ -121,9 +106,7 @@ export function PartEditTimeline({ part = "drums", take, difficulty }) {
           </div>
         ) : (
           <p className="drum-roll-empty">
-            <b>{part === "bass"
-              ? t("No {difficulty} bass take yet", { difficulty: DIFF[difficulty]?.name || difficulty })
-              : t("No {difficulty} drum take yet", { difficulty: DIFF[difficulty]?.name || difficulty })}</b>
+            <b>{t("No {difficulty} bass take yet", { difficulty: DIFF[difficulty]?.name || difficulty })}</b>
             <span>{t("Make one on the Generate tab, or pick another difficulty.")}</span>
           </p>
         )}
@@ -131,32 +114,6 @@ export function PartEditTimeline({ part = "drums", take, difficulty }) {
     </section>
   );
 }
-
-// Small marks for the drum tools: a cymbal (flat hexagon) and a double kick.
-export function CymbalMark() {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M1.5 8 4.5 4.5h7L14.5 8l-3 3.5h-7Z" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
-    </svg>
-  );
-}
-export function KickMark() {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <rect x="1.5" y="4" width="13" height="3" rx="1.5" fill="currentColor" />
-      <rect x="1.5" y="9" width="13" height="3" rx="1.5" fill="currentColor" opacity=".55" />
-    </svg>
-  );
-}
-
-const DRUM_ACTIONS = [
-  { id: "cymbal", label: msg("Cymbal"), icon: CymbalMark, tone: "cymbal" },
-  { id: "doubleKick", label: msg("2x kick"), icon: KickMark, tone: "kick" },
-  { id: "starPower", label: msg("Star power"), icon: I.starOutline, tone: "sp" },
-  { id: "fill", label: msg("Drum fill"), icon: I.bolt, tone: "tap" },
-  { id: "solo", label: msg("Solo"), icon: I.spark, tone: "solo" },
-  { id: "quantize", label: msg("Snap to grid"), icon: I.grid },
-];
 
 const BASS_ACTIONS = [
   { id: "tap", label: msg("Tap"), icon: I.bolt, tone: "tap" },
@@ -166,11 +123,9 @@ const BASS_ACTIONS = [
   { id: "quantize", label: msg("Snap to grid"), icon: I.grid },
 ];
 
-// The rail on drums or bass: the guitar editor's panel with the part's
-// tools, all off until editing that part exists.
-export function PartEditRail({ part = "drums", project, take, difficulty }) {
-  const bass = part === "bass";
-  const actions = bass ? BASS_ACTIONS : DRUM_ACTIONS;
+// The rail on bass: the guitar editor's panel with the part's tools, all off
+// until editing that part exists.
+export function PartEditRail({ part, project, take, difficulty }) {
   const difficultyName = DIFF[difficulty]?.name || difficulty;
   return (
     <aside className="console-rail edit-inspector drum-edit-rail">
@@ -178,14 +133,14 @@ export function PartEditRail({ part = "drums", project, take, difficulty }) {
       <section className="insp-card">
         <div className="drum-edit-rail-part">
           <PartIcon part={part} />
-          <span>{bass ? t("{difficulty} bass", { difficulty: difficultyName }) : t("{difficulty} drums", { difficulty: difficultyName })}</span>
+          <span>{t("{difficulty} bass", { difficulty: difficultyName })}</span>
           <span className="drum-edit-rail-take">{take ? takeCardName(take, project.generators || []) : t("No take")}</span>
         </div>
         <div className="insp-target empty">
           <div className="insp-target-row"><span>{t("Nothing selected")}</span></div>
         </div>
         <div className="insp-note-grid">
-          {actions.map((action) => {
+          {BASS_ACTIONS.map((action) => {
             const Icon = action.icon;
             return (
               <button key={action.id} data-tone={action.tone} disabled>
@@ -204,7 +159,7 @@ export function PartEditRail({ part = "drums", project, take, difficulty }) {
             </select>
           </label>
         </div>
-        <p className="drum-edit-note">{bass ? t("Mock-up: bass editing isn't built yet.") : t("Mock-up: drum editing isn't built yet.")}</p>
+        <p className="drum-edit-note">{t("Mock-up: bass editing isn't built yet.")}</p>
       </section>
     </aside>
   );

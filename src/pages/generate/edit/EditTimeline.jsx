@@ -2,13 +2,8 @@ import { I } from "../../../icons.jsx";
 import EditOverview from "./EditOverview.jsx";
 import PianoRollEditor from "./PianoRollEditor.jsx";
 import EditHelp from "./EditHelp.jsx";
-import { MIN_COMPARE_CHARTS } from "../useGenerateProject.js";
+import { MIN_COMPARE_CHARTS, fmtTime } from "../useGenerateProject.js";
 import { t } from "../../../i18n/index.js";
-
-function fmtTime(seconds) {
-  const s = Math.max(0, Math.floor(seconds || 0));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-}
 
 // The bottom of the Inpaint and Edit tabs, where Generate has its takes
 // deck: transport and song map, then the full-width piano roll.

@@ -11,7 +11,6 @@ import { stemLookGraph, stemLookLevels, stemLookWave, stemLookWaveNow } from "./
 import { stemCombo, stemParts, stemRowsFor } from "./stemSets.js";
 import { separationLeadInSeconds } from "./useGenerateProject.js";
 import StemIcon from "../../highway/StemIcon.jsx";
-import { I } from "../../icons.jsx";
 
 // The stems on the highway's stage: pick one and the board plays it and lays
 // it under the notes, so a note can be lined up with what it plays. Shift-
@@ -202,27 +201,6 @@ export function useStageStems(project, { takeLead = 0, chartOffset = 0, enabled 
   };
 }
 
-// Looks being compared (dev): "quiet" text column, "icons" column, "menu".
-let stemsLook = (() => {
-  try { return localStorage.getItem("stage.stemsLook") || "pill"; } catch { return "pill"; }
-})();
-const lookListeners = new Set();
-if (typeof window !== "undefined") {
-  window.__setStemsLook = (look) => {
-    stemsLook = look;
-    try { localStorage.setItem("stage.stemsLook", look); } catch { /* unavailable */ }
-    lookListeners.forEach((listener) => listener(look));
-  };
-}
-function useStemsLook() {
-  const [look, setLook] = useState(stemsLook);
-  useEffect(() => {
-    lookListeners.add(setLook);
-    return () => lookListeners.delete(setLook);
-  }, []);
-  return look;
-}
-
 // The stems, on the stage's right edge. The picked one's meter follows its
 // stem at the playhead.
 export function StageStemChips({ stems, highwayRef, inline = false }) {
@@ -230,7 +208,6 @@ export function StageStemChips({ stems, highwayRef, inline = false }) {
   const pickedIds = picked === "mix" ? ["mix"] : stemParts(picked);
   const all = [{ id: "mix", label: msg("Mix"), color: MIX_GRAPH_COLOR }, ...rows];
   const rootRef = useRef(null);
-  const look = useStemsLook();
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
@@ -278,16 +255,13 @@ export function StageStemChips({ stems, highwayRef, inline = false }) {
   }, [open]);
 
   const off = !available || !ready;
-  const titleFor = (row, on, missing) =>
-    off || missing
-      ? undefined
-      : on
-        ? t("Back to the song")
-        : row.id === "mix"
-          ? t("Show the whole song on the highway")
-          : t("Hear {stem} and show it on the highway. Shift-click to add it.", { stem: t(row.label) });
+  const titleFor = (row, on) =>
+    on
+      ? t("Back to the song")
+      : row.id === "mix"
+        ? t("Show the whole song on the highway")
+        : t("Hear {stem} and show it on the highway. Shift-click to add it.", { stem: t(row.label) });
 
-  const iconic = look === "icons" || look === "pill" || look === "iconmenu";
   const chip = (row) => {
     const on = pickedIds.includes(row.id);
     const missing = ready && levels && !levels[row.id];
@@ -296,62 +270,34 @@ export function StageStemChips({ stems, highwayRef, inline = false }) {
         key={row.id}
         type="button"
         data-stem={row.id}
-        className={"stage-stem" + (on ? " on" : "") + (look === "pill" && !pickedIds.length && row.id === "mix" ? " is-rest" : "")}
+        className={"stage-stem" + (on ? " on" : "") + (!pickedIds.length && row.id === "mix" ? " is-rest" : "")}
         style={{ "--stem": row.color }}
         disabled={off || missing}
         aria-pressed={on}
-        aria-label={iconic && look !== "iconmenu" ? t(row.label) : undefined}
+        aria-label={t(row.label)}
         onClick={(e) => {
           stems.pick(row.id, e.shiftKey);
           if (!e.shiftKey) setOpen(false);
         }}
-        title={iconic && look !== "iconmenu" && !(off || missing) ? `${t(row.label)}: ${titleFor(row, on, missing)}` : titleFor(row, on, missing)}
+        title={off || missing ? undefined : `${t(row.label)}: ${titleFor(row, on)}`}
       >
         <span className="stage-stem-meter" aria-hidden="true" />
-        {iconic
-          ? <StemIcon id={row.id} />
-          : loading && on && row.id !== "mix" ? <span className="cta-spinner" aria-hidden="true" /> : <span className="stage-stem-swatch" aria-hidden="true" />}
+        <StemIcon id={row.id} />
         <span className="stage-stem-name">{t(row.label)}</span>
-        {iconic && loading && on && row.id !== "mix" && <span className="cta-spinner" aria-hidden="true" />}
+        {loading && on && row.id !== "mix" && <span className="cta-spinner" aria-hidden="true" />}
       </button>
     );
   };
 
-  if (look === "menu" || look === "iconmenu") {
-    const first = all.find((row) => row.id === pickedIds[0]);
-    const label = !first ? t("Stems") : pickedIds.length > 1 ? pickedIds.map((id) => t(all.find((row) => row.id === id)?.label || id)).join(" + ") : t(first.label);
-    return (
-      <div className={"stage-stems look-menu" + (look === "iconmenu" ? " look-iconmenu" : "") + (off ? " is-off" : "") + (open ? " is-open" : "")} ref={rootRef} title={!available ? t("Separate this song to hear its stems here") : undefined}>
-        <button
-          type="button"
-          className={"stage-stems-current" + (first ? " on" : "")}
-          data-stem={first?.id || "mix"}
-          style={{ "--stem": pickedIds.length > 1 ? "#b58cff" : first?.color || MIX_GRAPH_COLOR }}
-          disabled={off}
-          aria-expanded={open}
-          aria-haspopup="true"
-          onClick={() => setOpen((value) => !value)}
-          title={off ? undefined : t("Hear one stem and show it on the highway")}
-        >
-          <span className="stage-stem-meter" aria-hidden="true" />
-          {loading ? <span className="cta-spinner" aria-hidden="true" /> : look === "iconmenu" ? <StemIcon id={pickedIds.length === 1 ? first.id : "mix"} /> : <span className="stage-stem-swatch" aria-hidden="true" />}
-          <span className="stage-stem-name">{label}</span>
-          <I.chev className="stage-stems-chev" aria-hidden="true" />
-        </button>
-        {open && <div className="stage-stems-menu" role="group" aria-label={t("Stems")}>{all.map(chip)}</div>}
-      </div>
-    );
-  }
-
   return (
     <div
-      className={"stage-stems look-" + look + (inline ? " is-inline" : "") + (off ? " is-off" : "") + (open ? " is-open" : "")}
+      className={"stage-stems" + (inline ? " is-inline" : "") + (off ? " is-off" : "") + (open ? " is-open" : "")}
       role="group"
       aria-label={t("Stems")}
       ref={rootRef}
       title={!available ? t("Separate this song to hear its stems here") : undefined}
     >
-      {look === "pill" && <button type="button" className="stage-stems-label" disabled={off} aria-expanded={open} onClick={() => setOpen((value) => !value)}>{pickedIds.length ? pickedIds.map((id) => t(all.find((row) => row.id === id)?.label || id)).join(" + ") : t("Song")}</button>}
+      <button type="button" className="stage-stems-label" disabled={off} aria-expanded={open} onClick={() => setOpen((value) => !value)}>{pickedIds.length ? pickedIds.map((id) => t(all.find((row) => row.id === id)?.label || id)).join(" + ") : t("Song")}</button>
       {all.map(chip)}
     </div>
   );

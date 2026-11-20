@@ -71,14 +71,6 @@ function latestVersion(versions) {
   return versions.reduce((latest, version) => (versionDate(version) > versionDate(latest) ? version : latest), null);
 }
 
-// Separated: stems on disk, or (usually) only their mel tables.
-function isSeparated(artifact) {
-  if (Object.values(artifact?.stems || {}).some((stem) => stem?.path)) return true;
-  return Object.values(artifact?.stemSets || {}).some((set) =>
-    set?.melTables || Object.values(set?.stems || {}).some((stem) => stem?.path)
-  );
-}
-
 function countValidationWarnings(value) {
   if (!value) return 0;
   if (Array.isArray(value)) return value.length;

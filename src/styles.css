@@ -164,7 +164,6 @@ input, textarea, [contenteditable="true"] {
 .gen-progress-error,
 .gen-progress-notice,
 .gen-run-summary,
-.demucs-error,
 .setup-file-row span,
 .hardware-details b {
   -webkit-user-select: text;
@@ -1187,19 +1186,6 @@ a.brand-row, a.rail-item { text-decoration: none; }
 .queue-head { flex: none; padding: 16px 22px 14px; display: flex; flex-direction: column; gap: 8px; }
 .queue-title-line { display: flex; align-items: center; gap: 10px; }
 .queue-title { flex: 1; margin: 0; font-family: var(--font-display); font-size: var(--fs-xl); font-weight: 700; color: var(--text); }
-.queue-close {
-  flex: none;
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
-  border: none;
-  border-radius: var(--r-pill);
-  background: var(--detail-tonal-2);
-  color: var(--text);
-  cursor: pointer;
-  transition: .12s;
-}
 .queue-close svg { width: 14px; height: 14px; }
 .queue-close:hover { background: var(--detail-tonal-key); }
 .queue-head-line { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
@@ -3053,19 +3039,18 @@ video.bg-layer {
 }
 .stage-edit-meta { flex: none; color: rgba(245, 248, 255, 0.62); font-weight: 500; }
 .stage-edit-meta.busy { color: var(--purple-bri); }
-/* The stems on the stage's right edge: pick one to hear it and see it on the
-   board. Three looks being compared: a quiet text column, an icon column,
-   and a single chip that opens the list. */
+/* The stems on the stage's right edge, a row of small dark keys: the picked
+   one's name and key show closed; the rest open on hover (or a tap on the
+   name). The picked key is lit in its stem's color. */
 .stage-stems {
   position: absolute;
   z-index: 6;
   right: 12px;
-  top: 50%;
-  transform: translateY(-50%);
+  top: 10px;
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 2px;
+  flex-direction: row;
+  align-items: center;
+  gap: 0;
 }
 .stage-stems.is-off { opacity: .5; }
 .stage-stem {
@@ -3102,121 +3087,11 @@ video.bg-layer {
   pointer-events: none;
 }
 .stage-stem.on .stage-stem-meter { opacity: .9; }
-.stage-stem-swatch {
-  position: relative;
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--stem);
-  opacity: .75;
-}
 .stage-stem .cta-spinner { position: relative; flex: none; width: 9px; height: 9px; border-width: 2px; color: var(--stem); }
 .stage-stem-name { position: relative; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* Quiet: names on the board itself, no box. Only the picked one is lit. */
-.stage-stems.look-quiet { width: 96px; }
-.look-quiet .stage-stem { text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7); }
-.look-quiet .stage-stem:not(:disabled):not(.on):hover { background: rgba(5, 8, 16, 0.55); color: #fff; }
-.look-quiet .stage-stem.on {
-  background: color-mix(in srgb, var(--stem) 24%, rgba(5, 8, 16, 0.7));
-  color: #fff;
-  text-shadow: none;
-}
-.look-quiet .stage-stem.on .stage-stem-swatch { opacity: 1; box-shadow: 0 0 8px var(--stem); }
-
-/* Icons: one round mark per stem; the picked one fills with its color and
-   shows its name. */
-.stage-stems.look-icons { align-items: flex-end; gap: 4px; }
-.look-icons .stage-stem {
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  justify-content: center;
-  overflow: visible;
-  border-radius: 50%;
-  background: rgba(245, 248, 255, 0.06);
-  color: color-mix(in srgb, var(--stem) 75%, #8a93ad);
-}
-.look-icons .stage-stem-icon { width: 17px; height: 17px; flex: none; }
-.look-icons .stage-stem-name {
-  position: absolute;
-  right: calc(100% + 6px);
-  top: 50%;
-  transform: translateY(-50%);
-  padding: 3px 8px;
-  border-radius: 6px;
-  background: rgba(5, 8, 16, 0.72);
-  color: #fff;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity .15s;
-}
-.look-icons .stage-stem:not(:disabled):hover .stage-stem-name,
-.look-icons .stage-stem.on .stage-stem-name { opacity: 1; }
-.look-icons .stage-stem:not(:disabled):not(.on):hover { color: var(--stem); background: rgba(5, 8, 16, 0.75); }
-.look-icons .stage-stem.on { background: var(--stem); color: #0b0f1a; box-shadow: 0 0 12px color-mix(in srgb, var(--stem) 55%, transparent); }
-.look-icons .stage-stem-meter { display: none; }
-.look-icons .stage-stem .cta-spinner { position: absolute; inset: -3px; width: auto; height: auto; color: var(--stem); }
-
-/* Menu: one chip saying what's heard; the list opens under it. */
-.stage-stems.look-menu { top: 12px; transform: none; width: 118px; }
-.stage-stems-current {
-  --lvl: 0;
-  appearance: none;
-  position: relative;
-  height: 30px;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 0 8px 0 10px;
-  border: 0;
-  border-radius: var(--r-box);
-  overflow: hidden;
-  background: rgba(5, 8, 16, 0.66);
-  color: rgba(245, 248, 255, 0.82);
-  font: inherit;
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  cursor: pointer;
-}
-.stage-stems-current:disabled { cursor: default; }
-.stage-stems-current:not(:disabled):hover,
-.look-menu.is-open .stage-stems-current { color: #fff; background: rgba(5, 8, 16, 0.82); }
-.stage-stems-current.on { color: #fff; }
-.stage-stems-current.on .stage-stem-meter { opacity: .9; }
-.stage-stems-current .stage-stem-name { flex: 1; }
-.stage-stems-chev { flex: none; width: 13px; height: 13px; opacity: .7; transition: transform .15s; }
-.look-menu.is-open .stage-stems-chev { transform: rotate(180deg); }
-.stage-stems-menu {
-  margin-top: 4px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 4px;
-  border-radius: var(--r-box);
-  background: rgba(5, 8, 16, 0.82);
-  animation: ac-panel-reveal .14s cubic-bezier(.2,.7,.2,1);
-  transform-origin: top right;
-}
-.stage-stems-menu .stage-stem { color: rgba(245, 248, 255, 0.72); }
-.stage-stems-menu .stage-stem:not(:disabled):not(.on):hover { background: rgba(245, 248, 255, 0.08); color: #fff; }
-.stage-stems-menu .stage-stem.on { background: color-mix(in srgb, var(--stem) 24%, transparent); color: #fff; }
-.stage-stems-menu .stage-stem.on .stage-stem-swatch { opacity: 1; }
-
-/* Pill: the stage's stem picker, a row of small dark keys like the stage's
-   other overlay controls. Closed it shows the picked stem's name and key; it
-   opens into every stem's key on hover (or a tap on the name). The picked
-   key is lit in its stem's color. */
-.stage-stems.look-pill {
-  top: 10px;
-  transform: none;
-  flex-direction: row;
-  align-items: center;
-  gap: 0;
-}
 .stage-stems-label,
-.look-pill .stage-stem {
+.stage-stems .stage-stem {
   height: 36px;
   border-radius: var(--r-box);
   background: rgba(5, 8, 16, 0.8);
@@ -3237,7 +3112,7 @@ video.bg-layer {
 }
 .stage-stems-label:not(:disabled):hover { background: rgba(5, 8, 16, 0.92); }
 .stage-stems-label:disabled { cursor: default; }
-.look-pill .stage-stem {
+.stage-stems .stage-stem {
   flex: none;
   width: 36px;
   padding: 0;
@@ -3245,40 +3120,33 @@ video.bg-layer {
   color: var(--stem);
   transition: width .18s cubic-bezier(.2,.7,.2,1), margin .18s cubic-bezier(.2,.7,.2,1), opacity .15s, background .12s, color .12s;
 }
-.look-pill .stage-stem + .stage-stem { margin-left: 4px; }
+.stage-stems .stage-stem + .stage-stem { margin-left: 4px; }
 /* The mix's own color is too faint for an icon: it takes a light grey. */
-.look-pill .stage-stem[data-stem="mix"] { color: #c3c9db; }
-.look-pill .stage-stem:not(.on):not(.is-rest) { width: 0; margin-left: 0; opacity: 0; pointer-events: none; }
-.look-pill:not(.is-off):hover .stage-stem:not(.on):not(.is-rest),
-.look-pill:focus-within .stage-stem:not(.on):not(.is-rest),
-.look-pill.is-open .stage-stem:not(.on):not(.is-rest) { width: 36px; opacity: 1; pointer-events: auto; }
-.look-pill:not(.is-off):hover .stage-stem + .stage-stem,
-.look-pill:focus-within .stage-stem + .stage-stem,
-.look-pill.is-open .stage-stem + .stage-stem { margin-left: 4px; }
-.look-pill:not(.is-off):hover .stage-stem:disabled:not(.on),
-.look-pill.is-open .stage-stem:disabled:not(.on) { opacity: .4; }
-.look-pill .stage-stem-icon { width: 18px; height: 18px; flex: none; }
-.look-pill .stage-stem-name, .look-pill .stage-stem-meter { display: none; }
-.look-pill .stage-stem:not(:disabled):not(.on):hover,
-.look-pill .stage-stem:not(.on):focus-visible { background: color-mix(in srgb, var(--stem) 30%, rgb(5, 8, 16)); }
-.look-pill .stage-stem.on { background: var(--stem); color: #0b0f1a; }
-.look-pill .stage-stem .cta-spinner { position: absolute; inset: 4px; width: auto; height: auto; color: var(--stem); }
+.stage-stems .stage-stem[data-stem="mix"] { color: #c3c9db; }
+.stage-stems .stage-stem:not(.on):not(.is-rest) { width: 0; margin-left: 0; opacity: 0; pointer-events: none; }
+.stage-stems:not(.is-off):hover .stage-stem:not(.on):not(.is-rest),
+.stage-stems:focus-within .stage-stem:not(.on):not(.is-rest),
+.stage-stems.is-open .stage-stem:not(.on):not(.is-rest) { width: 36px; opacity: 1; pointer-events: auto; }
+.stage-stems:not(.is-off):hover .stage-stem + .stage-stem,
+.stage-stems:focus-within .stage-stem + .stage-stem,
+.stage-stems.is-open .stage-stem + .stage-stem { margin-left: 4px; }
+.stage-stems:not(.is-off):hover .stage-stem:disabled:not(.on),
+.stage-stems.is-open .stage-stem:disabled:not(.on) { opacity: .4; }
+.stage-stems .stage-stem-icon { width: 18px; height: 18px; flex: none; }
+.stage-stems .stage-stem-name, .stage-stems .stage-stem-meter { display: none; }
+.stage-stems .stage-stem:not(:disabled):not(.on):hover,
+.stage-stems .stage-stem:not(.on):focus-visible { background: color-mix(in srgb, var(--stem) 30%, rgb(5, 8, 16)); }
+.stage-stems .stage-stem.on { background: var(--stem); color: #0b0f1a; }
+.stage-stems .stage-stem .cta-spinner { position: absolute; inset: 4px; width: auto; height: auto; color: var(--stem); }
 
 /* In the stage's top row (the stems' slot), left of any stage actions. */
 .stage-stem-slot { display: flex; align-items: center; }
 .stage-stem-slot:empty { display: none; }
 .stage-stems.is-inline { position: relative; top: auto; right: auto; transform: none; }
 
-/* Icon menu: the menu, with the marks in place of the dots. */
-.look-iconmenu .stage-stems-current { padding-left: 8px; }
-.look-iconmenu .stage-stem-icon { width: 15px; height: 15px; flex: none; color: var(--stem); }
-.look-iconmenu .stage-stems-menu .stage-stem { gap: 8px; padding-left: 7px; }
-.look-iconmenu .stage-stems-menu .stage-stem.on .stage-stem-icon { color: #fff; }
-
 .preview.is-fullscreen .stage-stems { right: 20px; }
 @media (prefers-reduced-motion: reduce) {
-  .stage-stem, .look-pill .stage-stem, .look-icons .stage-stem-name, .stage-stems-chev { transition: none; }
-  .stage-stems-menu { animation: none; }
+  .stage-stem, .stage-stems .stage-stem { transition: none; }
 }
 /* The compare lyric, under the labels: a chip at the center of the stage. */
 .compare-head-lyrics {
@@ -3534,8 +3402,7 @@ video.bg-layer {
   width: 100%;
   height: 100%;
 }
-.demucs-wave-empty,
-.demucs-wave-status {
+.demucs-wave-empty {
   position: absolute;
   inset: 0;
   display: flex;
@@ -3558,13 +3425,26 @@ video.bg-layer {
   font-family: var(--font-display);
   font-size: var(--fs-xl);
 }
-.demucs-wave-empty span,
-.demucs-wave-status {
+.demucs-wave-empty span {
   max-width: 360px;
   font-size: var(--fs-sm);
   line-height: 1.45;
 }
 .demucs-wave-status {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  color: var(--text-dim);
+  text-align: center;
+  pointer-events: none;
+  max-width: 360px;
+  font-size: var(--fs-sm);
+  line-height: 1.45;
   background: color-mix(in srgb, var(--surface) 78%, transparent);
   font-weight: 700;
 }
@@ -4195,10 +4075,7 @@ video.bg-layer {
 .preset-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
 }
-.preset-grid button,
-.seed-mode button,
 .seed-spark {
   border: none;
   background: var(--surface-2);
@@ -4206,17 +4083,11 @@ video.bg-layer {
   cursor: pointer;
 }
 .preset-grid button {
-  min-height: 48px;
-  border: var(--bw) solid transparent;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 4px;
-  border-radius: var(--r-box);
-  font-size: var(--fs-xs);
-  font-weight: 700;
-  padding: 6px 4px;
 }
 .preset-grid button b { font-size: var(--fs-sm); line-height: 1; }
 .preset-grid button small {
@@ -4226,10 +4097,6 @@ video.bg-layer {
   color: inherit;
   opacity: .65;
   line-height: 1;
-}
-.seed-mode button.active {
-  background: var(--purple-bg);
-  color: var(--purple);
 }
 .preset-grid button.active {
   border-color: var(--purple-bd);
@@ -4373,19 +4240,6 @@ video.bg-layer {
   padding: 3px;
   border-radius: var(--r-box);
   background: var(--surface-2);
-}
-.seed-mode button {
-  min-height: 30px;
-  border: 0;
-  border-radius: calc(var(--r-box) - 3px);
-  background: transparent;
-  font-size: var(--fs-xs);
-  font-weight: 700;
-}
-.seed-mode button.active {
-  background: var(--surface);
-  color: var(--purple);
-  box-shadow: 0 1px 2px rgba(0,0,0,.08);
 }
 .seed-row input {
   min-width: 0;
@@ -5468,7 +5322,11 @@ button.take-card.placeholder:disabled { opacity: .55; cursor: not-allowed; }
 .sep-card-takes { font-size: var(--fs-xs); font-weight: 600; color: var(--text-dim); white-space: nowrap; }
 .sep-card-takes.faint { color: var(--text-faint); }
 .sep-card-foot .take-action { white-space: nowrap; }
+
 .demucs-error {
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: text;
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -5478,9 +5336,6 @@ button.take-card.placeholder:disabled { opacity: .55; cursor: not-allowed; }
   border-radius: var(--r-box);
   font-size: var(--fs-xs);
   font-weight: 700;
-}
-
-.demucs-error {
   align-self: flex-start;
   background: var(--red-bg);
   color: var(--red-fg);
@@ -5659,10 +5514,6 @@ button.take-card.placeholder:disabled { opacity: .55; cursor: not-allowed; }
 .edit-history button {
   display: inline-flex; align-items: center; gap: 6px;
   height: 28px; padding: 0 10px;
-  border: none; border-radius: calc(var(--r-box) - 2px);
-  background: transparent; color: var(--text);
-  font-size: var(--fs-sm); font-weight: 700;
-  cursor: pointer; transition: .12s;
 }
 .edit-history button svg { width: 14px; height: 14px; }
 .edit-history button:hover:not(:disabled) { background: var(--surface); color: var(--purple); }
@@ -6424,7 +6275,6 @@ button.take-card.placeholder:disabled { opacity: .55; cursor: not-allowed; }
   gap: 6px;
   min-width: 0;
 }
-.take-meta-line .take-notes { padding: 0; }
 .take-recipe {
   margin: 0;
   display: grid;
@@ -6500,7 +6350,6 @@ button.take-card.placeholder:disabled { opacity: .55; cursor: not-allowed; }
   color: var(--amber-fg);
 }
 .take-meta-line .take-tag { flex: none; }
-.take-meta-line .take-notes { flex: none; margin-left: auto; }
 .take-recipe-none {
   margin: 0;
   font-size: var(--fs-xs);
@@ -6832,21 +6681,6 @@ button.take-card.placeholder:disabled { opacity: .55; cursor: not-allowed; }
   .release-card, .release-scrim { animation: none; }
 }
 .release-scroll { overflow-y: auto; min-height: 0; }
-.release-close {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-  z-index: 2;
-  width: 34px;
-  height: 34px;
-  display: grid;
-  place-items: center;
-  border: none;
-  border-radius: 50%;
-  color: #fff;
-  background: rgba(10, 12, 24, .45);
-  cursor: pointer;
-}
 .release-close:hover { background: rgba(10, 12, 24, .7); }
 .release-close svg { width: 17px; height: 17px; transform: rotate(45deg); }
 
@@ -7137,9 +6971,7 @@ a.release-link svg { width: 12px; height: 12px; }
 .btn-quiet.btn-danger:hover:not(:disabled) { background: var(--red-solid); color: #fff; }
 
 /* One close button. Over a picture it keeps a dark backing to stay readable. */
-.queue-close,
 .ms-close,
-.release-close,
 .import-notice-close {
   flex: none;
   width: 30px;
@@ -7161,8 +6993,38 @@ a.release-link svg { width: 12px; height: 12px; }
 .queue-close:hover,
 .ms-close:hover,
 .import-notice-close:hover { background: var(--purple-bg); color: var(--purple); }
-.queue-close { background: var(--detail-tonal-2); color: var(--text); }
-.release-close { color: #fff; background: rgba(10, 12, 24, .45); }
+.queue-close {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-box);
+  cursor: pointer;
+  transition: background .12s, color .12s;
+  background: var(--detail-tonal-2);
+  color: var(--text);
+}
+.release-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 2;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-box);
+  cursor: pointer;
+  transition: background .12s, color .12s;
+  color: #fff;
+  background: rgba(10, 12, 24, .45);
+}
 .release-close:hover { color: #fff; background: rgba(10, 12, 24, .7); }
 
 /* One eyebrow: a small label over a group. */
@@ -7224,7 +7086,14 @@ a.release-link svg { width: 12px; height: 12px; }
 .ms-segmented button { padding: 0 10px; font-size: var(--fs-xs); font-weight: 700; }
 .ms-row.is-off .ms-segmented { opacity: .7; }
 /* take card: note count and notes per second side by side, the NPS brighter. */
-.take-meta-line .take-notes { display: inline-flex; align-items: baseline; gap: 5px; }
+.take-meta-line .take-notes {
+  padding: 0;
+  flex: none;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+}
 .take-nps {
   color: var(--text);
   font-weight: 700;

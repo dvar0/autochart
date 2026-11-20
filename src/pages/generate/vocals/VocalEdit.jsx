@@ -7,16 +7,12 @@ import WorkTabs from "../WorkTabs.jsx";
 import VocalRoll, { issueLabel } from "./VocalRoll.jsx";
 import { VOCAL_LANGUAGES } from "./LyricSets.jsx";
 import { readLyric } from "./useVocalEditor.js";
+import { fmtTime } from "../useGenerateProject.js";
 
 // The vocals Edit tab: the guitar editor's layout (toolbar and roll under the
 // stage, tools in the rail) with tools for words. A take's words come from
 // pasted lyrics, fitted to its notes; the lines that may be off are marked so
 // they can be checked one by one.
-
-function fmtTime(seconds) {
-  const s = Math.max(0, Math.floor(seconds || 0));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-}
 
 // The whole song in the toolbar: each line a block (amber to check), with
 // the playhead. Click or drag to move it.

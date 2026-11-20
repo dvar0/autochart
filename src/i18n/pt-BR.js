@@ -138,9 +138,7 @@ export default {
   "Temp {value}": "Temp {value}",
   "Top-p {value}": "Top-p {value}",
   "Guidance {value}": "Guia {value}",
-  "No sustains": "Sem sustains",
   "Seed {seed}": "Semente {seed}",
-  "Seed random": "Semente aleatória",
   "Tries WebGPU, then uses CPU if the provider cannot initialize.": "Tenta o WebGPU e usa a CPU se ele não puder iniciar.",
   "Provider availability is verified when generation starts; CPU is the fallback.": "É verificado quando a geração começa; se falhar, usa a CPU.",
   "Requires a compatible NVIDIA CUDA and cuDNN installation; CPU is the fallback.": "Requer uma instalação compatível de NVIDIA CUDA e cuDNN; se falhar, usa a CPU.",
@@ -243,7 +241,6 @@ export default {
   "Edit the selected take's notes": "Editar as notas do take escolhido",
   "Mode": "Modo",
   "{action} (Tab switches)": "{action} (Tab alterna)",
-  "Chart generation needs setup before it can run.": "É preciso configurar a geração de charts antes de usá-la.",
 
   // Generate: more settings, progress, live board, song bar
   "about {count} minute|about {count} minutes": ["cerca de {count} minuto", "cerca de {count} minutos"],
@@ -536,6 +533,7 @@ export default {
   "Repair {model}": "Reparar o {model}",
   "Saved final chart to {library}: {path}": "Chart final salvo no {library}: {path}",
   "Save failed": "Não foi possível salvar",
+  "Inpaint isn't available in this preview.": "O Inpaint não está disponível nesta prévia.",
   "Save the song first": "Primeiro salve a música",
   "Separate the song again, or pick another separation, before generating a chart.": "Separe a música de novo, ou escolha outra separação, antes de gerar um chart.",
   "Separation choice saved.": "Separação escolhida salva.",
@@ -1147,10 +1145,8 @@ export default {
   "Yellow": "Amarelo",
   "Red": "Vermelho",
   "Kick": "Bumbo",
-  "{difficulty} drums": "Bateria {difficulty}",
   "No {difficulty} drum take yet": "Ainda não há take de bateria {difficulty}",
   "Drums · {take}": "Bateria · {take}",
-  "Drum piano roll": "Piano roll de bateria",
   "No drum model is installed.": "Nenhum modelo de bateria está instalado.",
   "No drum model": "Sem modelo de bateria",
   "Generate drums": "Gerar bateria",
@@ -1176,7 +1172,6 @@ export default {
   "Drums can't be inpainted yet": "Ainda não dá para fazer inpaint de bateria",
   "Make one on the Generate tab, or pick another difficulty.": "Faça um na aba Gerar ou escolha outra dificuldade.",
   "No take": "Sem take",
-  "Mock-up: drum editing isn't built yet.": "Protótipo: a edição de bateria ainda não existe.",
   "coming later": "chega mais tarde",
   "Take name": "Nome do take",
   "{name} · double-click to rename": "{name} · clique duas vezes para renomear",
@@ -1196,7 +1191,6 @@ export default {
   "Show the whole song on the highway": "Mostrar a música inteira na highway",
   "Hear {stem} and show it on the highway. Shift-click to add it.": "Ouça {stem} e veja na highway. Shift-clique para somar.",
   "Separate this song to hear its stems here": "Separe esta música para ouvir as faixas aqui",
-  "Hear one stem and show it on the highway": "Ouça uma faixa e veja na highway",
 
   // Play mode
   "Not while generating or editing": "Não enquanto gera ou edita",

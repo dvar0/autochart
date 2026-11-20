@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { I } from "../icons.jsx";
 import { msg, t, tn, useLanguage } from "../i18n/index.js";
+import { formatSize } from "../data/generationCatalog.js";
 import ProgressRing from "./ProgressRing.jsx";
 import ReleaseCard, { ReleaseContent, ReleaseNotesLink } from "./ReleaseCard.jsx";
 import {
@@ -12,10 +13,6 @@ const INSTALL_LABEL = {
   installer: msg("Install and restart"),
   dmg: msg("Open installer"),
 };
-
-function formatSize(bytes) {
-  return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
-}
 
 function checkedLabel(at) {
   if (!at) return t("not checked yet");
@@ -49,7 +46,7 @@ export default function UpdateSheet({ state, busy, onClose, onWhatsNew }) {
     try {
       await action();
     } catch (err) {
-      setError(String(err?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
+      setError(String(err?.message || err));
     }
   };
 

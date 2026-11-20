@@ -9,32 +9,14 @@ import { chartProvenance } from "../../../../shared/chartProvenance.js";
 // marker opens a solo and `E soloend` closes it (Moonscraper writes them
 // unquoted; we tolerate quotes when reading). Star power uses `S 2 <ticks>`.
 
-import { TRACK_BY_DIFFICULTY, parseChart } from "../../../lib/chart/parseChart.js";
+import { parseChart } from "../../../lib/chart/parseChart.js";
 import { buildTempoMap } from "../../../lib/chart/tempoMap.js";
-import { newVersionId } from "../../../services/songSchema.js";
+import { newVersionId, sourceVariantMeta } from "../../../services/songSchema.js";
+import { findSection, sectionNameForDifficulty } from "../../../../shared/partTracks.js";
 
 const FRET_FORCE = 5;
 const FRET_TAP = 6;
 const FRET_OPEN = 7;
-
-export function sectionNameForDifficulty(difficulty = "expert") {
-  return TRACK_BY_DIFFICULTY[difficulty] || TRACK_BY_DIFFICULTY.expert;
-}
-
-// Locates a `[Section] { ... }` block and reports the body line range.
-function findSection(lines, sectionName) {
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].trim() !== `[${sectionName}]`) continue;
-    let open = i + 1;
-    while (open < lines.length && lines[open].trim() !== "{") open++;
-    if (open >= lines.length) return null;
-    let close = open + 1;
-    while (close < lines.length && lines[close].trim() !== "}") close++;
-    if (close >= lines.length) return null;
-    return { header: i, open, bodyStart: open + 1, bodyEnd: close, close };
-  }
-  return null;
-}
 
 function bodyLinesFor(chartText, sectionName) {
   const lines = String(chartText || "").split(/\r?\n/);
@@ -457,9 +439,7 @@ export function makeEditedVersion(sourceVersion, chartText, name, doc = null, ve
       editCount: (Number(sourceVersion?.meta?.editCount) || 0) + 1,
       // Preserve timing / source-audio identity so the draft stays compatible
       // with its siblings for final-chart assembly.
-      sourceVariantKey: sourceVersion?.meta?.sourceVariantKey,
-      sourceVariantLabel: sourceVersion?.meta?.sourceVariantLabel,
-      leadInSilenceMs: sourceVersion?.meta?.leadInSilenceMs,
+      ...sourceVariantMeta(sourceVersion),
       analysisAudioSha256: sourceVersion?.meta?.analysisAudioSha256,
       analysisAudioPath: sourceVersion?.meta?.analysisAudioPath,
       timingDetector: sourceVersion?.meta?.timingDetector,

@@ -15,7 +15,6 @@ import {
   subtractSpan,
   tryName,
 } from "./editRegions.js";
-import { startRedo } from "./inpaintService.js";
 import { MAX_COMPARE_CHARTS, MIN_COMPARE_CHARTS } from "../useGenerateProject.js";
 
 // Inpaint writes this many versions of each area (remembered per machine).
@@ -227,12 +226,6 @@ export default function useEditWorkspace(project, highwayRef, visible = true, ke
     else preview.play?.();
   }, [highwayRef]);
 
-  useEffect(() => {
-    if (!editor.playRequest) return;
-    togglePlay();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editor.playRequest]);
-
   // Playing across the playing loop's end wraps to its start. A jump (a seek
   // or scrub) lands wherever it lands, and the loop there takes over.
   const onProgress = useCallback((time, duration) => {
@@ -304,13 +297,11 @@ export default function useEditWorkspace(project, highwayRef, visible = true, ke
       const value = knobs[knob.id];
       if (value != null && value !== "auto") knobBins[knob.id] = Number(value);
     }
-    const job = startRedo({
-      doc,
-      bars,
+    const job = editor.startInpaint({
       regions: targetRegions,
       knobs: knobBins,
       tries,
-      run: editor.startInpaint,
+      seed: Date.now() % 2147483647,
       onProgress: ({ done, total: of, try: at, notes, download = null, separating = false }) =>
         setPending((current) => {
           if (!current) return current;

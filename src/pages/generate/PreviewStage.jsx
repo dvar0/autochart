@@ -43,33 +43,7 @@ function loadHighwayVolume() {
 }
 
 function leadInSilenceSecondsFromVersion(version = null) {
-  const msValues = [
-    version?.meta?.leadInSilenceMs,
-    version?.provenance?.sourceTransform?.leadInSilenceMs,
-    version?.settings?.generation?.sourceTransform?.leadInSilenceMs,
-  ];
-  for (const value of msValues) {
-    const ms = Number(value);
-    if (Number.isFinite(ms) && ms > 0) return ms / 1000;
-  }
-
-  const secondValues = [
-    version?.meta?.leadInSilenceSeconds,
-    version?.provenance?.sourceTransform?.leadInSilenceSeconds,
-    version?.settings?.generation?.sourceTransform?.leadInSilenceSeconds,
-  ];
-  for (const value of secondValues) {
-    const seconds = Number(value);
-    if (Number.isFinite(seconds) && seconds > 0) return seconds;
-  }
-
-  const key =
-    version?.meta?.sourceVariantKey ||
-    version?.provenance?.sourceTransform?.key ||
-    version?.settings?.generation?.sourceTransform?.key ||
-    "";
-  const keyMs = Number(String(key).match(/lead-in:(\d+)/)?.[1] || 0);
-  return Number.isFinite(keyMs) && keyMs > 0 ? keyMs / 1000 : 0;
+  return (Number(version?.meta?.leadInSilenceMs) || 0) / 1000;
 }
 
 function waveformPeaksFromBuffer(buffer, bucketCount = 260) {

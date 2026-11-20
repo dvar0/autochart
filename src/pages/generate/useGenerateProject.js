@@ -32,7 +32,7 @@ import {
 import { updateAppSettings } from "../../services/appSettings.js";
 import { countUsage, isWebApp } from "../../services/runtimeBridge.js";
 import { activeModelInstalls, installAssets, subscribeModelInstallEvents, subscribeModelInstalls } from "../../services/modelSetup.js";
-import { generationDownloadSize } from "../../data/generationCatalog.js";
+import { formatSize, generationDownloadSize } from "../../data/generationCatalog.js";
 import {
   DEFAULT_GENERATION_CONTROLS,
   DEFAULT_GENERATOR_ID,
@@ -76,7 +76,6 @@ import {
   queueSongRunning,
   requiresPathBackedAudio,
   readEngineCacheFile,
-  readDemucsStem,
   saveChartToCloneHeroLibrary,
   subscribeGenerationEvents,
 } from "../../services/generation.js";
@@ -213,24 +212,11 @@ function sourceTransformFromControls(controls = {}) {
 }
 
 function sourceTransformFromVersion(version = null) {
-  const transform = version?.provenance?.sourceTransform;
-  if (transform?.key) return transform;
   return sourceTransformFromKey(versionSourceVariantKey(version));
 }
 
 function leadInSilenceMsFromVersion(version = null) {
-  const values = [
-    version?.meta?.leadInSilenceMs,
-    version?.provenance?.sourceTransform?.leadInSilenceMs,
-    version?.settings?.generation?.sourceTransform?.leadInSilenceMs,
-  ];
-  for (const value of values) {
-    const ms = Number(value);
-    if (Number.isFinite(ms) && ms > 0) return ms;
-  }
-  const transform = sourceTransformFromVersion(version);
-  const ms = Number(transform?.leadInSilenceMs || 0);
-  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+  return Number(version?.meta?.leadInSilenceMs) || 0;
 }
 
 function demucsArtifactsFromSource(sourceArtifacts = {}, sourceTransforms = []) {
@@ -249,7 +235,7 @@ function demucsArtifactsFromSource(sourceArtifacts = {}, sourceTransforms = []) 
     const stored = items.find(
       (item) =>
         (item.id === defaultId || item.id === DEFAULT_DEMUCS_ID || item.engineId === DEFAULT_DEMUCS_ID) &&
-        (item.sourceVariantKey || item.sourceTransform?.key || "lead-in:0") === transform.key
+        item.sourceVariantKey === transform.key
     );
     return defaultDemucsArtifact(stored, transform);
   });
@@ -261,7 +247,7 @@ function upsertDemucsArtifact(sourceArtifacts, artifact, activeId = null) {
   const normalized = normalizeSourceArtifactsState(sourceArtifacts);
   const items = normalized.demucs.items || [];
   const nextItems = [artifact, ...items.filter((item) => item.id !== artifact.id)];
-  const sourceVariantKey = artifact.sourceVariantKey || artifact.sourceTransform?.key || "lead-in:0";
+  const sourceVariantKey = artifact.sourceVariantKey;
   const activeBySourceVariant = {
     ...normalized.demucs.activeBySourceVariant,
     ...(activeId ? { [sourceVariantKey]: activeId } : {}),
@@ -334,8 +320,8 @@ function tablesKey(artifact, stemSetId) {
   return tables?.path ? `${tables.path}|${JSON.stringify(tables.identity || null)}` : "";
 }
 
-function sourceVariantKeyFromArtifact(artifact = null) {
-  return artifact?.sourceVariantKey || artifact?.sourceTransform?.key || "lead-in:0";
+function sourceVariantKeyFromArtifact(artifact) {
+  return artifact.sourceVariantKey;
 }
 
 // The separation a lead-in's charts use, from its separations (all made with
@@ -423,18 +409,6 @@ function initialCompareVersionIds(versions, importedVersion, generatedVersion) {
 
 function fileBaseName(name) {
   return name.replace(/\.[^/.]+$/, "").replace(/[_.-]+/g, " ").trim();
-}
-
-function formatBytes(bytes) {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "";
-  const units = ["B", "KB", "MB", "GB"];
-  let value = bytes;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return `${value >= 10 || unit === 0 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
 }
 
 function cleanPartialNoteLines(lines = []) {
@@ -752,11 +726,9 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const [editorDraftVersionId, setEditorDraftVersionId] = useState("");
   const [editorDirty, setEditorDirty] = useState(false);
   const [editorSavedAt, setEditorSavedAt] = useState(0);
-  const [editorTool, setEditorTool] = useState("select");
   const [editorSnap, setEditorSnap] = useState("1/16");
   const [editorPlayhead, setEditorPlayhead] = useState({ time: 0, duration: 0 });
   const [editorSeekRequest, setEditorSeekRequest] = useState(null);
-  const [editorPlayRequest, setEditorPlayRequest] = useState(null);
   const [editorPlaying, setEditorPlaying] = useState(false);
   const editorSavingRef = useRef(false);
   // Edits made this session whose place in the final chart isn't saved yet.
@@ -1356,7 +1328,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const sourceAudioFile = pendingAudioFile || importedSong?.audioFile || null;
   const sourceAudioName = pendingAudioFile?.name || importedSong?.audioName || "";
   const sourceAudioMeta = pendingAudioFile
-    ? `${formatBytes(pendingAudioFile.size)}${pendingBgFromAudio ? ` · ${t("video background")}` : ""}`
+    ? `${formatSize(pendingAudioFile.size)}${pendingBgFromAudio ? ` · ${t("video background")}` : ""}`
     : importedSong?.audioName
       ? t("Imported media")
       : "";
@@ -1752,7 +1724,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       let data;
       let mime;
       if (stemInfo?.path) {
-        data = await readDemucsStem(stemInfo.path);
+        data = await readEngineCacheFile(stemInfo.path);
         mime = stemInfo.mime || (stemInfo.format === "wav" ? "audio/wav" : "audio/flac");
       } else if (tablesPath && sourceAudioBuffer) {
         const transform = artifact.sourceTransform || sourceTransformFromKey(artifact.sourceVariantKey);
@@ -2012,7 +1984,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         generatorId: runSettings.generation.generatorId,
         difficulty: runSettings.difficulty,
         generation: runSettings.generation,
-        stripSustains: runSettings.generation.resolved.stripSustains,
         demucsSeparation: runDemucsSeparation,
         sourceTransform: runSourceTransform,
         sourceChart: runUsesSourceChartSync ? sourceChartPayload : null,
@@ -2440,7 +2411,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     }
     const controls = controlsFromSavedGeneration(
       generation,
-      generation.controls?.difficulty || version.settings?.difficulty || version.difficulty || "expert",
+      generation.controls?.difficulty || version.settings?.difficulty || "expert",
       { fallbackTimingDetector: projectDefaultTimingDetector }
     );
     const seed = generation.resolved?.seed;
@@ -2740,10 +2711,8 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     setEditorDraftVersionId("");
     setEditorDirty(false);
     setEditorSavedAt(0);
-    setEditorTool("select");
     setEditorPlayhead({ time: 0, duration: 0 });
     setEditorSeekRequest(null);
-    setEditorPlayRequest(null);
     setEditorPlaying(false);
   }
 
@@ -2755,7 +2724,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       setStatusMsg(t("This take has no chart to edit."));
       return;
     }
-    const difficulty = version.settings?.difficulty || version.difficulty || "expert";
+    const difficulty = version.settings?.difficulty || "expert";
     const editingExistingDraft = version.status === "draft" && version.meta?.edited;
     let doc;
     try {
@@ -2770,7 +2739,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     setEditorDraftVersionId(editingExistingDraft ? version.id : "");
     setEditorDirty(false);
     setEditorSavedAt(editingExistingDraft ? version.updatedAt || 0 : 0);
-    setEditorTool("select");
     setEditorPlayhead({ time: 0, duration: doc.durationSec || 0 });
     setEditorSeekRequest(null);
     setSingleVersion(versionId);
@@ -2807,7 +2775,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const redoEditorChange = () => applyEditorChange({ type: "redo" });
   const requestEditorSeek = (seconds) =>
     setEditorSeekRequest({ seconds: Math.max(0, Number(seconds) || 0), nonce: Date.now() + Math.random() });
-  const requestEditorPlayToggle = () => setEditorPlayRequest({ nonce: Date.now() + Math.random() });
 
   // Edits autosave into the draft take; `quiet` saves skip the busy state and
   // status line so typing in the editor never flickers the rest of the app.
@@ -2977,9 +2944,8 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   ];
   const inpaintModel = inpaintModels.find((model) => model.generatorId === inpaintGeneratorId) || null;
   const inpaintGenerator = generators.find((g) => g.id === inpaintGeneratorId && g.capabilities?.inpaint) || null;
-  // The browser preview has no engine; the edit screen mocks Inpaint there.
   const inpaintBlockedReason = !canInpaint()
-    ? ""
+    ? t("Inpaint isn't available in this preview.")
     : !inpaintGenerator || (inpaintGenerator.setup && !inpaintGenerator.setup.ready)
       ? inpaintModel?.message || t("Download {model} in Settings first", { model: inpaintGenerator?.label || "Fretformer 2" })
       : !(requiresPathBackedAudio() ? importedSong?.audioSource : importedSong?.audioFile)
@@ -3059,13 +3025,11 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     revision: editorState.revision,
     canUndo: editorState.past.length > 0,
     canRedo: editorState.future.length > 0,
-    tool: editorTool,
     snap: editorSnap,
     dirty: editorDirty,
     savedAt: editorSavedAt,
     playhead: editorPlayhead,
     seekRequest: editorSeekRequest,
-    playRequest: editorPlayRequest,
     playing: editorPlaying,
     sourceVersion: editorSourceVersion,
     draftVersion: editorDraftVersion,
@@ -3176,11 +3140,9 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     openWorkTab,
     editBlockedReason,
     requestEditorSeek,
-    requestEditorPlayToggle,
     setEditorPlaying,
     undoEditorChange,
     redoEditorChange,
-    setEditorTool,
     setEditorSnap,
     setEditorPlayhead,
     demucsArtifacts,

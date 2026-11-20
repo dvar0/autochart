@@ -58,8 +58,8 @@ function cleanLine(raw) {
 export function parseLyrics(text) {
   const lines = [];
   let lastEntries = [];
-  for (const rawLine of String(text ?? "").replace(/^﻿/, "").split(/\r?\n/)) {
-    const line = rawLine.replace(/[​-‍]/g, "").trim();
+  for (const rawLine of String(text ?? "").replace(/^\uFEFF/, "").split(/\r?\n/)) {
+    const line = rawLine.replace(/[\u200B-\u200D]/g, "").trim();
     if (!line || METADATA.test(line)) continue;
     const times = [];
     let rest = line.replace(/^(?:\s*\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\])+/, (head) => {

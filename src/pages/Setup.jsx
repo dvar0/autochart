@@ -23,7 +23,7 @@ const FEATURES = [
 ];
 
 function failureFrom(error) {
-  const detail = String(error?.message || error || "").replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
+  const detail = String(error?.message || error || "");
   const text = /ENOSPC|no space left/i.test(detail)
     ? t("This drive ran out of space. Free some up or change the location, then try again.")
     : t("The download stopped. Check your connection and try again. Finished files are kept.");

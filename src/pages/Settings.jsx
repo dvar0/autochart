@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import LanguagePicker from "../components/LanguagePicker.jsx";
 import { msg, rich, t, tn } from "../i18n/index.js";
 import { I } from "../icons.jsx";
-import { generationDownloadSize } from "../data/generationCatalog.js";
+import { formatSize, generationDownloadSize } from "../data/generationCatalog.js";
 import { DeviceReadout, UNCHECKED_DEVICE, browserLabel, deviceFromProbe, memoryText } from "../components/DeviceFacts.jsx";
 import { askConfirm } from "../components/ConfirmDialog.jsx";
 import InstallProgress from "../components/InstallProgress.jsx";
@@ -126,10 +126,6 @@ function webFamilyStatus(family, generatorsById, manifestLoaded) {
   const setup = generatorsById.get(family.generatorId)?.setup;
   if (!setup || setup.status === "unsupported") return "unsupported";
   return setup.downloaded ? "ready" : "missing";
-}
-
-function formatSize(bytes) {
-  return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
 }
 
 function StatusPill({ status, label = "" }) {
