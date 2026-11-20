@@ -133,14 +133,14 @@ export function PartEditTimeline({ part = "drums", take, difficulty }) {
 }
 
 // Small marks for the drum tools: a cymbal (flat hexagon) and a double kick.
-function CymbalMark() {
+export function CymbalMark() {
   return (
     <svg viewBox="0 0 16 16" aria-hidden="true">
       <path d="M1.5 8 4.5 4.5h7L14.5 8l-3 3.5h-7Z" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
     </svg>
   );
 }
-function KickMark() {
+export function KickMark() {
   return (
     <svg viewBox="0 0 16 16" aria-hidden="true">
       <rect x="1.5" y="4" width="13" height="3" rx="1.5" fill="currentColor" />
@@ -169,13 +169,12 @@ const BASS_ACTIONS = [
 // The rail on drums or bass: the guitar editor's panel with the part's
 // tools, all off until editing that part exists.
 export function PartEditRail({ part = "drums", project, take, difficulty }) {
-  const regen = project.workTab === "regen";
   const bass = part === "bass";
   const actions = bass ? BASS_ACTIONS : DRUM_ACTIONS;
   const difficultyName = DIFF[difficulty]?.name || difficulty;
   return (
     <aside className="console-rail edit-inspector drum-edit-rail">
-      <WorkTabs project={project} />
+      <WorkTabs project={project} part={part} />
       <section className="insp-card">
         <div className="drum-edit-rail-part">
           <PartIcon part={part} />
@@ -185,32 +184,26 @@ export function PartEditRail({ part = "drums", project, take, difficulty }) {
         <div className="insp-target empty">
           <div className="insp-target-row"><span>{t("Nothing selected")}</span></div>
         </div>
-        {regen ? (
-          <button className="gen-cta" disabled>{bass ? t("Bass can't be inpainted yet") : t("Drums can't be inpainted yet")}</button>
-        ) : (
-          <>
-            <div className="insp-note-grid">
-              {actions.map((action) => {
-                const Icon = action.icon;
-                return (
-                  <button key={action.id} data-tone={action.tone} disabled>
-                    <Icon /> {t(action.label)}
-                  </button>
-                );
-              })}
-              <button className="insp-note-delete" data-tone="danger" disabled><I.trash /> {t("Delete")}</button>
-            </div>
-            <div className="insp-knob">
-              <span>{t("Grid")}</span>
-              <label className="edit-snap">
-                <I.grid />
-                <select value="1/16" disabled aria-label={t("Grid")} onChange={() => {}}>
-                  <option value="1/16">1/16</option>
-                </select>
-              </label>
-            </div>
-          </>
-        )}
+        <div className="insp-note-grid">
+          {actions.map((action) => {
+            const Icon = action.icon;
+            return (
+              <button key={action.id} data-tone={action.tone} disabled>
+                <Icon /> {t(action.label)}
+              </button>
+            );
+          })}
+          <button className="insp-note-delete" data-tone="danger" disabled><I.trash /> {t("Delete")}</button>
+        </div>
+        <div className="insp-knob">
+          <span>{t("Grid")}</span>
+          <label className="edit-snap">
+            <I.grid />
+            <select value="1/16" disabled aria-label={t("Grid")} onChange={() => {}}>
+              <option value="1/16">1/16</option>
+            </select>
+          </label>
+        </div>
         <p className="drum-edit-note">{bass ? t("Mock-up: bass editing isn't built yet.") : t("Mock-up: drum editing isn't built yet.")}</p>
       </section>
     </aside>
