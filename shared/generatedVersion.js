@@ -85,8 +85,6 @@ export function buildGeneratedVersion(result, baseVersion, settings, index = 1, 
       tokenStats: report.token_stats || result.metrics?.tokenStats || null,
       chartValidation: report.chart_validation || result.metrics?.chartValidation || null,
       packageValidation: report.package_validation || result.metrics?.packageValidation || null,
-      eventCopy: report.event_copy || null,
-      tokenDecode: report.token_decode || null,
     },
     chart: { text: chartText },
   };

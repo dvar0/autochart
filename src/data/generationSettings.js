@@ -14,6 +14,30 @@
 
 import { GENERATOR_LABELS } from "./humanLabels.js";
 import { msg, t } from "../i18n/index.js";
+import {
+  DEFAULT_GUIDANCE_SCALE,
+  DEFAULT_TRANSCRIBER_SETTINGS,
+  DESCRIPTOR_KNOB_MAX,
+  MD_TIMING_DETECTOR,
+  NPS_MAX,
+  NPS_MIN,
+  NPS_STEP,
+  SOURCE_CHART_TIMING_DETECTOR,
+  booleanValue,
+  numberValue,
+  plainObject,
+  resolveDescriptorKnob,
+  resolveNps,
+} from "../../engine/lib/transcriberSettings.mjs";
+
+export {
+  DEFAULT_GUIDANCE_SCALE,
+  DESCRIPTOR_KNOB_MAX,
+  NPS_MAX,
+  NPS_MIN,
+  NPS_STEP,
+  resolveNps as resolveNpsControl,
+};
 
 export const DEFAULT_GENERATOR_ID = "autochart.fretformer.v1-onnx";
 
@@ -52,25 +76,8 @@ export function descriptorKnobsForGenerator(generator = null) {
     .filter(Boolean);
 }
 
-// Notes-per-second target (capabilities.npsKnob): the chart's average NPS,
-// chords as one note, first note to last, the number chart sites show. The
-// model reads it in 0.5 steps from 1 to 12.
-export const NPS_MIN = 1;
-export const NPS_MAX = 12;
-export const NPS_STEP = 0.5;
-
 export function generatorHasNps(generator = null) {
   return Boolean(generator?.capabilities?.npsKnob);
-}
-
-// "auto"/empty -> null, else a number kept to the model's range.
-export function resolveNpsControl(value) {
-  if (value == null) return null;
-  const text = String(value).trim();
-  if (text === "" || text === "auto") return null;
-  const number = Number(text);
-  if (!Number.isFinite(number)) return null;
-  return Math.max(NPS_MIN, Math.min(NPS_MAX, number));
 }
 
 // A chart's average NPS as chart sites count it: note groups (a chord is one)
@@ -94,27 +101,18 @@ export function formatNps(value) {
   return Number.isFinite(value) ? (Math.round(value * 10) / 10).toFixed(1) : "";
 }
 
-export const DESCRIPTOR_KNOB_MAX = 6;
-export const DEFAULT_GUIDANCE_SCALE = 2;
-
 // Takes record the smoother that built their beat map. Ones without this method came
 // from the earlier damped smoother and can't share a final chart with newer takes.
-export const TIMING_SMOOTHER_METHOD = "line-fit";
-
-export const DEFAULT_TIMING_SMOOTHING = {
-  enabled: true,
-  method: TIMING_SMOOTHER_METHOD,
-  bpmRound: 0.5,
-};
-
-export const SOURCE_CHART_TIMING_DETECTOR_ID = "source_chart_sync";
+export const TIMING_SMOOTHER_METHOD = DEFAULT_TRANSCRIBER_SETTINGS.smoothing.method;
+export const DEFAULT_TIMING_SMOOTHING = DEFAULT_TRANSCRIBER_SETTINGS.smoothing;
+export const SOURCE_CHART_TIMING_DETECTOR_ID = SOURCE_CHART_TIMING_DETECTOR;
 
 const RAW_TIMING_SMOOTHING = {
   ...DEFAULT_TIMING_SMOOTHING,
   enabled: false,
 };
 
-export const MD_TIMING_DETECTOR_ID = "md_beat_this";
+export const MD_TIMING_DETECTOR_ID = MD_TIMING_DETECTOR;
 
 export const TIMING_DETECTOR_OPTIONS = [
   {
@@ -172,7 +170,7 @@ export function effectiveBeatFinder(controls = {}, generator = null) {
   return controls.beatFinder === "standard" ? "standard" : "diffusion";
 }
 
-export const DEFAULT_TIMING_DETECTOR_ID = "beat_this_custom_timing";
+export const DEFAULT_TIMING_DETECTOR_ID = DEFAULT_TRANSCRIBER_SETTINGS.timingDetector;
 
 export const TRANSCRIBER_MODEL = {
   label: GENERATOR_LABELS[DEFAULT_GENERATOR_ID],
@@ -223,7 +221,6 @@ export const DEFAULT_GENERATION_CONTROLS = {
   leadInSilenceSeconds: "0",
   seedMode: "random",
   seed: "",
-  stripSustains: false,
   knobSpeed: "auto",
   knobChords: "auto",
   knobTechnique: "auto",
@@ -262,22 +259,13 @@ export function timingDetectorLabel(optionId = DEFAULT_TIMING_DETECTOR_ID, { sho
   return t(short ? option.shortName : option.name);
 }
 
-function booleanSetting(value, fallback = false) {
-  if (value == null) return fallback;
-  if (typeof value === "boolean") return value;
-  const text = String(value).trim().toLowerCase();
-  if (["1", "true", "yes", "on"].includes(text)) return true;
-  if (["0", "false", "no", "off"].includes(text)) return false;
-  return fallback;
-}
-
 export function timingSmoothingEnabledFromGeneration(generation = {}) {
   const controls = generation?.controls || {};
   const resolved = generation?.resolved || {};
   const timingDetector = controls.timingDetector || timingDetectorOptionFromResolved(resolved);
   const timingOption = getTimingDetectorOption(timingDetector);
   if (timingOption.sourceChart) return false;
-  return booleanSetting(
+  return booleanValue(
     resolved.timingSmoothing?.enabled ?? controls.timingSmoothing,
     timingOption.smoothing?.enabled ?? DEFAULT_TIMING_SMOOTHING.enabled
   );
@@ -325,27 +313,10 @@ export function normalizeLeadInSilenceSeconds(value) {
   return Math.min(30, Math.round(seconds * 1000) / 1000);
 }
 
-// A knob control is "auto" (model decides) or an integer bin 0..DESC.
-// `null` means unset/auto for the resolved shape the engine consumes.
-function resolveDescriptorKnobValue(value) {
-  if (value == null) return null;
-  const text = String(value).trim();
-  if (text === "" || text === "auto") return null;
-  const num = Number.parseInt(text, 10);
-  if (!Number.isFinite(num)) return null;
-  return Math.max(0, Math.min(DESCRIPTOR_KNOB_MAX, Math.trunc(num)));
-}
-
-function resolveGuidanceScaleValue(value) {
-  const num = Number.parseFloat(String(value ?? "").trim());
-  if (!Number.isFinite(num)) return DEFAULT_GUIDANCE_SCALE;
-  return Math.max(1, Math.min(8, num));
-}
-
 function resolveDescriptorKnobs(controls = {}, generator = null) {
   const knobs = {};
   for (const knob of descriptorKnobsForGenerator(generator)) {
-    knobs[knob.id] = resolveDescriptorKnobValue(controls[knob.key]);
+    knobs[knob.id] = resolveDescriptorKnob(controls[knob.key]);
   }
   return knobs;
 }
@@ -384,8 +355,8 @@ export function controlsFromSavedGeneration(
   const beatFinder = savedDetector === MD_TIMING_DETECTOR_ID
     ? "diffusion"
     : savedTimingDetector === DEFAULT_TIMING_DETECTOR_ID ? "standard" : "auto";
-  const savedNps = resolveNpsControl(controls.nps ?? resolved.nps);
-  const savedKnobs = plainSavedKnobs(controls.knobs);
+  const savedNps = resolveNps(controls.nps ?? resolved.nps);
+  const savedKnobs = plainObject(controls.knobs);
   return {
     ...DEFAULT_GENERATION_CONTROLS,
     presetId: preset.id,
@@ -403,9 +374,6 @@ export function controlsFromSavedGeneration(
     ),
     seedMode: controls.seedMode === "fixed" || seed != null ? "fixed" : "random",
     seed: seed == null ? "" : String(seed),
-    stripSustains: Boolean(
-      controls.stripSustains ?? resolved.stripSustains ?? DEFAULT_GENERATION_CONTROLS.stripSustains
-    ),
     knobSpeed: savedKnobControl(savedKnobs.speed, controls.knobSpeed),
     knobChords: savedKnobControl(savedKnobs.chords, controls.knobChords),
     knobTechnique: savedKnobControl(savedKnobs.technique, controls.knobTechnique),
@@ -413,8 +381,8 @@ export function controlsFromSavedGeneration(
     knobRepetition: savedKnobControl(savedKnobs.repetition, controls.knobRepetition),
     knobHopos: savedKnobControl(savedKnobs.hopos, controls.knobHopos),
     knobTaps: savedKnobControl(savedKnobs.taps, controls.knobTaps),
-    solos: booleanSetting(controls.solos ?? resolved.solos, DEFAULT_GENERATION_CONTROLS.solos),
-    forceSolo: booleanSetting(controls.forceSolo ?? resolved.forceSolo, DEFAULT_GENERATION_CONTROLS.forceSolo),
+    solos: booleanValue(controls.solos ?? resolved.solos, DEFAULT_GENERATION_CONTROLS.solos),
+    forceSolo: booleanValue(controls.forceSolo ?? resolved.forceSolo, DEFAULT_GENERATION_CONTROLS.forceSolo),
     guidanceScale:
       controls.guidanceScale != null
         ? String(controls.guidanceScale)
@@ -422,10 +390,6 @@ export function controlsFromSavedGeneration(
           ? String(resolved.guidanceScale)
           : DEFAULT_GENERATION_CONTROLS.guidanceScale,
   };
-}
-
-function plainSavedKnobs(value) {
-  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
 }
 
 export function resolveGenerationSettings(controls = DEFAULT_GENERATION_CONTROLS, generator = null) {
@@ -452,27 +416,19 @@ export function resolveGenerationSettings(controls = DEFAULT_GENERATION_CONTROLS
     : {
         ...timingSmoothingDefaults,
         method: TIMING_SMOOTHER_METHOD,
-        enabled: booleanSetting(controls.timingSmoothing, timingSmoothingDefaults.enabled),
+        enabled: booleanValue(controls.timingSmoothing, timingSmoothingDefaults.enabled),
       };
   const knobs = resolveDescriptorKnobs(controls, generator);
   const knobsActive = Object.values(knobs).some((value) => value != null);
-  const guidanceScale = resolveGuidanceScaleValue(controls.guidanceScale);
-  const nps = generatorHasNps(generator) ? resolveNpsControl(controls.nps) : null;
-  // Sustains are a hard project rule for "never-strip" generators (e.g. the
-  // ONNX Fretformer): the UI hides the toggle and the resolved value is forced
-  // off so a stale stored control can never reach the engine.
-  const sustainsPolicy = generator?.capabilities?.sustains;
-  const sustainsLockedOff = sustainsPolicy === "never-strip";
+  const guidanceScale = numberValue(controls.guidanceScale, DEFAULT_GUIDANCE_SCALE, { min: 1, max: 8 });
+  const nps = generatorHasNps(generator) ? resolveNps(controls.nps) : null;
   return {
     difficulty: getGenerationDifficulty(controls.difficulty).id,
     temperature: Number.isFinite(temperature) ? temperature : preset.temperature,
     topP: Number.isFinite(topP) ? topP : preset.topP,
-    stripSustains: sustainsLockedOff ? false : Boolean(controls.stripSustains),
-    sustainsLockedOff,
     timingDetector: timingOption.id,
     detector: timingOption.detector,
     timingRaw: timingOption.raw,
-    bpmTolerance: 0,
     timingSmoothing,
     leadInSilenceSeconds,
     leadInSilenceMs: Math.round(leadInSilenceSeconds * 1000),
@@ -488,9 +444,9 @@ export function resolveGenerationSettings(controls = DEFAULT_GENERATION_CONTROLS
 
 function resolveSoloSettings(controls, generator) {
   if (!generatorMarksSolos(generator)) return {};
-  const solos = booleanSetting(controls.solos, DEFAULT_GENERATION_CONTROLS.solos);
+  const solos = booleanValue(controls.solos, DEFAULT_GENERATION_CONTROLS.solos);
   // "Force a solo" only applies while Solos is on.
-  const forceSolo = solos && booleanSetting(controls.forceSolo, DEFAULT_GENERATION_CONTROLS.forceSolo);
+  const forceSolo = solos && booleanValue(controls.forceSolo, DEFAULT_GENERATION_CONTROLS.forceSolo);
   return { solos, forceSolo };
 }
 
@@ -525,7 +481,6 @@ export function isGenerationModified(
   return (
     Math.abs(resolved.temperature - preset.temperature) > 0.000001 ||
     Math.abs(resolved.topP - preset.topP) > 0.000001 ||
-    resolved.stripSustains !== DEFAULT_GENERATION_CONTROLS.stripSustains ||
     resolved.timingDetector !== defaultTimingDetector ||
     resolved.timingSmoothing.enabled !== smoothingDefault ||
     resolved.leadInSilenceMs !== 0 ||
@@ -562,7 +517,6 @@ export function buildGenerationSettings({
         leadInSilenceSeconds: resolved.leadInSilenceSeconds,
         seedMode: resolved.seed == null ? "random" : "fixed",
         seed: resolved.seed,
-        stripSustains: resolved.stripSustains,
         knobs: resolved.knobs,
         ...(generatorHasNps(generator) ? { nps: resolved.nps } : {}),
         guidanceScale: resolved.guidanceScale,
@@ -625,7 +579,7 @@ function generationDisplayParts(generation, { compact = false } = {}) {
     if (value == null) continue;
     parts.push(compact ? `${knob.compact}${value}` : `${t(knob.name)} ${value}`);
   }
-  const npsTarget = resolveNpsControl(controls.nps ?? resolved.nps);
+  const npsTarget = resolveNps(controls.nps ?? resolved.nps);
   if (npsTarget != null) {
     parts.push(compact ? `NPS${formatNps(npsTarget)}` : t("{value} notes per second", { value: formatNps(npsTarget) }));
   }
@@ -634,9 +588,6 @@ function generationDisplayParts(generation, { compact = false } = {}) {
     resolved.guidanceScale != null ? Number(resolved.guidanceScale) : Number(controls.guidanceScale);
   if (knobsActiveHere && Number.isFinite(knobGuidance) && knobGuidance > 1) {
     parts.push(compact ? `CFG${formatSettingNumber(knobGuidance)}` : t("Guidance {value}", { value: formatSettingNumber(knobGuidance) }));
-  }
-  if (controls.stripSustains ?? resolved.stripSustains) {
-    parts.push(compact ? "NoSus" : t("No sustains"));
   }
   if (fixedSeed != null) {
     parts.push(compact ? `S${fixedSeed}` : t("Seed {seed}", { seed: fixedSeed }));
@@ -647,18 +598,4 @@ function generationDisplayParts(generation, { compact = false } = {}) {
 export function generationVersionName(generatorLabel = TRANSCRIBER_MODEL.shortLabel, generation, index = 1) {
   const parts = generationDisplayParts(generation, { compact: true });
   return [generatorLabel, ...parts, `#${index}`].filter(Boolean).join(" ");
-}
-
-export function generationSummary(settings, generatorLabel = TRANSCRIBER_MODEL.shortLabel) {
-  const generation = settings?.generation || {};
-  const controls = generation.controls || {};
-  const resolvedSeed = generation.resolved?.seed;
-  const parts = generationDisplayParts(generation);
-  const seed =
-    controls.seedMode === "fixed" && controls.seed != null
-      ? null
-      : resolvedSeed != null
-        ? t("Seed {seed}", { seed: resolvedSeed })
-        : t("Seed random");
-  return [generatorLabel, ...parts, seed].filter(Boolean).join(" · ");
 }

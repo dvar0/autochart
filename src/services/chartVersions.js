@@ -1,29 +1,11 @@
 import { combinedProvenance, provenanceFields, updateChartMetadata } from "../../shared/chartProvenance.js";
-import { TRACK_BY_DIFFICULTY, parseChart } from "../lib/chart/parseChart.js";
+import { parseChart } from "../lib/chart/parseChart.js";
 import { generationVersionName } from "../data/generationSettings.js";
 import { newVersionId } from "./songSchema.js";
 import { t } from "../i18n/index.js";
 import { buildGeneratedVersion } from "../../shared/generatedVersion.js";
 import { chartTimingKey } from "../../shared/timingSignature.js";
-
-function sectionNameForDifficulty(difficulty = "expert") {
-  return TRACK_BY_DIFFICULTY[difficulty] || TRACK_BY_DIFFICULTY.expert;
-}
-
-function findSection(lines, sectionName) {
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].trim() !== `[${sectionName}]`) continue;
-    let open = i + 1;
-    while (open < lines.length && lines[open].trim() !== "{") open++;
-    if (open >= lines.length) return null;
-    let close = open + 1;
-    while (close < lines.length && lines[close].trim() !== "}") close++;
-    if (close >= lines.length) return null;
-    return { header: i, open, bodyStart: open + 1, bodyEnd: close, close };
-  }
-  return null;
-}
-
+import { TRACK_BY_DIFFICULTY, findSection, sectionNameForDifficulty } from "../../shared/partTracks.js";
 
 function removeSection(text, sectionName) {
   const lines = text.split(/\r?\n/);
@@ -43,7 +25,7 @@ export function versionTimingSignature(version = null) {
 }
 
 function versionSourceVariantKey(version = null) {
-  return version?.meta?.sourceVariantKey || version?.provenance?.sourceTransform?.key || "lead-in:0";
+  return version?.meta?.sourceVariantKey || "lead-in:0";
 }
 
 
@@ -196,9 +178,9 @@ export function createFinalChartVersion({
       availableDifficulties: assignedDifficulties,
       slotVersionIds,
       chartProvenance: origin,
-      sourceVariantKey: firstVersion.meta?.sourceVariantKey || firstVersion.provenance?.sourceTransform?.key || "lead-in:0",
-      sourceVariantLabel: firstVersion.meta?.sourceVariantLabel || firstVersion.provenance?.sourceTransform?.label || "No lead-in",
-      leadInSilenceMs: firstVersion.meta?.leadInSilenceMs || firstVersion.provenance?.sourceTransform?.leadInSilenceMs || 0,
+      sourceVariantKey: versionSourceVariantKey(firstVersion),
+      sourceVariantLabel: firstVersion.meta?.sourceVariantLabel || "No lead-in",
+      leadInSilenceMs: firstVersion.meta?.leadInSilenceMs || 0,
       analysisAudioSha256: firstVersion.meta?.analysisAudioSha256 || firstVersion.meta?.audioSha256 || null,
       analysisAudioPath: firstVersion.meta?.analysisAudioPath || null,
       timingDetector: firstVersion.meta?.timingDetector || firstVersion.settings?.generation?.resolved?.detector || null,

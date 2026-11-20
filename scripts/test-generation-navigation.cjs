@@ -73,7 +73,7 @@ async function main() {
     // Retina backing stores. Without it the density canvas doubles its intrinsic
     // size on each ResizeObserver callback on a high-DPI display.
     await fs.copyFile(path.join(ROOT, "src/styles.css"), path.join(temp, "app.css"));
-    await fs.writeFile(path.join(temp, "index.html"), '<link rel="stylesheet" href="app.css"><div id="root"></div><script src="app.js"></script>');
+    await fs.writeFile(path.join(temp, "index.html"), '<meta charset="utf-8"><link rel="stylesheet" href="app.css"><div id="root"></div><script src="app.js"></script>');
     win = new BrowserWindow({ show: false, webPreferences: { preload: path.join(ROOT, "electron/preload.cjs"), contextIsolation: true } });
     testWindow = win;
     win.webContents.on("console-message", ({ level, message }) => {

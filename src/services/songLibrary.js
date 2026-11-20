@@ -12,7 +12,7 @@ import {
 import {
   electronFiles,
   electronLibrary,
-  hasElectronLibrary as bridgeHasElectronLibrary,
+  hasElectronLibrary,
   isWebApp,
 } from "./runtimeBridge.js";
 
@@ -25,10 +25,6 @@ const INLINE_ASSET_LIMITS = {
   "background-image": 32 * 1024 * 1024,
   "background-video": 64 * 1024 * 1024,
 };
-
-function hasElectronLibrary() {
-  return bridgeHasElectronLibrary();
-}
 
 async function blobToPayload(blob, fallbackName, fallbackMime, role) {
   if (!blob) return null;
@@ -181,31 +177,17 @@ function rowStore(mode, op) {
 function idbPut(record) {
   const migrated = migrateRecord(record);
   const toStore = stripBlobs(migrated);
-  if (migrated._blobs) {
-    toStore._idbBlobs = migrated._blobs;
-  } else if (record._idbBlobs) {
-    toStore._idbBlobs = record._idbBlobs;
-  }
+  if (migrated._blobs) toStore._idbBlobs = migrated._blobs;
   return rowStore("readwrite", (s) => s.put(toStore));
 }
 
+// migrateRecord reads the stored _idbBlobs into _blobs.
 function idbGetAll() {
-  return rowStore("readonly", (s) => s.getAll()).then((rows) =>
-    (rows || []).map((row) => {
-      const rec = migrateRecord(row);
-      if (row._idbBlobs) rec._blobs = row._idbBlobs;
-      return rec;
-    })
-  );
+  return rowStore("readonly", (s) => s.getAll()).then((rows) => (rows || []).map((row) => migrateRecord(row)));
 }
 
 function idbGet(id) {
-  return rowStore("readonly", (s) => s.get(id)).then((row) => {
-    if (!row) return null;
-    const rec = migrateRecord(row);
-    if (row._idbBlobs) rec._blobs = row._idbBlobs;
-    return rec;
-  });
+  return rowStore("readonly", (s) => s.get(id)).then((row) => (row ? migrateRecord(row) : null));
 }
 
 function idbDelete(id) {
@@ -388,7 +370,7 @@ async function resolveCoverUrl(rec) {
     assetUrlCache.set(key, url);
     return url;
   }
-  const blob = rec._blobs?.albumArt || rec._idbBlobs?.albumArt;
+  const blob = rec._blobs?.albumArt;
   if (!blob) return null;
   const key = assetCacheKey(rec, "cover", "idb");
   return cachedObjectUrl(key, [blob], blob.type || "image/png");
@@ -430,7 +412,7 @@ export async function loadCoverBlob(rec) {
     if (!response.ok) throw new Error("Album art could not be loaded.");
     return response.blob();
   }
-  return rec._blobs?.albumArt || rec._idbBlobs?.albumArt || null;
+  return rec._blobs?.albumArt || null;
 }
 
 async function loadAudioBuffer(rec) {
@@ -443,13 +425,13 @@ async function loadAudioBuffer(rec) {
     if (!response.ok) throw new Error("Audio asset could not be loaded.");
     return response.arrayBuffer();
   }
-  const blob = rec._blobs?.audio || rec._idbBlobs?.audio;
+  const blob = rec._blobs?.audio;
   if (!blob) throw new Error("Audio asset missing for this project.");
   return blob.arrayBuffer();
 }
 
 function audioFileForProject(rec, audioBuffer, audioSource) {
-  const blob = rec._blobs?.audio || rec._idbBlobs?.audio;
+  const blob = rec._blobs?.audio;
   if (blob) return blob;
   if (hasElectronLibrary() && audioSource) {
     return {
@@ -466,7 +448,7 @@ function audioFileForProject(rec, audioBuffer, audioSource) {
 
 async function resolveBackground(rec) {
   const bg = rec.assets?.background;
-  const legacy = rec._blobs?.background || rec._idbBlobs?.background;
+  const legacy = rec._blobs?.background;
   if (!bg?.file && !legacy) return null;
 
   if (hasElectronLibrary() && bg?.file) {
@@ -550,7 +532,7 @@ export async function recordToImported(rec, { audioBuffer: providedAudioBuffer =
   const audioBuffer = providedAudioBuffer || await loadAudioBuffer(r);
   const audioFile = audioFileForProject(r, audioBuffer, audioSource);
   const albumUrl =
-    r.assets?.albumArt || r._blobs?.albumArt || r._idbBlobs?.albumArt
+    r.assets?.albumArt || r._blobs?.albumArt
       ? await resolveCoverUrl(r)
       : null;
   const background = await resolveBackground(r);

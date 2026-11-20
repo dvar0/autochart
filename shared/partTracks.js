@@ -26,7 +26,17 @@ export function importedPartTakeId(part, difficulty) {
 
 // ---------- sections ----------
 
-function findSection(lines, name) {
+// The `.chart` track name for each difficulty, per part.
+export const TRACK_BY_DIFFICULTY = { expert: "ExpertSingle", hard: "HardSingle", medium: "MediumSingle", easy: "EasySingle" };
+export const DRUM_TRACK_BY_DIFFICULTY = { expert: "ExpertDrums", hard: "HardDrums", medium: "MediumDrums", easy: "EasyDrums" };
+export const BASS_TRACK_BY_DIFFICULTY = { expert: "ExpertDoubleBass", hard: "HardDoubleBass", medium: "MediumDoubleBass", easy: "EasyDoubleBass" };
+
+export function sectionNameForDifficulty(difficulty = "expert") {
+  return TRACK_BY_DIFFICULTY[difficulty] || TRACK_BY_DIFFICULTY.expert;
+}
+
+// Locates a `[Section] { ... }` block and reports its line range.
+export function findSection(lines, name) {
   for (let i = 0; i < lines.length; i++) {
     if (lines[i].trim() !== `[${name}]`) continue;
     let open = i + 1;
@@ -35,7 +45,7 @@ function findSection(lines, name) {
     let close = open + 1;
     while (close < lines.length && lines[close].trim() !== "}") close++;
     if (close >= lines.length) return null;
-    return { header: i, open, close };
+    return { header: i, open, bodyStart: open + 1, bodyEnd: close, close };
   }
   return null;
 }

@@ -132,7 +132,6 @@ async function main() {
       generatorId,
       audio: { path: path.resolve(audio), name: path.basename(audio), mime: "audio/ogg" },
       difficulty,
-      stripSustains: false,
       generation,
       demucsSeparation: { id: "demucs_default", name: "Default separation" },
       metadata: { title: path.basename(path.dirname(path.resolve(audio))), artist: "switch-e2e" },

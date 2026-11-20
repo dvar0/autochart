@@ -206,7 +206,6 @@ function buildJob({
     title: "ONNX Smoke",
     metadata: { title: "ONNX Smoke", artist: "Autochart Smoke" },
     difficulty,
-    stripSustains: false,
     generation: {
       generatorId: generator.id,
       presetId: "tight",
@@ -216,7 +215,6 @@ function buildJob({
         difficulty,
         temperature,
         topP,
-        stripSustains: false,
         timingDetector,
         seedMode: "fixed",
         seed,
@@ -227,11 +225,9 @@ function buildJob({
         difficulty,
         temperature,
         topP,
-        stripSustains: false,
         timingDetector,
         detector: "beat_this_custom_timing",
         timingRaw: true,
-        bpmTolerance: 0,
         seed,
         knobs,
         guidanceScale,
@@ -600,7 +596,6 @@ async function main() {
     check("temperature", report.temperature, 0.9);
     check("top_p", report.top_p, 0.95);
     check("seed", report.seed, args.seed);
-    check("strip_sustains", report.strip_sustains, false);
     if (report.descriptor_knobs) {
       check("descriptor_knobs.chords", report.descriptor_knobs.chords, 3);
     }

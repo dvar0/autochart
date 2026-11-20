@@ -301,13 +301,14 @@ async function main() {
     assert(!(await fs.readdir(path.dirname(dest))).some(name => name.includes(".autochart-stage-")));
     assert(!(await fs.readdir(path.join(project, ".export-cache"))).some(name => name.includes(".tmp-")));
 
-    // The renderer must show the actionable message from either IPC export path.
+    // The renderer must show the actionable message from either IPC export path
+    // (the preload has already stripped Electron's remote-method prefix).
     const { exportChart, saveChartToCloneHeroLibrary } = await import("../src/services/generation.js");
     const previousWindow = global.window;
     const userMessage = 'Could not convert "broken.mp4" for Clone Hero / YARG. Try replacing it.';
     try {
       for (const [action, invoke] of [["exportSong", exportChart], ["saveSongToCloneHeroLibrary", saveChartToCloneHeroLibrary]]) {
-        const ipcError = new Error(`Error invoking remote method 'library:${action}': Error: ${userMessage}`);
+        const ipcError = new Error(userMessage);
         global.window = { autochart: { library: {
           isAvailable: () => true,
           getSong: async () => record,
@@ -315,7 +316,6 @@ async function main() {
         } } };
         await assert.rejects(invoke(record.id), error => {
           assert.equal(error.message, userMessage);
-          assert.equal(error.cause, ipcError);
           return true;
         });
       }

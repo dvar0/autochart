@@ -57,7 +57,7 @@ async function main() {
       define: { "import.meta.env.DEV": "false" },
       logLevel: "silent",
     });
-    await fs.writeFile(path.join(temp, "index.html"), '<link rel="stylesheet" href="app.css"><div id="root"></div><script src="app.js"></script>');
+    await fs.writeFile(path.join(temp, "index.html"), '<meta charset="utf-8"><link rel="stylesheet" href="app.css"><div id="root"></div><script src="app.js"></script>');
     await app.whenReady();
     nativeTheme.themeSource = "light";
     win = new BrowserWindow({ show: false, width: 1100, height: 800 });

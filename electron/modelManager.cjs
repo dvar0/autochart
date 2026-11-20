@@ -335,13 +335,6 @@ function statusMessage(status, label) {
   return `${label} is partially installed.`;
 }
 
-async function firstExistingPath(candidates) {
-  for (const candidate of candidates) {
-    if (await fileExists(candidate)) return candidate;
-  }
-  return "";
-}
-
 async function scanComponent(
   component,
   roots,

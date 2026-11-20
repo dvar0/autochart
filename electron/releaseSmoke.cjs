@@ -1,6 +1,7 @@
 "use strict";
 
 const path = require("path");
+const { isStrictChild } = require("./pathSafety.cjs");
 
 const RELEASE_SMOKE_CHANNEL = "releaseSmoke:ping";
 const RELEASE_SMOKE_PROBE = `
@@ -14,11 +15,6 @@ const RELEASE_SMOKE_PROBE = `
     return { mounted: true, bridge: true, reply: await ping() };
   })()
 `;
-
-function isStrictChild(root, candidate) {
-  const relative = path.relative(path.resolve(root), path.resolve(candidate));
-  return Boolean(relative) && !relative.startsWith("..") && !path.isAbsolute(relative);
-}
 
 function resolveReleaseSmokePaths(env = process.env) {
   if (env.AUTOCHART_RELEASE_SMOKE !== "1") return null;

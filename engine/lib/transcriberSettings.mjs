@@ -8,11 +8,9 @@ export const DEFAULT_TRANSCRIBER_SETTINGS = {
   timingDetector: "beat_this_custom_timing",
   detector: "beat_this_custom_timing",
   timingRaw: true,
-  bpmTolerance: 0,
   difficulty: "expert",
   temperature: 0.95,
   topP: 0.98,
-  stripSustains: false,
   seed: 20260609,
   smoothing: {
     enabled: true,
@@ -54,7 +52,7 @@ export function npsBin(nps) {
   return Math.max(0, Math.min(NPS_BIN_COUNT - 1, Math.ceil((nps - NPS_MIN) / NPS_STEP - 0.5)));
 }
 
-function plainObject(value) {
+export function plainObject(value) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : {};
 }
 
@@ -124,29 +122,103 @@ function resolveDescriptorKnobsFrom(generation, knobNames = DESCRIPTOR_KNOB_NAME
   return knobs;
 }
 
-export function normalizeTranscriberSettings(job, generator) {
-  const generation = plainObject(job.generation);
-  const controls = plainObject(generation.controls);
-  const resolved = plainObject(generation.resolved);
-  const timing = plainObject(generator.timing);
+function resolveCoreTranscriberSettings({ controls, resolved, timing, job = {} }) {
   const smoothingDefaults = {
     ...DEFAULT_TRANSCRIBER_SETTINGS.smoothing,
     ...plainObject(timing.smoothing),
   };
-  const smoothing = plainObject(resolved.timingSmoothing ?? job.timingSmoothing);
-  const smoothingEnabled = smoothing.enabled ?? controls.timingSmoothing ?? job.timingSmoothingEnabled;
-  const randomSeed = controls.seedMode === "random";
+  const smoothingIn = plainObject(resolved.timingSmoothing ?? job.timingSmoothing);
+  const smoothingEnabled = smoothingIn.enabled ?? controls.timingSmoothing ?? job.timingSmoothingEnabled;
   const requestedTimingDetector = textValue(
     resolved.timingDetector ?? controls.timingDetector ?? job.timingDetector,
     DEFAULT_TRANSCRIBER_SETTINGS.timingDetector
   );
-  const detectorIn = textValue(resolved.detector ?? timing.detector ?? job.detector, DEFAULT_TRANSCRIBER_SETTINGS.detector);
-  const usesSourceChartTiming = requestedTimingDetector === SOURCE_CHART_TIMING_DETECTOR || detectorIn === SOURCE_CHART_DETECTOR;
+  const detectorIn = textValue(
+    resolved.detector ?? timing.detector ?? job.detector,
+    DEFAULT_TRANSCRIBER_SETTINGS.detector
+  );
+  const usesSourceChartTiming =
+    requestedTimingDetector === SOURCE_CHART_TIMING_DETECTOR || detectorIn === SOURCE_CHART_DETECTOR;
   const detector = usesSourceChartTiming ? SOURCE_CHART_DETECTOR : detectorIn;
   const timingRaw = booleanValue(
     usesSourceChartTiming ? false : resolved.timingRaw ?? job.timingRaw ?? timing.raw,
     DEFAULT_TRANSCRIBER_SETTINGS.timingRaw
   );
+  return {
+    timingDetector: usesSourceChartTiming ? SOURCE_CHART_TIMING_DETECTOR : requestedTimingDetector,
+    detector,
+    timingRaw,
+    difficulty: normalizeDifficulty(resolved.difficulty ?? controls.difficulty ?? job.difficulty),
+    temperature: numberValue(
+      resolved.temperature ?? controls.temperature ?? job.temperature,
+      DEFAULT_TRANSCRIBER_SETTINGS.temperature,
+      { min: 0.05, max: 2 }
+    ),
+    topP: numberValue(resolved.topP ?? controls.topP ?? job.topP, DEFAULT_TRANSCRIBER_SETTINGS.topP, {
+      min: 0.01,
+      max: 1,
+    }),
+    smoothing: {
+      enabled: usesSourceChartTiming ? false : booleanValue(smoothingEnabled, smoothingDefaults.enabled),
+      method: DEFAULT_TRANSCRIBER_SETTINGS.smoothing.method,
+      bpmRound: numberValue(smoothingIn.bpmRound, smoothingDefaults.bpmRound, { min: 0.001 }),
+    },
+  };
+}
+
+export function normalizeGenerationPayload(payload, generatorId, generator = null) {
+  const generation = plainObject(payload);
+  const controlsIn = plainObject(generation.controls);
+  const resolvedIn = plainObject(generation.resolved);
+  const core = resolveCoreTranscriberSettings({
+    controls: controlsIn,
+    resolved: resolvedIn,
+    timing: plainObject(generator?.timing),
+  });
+  const fixedSeed = ("seedMode" in controlsIn ? controlsIn.seedMode : "random") !== "random";
+  const requestedSeed = fixedSeed ? controlsIn.seed ?? resolvedIn.seed : resolvedIn.seed;
+  const seed = integerValue(requestedSeed, randomSeedValue(), { min: 0, max: 2 ** 31 - 2 });
+
+  return {
+    generatorId,
+    presetId: textValue(generation.presetId || controlsIn.presetId, "standard"),
+    presetName: textValue(generation.presetName, "Standard"),
+    modified: Boolean(generation.modified),
+    controls: {
+      ...controlsIn,
+      difficulty: core.difficulty,
+      temperature: core.temperature,
+      topP: core.topP,
+      timingDetector: core.timingDetector,
+      timingSmoothing: core.smoothing.enabled,
+      seedMode: fixedSeed ? "fixed" : "random",
+      seed: fixedSeed ? seed : null,
+    },
+    resolved: {
+      ...resolvedIn,
+      difficulty: core.difficulty,
+      temperature: core.temperature,
+      topP: core.topP,
+      timingDetector: core.timingDetector,
+      detector: core.detector,
+      timingRaw: core.timingRaw,
+      seed,
+      timingSmoothing: core.smoothing,
+    },
+  };
+}
+
+export function normalizeTranscriberSettings(job, generator) {
+  const generation = plainObject(job.generation);
+  const controls = plainObject(generation.controls);
+  const resolved = plainObject(generation.resolved);
+  const core = resolveCoreTranscriberSettings({
+    controls,
+    resolved,
+    timing: plainObject(generator?.timing),
+    job,
+  });
+  const randomSeed = controls.seedMode === "random";
   const seed = integerValue(
     resolved.seed ?? controls.seed ?? job.seed,
     randomSeed ? randomSeedValue() : DEFAULT_TRANSCRIBER_SETTINGS.seed,
@@ -164,39 +236,8 @@ export function normalizeTranscriberSettings(job, generator) {
   );
 
   return {
-    timingDetector: usesSourceChartTiming
-      ? SOURCE_CHART_TIMING_DETECTOR
-      : textValue(
-          requestedTimingDetector,
-          timingRaw && detector === "beat_this_custom_timing" ? "beat_this_custom_timing" : DEFAULT_TRANSCRIBER_SETTINGS.timingDetector
-        ),
-    detector,
-    timingRaw,
-    bpmTolerance: numberValue(
-      resolved.bpmTolerance ?? timing.bpmTolerance ?? job.bpmTolerance,
-      DEFAULT_TRANSCRIBER_SETTINGS.bpmTolerance,
-      { min: 0 }
-    ),
-    difficulty: normalizeDifficulty(resolved.difficulty ?? controls.difficulty ?? job.difficulty),
-    temperature: numberValue(
-      resolved.temperature ?? controls.temperature ?? job.temperature,
-      DEFAULT_TRANSCRIBER_SETTINGS.temperature,
-      { min: 0.05, max: 2 }
-    ),
-    topP: numberValue(resolved.topP ?? controls.topP ?? job.topP, DEFAULT_TRANSCRIBER_SETTINGS.topP, {
-      min: 0.01,
-      max: 1,
-    }),
-    stripSustains: booleanValue(
-      resolved.stripSustains ?? controls.stripSustains ?? job.stripSustains,
-      DEFAULT_TRANSCRIBER_SETTINGS.stripSustains
-    ),
+    ...core,
     seed,
-    smoothing: {
-      enabled: usesSourceChartTiming ? false : booleanValue(smoothingEnabled, smoothingDefaults.enabled),
-      method: DEFAULT_TRANSCRIBER_SETTINGS.smoothing.method,
-      bpmRound: numberValue(smoothing.bpmRound, smoothingDefaults.bpmRound, { min: 0.001 }),
-    },
     knobs,
     knobsActive,
     nps,
@@ -238,7 +279,6 @@ export function effectiveTranscriberGeneration(job, settings) {
       timingSmoothing: settings.smoothing.enabled,
       seedMode: fixedSeed ? "fixed" : "random",
       seed: fixedSeed ? settings.seed : null,
-      stripSustains: settings.stripSustains,
       knobs: settings.knobs,
       nps: settings.nps,
       guidanceScale: settings.guidanceScale,
@@ -248,11 +288,9 @@ export function effectiveTranscriberGeneration(job, settings) {
       difficulty: settings.difficulty,
       temperature: settings.temperature,
       topP: settings.topP,
-      stripSustains: settings.stripSustains,
       detector: settings.detector,
       timingDetector: settings.timingDetector,
       timingRaw: settings.timingRaw,
-      bpmTolerance: settings.bpmTolerance,
       seed: settings.seed,
       timingSmoothing: settings.smoothing,
       knobs: settings.knobs,

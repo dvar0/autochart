@@ -7,6 +7,7 @@ const runtimeSelection = require("./runtimeSelection.cjs");
 const { resolveFfmpegPath } = require("./ffmpegPath.cjs");
 const demucsWorkspace = require("./demucsWorkspace.cjs");
 const modelManager = require("./modelManager.cjs");
+const { isStrictChild } = require("./pathSafety.cjs");
 const {
   ensureRealDirectoryTree,
   hashVerifiedFile,
@@ -229,81 +230,10 @@ function cancelJob(jobId, sender = null) {
   return { ok: true, jobId: id, status: "canceling" };
 }
 
-const DEFAULT_GENERATION = {
-  presetId: "standard",
-  presetName: "Standard",
-  modified: false,
-  controls: {
-    difficulty: "expert",
-    temperature: 0.95,
-    topP: 0.98,
-    stripSustains: false,
-    timingDetector: "beat_this_custom_timing",
-    timingSmoothing: true,
-    density: "normal",
-    motifReuse: "normal",
-    threshold: 0.88,
-    eventCopyScoreThreshold: 0.75,
-    seedMode: "random",
-    seed: null,
-    minFirstNoteSeconds: null,
-  },
-  resolved: {
-    difficulty: "expert",
-    temperature: 0.95,
-    topP: 0.98,
-    stripSustains: false,
-    tokenDecodePreset: "v51_motif_consistency_light_v24_chords",
-    threshold: 0.88,
-    eventCopyScoreThreshold: 0.75,
-    eventCopyWindowBeats: 4,
-    eventCopyMinWindowGap: 2,
-    eventCopyMinEvents: 3,
-    eventCopyMaxEventRatio: 1.35,
-    timingDetector: "beat_this_custom_timing",
-    detector: "beat_this_custom_timing",
-    timingRaw: true,
-    bpmTolerance: 0,
-    minFirstNoteSeconds: null,
-    seed: 20260609,
-    timingSmoothing: {
-      enabled: true,
-      method: "line-fit",
-      bpmRound: 0.5,
-    },
-  },
-};
-
-function plainObject(value) {
-  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
-}
-
-function textValue(value, fallback) {
-  const text = String(value ?? "").trim();
-  return text || fallback;
-}
-
-function numberValue(value, fallback, { min = -Infinity, max = Infinity } = {}) {
-  if (value == null || String(value).trim() === "") return fallback;
-  const number = Number(value);
-  if (!Number.isFinite(number)) return fallback;
-  return Math.max(min, Math.min(max, number));
-}
-
-function integerValue(value, fallback, { min = -Infinity, max = Infinity } = {}) {
-  if (value == null || String(value).trim() === "") return fallback;
-  const number = Number.parseInt(String(value ?? "").trim(), 10);
-  if (!Number.isFinite(number)) return fallback;
-  return Math.max(min, Math.min(max, number));
-}
-
-function booleanValue(value, fallback) {
-  if (value == null) return fallback;
-  if (typeof value === "boolean") return value;
-  const text = String(value).trim().toLowerCase();
-  if (["1", "true", "yes", "on"].includes(text)) return true;
-  if (["0", "false", "no", "off"].includes(text)) return false;
-  return fallback;
+let transcriberSettingsPromise = null;
+function loadTranscriberSettings() {
+  transcriberSettingsPromise ||= import("../engine/lib/transcriberSettings.mjs");
+  return transcriberSettingsPromise;
 }
 
 function supportsCurrentPlatform(generator) {
@@ -329,14 +259,14 @@ function hardwareDeviceOverrides(settings = {}) {
   return {};
 }
 
-function platformObject(value) {
+function platformObject(value, plainObject) {
   const object = plainObject(value);
   const current = plainObject(object[CURRENT_PLATFORM]);
   if (Object.keys(current).length) return current;
   return plainObject(object.default);
 }
 
-function generatorForCurrentPlatform(generator) {
+function generatorForCurrentPlatform(generator, plainObject) {
   const runtime = plainObject(generator?.runtime);
   const devices = plainObject(runtime.devices);
   return {
@@ -345,156 +275,7 @@ function generatorForCurrentPlatform(generator) {
     runtime: {
       ...runtime,
       current: {
-        devices: platformObject(devices),
-      },
-    },
-  };
-}
-
-function normalizeDifficulty(value, fallback = DEFAULT_GENERATION.resolved.difficulty) {
-  const text = String(value ?? "").trim().toLowerCase();
-  return ["easy", "medium", "hard", "expert"].includes(text) ? text : fallback;
-}
-
-function timingDetectorPresetId(detector, raw, fallback = DEFAULT_GENERATION.resolved.timingDetector) {
-  if (detector === "source_chart") return "source_chart_sync";
-  if (detector === "beat_this_custom_timing" && raw) return "beat_this_custom_timing";
-  return fallback;
-}
-
-function randomGenerationSeed() {
-  return crypto.randomInt(1, 2 ** 31 - 1);
-}
-
-function normalizeGenerationPayload(payload, generatorId, generator = null) {
-  const generation = plainObject(payload);
-  const controlsIn = plainObject(generation.controls);
-  const resolvedIn = plainObject(generation.resolved);
-  const generatorTiming = plainObject(generator?.timing);
-  const smoothingIn = plainObject(resolvedIn.timingSmoothing);
-  const smoothingEnabledIn = smoothingIn.enabled ?? controlsIn.timingSmoothing;
-  const smoothingDefaults = {
-    ...DEFAULT_GENERATION.resolved.timingSmoothing,
-    ...plainObject(generatorTiming.smoothing),
-  };
-  const controls = {
-    ...DEFAULT_GENERATION.controls,
-    ...controlsIn,
-  };
-  const fixedSeed = controls.seedMode !== "random";
-  const requestedSeed = fixedSeed ? controls.seed ?? resolvedIn.seed : resolvedIn.seed;
-  const seed = integerValue(requestedSeed, randomGenerationSeed(), { min: 0, max: 2 ** 31 - 2 });
-  const difficulty = normalizeDifficulty(resolvedIn.difficulty ?? controls.difficulty);
-  const temperature = numberValue(resolvedIn.temperature ?? controls.temperature, DEFAULT_GENERATION.resolved.temperature, {
-    min: 0.05,
-    max: 2,
-  });
-  const topP = numberValue(resolvedIn.topP ?? controls.topP, DEFAULT_GENERATION.resolved.topP, {
-    min: 0.01,
-    max: 1,
-  });
-  const stripSustains = booleanValue(
-    resolvedIn.stripSustains ?? controls.stripSustains,
-    DEFAULT_GENERATION.resolved.stripSustains
-  );
-  const minFirstNoteSeconds = numberValue(
-    resolvedIn.minFirstNoteSeconds ?? controls.minFirstNoteSeconds,
-    DEFAULT_GENERATION.resolved.minFirstNoteSeconds,
-    { min: 0 }
-  );
-  const requestedTimingDetector = textValue(
-    resolvedIn.timingDetector ?? controls.timingDetector,
-    DEFAULT_GENERATION.resolved.timingDetector
-  );
-  const detectorIn = textValue(resolvedIn.detector ?? generatorTiming.detector, DEFAULT_GENERATION.resolved.detector);
-  const usesSourceChartTiming = requestedTimingDetector === "source_chart_sync" || detectorIn === "source_chart";
-  const detector = usesSourceChartTiming ? "source_chart" : detectorIn;
-  const timingRaw = booleanValue(
-    usesSourceChartTiming ? false : resolvedIn.timingRaw ?? generatorTiming.raw,
-    DEFAULT_GENERATION.resolved.timingRaw
-  );
-  const timingDetector = textValue(
-    usesSourceChartTiming ? "source_chart_sync" : requestedTimingDetector,
-    timingDetectorPresetId(detector, timingRaw)
-  );
-
-  return {
-    generatorId,
-    presetId: textValue(generation.presetId || controls.presetId, DEFAULT_GENERATION.presetId),
-    presetName: textValue(generation.presetName, DEFAULT_GENERATION.presetName),
-    modified: Boolean(generation.modified),
-    controls: {
-      ...controlsIn,
-      difficulty,
-      temperature,
-      topP,
-      stripSustains,
-      timingDetector,
-      timingSmoothing: usesSourceChartTiming ? false : booleanValue(smoothingEnabledIn, smoothingDefaults.enabled),
-      density: textValue(controls.density, DEFAULT_GENERATION.controls.density),
-      motifReuse: textValue(controls.motifReuse, DEFAULT_GENERATION.controls.motifReuse),
-      threshold: numberValue(
-        controls.threshold ?? resolvedIn.threshold,
-        DEFAULT_GENERATION.controls.threshold,
-        { min: 0, max: 1 }
-      ),
-      eventCopyScoreThreshold: numberValue(
-        controls.eventCopyScoreThreshold ?? resolvedIn.eventCopyScoreThreshold,
-        DEFAULT_GENERATION.controls.eventCopyScoreThreshold,
-        { min: 0, max: 1 }
-      ),
-      seedMode: fixedSeed ? "fixed" : "random",
-      seed: fixedSeed ? seed : null,
-      minFirstNoteSeconds,
-    },
-    resolved: {
-      ...resolvedIn,
-      difficulty,
-      temperature,
-      topP,
-      stripSustains,
-      tokenDecodePreset: textValue(resolvedIn.tokenDecodePreset, DEFAULT_GENERATION.resolved.tokenDecodePreset),
-      threshold: numberValue(resolvedIn.threshold ?? controls.threshold, DEFAULT_GENERATION.resolved.threshold, { min: 0, max: 1 }),
-      eventCopyScoreThreshold: numberValue(
-        resolvedIn.eventCopyScoreThreshold ?? controls.eventCopyScoreThreshold,
-        DEFAULT_GENERATION.resolved.eventCopyScoreThreshold,
-        { min: 0, max: 1 }
-      ),
-      eventCopyWindowBeats: integerValue(
-        resolvedIn.eventCopyWindowBeats,
-        DEFAULT_GENERATION.resolved.eventCopyWindowBeats,
-        { min: 1 }
-      ),
-      eventCopyMinWindowGap: integerValue(
-        resolvedIn.eventCopyMinWindowGap,
-        DEFAULT_GENERATION.resolved.eventCopyMinWindowGap,
-        { min: 0 }
-      ),
-      eventCopyMinEvents: integerValue(
-        resolvedIn.eventCopyMinEvents,
-        DEFAULT_GENERATION.resolved.eventCopyMinEvents,
-        { min: 1 }
-      ),
-      eventCopyMaxEventRatio: numberValue(
-        resolvedIn.eventCopyMaxEventRatio,
-        DEFAULT_GENERATION.resolved.eventCopyMaxEventRatio,
-        { min: 0 }
-      ),
-      timingDetector,
-      detector,
-      timingRaw,
-      bpmTolerance: numberValue(
-        resolvedIn.bpmTolerance ?? generatorTiming.bpmTolerance,
-        DEFAULT_GENERATION.resolved.bpmTolerance,
-        { min: 0 }
-      ),
-      minFirstNoteSeconds,
-      seed,
-      timingSmoothing: {
-        enabled: usesSourceChartTiming ? false : booleanValue(smoothingEnabledIn, smoothingDefaults.enabled),
-        // The engine has one smoother; this records it on the take.
-        method: DEFAULT_GENERATION.resolved.timingSmoothing.method,
-        bpmRound: numberValue(smoothingIn.bpmRound, smoothingDefaults.bpmRound, { min: 0.001 }),
+        devices: platformObject(devices, plainObject),
       },
     },
   };
@@ -582,8 +363,9 @@ async function loadManifest() {
   const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
   const allGenerators = Array.isArray(manifest.generators) ? manifest.generators : [];
   const supportedPlatform = runtimeSelection.isSupportedTarget(CURRENT_PLATFORM, process.arch);
+  const { plainObject } = await loadTranscriberSettings();
   const generators = supportedPlatform
-    ? allGenerators.filter(supportsCurrentPlatform).map(generatorForCurrentPlatform)
+    ? allGenerators.filter(supportsCurrentPlatform).map((generator) => generatorForCurrentPlatform(generator, plainObject))
     : [];
   return {
     ...manifest,
@@ -885,7 +667,7 @@ function sourceChartTextFromPayload(payload = {}) {
   return typeof text === "string" ? text : "";
 }
 
-async function writeSourceChartForJob(jobDir, payload = {}) {
+async function writeSourceChartForJob(jobDir, payload = {}, textValue) {
   const text = sourceChartTextFromPayload(payload);
   if (!text.trim()) return null;
   const sourceDir = path.join(jobDir, "source_chart");
@@ -1383,18 +1165,13 @@ async function demucsWorkspaceForId(userDataPath, audioSha256, separationId, set
   );
 }
 
-function isInsidePath(parent, child) {
-  const relative = path.relative(path.resolve(parent), path.resolve(child));
-  return relative === "" || (relative && !relative.startsWith("..") && !path.isAbsolute(relative));
-}
-
 // The stem sets a separation workspace can hold. v1's htdemucs stems are found
 // by searching the whole workspace (which also covers older layouts); a
 // generator with its own separation model keeps its stems under
 // generator.separation.cacheSubdir, which the v1 search skips.
 const DEFAULT_STEM_SET = Object.freeze({ id: "htdemucs", cacheSubdir: "", stems: DEMUCS_STEMS });
 
-function stemSetForGenerator(generator) {
+function stemSetForGenerator(generator, plainObject) {
   const separation = plainObject(generator?.separation);
   const cacheSubdir = String(separation.cacheSubdir || "").trim();
   if (!cacheSubdir) return DEFAULT_STEM_SET;
@@ -1407,10 +1184,10 @@ function stemSetForGenerator(generator) {
   return { id: String(separation.stemSet || cacheSubdir), cacheSubdir, stems };
 }
 
-function manifestStemSets(manifest) {
+function manifestStemSets(manifest, plainObject) {
   const sets = new Map([[DEFAULT_STEM_SET.id, DEFAULT_STEM_SET]]);
   for (const generator of Array.isArray(manifest?.generators) ? manifest.generators : []) {
-    const stemSet = stemSetForGenerator(generator);
+    const stemSet = stemSetForGenerator(generator, plainObject);
     if (!sets.has(stemSet.id)) sets.set(stemSet.id, stemSet);
   }
   return [...sets.values()];
@@ -1444,7 +1221,8 @@ async function findDemucsStemDir(workspace, stemSet = DEFAULT_STEM_SET, skipDirN
 // Every stem set present in a separation workspace. `stems`/`stemDir` stay
 // v1's htdemucs set so existing projects and callers read what they always did.
 async function separationStemSets(workspace, manifest) {
-  const sets = manifestStemSets(manifest);
+  const { plainObject } = await loadTranscriberSettings();
+  const sets = manifestStemSets(manifest, plainObject);
   const otherSubdirs = sets.map((set) => set.cacheSubdir).filter(Boolean);
   const stemSets = {};
   for (const stemSet of sets) {
@@ -1500,7 +1278,7 @@ async function readContainedOutputFile(outputDir, filePath, label, maxBytes = 64
     ? (await assertDirectoryIdentityState(expectedState.outputDir, "Job output directory")).path
     : (await directoryIdentityState(outputDir, "Job output directory")).path;
   const candidate = path.resolve(String(filePath || ""));
-  if (!isInsidePath(root, candidate) || candidate === root) {
+  if (!isStrictChild(root, candidate)) {
     throw new Error(`${label} is outside the job output directory.`);
   }
   await ensureRealDirectoryTree(root, path.dirname(candidate));
@@ -1510,7 +1288,7 @@ async function readContainedOutputFile(outputDir, filePath, label, maxBytes = 64
 const INPAINT_DIFFICULTIES = new Set(["expert", "hard", "medium", "easy"]);
 
 // Inpaint's request, checked before it reaches the engine.
-function inpaintRequest(value, generator) {
+function inpaintRequest(value, generator, plainObject) {
   if (!generator.capabilities?.inpaint) throw new Error(`${generator.label} can't regenerate part of a chart.`);
   const request = plainObject(value);
   const chartText = typeof request.chartText === "string" ? request.chartText : "";
@@ -1539,98 +1317,59 @@ function inpaintRequest(value, generator) {
   };
 }
 
-async function generateChart(userDataPath, sender, payload, options = {}) {
+async function runEngineJob(userDataPath, sender, payload, options, config) {
   runtimeSelection.assertSupportedTarget(CURRENT_PLATFORM, process.arch);
-  // Recovery overrides only this job. The user's saved hardware preference is
-  // unchanged, and renderer payloads cannot request arbitrary providers.
-  const settings = payload?.hardwareMode === "cpu"
-    ? { ...options.settings, hardwareMode: "cpu", effectiveHardwareMode: "cpu" }
-    : options.settings || {};
+  const settings = config.resolveSettings ? config.resolveSettings(payload, options) : options.settings || {};
   const manifest = await loadManifest();
   if (!manifest.available) throw new Error(manifest.error || "Autochart engine is unavailable.");
   const generatorId = payload?.generatorId || manifest.generators[0]?.id;
-  const generator = manifest.generators.find((item) => item.id === generatorId);
+  const matched = manifest.generators.find((item) => item.id === generatorId);
+  const generator = config.fallbackToDefaultGenerator ? matched || manifest.generators[0] : matched;
   if (!generator) throw new Error(`Unknown or unsupported generator for ${CURRENT_PLATFORM}: ${generatorId}`);
-  if (!payload?.audio?.path) throw new Error("Choose path-backed audio before generating.");
+  if (!payload?.audio?.path) throw new Error(config.missingAudioMessage);
 
   const requestedJobId = typeof payload?.jobId === "string" ? payload.jobId.trim() : "";
   const jobId = isValidJobId(requestedJobId) ? requestedJobId : crypto.randomUUID();
   if (ACTIVE_JOBS.has(jobId)) {
-    throw new Error(`Generation job ${jobId} is already active.`);
+    throw new Error(`${config.jobLabel} job ${jobId} is already active.`);
   }
   if (terminalJobRecord(jobId)) {
-    throw new Error(`Generation job ${jobId} is already completed.`);
+    throw new Error(`${config.jobLabel} job ${jobId} is already completed.`);
   }
-  registerActiveJob(jobId, "generate", sender);
-  try {
-    if (isJobCanceled(jobId)) {
+  registerActiveJob(jobId, config.commandName, sender);
+  let cancelNotified = false;
+  const checkCanceled = ({ notify = true } = {}) => {
+    if (!isJobCanceled(jobId)) return;
+    if (notify && !cancelNotified) {
+      cancelNotified = true;
       sendJobEvent(sender, jobId, { type: "canceled" });
-      return { jobId, status: "canceled" };
     }
+    throw canceledError();
+  };
+  try {
+    checkCanceled();
     const cachedAudio = await cacheAnalysisAudio(
       userDataPath,
       payload.audio,
       sourceTransformFromPayload(payload),
       settings
     );
-    if (isJobCanceled(jobId)) {
-      sendJobEvent(sender, jobId, { type: "canceled" });
-      return { jobId, status: "canceled" };
-    }
-    // Tell the renderer where the run's analysis audio lives as soon as it is
-    // cached. When the run uses lead-in silence this is the PADDED source — the
-    // timeline the chart is being written in — and the live generation board
-    // needs it to play the in-flight chart on the same clock as the final take.
-    sendJobEvent(sender, jobId, {
-      type: "analysis_audio",
-      path: cachedAudio.audioPath,
-      leadInSilenceMs: Number(cachedAudio.sourceTransform?.leadInSilenceMs) || 0,
-    });
+    checkCanceled();
+    const ts = await loadTranscriberSettings();
+    const prePathState = config.beforePreparePaths
+      ? await config.beforePreparePaths({ cachedAudio, manifest, generator, settings, jobId, sender, ts })
+      : null;
     const { jobDir, outputDir, jobPath, state: pathState } = await prepareJobPaths(userDataPath, jobId, settings);
-    if (isJobCanceled(jobId)) {
-      sendJobEvent(sender, jobId, { type: "canceled" });
-      return { jobId, status: "canceled" };
-    }
+    checkCanceled();
     await assertJobPathState(pathState);
-    const sourceChart = await writeSourceChartForJob(jobDir, payload);
+    checkCanceled();
 
     const metadata = payload.metadata || {};
     const title = payload.title || metadata.title || path.basename(payload.audio.name || "Untitled", path.extname(payload.audio.name || ""));
-    const generation = normalizeGenerationPayload(payload.generation, generatorId, generator);
-    const demucsSeparation = plainObject(payload.demucsSeparation);
-    const separationId = demucsWorkspace.separationIdFromPayload(
-      demucsSeparation,
-      DEFAULT_DEMUCS_ID
-    );
-    const requestedDemucsSourceTransform = separationId === DEFAULT_DEMUCS_ID
-      ? cachedAudio.sourceTransform
-      : demucsSeparation.sourceTransform || cachedAudio.sourceTransform || null;
-    const demucsCompatible = !demucsSeparation.id ||
-      (requestedDemucsSourceTransform?.key || "lead-in:0") === (cachedAudio.sourceTransform?.key || "lead-in:0");
-    const demucsSourceTransform = separationId === DEFAULT_DEMUCS_ID
-      ? cachedAudio.sourceTransform
-      : demucsCompatible
-        ? requestedDemucsSourceTransform
-        : cachedAudio.sourceTransform;
-    const selectedDemucsWorkspace = await demucsWorkspaceForId(
-      userDataPath,
-      cachedAudio.sha256,
-      separationId,
-      settings
-    );
-    const demucsSeparationPayload = demucsSeparation.id && demucsCompatible
-      ? {
-          id: separationId,
-          name: demucsSeparation.name || "Selected separation",
-          profile: demucsSeparation.profile || "Standard Demucs",
-          sourceTransform: demucsSourceTransform,
-          sourceVariantKey: demucsSourceTransform?.key || demucsSeparation.sourceVariantKey || "lead-in:0",
-        }
-      : null;
-    const job = {
+    const baseJob = {
       schemaVersion: 1,
       jobId,
-      generatorId,
+      generatorId: generator.id,
       generatorLabel: generator.label,
       generator,
       engineVersion: manifest.engineVersion,
@@ -1639,21 +1378,13 @@ async function generateChart(userDataPath, sender, payload, options = {}) {
       originalAudioSha256: cachedAudio.originalAudioSha256 || cachedAudio.sha256,
       audioIdentity: cachedAudio.identity || null,
       sourceTransform: cachedAudio.sourceTransform,
-      ...(sourceChart ? { sourceChart } : {}),
-      ...(payload.inpaint ? { inpaint: inpaintRequest(payload.inpaint, generator) } : {}),
       outputDir,
       cacheDir: cacheRoot(userDataPath, settings),
       title,
       metadata,
-      difficulty: payload.difficulty || "expert",
-      stripSustains: booleanValue(payload.stripSustains, generation.resolved.stripSustains),
-      generation,
       ...hardwareDeviceOverrides(settings),
       hardwareMode: settings.hardwareMode || "auto",
       keepStems: Boolean(settings.keepStems),
-      ...(demucsSeparationPayload ? { demucsSeparation: demucsSeparationPayload } : {}),
-      demucsWorkspace: selectedDemucsWorkspace,
-      timingWorkspace: await demucsWorkspace.resolveTimingWorkspace(cacheRoot(userDataPath, settings), cachedAudio.sha256),
       engine: {
         platform: CURRENT_PLATFORM,
         runtime: generator.runtime?.current || null,
@@ -1662,17 +1393,35 @@ async function generateChart(userDataPath, sender, payload, options = {}) {
       },
       createdAt: Date.now(),
     };
+    const jobState = await config.buildJob({
+      baseJob,
+      cachedAudio,
+      manifest,
+      generator,
+      settings,
+      jobId,
+      jobDir,
+      outputDir,
+      prePathState,
+      ts,
+    });
+    const job = jobState.job;
     await writeVerifiedAtomic(jobPath, `${JSON.stringify(job, null, 2)}\n`, {
       rootDirectory: jobDir,
       label: "Engine job",
     });
-    if (isJobCanceled(jobId)) {
-      sendJobEvent(sender, jobId, { type: "canceled" });
-      return { jobId, status: "canceled" };
-    }
+    await assertJobPathState(pathState);
+    checkCanceled();
     sendJobEvent(sender, jobId, { type: "stage", stage: "queued", status: "completed" });
 
-    await runEngineProcess({ sender, manifest, job, jobPath, pathState });
+    await runEngineProcess({
+      sender,
+      manifest,
+      job,
+      jobPath,
+      commandName: config.commandName,
+      pathState,
+    });
     await assertJobPathState(pathState);
 
     const resultPath = path.join(outputDir, "result.json");
@@ -1690,81 +1439,46 @@ async function generateChart(userDataPath, sender, payload, options = {}) {
     }
     const result = resultRead ? JSON.parse(resultRead.data.toString("utf8")) : null;
     if (!result) throw new Error(`Engine did not write result.json: ${resultPath}`);
-    if (isJobCanceled(jobId)) return { jobId, status: "canceled" };
+    checkCanceled({ notify: !config.returnCanceled });
     if (result.status !== "completed") {
       throw new Error(
-        `Engine generation failed${result.failedStage ? ` at ${result.failedStage}` : ""}: ${result.error || "unknown error"}`
+        `${config.failureLabel} failed${result.failedStage ? ` at ${result.failedStage}` : ""}: ${result.error || "unknown error"}`
       );
     }
-    let chartRead;
-    try {
-      chartRead = await readContainedOutputFile(
-        outputDir,
-        result.chartPath,
-        "Generated chart",
-        128 * 1024 * 1024,
-        pathState
-      );
-    } catch {
-      throw new Error(`Engine result has no readable chart: ${result.chartPath || "missing"}`);
-    }
-    const chartText = chartRead.data.toString("utf8");
-    let report = null;
-    if (result.reportPath) {
-      const reportRead = await readContainedOutputFile(
-        outputDir,
-        result.reportPath,
-        "Generated chart report",
-        64 * 1024 * 1024,
-        pathState
-      );
-      report = JSON.parse(reportRead.data.toString("utf8"));
-    }
-    if (result.timingPath) {
-      await readContainedOutputFile(outputDir, result.timingPath, "Generated timing cache", 64 * 1024 * 1024, pathState);
-    }
-    const demucsWorkspacePath = await demucsWorkspaceForId(
-      userDataPath,
-      cachedAudio.sha256,
-      separationId,
-      settings
-    );
-    const separationStems = await separationStemSets(demucsWorkspacePath, manifest);
-    const demucsStemDir = separationStems.stemDir;
-    const demucsStems = separationStems.stems;
-    const sourceSeparationBase = result.sourceSeparation || result.provenance?.sourceSeparation || job.demucsSeparation || null;
-    const sourceSeparation = sourceSeparationBase
-      ? {
-          ...sourceSeparationBase,
-          sourceTransform: sourceSeparationBase.sourceTransform || cachedAudio.sourceTransform || null,
-          sourceVariantKey: sourceSeparationBase.sourceVariantKey || cachedAudio.sourceTransform?.key || "lead-in:0",
-          cache: {
-            workspace: demucsWorkspacePath,
-            ...(demucsStemDir ? { stemDir: demucsStemDir } : {}),
-          },
-          ...(Object.keys(demucsStems).length ? { stems: demucsStems } : {}),
-          ...(Object.keys(separationStems.stemSets).length ? { stemSets: separationStems.stemSets } : {}),
-        }
-      : null;
+    const extra = await config.finalize({
+      result,
+      job,
+      jobState,
+      prePathState,
+      cachedAudio,
+      manifest,
+      generator,
+      settings,
+      jobId,
+      outputDir,
+      pathState,
+      checkCanceled,
+    });
     sendJobEvent(sender, jobId, { type: "stage", stage: "saved", status: "completed" });
     return {
       ...result,
       jobId,
       status: "completed",
-      generatorId,
+      generatorId: generator.id,
       generatorLabel: generator.label,
       audioSha256: cachedAudio.sha256,
       originalAudioSha256: cachedAudio.originalAudioSha256 || cachedAudio.sha256,
-      analysisAudioSha256: cachedAudio.sha256,
-      analysisAudioPath: cachedAudio.audioPath,
       sourceTransform: cachedAudio.sourceTransform,
-      chartText,
-      report,
-      sourceSeparation,
+      ...extra,
     };
   } catch (err) {
     if (err?.code === "CANCELED" || isJobCanceled(jobId)) {
-      return { jobId, status: "canceled" };
+      if (config.returnCanceled) return { jobId, status: "canceled" };
+      if (!cancelNotified) {
+        cancelNotified = true;
+        sendJobEvent(sender, jobId, { type: "canceled" });
+      }
+      throw canceledError();
     }
     throw err;
   } finally {
@@ -1772,157 +1486,197 @@ async function generateChart(userDataPath, sender, payload, options = {}) {
   }
 }
 
-async function prepareDemucs(userDataPath, sender, payload, options = {}) {
-  runtimeSelection.assertSupportedTarget(CURRENT_PLATFORM, process.arch);
-  const settings = options.settings || {};
-  const manifest = await loadManifest();
-  if (!manifest.available) throw new Error(manifest.error || "Autochart engine is unavailable.");
-  const generatorId = payload?.generatorId || manifest.generators[0]?.id;
-  const generator = manifest.generators.find((item) => item.id === generatorId) || manifest.generators[0];
-  if (!generator) throw new Error(`Unknown or unsupported generator for ${CURRENT_PLATFORM}: ${generatorId}`);
-  if (!payload?.audio?.path) throw new Error("Choose path-backed audio before preparing Demucs.");
-
-  const requestedJobId = typeof payload?.jobId === "string" ? payload.jobId.trim() : "";
-  const jobId = isValidJobId(requestedJobId) ? requestedJobId : crypto.randomUUID();
-  if (ACTIVE_JOBS.has(jobId)) {
-    throw new Error(`Preparation job ${jobId} is already active.`);
-  }
-  if (terminalJobRecord(jobId)) {
-    throw new Error(`Preparation job ${jobId} is already completed.`);
-  }
-  registerActiveJob(jobId, "prepare-demucs", sender);
-  try {
-    if (isJobCanceled(jobId)) throw canceledError();
-  const cachedAudio = await cacheAnalysisAudio(
-    userDataPath,
-    payload.audio,
-    sourceTransformFromPayload(payload),
-    settings
-  );
-  if (isJobCanceled(jobId)) throw canceledError();
-  const separationId = demucsWorkspace.assertSeparationId(
-    textValue(payload.separationId, DEFAULT_DEMUCS_ID)
-  );
-  const separationName = textValue(
-    payload.name,
-    separationId === DEFAULT_DEMUCS_ID ? "Default separation" : "Regenerated separation"
-  );
-  const workspace = await demucsWorkspaceForId(
-    userDataPath,
-    cachedAudio.sha256,
-    separationId,
-    settings
-  );
-  const { jobDir, outputDir, jobPath, state: pathState } = await prepareJobPaths(userDataPath, jobId, settings);
-  await assertJobPathState(pathState);
-  if (isJobCanceled(jobId)) throw canceledError();
-
-  const metadata = payload.metadata || {};
-  const title = payload.title || metadata.title || path.basename(payload.audio.name || "Untitled", path.extname(payload.audio.name || ""));
-  const job = {
-    schemaVersion: 1,
-    jobId,
-    command: "prepare-demucs",
-    generatorId: generator.id,
-    generatorLabel: generator.label,
-    generator,
-    engineVersion: manifest.engineVersion,
-    audioPath: cachedAudio.audioPath,
-    audioSha256: cachedAudio.sha256,
-    originalAudioSha256: cachedAudio.originalAudioSha256 || cachedAudio.sha256,
-    audioIdentity: cachedAudio.identity || null,
-    sourceTransform: cachedAudio.sourceTransform,
-    outputDir,
-    cacheDir: cacheRoot(userDataPath, settings),
-    title,
-    metadata,
-    demucsWorkspace: workspace,
-    ...hardwareDeviceOverrides(settings),
-    hardwareMode: settings.hardwareMode || "auto",
-    keepStems: Boolean(settings.keepStems),
-    // Asked for to play the stems: a separation kept only as mel tables runs again.
-    needStems: Boolean(payload.needStems),
-    demucsSeparation: {
-      id: separationId,
-      name: separationName,
-      profile: "Standard Demucs",
+async function generateChart(userDataPath, sender, payload, options = {}) {
+  return runEngineJob(userDataPath, sender, payload, options, {
+    commandName: "generate",
+    jobLabel: "Generation",
+    failureLabel: "Engine generation",
+    missingAudioMessage: "Choose path-backed audio before generating.",
+    returnCanceled: true,
+    // Recovery overrides only this job. The user's saved hardware preference is
+    // unchanged, and renderer payloads cannot request arbitrary providers.
+    resolveSettings: (jobPayload, jobOptions) =>
+      jobPayload?.hardwareMode === "cpu"
+        ? { ...jobOptions.settings, hardwareMode: "cpu", effectiveHardwareMode: "cpu" }
+        : jobOptions.settings || {},
+    beforePreparePaths: ({ cachedAudio, jobId }) => {
+      // Tell the renderer where the run's analysis audio lives as soon as it is
+      // cached. When the run uses lead-in silence this is the PADDED source — the
+      // timeline the chart is being written in — and the live generation board
+      // needs it to play the in-flight chart on the same clock as the final take.
+      sendJobEvent(sender, jobId, {
+        type: "analysis_audio",
+        path: cachedAudio.audioPath,
+        leadInSilenceMs: Number(cachedAudio.sourceTransform?.leadInSilenceMs) || 0,
+      });
     },
-    engine: {
-      platform: CURRENT_PLATFORM,
-      runtime: generator.runtime?.current || null,
-      modelsFolder: settings.modelsFolder || "",
-      modelRoots: modelManager.rootCandidates(settings, manifest),
-    },
-    createdAt: Date.now(),
-  };
-  await writeVerifiedAtomic(jobPath, `${JSON.stringify(job, null, 2)}\n`, {
-    rootDirectory: jobDir,
-    label: "Engine job",
-  });
-  await assertJobPathState(pathState);
-  if (isJobCanceled(jobId)) throw canceledError();
-  sendJobEvent(sender, jobId, { type: "stage", stage: "queued", status: "completed" });
-
-    await runEngineProcess({ sender, manifest, job, jobPath, commandName: "prepare-demucs", pathState });
-    await assertJobPathState(pathState);
-
-    const resultPath = path.join(outputDir, "result.json");
-    let resultRead;
-    try {
-      resultRead = await readContainedOutputFile(
-        outputDir,
-        resultPath,
-        "Engine result JSON",
-        64 * 1024 * 1024,
-        pathState
+    buildJob: async ({ baseJob, cachedAudio, generator, settings, jobDir, ts }) => {
+      const sourceChart = await writeSourceChartForJob(jobDir, payload, ts.textValue);
+      const generation = ts.normalizeGenerationPayload(payload.generation, generator.id, generator);
+      const demucsSeparation = ts.plainObject(payload.demucsSeparation);
+      const separationId = demucsWorkspace.separationIdFromPayload(
+        demucsSeparation,
+        DEFAULT_DEMUCS_ID
       );
-    } catch (err) {
-      if (err?.code !== "ENOENT") throw err;
-    }
-    const result = resultRead ? JSON.parse(resultRead.data.toString("utf8")) : null;
-    if (!result) throw new Error(`Engine did not write result.json: ${resultPath}`);
-  if (isJobCanceled(jobId)) throw canceledError();
-  if (result.status !== "completed") {
-    throw new Error(
-      `Demucs preparation failed${result.failedStage ? ` at ${result.failedStage}` : ""}: ${result.error || "unknown error"}`
-    );
-  }
-  await demucsWorkspace.ensureContainedDirectory(
-    cacheRoot(userDataPath, settings),
-    workspace,
-    { create: false }
-  );
-  const { stemDir, stems, stemSets } = await separationStemSets(workspace, manifest);
-  if (isJobCanceled(jobId)) throw canceledError();
-  sendJobEvent(sender, jobId, { type: "stage", stage: "saved", status: "completed" });
-  return {
-    ...result,
-    id: separationId,
-    name: separationName,
-    jobId,
-    status: "completed",
-    generatorId: generator.id,
-    generatorLabel: generator.label,
-    audioSha256: cachedAudio.sha256,
-    originalAudioSha256: cachedAudio.originalAudioSha256 || cachedAudio.sha256,
-    sourceTransform: cachedAudio.sourceTransform,
-    profile: "Standard Demucs",
-    stems,
-    stemSets,
-    cache: {
-      workspace,
-      stemDir,
+      const requestedDemucsSourceTransform = separationId === DEFAULT_DEMUCS_ID
+        ? cachedAudio.sourceTransform
+        : demucsSeparation.sourceTransform || cachedAudio.sourceTransform || null;
+      const demucsCompatible = !demucsSeparation.id ||
+        (requestedDemucsSourceTransform?.key || "lead-in:0") === (cachedAudio.sourceTransform?.key || "lead-in:0");
+      const demucsSourceTransform = separationId === DEFAULT_DEMUCS_ID
+        ? cachedAudio.sourceTransform
+        : demucsCompatible
+          ? requestedDemucsSourceTransform
+          : cachedAudio.sourceTransform;
+      const selectedDemucsWorkspace = await demucsWorkspaceForId(
+        userDataPath,
+        cachedAudio.sha256,
+        separationId,
+        settings
+      );
+      const demucsSeparationPayload = demucsSeparation.id && demucsCompatible
+        ? {
+            id: separationId,
+            name: demucsSeparation.name || "Selected separation",
+            profile: demucsSeparation.profile || "Standard Demucs",
+            sourceTransform: demucsSourceTransform,
+            sourceVariantKey: demucsSourceTransform?.key || demucsSeparation.sourceVariantKey || "lead-in:0",
+          }
+        : null;
+      return {
+        separationId,
+        job: {
+          ...baseJob,
+          ...(sourceChart ? { sourceChart } : {}),
+          ...(payload.inpaint ? { inpaint: inpaintRequest(payload.inpaint, generator, ts.plainObject) } : {}),
+          difficulty: payload.difficulty || "expert",
+          generation,
+          ...(demucsSeparationPayload ? { demucsSeparation: demucsSeparationPayload } : {}),
+          demucsWorkspace: selectedDemucsWorkspace,
+          timingWorkspace: await demucsWorkspace.resolveTimingWorkspace(cacheRoot(userDataPath, settings), cachedAudio.sha256),
+        },
+      };
     },
-  };
-  } catch (err) {
-    if (err?.code === "CANCELED" || isJobCanceled(jobId)) {
-      sendJobEvent(sender, jobId, { type: "canceled" });
-      throw canceledError();
-    }
-    throw err;
-  } finally {
-    deregisterActiveJob(jobId);
-  }
+    finalize: async ({ result, job, jobState, cachedAudio, manifest, settings, outputDir, pathState }) => {
+      let chartRead;
+      try {
+        chartRead = await readContainedOutputFile(
+          outputDir,
+          result.chartPath,
+          "Generated chart",
+          128 * 1024 * 1024,
+          pathState
+        );
+      } catch {
+        throw new Error(`Engine result has no readable chart: ${result.chartPath || "missing"}`);
+      }
+      const chartText = chartRead.data.toString("utf8");
+      let report = null;
+      if (result.reportPath) {
+        const reportRead = await readContainedOutputFile(
+          outputDir,
+          result.reportPath,
+          "Generated chart report",
+          64 * 1024 * 1024,
+          pathState
+        );
+        report = JSON.parse(reportRead.data.toString("utf8"));
+      }
+      if (result.timingPath) {
+        await readContainedOutputFile(outputDir, result.timingPath, "Generated timing cache", 64 * 1024 * 1024, pathState);
+      }
+      const demucsWorkspacePath = await demucsWorkspaceForId(
+        userDataPath,
+        cachedAudio.sha256,
+        jobState.separationId,
+        settings
+      );
+      const separationStems = await separationStemSets(demucsWorkspacePath, manifest);
+      const demucsStemDir = separationStems.stemDir;
+      const demucsStems = separationStems.stems;
+      const sourceSeparationBase = result.sourceSeparation || result.provenance?.sourceSeparation || job.demucsSeparation || null;
+      const sourceSeparation = sourceSeparationBase
+        ? {
+            ...sourceSeparationBase,
+            sourceTransform: sourceSeparationBase.sourceTransform || cachedAudio.sourceTransform || null,
+            sourceVariantKey: sourceSeparationBase.sourceVariantKey || cachedAudio.sourceTransform?.key || "lead-in:0",
+            cache: {
+              workspace: demucsWorkspacePath,
+              ...(demucsStemDir ? { stemDir: demucsStemDir } : {}),
+            },
+            ...(Object.keys(demucsStems).length ? { stems: demucsStems } : {}),
+            ...(Object.keys(separationStems.stemSets).length ? { stemSets: separationStems.stemSets } : {}),
+          }
+        : null;
+      return {
+        analysisAudioSha256: cachedAudio.sha256,
+        analysisAudioPath: cachedAudio.audioPath,
+        chartText,
+        report,
+        sourceSeparation,
+      };
+    },
+  });
+}
+
+async function prepareDemucs(userDataPath, sender, payload, options = {}) {
+  return runEngineJob(userDataPath, sender, payload, options, {
+    commandName: "prepare-demucs",
+    jobLabel: "Preparation",
+    failureLabel: "Demucs preparation",
+    missingAudioMessage: "Choose path-backed audio before preparing Demucs.",
+    fallbackToDefaultGenerator: true,
+    beforePreparePaths: async ({ cachedAudio, settings, ts }) => {
+      const separationId = demucsWorkspace.assertSeparationId(
+        ts.textValue(payload.separationId, DEFAULT_DEMUCS_ID)
+      );
+      const separationName = ts.textValue(
+        payload.name,
+        separationId === DEFAULT_DEMUCS_ID ? "Default separation" : "Regenerated separation"
+      );
+      const workspace = await demucsWorkspaceForId(
+        userDataPath,
+        cachedAudio.sha256,
+        separationId,
+        settings
+      );
+      return { separationId, separationName, workspace };
+    },
+    buildJob: ({ baseJob, prePathState }) => ({
+      job: {
+        ...baseJob,
+        command: "prepare-demucs",
+        demucsWorkspace: prePathState.workspace,
+        // Asked for to play the stems: a separation kept only as mel tables runs again.
+        needStems: Boolean(payload.needStems),
+        demucsSeparation: {
+          id: prePathState.separationId,
+          name: prePathState.separationName,
+          profile: "Standard Demucs",
+        },
+      },
+    }),
+    finalize: async ({ prePathState, manifest, settings, checkCanceled }) => {
+      await demucsWorkspace.ensureContainedDirectory(
+        cacheRoot(userDataPath, settings),
+        prePathState.workspace,
+        { create: false }
+      );
+      const { stemDir, stems, stemSets } = await separationStemSets(prePathState.workspace, manifest);
+      checkCanceled();
+      return {
+        id: prePathState.separationId,
+        name: prePathState.separationName,
+        profile: "Standard Demucs",
+        stems,
+        stemSets,
+        cache: {
+          workspace: prePathState.workspace,
+          stemDir,
+        },
+      };
+    },
+  });
 }
 
 // Stores mel tables brought in with a song (an exported project) as that
@@ -1932,7 +1686,8 @@ async function seedSeparation(userDataPath, payload = {}, { settings = {} } = {}
   const loaded = await loadManifest();
   if (!loaded.available) throw new Error(loaded.error || "Autochart engine is unavailable.");
   const manifest = loaded;
-  const stemSets = new Map(manifestStemSets(manifest).map((set) => [set.id, set]));
+  const { plainObject } = await loadTranscriberSettings();
+  const stemSets = new Map(manifestStemSets(manifest, plainObject).map((set) => [set.id, set]));
   const cachedAudio = await cacheAnalysisAudio(userDataPath, payload.audio, { leadInSilenceMs: 0 }, settings);
   const workspace = await demucsWorkspaceForId(userDataPath, cachedAudio.sha256, DEFAULT_DEMUCS_ID, settings);
   const root = cacheRoot(userDataPath, settings);
@@ -1989,7 +1744,7 @@ async function readDemucsStem(userDataPath, stemPath, options = {}) {
   const opened = await openVerifiedFile(candidate, { label: "Engine cache stem" });
   try {
     const canonicalFile = await fs.realpath(opened.path);
-    if (!canonicalRoots.some((root) => isInsidePath(root, canonicalFile) && root !== canonicalFile)) {
+    if (!canonicalRoots.some((root) => isStrictChild(root, canonicalFile))) {
       throw new Error("Stem path is outside the Autochart engine cache.");
     }
     const read = await readHandle(opened.handle, { label: "Engine cache stem" });

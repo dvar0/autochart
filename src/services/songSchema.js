@@ -12,6 +12,24 @@ export function newVersionId(prefix = "ver") {
   return `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
 
+// The source audio a take was charted from (its lead-in). 0.1/0.2 takes kept
+// it in provenance.sourceTransform or the run's settings as well as in meta,
+// so normalizeVersion and makeEditedVersion copy it into meta once.
+export function sourceVariantMeta(version = null) {
+  const meta = version?.meta || {};
+  const transforms = [version?.provenance?.sourceTransform, version?.settings?.generation?.sourceTransform].filter(Boolean);
+  const sourceVariantKey = meta.sourceVariantKey || transforms.find((transform) => transform.key)?.key || "lead-in:0";
+  const keyMs = Number(sourceVariantKey.match(/^lead-in:(\d+)$/)?.[1]) || 0;
+  const leadInSilenceMs = [meta.leadInSilenceMs, ...transforms.map((transform) => transform.leadInSilenceMs)]
+    .map(Number)
+    .find((ms) => Number.isFinite(ms) && ms > 0) || keyMs;
+  return {
+    sourceVariantKey,
+    sourceVariantLabel: meta.sourceVariantLabel || transforms.find((transform) => transform.label)?.label || "No lead-in",
+    leadInSilenceMs,
+  };
+}
+
 function normalizeVersion(raw, fallback = {}) {
   const settings = raw?.settings || fallback.settings || {};
   const rawMeta = { ...(fallback.meta || {}), ...(raw?.meta || {}) };
@@ -24,6 +42,7 @@ function normalizeVersion(raw, fallback = {}) {
   // latest run would label imported takes with someone else's style.
   const generation = raw ? raw.settings?.generation : fallback.settings?.generation;
   if (generation) normalizedSettings.generation = generation;
+  const provenance = raw?.provenance || fallback.provenance;
   const version = {
     id: raw?.id || fallback.id || newVersionId("ver"),
     name: raw?.name || fallback.name || "Chart Version",
@@ -35,6 +54,7 @@ function normalizeVersion(raw, fallback = {}) {
     settings: normalizedSettings,
     meta: {
       ...rawMeta,
+      ...sourceVariantMeta({ meta: rawMeta, provenance, settings: normalizedSettings }),
       noteCount: rawMeta.noteCount ?? 0,
       durationSec: rawMeta.durationSec ?? 0,
     },
@@ -46,9 +66,7 @@ function normalizeVersion(raw, fallback = {}) {
     version.chart.hasText = true;
     if (raw.chart.timingKey) version.chart.timingKey = raw.chart.timingKey;
   }
-  if (raw?.provenance || fallback.provenance) {
-    version.provenance = raw?.provenance || fallback.provenance;
-  }
+  if (provenance) version.provenance = provenance;
   if (raw?.metrics || fallback.metrics) {
     version.metrics = raw?.metrics || fallback.metrics;
   }
@@ -329,9 +347,8 @@ export function mergeSongRecord(existing, patch) {
   if (patch.sourceArtifacts) next.sourceArtifacts = normalizeSourceArtifacts(patch.sourceArtifacts);
   if (patch.assets) next.assets = { ...base.assets, ...patch.assets };
   if (patch.parts) next.parts = { ...base.parts, ...patch.parts };
-  const priorBlobs = base._blobs || base._idbBlobs;
-  if (patch._blobs || priorBlobs) {
-    next._blobs = { ...(priorBlobs || {}), ...(patch._blobs || {}) };
+  if (patch._blobs || base._blobs) {
+    next._blobs = { ...(base._blobs || {}), ...(patch._blobs || {}) };
   }
   return next;
 }

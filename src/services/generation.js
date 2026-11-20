@@ -8,17 +8,9 @@ import {
   electronFiles,
   electronLibrary,
   getAutochartBridge,
-  hasElectronEngine as bridgeHasElectronEngine,
-  hasElectronLibrary as bridgeHasElectronLibrary,
+  hasElectronEngine,
+  hasElectronLibrary,
 } from "./runtimeBridge.js";
-
-function hasElectronLibrary() {
-  return bridgeHasElectronLibrary();
-}
-
-function hasElectronEngine() {
-  return bridgeHasElectronEngine();
-}
 
 // The browser version's engine takes the audio file itself; the desktop
 // engine reads files from disk, so it needs the audio saved or picked.
@@ -172,7 +164,6 @@ async function startChart(input) {
     audio,
     difficulty: input.difficulty,
     generation: input.generation,
-    stripSustains: input.stripSustains,
     metadata: input.metadata,
     versionName: input.versionName,
     parentVersionId: input.parentVersionId,
@@ -252,14 +243,6 @@ function toArrayBuffer(data) {
   return data;
 }
 
-export async function readDemucsStem(path) {
-  if (!hasElectronEngine() || !electronEngine()?.readDemucsStem) {
-    throw new Error("Demucs stem playback requires the Electron app.");
-  }
-  const data = await electronEngine().readDemucsStem({ path });
-  return toArrayBuffer(data);
-}
-
 export async function readEngineCacheFile(path) {
   if (!hasElectronEngine() || !electronEngine()?.readDemucsStem) {
     throw new Error("Engine cache playback requires the Electron app.");
@@ -267,6 +250,7 @@ export async function readEngineCacheFile(path) {
   const data = await electronEngine().readDemucsStem({ path });
   return toArrayBuffer(data);
 }
+
 
 // The square album art for the song folder, when the saved cover isn't one
 // already. A cover that can't be prepared leaves the export as it was.
@@ -283,19 +267,9 @@ async function exportAlbumArt(songId) {
 }
 
 async function invokeLibraryExport(action, payload) {
-  try {
-    const albumArt = await exportAlbumArt(payload.songId);
-    if (albumArt) payload = { ...payload, albumArt };
-    return await electronLibrary()[action](payload);
-  } catch (error) {
-    // Electron prefixes IPC exceptions with internal method names. Show the
-    // actionable main-process message for both folder export and library save.
-    const message = String(error?.message || error).replace(
-      /^Error invoking remote method 'library:(?:exportSong|exportSongToChosenFolder|saveSongToCloneHeroLibrary)': (?:Error: )?/,
-      ""
-    );
-    throw new Error(message, { cause: error });
-  }
+  const albumArt = await exportAlbumArt(payload.songId);
+  if (albumArt) payload = { ...payload, albumArt };
+  return electronLibrary()[action](payload);
 }
 
 /**

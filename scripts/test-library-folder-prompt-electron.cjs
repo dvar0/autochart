@@ -90,7 +90,7 @@ async function main() {
       define: { "process.env.NODE_ENV": '"development"', "import.meta.env.DEV": "true" }, logLevel: "silent",
     });
     await fs.copyFile(path.join(ROOT, "src/styles.css"), path.join(temp, "app.css"));
-    await fs.writeFile(path.join(temp, "index.html"), '<link rel="stylesheet" href="app.css"><div id="root"></div><script src="app.js"></script>');
+    await fs.writeFile(path.join(temp, "index.html"), '<meta charset="utf-8"><link rel="stylesheet" href="app.css"><div id="root"></div><script src="app.js"></script>');
     win = new BrowserWindow({ show: false, width: 1280, height: 860, webPreferences: { preload: path.join(ROOT, "electron/preload.cjs"), contextIsolation: true } });
     win.webContents.on("console-message", ({ level, message }) => {
       if (level === "error") errors.push(message);

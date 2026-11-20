@@ -419,7 +419,6 @@ async function runGeneration(userData, settings, args) {
       difficulty: args.difficulty,
       style: "default",
       intensity: 0.5,
-      stripSustains: false,
       generation,
       metadata: {
         title: "Autochart Smoke Demo",

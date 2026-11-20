@@ -133,6 +133,8 @@
       "shared/projectFile.js",
       "shared/chartDelay.js",
       "shared/timingSignature.js",
+      "shared/partTracks.js",
+      "shared/songIni.js",
       "engine/licenses/**/*",
       "docs/third-party-notices.md",
       "docs/privacy.md",

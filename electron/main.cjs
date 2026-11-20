@@ -657,27 +657,8 @@ function registerIpcHandlers() {
         if (!event.sender.isDestroyed?.()) event.sender.send("modelSetup:installEvent", payload);
       },
     };
-    let install = await assetInstaller.installAssets(settings, installOptions);
-    let setup = await scanModelSetup(settings);
-    const fallbackPack = setup?.standardPack;
-    if (
-      settings.effectiveHardwareMode === "cuda" &&
-      setup?.settings?.effectiveHardwareMode === "cpu" &&
-      fallbackPack?.id &&
-      fallbackPack.ready === false &&
-      fallbackPack.id !== install.packId
-    ) {
-      const cudaInstall = install;
-      install = await assetInstaller.installAssets(
-        { ...settings, effectiveHardwareMode: "cpu", selectedRuntimePack: setup.settings.selectedRuntimePack },
-        { ...installOptions, packId: fallbackPack.id }
-      );
-      install = {
-        ...install,
-        fallbackFromPackId: cudaInstall.packId,
-      };
-      setup = await scanModelSetup({ ...settings, effectiveHardwareMode: "cpu" });
-    }
+    const install = await assetInstaller.installAssets(settings, installOptions);
+    const setup = await scanModelSetup(settings);
     return { install, setup, settings: settingsForRenderer(setup?.settings || settings) };
   }
 
@@ -880,71 +861,78 @@ function registerIpcHandlers() {
     };
   });
 
-  ipcMain.handle("engine:generateChart", async (event, payload) => {
+  async function runEngineCommand(
+    event,
+    payload,
+    { command, requireGeneratorId = false, fallbackError, beforeResolve },
+    run
+  ) {
     runtimeSelection.assertSupportedTarget(process.platform, process.arch);
     try {
-      const enginePayload = await resolveEnginePayload(event, payload);
-      const projectId = payload.audio?.kind === "project-asset" ? payload.audio.projectId : null;
-      const projectContext = projectId ? await libraryContext() : null;
-      const settings = await readRuntimeSettings();
-      const loaded = await engineManager.loadManifest();
-      if (!loaded.available) throw new Error(loaded.error || "Autochart engine is unavailable.");
-      const manifest = loaded;
-      const catalog = await modelManager.loadCatalog(manifest);
-      const scan = await scanModelSetup(settings, manifest);
-      const generatorId = enginePayload.generatorId || manifest.generators?.[0]?.id;
-      const setup = modelManager.readinessForCommand(scan, catalog, generatorId, {
-        command: "generate",
-        generation: enginePayload.generation,
-      });
-      if (!setup?.ready) {
-        throw new Error(setup?.message || modelManager.generatorFailureMessage(generatorId, scan));
-      }
-      const result = await engineManager.generateChart(
-        userDataPath(),
-        event.sender,
-        enginePayload,
-        { settings }
-      );
-      const saved = projectId
-        ? await persistGeneratedTake(projectContext, projectId, result, payload)
-        : result;
-      if (saved.savedVersion && !event.sender.isDestroyed()) {
-        event.sender.send("engine:jobEvent", { type: "project_saved", jobId: saved.jobId, projectId });
-      }
-      return saved;
-    } catch (err) {
-      throw new Error(err.message || "Chart generation failed.");
-    }
-  });
-
-  // Inpaint: new notes for picked bars of a take. Nothing is saved here;
-  // the edit screen puts the notes in its draft.
-  ipcMain.handle("engine:inpaintChart", async (event, payload) => {
-    runtimeSelection.assertSupportedTarget(process.platform, process.arch);
-    try {
-      if (!payload?.inpaint) throw new Error("Inpaint needs bars to rewrite.");
+      if (beforeResolve) beforeResolve(payload);
       const enginePayload = await resolveEnginePayload(event, payload);
       const settings = await readRuntimeSettings();
       const manifest = await engineManager.loadManifest();
       if (!manifest.available) throw new Error(manifest.error || "Autochart engine is unavailable.");
       const catalog = await modelManager.loadCatalog(manifest);
       const scan = await scanModelSetup(settings, manifest);
-      const generatorId = enginePayload.generatorId;
+      const generatorId = requireGeneratorId
+        ? enginePayload.generatorId
+        : enginePayload.generatorId || manifest.generators?.[0]?.id;
       const setup = modelManager.readinessForCommand(scan, catalog, generatorId, {
-        command: "generate",
-        generation: enginePayload.generation,
+        command,
+        ...(command === "generate" ? { generation: enginePayload.generation } : {}),
       });
       if (!setup?.ready) {
         throw new Error(setup?.message || modelManager.generatorFailureMessage(generatorId, scan));
       }
-      const result = await engineManager.generateChart(userDataPath(), event.sender, enginePayload, { settings });
-      if (result.status !== "completed") return { jobId: result.jobId, status: result.status };
-      return { jobId: result.jobId, status: result.status, chartText: result.chartText, inpaint: result.inpaint };
+      return await run({ enginePayload, settings });
     } catch (err) {
-      throw new Error(err.message || "Inpaint failed.");
+      throw new Error(err.message || fallbackError);
     }
-  });
+  }
+
+  ipcMain.handle("engine:generateChart", (event, payload) =>
+    runEngineCommand(
+      event,
+      payload,
+      { command: "generate", fallbackError: "Chart generation failed." },
+      async ({ enginePayload, settings }) => {
+        const projectId = payload.audio?.kind === "project-asset" ? payload.audio.projectId : null;
+        const projectContext = projectId ? await libraryContext() : null;
+        const result = await engineManager.generateChart(userDataPath(), event.sender, enginePayload, { settings });
+        const saved = projectId
+          ? await persistGeneratedTake(projectContext, projectId, result, payload)
+          : result;
+        if (saved.savedVersion && !event.sender.isDestroyed()) {
+          event.sender.send("engine:jobEvent", { type: "project_saved", jobId: saved.jobId, projectId });
+        }
+        return saved;
+      }
+    )
+  );
+
+  // Inpaint: new notes for picked bars of a take. Nothing is saved here;
+  // the edit screen puts the notes in its draft.
+  ipcMain.handle("engine:inpaintChart", (event, payload) =>
+    runEngineCommand(
+      event,
+      payload,
+      {
+        command: "generate",
+        requireGeneratorId: true,
+        fallbackError: "Inpaint failed.",
+        beforeResolve: (raw) => {
+          if (!raw?.inpaint) throw new Error("Inpaint needs bars to rewrite.");
+        },
+      },
+      async ({ enginePayload, settings }) => {
+        const result = await engineManager.generateChart(userDataPath(), event.sender, enginePayload, { settings });
+        if (result.status !== "completed") return { jobId: result.jobId, status: result.status };
+        return { jobId: result.jobId, status: result.status, chartText: result.chartText, inpaint: result.inpaint };
+      }
+    )
+  );
 
   let queueSleepBlock = null;
   ipcMain.handle("engine:keepAwake", (_event, on) => {
@@ -959,33 +947,15 @@ function registerIpcHandlers() {
     return engineManager.cancelJob(payload?.jobId, event.sender);
   });
 
-  ipcMain.handle("engine:prepareDemucs", async (event, payload) => {
-    runtimeSelection.assertSupportedTarget(process.platform, process.arch);
-    try {
-      const enginePayload = await resolveEnginePayload(event, payload);
-      const settings = await readRuntimeSettings();
-      const loaded = await engineManager.loadManifest();
-      if (!loaded.available) throw new Error(loaded.error || "Autochart engine is unavailable.");
-      const manifest = loaded;
-      const catalog = await modelManager.loadCatalog(manifest);
-      const scan = await scanModelSetup(settings, manifest);
-      const generatorId = enginePayload.generatorId || manifest.generators?.[0]?.id;
-      const setup = modelManager.readinessForCommand(scan, catalog, generatorId, {
-        command: "prepare-demucs",
-      });
-      if (!setup?.ready) {
-        throw new Error(setup?.message || modelManager.generatorFailureMessage(generatorId, scan));
-      }
-      return await engineManager.prepareDemucs(
-        userDataPath(),
-        event.sender,
-        enginePayload,
-        { settings }
-      );
-    } catch (err) {
-      throw new Error(err.message || "Demucs preparation failed.");
-    }
-  });
+  ipcMain.handle("engine:prepareDemucs", (event, payload) =>
+    runEngineCommand(
+      event,
+      payload,
+      { command: "prepare-demucs", fallbackError: "Demucs preparation failed." },
+      ({ enginePayload, settings }) =>
+        engineManager.prepareDemucs(userDataPath(), event.sender, enginePayload, { settings })
+    )
+  );
 
   ipcMain.handle("engine:seedSeparation", async (event, payload = {}) => {
     const enginePayload = await resolveEnginePayload(event, payload);

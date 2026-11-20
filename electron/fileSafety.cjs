@@ -4,6 +4,7 @@ const crypto = require("crypto");
 const fs = require("fs/promises");
 const fsSync = require("fs");
 const path = require("path");
+const { isStrictChild } = require("./pathSafety.cjs");
 
 const NO_FOLLOW_READ_FLAGS = fsSync.constants.O_RDONLY | (fsSync.constants.O_NOFOLLOW || 0);
 const HASH_CHUNK_BYTES = 1024 * 1024;
@@ -50,11 +51,6 @@ function sameIdentity(left, right, { includeTimes = true } = {}) {
 
 function sameStat(left, right) {
   return sameIdentity(identityFromStat(left), identityFromStat(right));
-}
-
-function isStrictChild(parent, child) {
-  const relative = path.relative(path.resolve(parent), path.resolve(child));
-  return Boolean(relative) && !relative.startsWith("..") && !path.isAbsolute(relative);
 }
 
 async function lstatRegular(filePath, label = "File", { requireUnlinked = false } = {}) {

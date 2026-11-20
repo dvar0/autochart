@@ -5,6 +5,7 @@ const fs = require("fs/promises");
 const path = require("path");
 const { CACHE_DIR_NAME } = require("./settingsStore.cjs");
 const { readVerifiedFile, sameIdentity } = require("./fileSafety.cjs");
+const { isStrictChild } = require("./pathSafety.cjs");
 
 const CACHE_MARKER_NAME = ".autochart-cache-owned.json";
 const CACHE_MARKER = Object.freeze({
@@ -20,11 +21,6 @@ function comparable(filePath) {
 
 function samePath(left, right) {
   return comparable(left) === comparable(right);
-}
-
-function isStrictChild(parent, child) {
-  const relative = path.relative(path.resolve(parent), path.resolve(child));
-  return Boolean(relative) && !relative.startsWith("..") && !path.isAbsolute(relative);
 }
 
 function resolveCachePaths(settings = {}) {

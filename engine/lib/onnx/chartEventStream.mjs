@@ -394,18 +394,6 @@ function beatsToSyncLines(beatTimes, resolution, bpmRound = 0.5) {
   return lines;
 }
 
-// trimSustainsFromTokens: drop SUS_* / INT_* tokens.
-// Note: per project hard rule, sustains are NEVER stripped at generation; this
-// helper exists for completeness / parity only and is not called by the generator.
-function stripSustainsFromTokens(tokens) {
-  const out = [];
-  for (const t of tokens) {
-    if (SUS_BASE <= t && t < INTENSITY_BASE) continue;
-    out.push(t);
-  }
-  return out;
-}
-
 export {
   TICKS_PER_BEAT,
   SUSTAIN_BUCKET_TICKS,
@@ -447,7 +435,6 @@ export {
   flattenNoteLines,
   writeChartText,
   beatsToSyncLines,
-  stripSustainsFromTokens,
   gridTick,
   newIssues,
   structurePrefixTokens,

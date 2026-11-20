@@ -30,15 +30,15 @@ export function cleanFinalSlots(slots = {}, versions = [], order = FINAL_SLOT_OR
 }
 
 export function getVersionDifficulty(version, fallback = "expert") {
-  return version?.settings?.difficulty || version?.difficulty || fallback;
+  return version?.settings?.difficulty || fallback;
 }
 
 export function versionSourceVariantKey(version = null) {
-  return version?.meta?.sourceVariantKey || version?.provenance?.sourceTransform?.key || "lead-in:0";
+  return version?.meta?.sourceVariantKey || "lead-in:0";
 }
 
 function versionSourceVariantLabel(version = null) {
-  return version?.meta?.sourceVariantLabel || version?.provenance?.sourceTransform?.label || "No lead-in";
+  return version?.meta?.sourceVariantLabel || "No lead-in";
 }
 
 function versionTimingLabel(version) {

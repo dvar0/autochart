@@ -207,7 +207,7 @@ function newItem({ songId, title, artist, durationSec, separated }) {
 function separatedStemSets(record) {
   const stemSets = new Set();
   for (const artifact of record?.sourceArtifacts?.demucs?.items || []) {
-    if ((artifact.sourceVariantKey || artifact.sourceTransform?.key || "lead-in:0") !== "lead-in:0") continue;
+    if (artifact.sourceVariantKey !== "lead-in:0") continue;
     for (const id of Object.keys(artifact.stemSets || {})) stemSets.add(id);
     if (artifact.cache?.workspace || Object.values(artifact.stems || {}).some((stem) => stem?.path)) stemSets.add("htdemucs");
   }
@@ -458,8 +458,7 @@ function handleEvent(event) {
 }
 
 function cleanError(error) {
-  const message = String(error?.message || error || t("Generation failed."))
-    .replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
+  const message = String(error?.message || error || t("Generation failed."));
   return /\bENOENT\b/.test(message) ? t("This project's song file is missing.") : message;
 }
 
@@ -501,7 +500,6 @@ async function chartInput(item, run) {
     audioName: audioSource.name,
     difficulty: settings.difficulty,
     generation: { ...settings.generation, sourceTransform: NO_LEAD_IN, modelPicked: true },
-    stripSustains: settings.generation.resolved.stripSustains,
     demucsSeparation: separationFor(record),
     sourceTransform: NO_LEAD_IN,
     sourceChart,

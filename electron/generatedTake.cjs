@@ -96,9 +96,8 @@ async function persistGeneratedTake(context, projectId, result, input = {}) {
       slots: { easy: "", medium: "", hard: "", expert: "" },
     };
     // Seed difficulties the imported chart already ships (Expert-only songs are
-    // the norm) so the final chart keeps them next to the generated take. This
-    // mirrors inferFinalSlots() in the renderer, which cannot run here: the
-    // renderer may have reloaded or navigated away by the time we commit.
+    // the norm) so the final chart keeps them next to the generated take.
+    // The renderer may have reloaded or navigated away by the time we commit.
     const slots = importedFinalSlotSeed(versions);
     for (const [slot, versionId] of Object.entries(final.slots || {})) {
       if (versionId) slots[slot] = versionId;

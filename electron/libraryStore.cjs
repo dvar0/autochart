@@ -19,7 +19,6 @@ const AUDIO_NAME = "song.bin";
 const ALBUM_NAME = "album.bin";
 const BACKGROUND_NAME = "background.bin";
 const CHART_NAME = "notes.chart";
-const LITE_GENERATOR_ID = "autochart.fretformer.v2-lite-onnx";
 const MANIFEST_NAME = "song.json";
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]+$/;
 const SOURCE_ASSET = Symbol("autochart.library.sourceAsset");
@@ -321,79 +320,83 @@ async function assertProjectTransactionState(root, candidate, expectedProject, s
   }
 }
 
-async function promoteStagedProject({
+// The identity of a folder (not followed through a link), or null if missing.
+async function folderState(folder) {
+  let stat;
+  try {
+    stat = await fs.lstat(folder);
+  } catch (err) {
+    if (err?.code === "ENOENT") return null;
+    throw err;
+  }
+  return { path: folder, device: stat.dev, inode: stat.ino };
+}
+
+function sameInode(left, right) {
+  return Boolean(left && right) && left.device === right.device && left.inode === right.inode;
+}
+
+// Swaps a staged folder into place. The folder it replaces (`expected`, null
+// if none) moves to `backup` first. If anything fails before the stage lands,
+// both move back. `inspect` reads a folder's identity (null if missing) and
+// `assertRoot` re-checks the folder they sit in; each caller supplies its own.
+async function swapStagedFolder({
+  label,
   root,
-  rootState,
-  candidate,
-  expectedProject,
-  stageState,
+  assertRoot,
+  inspect,
+  destination,
   backup,
-  beforeStagePromote,
+  stage,
+  expected,
+  beforePromote,
 }) {
-  await assertRootState(root, rootState);
-  await assertProjectTransactionState(root, candidate, expectedProject, stageState);
+  const noun = label.toLowerCase();
   let backedUp = false;
   let promoted = false;
   try {
-    if (expectedProject) {
-      await fs.rename(candidate, backup);
+    if (expected) {
+      await fs.rename(destination, backup);
       backedUp = true;
-      const backupState = await directoryState(root, backup);
-      if (
-        backupState.device !== expectedProject.device ||
-        backupState.inode !== expectedProject.inode
-      ) {
-        throw new Error("Project directory changed during promotion.");
+      if (!sameInode(await inspect(backup), expected)) {
+        throw new Error(`${label} directory changed during promotion.`);
       }
     }
-    await beforeStagePromote?.();
-    await assertRootState(root, rootState);
-    const occupiedDestination = await directoryState(root, candidate, { allowMissing: true });
-    if (occupiedDestination) {
-      throw new Error("Project destination changed during promotion.");
+    await beforePromote?.();
+    await assertRoot();
+    if (await inspect(destination, { allowMissing: true })) {
+      throw new Error(`${label} destination changed during promotion.`);
     }
-    const currentStage = await directoryState(root, stageState.path);
-    if (
-      currentStage.device !== stageState.device ||
-      currentStage.inode !== stageState.inode
-    ) {
-      throw new Error("Project staging directory changed during promotion.");
+    if (!sameInode(await inspect(stage.path), stage)) {
+      throw new Error(`${label} staging directory changed during promotion.`);
     }
-    if (backedUp) {
-      const currentBackup = await directoryState(root, backup);
-      if (
-        currentBackup.device !== expectedProject.device ||
-        currentBackup.inode !== expectedProject.inode
-      ) {
-        throw new Error("Project backup changed during promotion.");
-      }
+    if (backedUp && !sameInode(await inspect(backup), expected)) {
+      throw new Error(`${label} backup changed during promotion.`);
     }
-    await fs.rename(stageState.path, candidate);
+    await syncDirectory(root);
+    await fs.rename(stage.path, destination);
     promoted = true;
     await syncDirectory(root);
   } catch (promotionError) {
     try {
       if (promoted) {
-        const current = await directoryState(root, candidate);
-        if (
-          current.device !== stageState.device ||
-          current.inode !== stageState.inode
-        ) {
-          throw new Error("Promoted project changed before rollback.");
+        if (!sameInode(await inspect(destination), stage)) {
+          throw new Error(`Promoted ${noun} changed before rollback.`);
         }
-        await fs.rename(candidate, stageState.path);
+        await fs.rename(destination, stage.path);
         promoted = false;
       }
       if (backedUp) {
-        const current = await directoryState(root, candidate, { allowMissing: true });
-        if (current) throw new Error("Project destination is occupied during rollback.");
-        await fs.rename(backup, candidate);
+        if (await inspect(destination, { allowMissing: true })) {
+          throw new Error(`${label} destination is occupied during rollback.`);
+        }
+        await fs.rename(backup, destination);
         backedUp = false;
       }
       await syncDirectory(root);
     } catch (rollbackError) {
       const error = new Error(
-        `Project save failed and the prior project could not be restored. ` +
+        `${label} save failed and the prior ${noun} could not be restored. ` +
         `Its backup remains at ${backup}. ${promotionError.message} ` +
         `Rollback failed: ${rollbackError.message}`
       );
@@ -408,12 +411,36 @@ async function promoteStagedProject({
       await fs.rm(backup, { recursive: true, force: true });
       await syncDirectory(root);
     } catch (cleanupError) {
-      // The new project is already durably promoted. Keep the exact prior
+      // The new folder is already durably promoted. Keep the exact prior
       // backup rather than reporting a false save failure or deleting it by a
       // broader cleanup path.
-      console.error(`Saved project, but could not remove prior backup at ${backup}: ${cleanupError.message}`);
+      console.error(`Saved ${noun}, but could not remove prior backup at ${backup}: ${cleanupError.message}`);
     }
   }
+}
+
+async function promoteStagedProject({
+  root,
+  rootState,
+  candidate,
+  expectedProject,
+  stageState,
+  backup,
+  beforeStagePromote,
+}) {
+  await assertRootState(root, rootState);
+  await assertProjectTransactionState(root, candidate, expectedProject, stageState);
+  await swapStagedFolder({
+    label: "Project",
+    root,
+    assertRoot: () => assertRootState(root, rootState),
+    inspect: (folder, options) => directoryState(root, folder, options),
+    destination: candidate,
+    backup,
+    stage: stageState,
+    expected: expectedProject,
+    beforePromote: beforeStagePromote,
+  });
 }
 
 async function copyProjectContents(sourceDir, stageDir) {
@@ -934,60 +961,6 @@ async function getMediaAssetSource(context, id, fileName, expectedRole = "") {
   };
 }
 
-// Lite charts say so in the loading phrase, so they aren't taken for
-// Fretformer 2's.
-function generatedWith(meta) {
-  const generators = String(meta.autochart_generator || "").split(",");
-  return generators.includes(LITE_GENERATOR_ID) ? "Generated with Autochart (Fretformer 2 Lite)." : "Generated with Autochart.";
-}
-
-// The loading phrase of a chart with AI-generated parts. Guitar alone keeps
-// the phrase exports have always had (isAutochartExportIni knows it).
-function aiLoadingPhrase(meta) {
-  const guitar = meta.autochart_generated_difficulties || "";
-  const others = [["drums", meta.autochart_generated_drums], ["bass", meta.autochart_generated_bass]].filter(([, list]) => list);
-  if (!others.length) return `Contains AI-generated guitar difficulties: ${guitar}. ${generatedWith(meta)}`;
-  const parts = [["guitar", guitar], ...others].filter(([, list]) => list)
-    .map(([name, list]) => `${name} (${String(list).split(",").join(", ")})`);
-  return `Contains AI-generated ${parts.join(", ")}. ${generatedWith(meta)}`;
-}
-
-function buildSongIni(meta, settings, resources = {}) {
-  const lines = ["[song]"];
-  const iniValue = (value) => String(value ?? "").replace(/\r\n?|[\n\u2028\u2029]/g, " ").trim();
-  const fields = [
-    ["name", iniValue(meta.title) || "Untitled"],
-    ["artist", meta.artist],
-    ["album", meta.album],
-    ["year", meta.year],
-    ["genre", meta.genre],
-    ["charter", meta.charter],
-    ["autochart_provenance_version", meta.autochart_provenance_version],
-    ["autochart_ai_generated", meta.autochart_ai_generated],
-    ["autochart_generated_difficulties", meta.autochart_generated_difficulties],
-    ["autochart_generated_drums", meta.autochart_generated_drums],
-    ["autochart_generated_bass", meta.autochart_generated_bass],
-    ["autochart_generator", meta.autochart_generator],
-    // Marks the folder as an Autochart export so a later export may replace it.
-    ["autochart_export", "1"],
-    ["loading_phrase", meta.autochart_ai_generated === "true" ? aiLoadingPhrase(meta) : ""],
-    // Drums are 4-lane pro: the games read the cymbal marks only with this.
-    ["pro_drums", resources.proDrums ? "True" : ""],
-    ["song_length", meta.durationSec ? Math.round(meta.durationSec * 1000) : ""],
-    // No diff_guitar/diff_band tier: YARG and Clone Hero parse those as integer
-    // star tiers (0-6) and we have no honest tier for a generated chart, so the
-    // games fall back to their "unset" display instead of garbage values.
-    ["background", resources.background || ""],
-    ["video", resources.video || ""],
-    ["video_start_time", resources.video ? resources.videoStartTime ?? 0 : ""],
-  ];
-  for (const [key, val] of fields) {
-    const value = iniValue(val);
-    if (value) lines.push(`${key} = ${value}`);
-  }
-  return lines.join("\n") + "\n";
-}
-
 function cloneHeroBackgroundName(bg) {
   const file = String(bg?.file || "").toLowerCase();
   const type = bg?.type || "image";
@@ -1197,7 +1170,6 @@ async function chartForExport(song, versionId) {
     chartText: metadata.chartText,
     parts: merged.parts,
     songMeta: metadata.meta,
-    settings: { ...(song.settings || {}), ...(version?.settings || {}) },
     meta: version?.meta || {},
     versionId: version?.id || null,
   };
@@ -1249,15 +1221,6 @@ function siblingWorkPath(destDir, label) {
   );
 }
 
-async function pathExists(filePath) {
-  try {
-    await fs.lstat(filePath);
-    return true;
-  } catch (err) {
-    if (err?.code === "ENOENT") return false;
-    throw err;
-  }
-}
 async function exportDestinationState(destDir) {
   let stat;
   try {
@@ -1378,52 +1341,26 @@ async function syncStagedExport(stageDir) {
   await syncDirectory(stageDir);
 }
 
-async function promoteStagedExport(stageDir, destDir, expectedDestination) {
+async function promoteStagedExport(stage, destDir, expectedDestination, parentState) {
   const parent = path.dirname(path.resolve(destDir));
-  const backupDir = siblingWorkPath(destDir, "backup");
-  let backedUp = false;
-  let promoted = false;
-
   const currentDestination = await exportDestinationState(destDir);
   if (!sameDestinationState(expectedDestination, currentDestination)) {
     throw new Error("Export destination changed while the replacement was being prepared.");
   }
-  if (currentDestination) {
-    await fs.rename(destDir, backupDir);
-    backedUp = true;
-  }
-
-  try {
-    await syncDirectory(parent);
-    await fs.rename(stageDir, destDir);
-    promoted = true;
-    await syncDirectory(parent);
-  } catch (promotionError) {
-    try {
-      if (promoted && await pathExists(destDir)) {
-        await fs.rename(destDir, stageDir);
+  await swapStagedFolder({
+    label: "Export",
+    root: parent,
+    assertRoot: async () => {
+      if (!sameInode(await folderState(parent), parentState)) {
+        throw new Error("Export folder changed during save.");
       }
-      if (backedUp) {
-        await fs.rename(backupDir, destDir);
-        backedUp = false;
-      }
-      await syncDirectory(parent);
-    } catch (rollbackError) {
-      const error = new Error(
-        `Export promotion failed and the prior export could not be restored. ` +
-        `Its backup remains at ${backupDir}. ${promotionError.message} ` +
-        `Rollback failed: ${rollbackError.message}`
-      );
-      error.cause = promotionError;
-      throw error;
-    }
-    throw promotionError;
-  }
-
-  if (backedUp) {
-    await fs.rm(backupDir, { recursive: true, force: true });
-    await syncDirectory(parent);
-  }
+    },
+    inspect: (folder) => folderState(folder),
+    destination: destDir,
+    backup: siblingWorkPath(destDir, "backup"),
+    stage,
+    expected: currentDestination,
+  });
 }
 
 /**
@@ -1440,6 +1377,7 @@ async function exportSongToFolder(userDataPath, songId, destDir, options = {}) {
   const bg = song.assets?.background;
   const backgroundName = bg?.file ? cloneHeroBackgroundName(bg) : "";
   const projectFile = await import("../shared/projectFile.js");
+  const { buildSongIni } = await import("../shared/songIni.js");
   const exportVersion = (song.versions || []).find((v) => v.id === exportChart.versionId) || null;
   // The audio holds the longest lead-in any take was charted with, so the
   // project file can bring every take back; this take moves later by the rest.
@@ -1500,40 +1438,49 @@ async function exportSongToFolder(userDataPath, songId, destDir, options = {}) {
   const parentDir = path.dirname(resolvedDestDir);
   const stageDir = siblingWorkPath(resolvedDestDir, "stage");
   await fs.mkdir(parentDir, { recursive: true });
+  const parentState = await folderState(parentDir);
   const destinationState = await exportDestinationState(resolvedDestDir);
   if (destinationState) await assertReplaceableExportDestination(resolvedDestDir);
 
+  let stageState = null;
   try {
     if (destinationState) {
-      await fs.cp(resolvedDestDir, stageDir, {
-        mode: COPYFILE_FICLONE,
-        // Preserve user-added files, but skip assets this export replaces.
-        // YARG resolves names case-insensitively and prefers MIDI over .chart.
-        filter: async (source) => {
-          const name = path.basename(source).toLowerCase();
-          if (path.dirname(source) !== resolvedDestDir ||
-              !(CLONE_HERO_ASSET_SET.has(name) || projectFile.isProjectFileName(name))) return true;
-          // A directory with a managed filename may contain user data. As with
-          // the previous non-recursive removal, refuse to replace it.
-          if ((await fs.lstat(source)).isDirectory()) {
-            throw new Error(`Cannot replace export asset directory: ${path.basename(source)}`);
-          }
-          return false;
-        },
-        recursive: true,
-        force: false,
-        errorOnExist: true,
-        dereference: false,
-        verbatimSymlinks: true,
-        preserveTimestamps: true,
-      });
+      try {
+        await fs.cp(resolvedDestDir, stageDir, {
+          mode: COPYFILE_FICLONE,
+          // Preserve user-added files, but skip assets this export replaces.
+          // YARG resolves names case-insensitively and prefers MIDI over .chart.
+          filter: async (source) => {
+            const name = path.basename(source).toLowerCase();
+            if (path.dirname(source) !== resolvedDestDir ||
+                !(CLONE_HERO_ASSET_SET.has(name) || projectFile.isProjectFileName(name))) return true;
+            // A directory with a managed filename may contain user data. As with
+            // the previous non-recursive removal, refuse to replace it.
+            if ((await fs.lstat(source)).isDirectory()) {
+              throw new Error(`Cannot replace export asset directory: ${path.basename(source)}`);
+            }
+            return false;
+          },
+          recursive: true,
+          force: false,
+          errorOnExist: true,
+          dereference: false,
+          verbatimSymlinks: true,
+          preserveTimestamps: true,
+        });
+      } catch (copyError) {
+        // cp creates the folder itself; keep its identity so a partial copy is still cleaned up.
+        stageState = await folderState(stageDir);
+        throw copyError;
+      }
     } else {
       await fs.mkdir(stageDir);
     }
+    stageState = await folderState(stageDir);
     await atomicWrite(path.join(stageDir, "notes.chart"), chartText);
     await atomicWrite(
       path.join(stageDir, "song.ini"),
-      buildSongIni({ ...exportChart.songMeta, durationSec: exportedDurationSec }, exportChart.settings, iniResources)
+      buildSongIni({ ...exportChart.songMeta, durationSec: exportedDurationSec }, iniResources)
     );
 
     if (audioSourcePath) {
@@ -1553,10 +1500,19 @@ async function exportSongToFolder(userDataPath, songId, destDir, options = {}) {
     }
 
     await syncStagedExport(stageDir);
-    await promoteStagedExport(stageDir, resolvedDestDir, destinationState);
+    await promoteStagedExport(stageState, resolvedDestDir, destinationState, parentState);
+    stageState = null;
   } finally {
-    if (await pathExists(stageDir)) {
-      await fs.rm(stageDir, { recursive: true, force: true });
+    if (stageState) {
+      let currentStage = null;
+      try {
+        currentStage = await folderState(stageDir);
+      } catch {
+        // A replaced work path is never recursively removed.
+      }
+      if (sameInode(currentStage, stageState)) {
+        await fs.rm(stageDir, { recursive: true, force: true });
+      }
     }
   }
 
