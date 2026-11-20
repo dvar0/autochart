@@ -222,6 +222,9 @@ function isAllowedAppFile(relative, platform, arch, distAllowlist = new Set()) {
     "docs/xiph-bsd.txt",
     "docs/libvpx-bsd.txt",
     "docs/dav1d-bsd.txt",
+    "docs/lgpl-3.0.txt",
+    "docs/gpl-3.0.txt",
+    "docs/moonscraper-bsd.txt",
     "docs/minizlib-mit.txt",
     "docs/onnxruntime-third-party-notices.txt",
     "docs/third-party-notices.md",
@@ -352,7 +355,7 @@ function assertPackageContents({
     throw new Error("Packaged Blue Oak notice is not the complete version 1.0.0 license text.");
   }
   assertExactCopy(blueOakPath, path.join(appDir, "docs", "blueoak-1.0.0.txt"), "Packaged Blue Oak notice");
-  for (const notice of ["lgpl-2.1.txt", "xiph-bsd.txt", "libvpx-bsd.txt", "dav1d-bsd.txt"]) {
+  for (const notice of ["lgpl-2.1.txt", "xiph-bsd.txt", "libvpx-bsd.txt", "dav1d-bsd.txt", "lgpl-3.0.txt", "gpl-3.0.txt", "moonscraper-bsd.txt"]) {
     assertExactCopy(path.join(PROJECT_ROOT, "docs", notice), path.join(appDir, "docs", notice), `Packaged FFmpeg/Xiph notice ${notice}`);
   }
 

@@ -632,11 +632,14 @@ a.brand-row, a.rail-item { text-decoration: none; }
 /* ============== ALBUM ART ============== */
 .art {
   position: relative; border-radius: var(--r-box); overflow: hidden;
-  flex: none; background: #222;
-  /* hairline edge so light covers don't melt into a light plane */
-  box-shadow: inset 0 0 0 1px var(--art-ring);
+  flex: none; background: var(--surface-2);
 }
+/* A real cover has no plate under it: at the rounded corners the image's soft
+   edge would let a plate show through as a dark rim. */
+.art:has(> img) { background: none; }
 .art img {
+  display: block;
+  border-radius: inherit;
   -webkit-user-drag: none;
   user-select: none;
   pointer-events: none;
@@ -698,14 +701,14 @@ a.brand-row, a.rail-item { text-decoration: none; }
   width: 100%; aspect-ratio: 1; height: auto;
   border-radius: var(--r-card);
   /* covers read as physical objects: edge ring + soft lift off the plane */
-  box-shadow: inset 0 0 0 1px var(--art-ring), var(--art-lift);
+  box-shadow: var(--art-lift);
   transition: box-shadow .18s, filter .14s;
 }
 .tile-art .art img { width: 100%; height: 100%; }
 .tile.sel .tile-art { outline-color: var(--purple); transform: translateY(-2px); }
-.tile.sel .tile-art .art { box-shadow: inset 0 0 0 1px var(--art-ring), var(--art-lift-hi); }
+.tile.sel .tile-art .art { box-shadow: var(--art-lift-hi); }
 .tile:hover .tile-art { transform: translateY(-4px); }
-.tile:hover .tile-art .art { box-shadow: inset 0 0 0 1px var(--art-ring), var(--art-lift-hi); filter: brightness(1.04); }
+.tile:hover .tile-art .art { box-shadow: var(--art-lift-hi); filter: brightness(1.04); }
 .tile:active .tile-art { transform: translateY(-1px); }
 .tile:active .tile-art .art { filter: brightness(.98); }
 .tile-fav {
@@ -898,8 +901,7 @@ a.brand-row, a.rail-item { text-decoration: none; }
   flex: none;
   overflow: hidden;
   border-radius: var(--r-card);
-  background: var(--surface-2);
-  box-shadow: inset 0 0 0 1px var(--art-ring), var(--art-lift-hi);
+  box-shadow: var(--art-lift-hi);
 }
 .detail-thumb .art { width: 100%; height: 100%; border-radius: var(--r-card); box-shadow: none; }
 .detail-thumb .art img { width: 100%; height: 100%; object-fit: cover; }
@@ -2291,19 +2293,24 @@ video.bg-layer {
   transform: translateX(-50%);
   z-index: 2;
   max-width: min(58%, 720px);
-  padding: 7px 16px 8px;
-  border-radius: 999px;
+  padding: 7px 18px 8px;
+  border-radius: 22px;
   border: 1px solid rgba(255,255,255,0.18);
   background: rgba(5,8,16,0.64);
   color: rgba(245,248,255,0.9);
   font-family: var(--font-display);
   font-size: clamp(15px, 2.15vw, 26px);
   font-weight: 800;
-  line-height: 1.08;
+  line-height: 1.12;
   text-align: center;
-  white-space: nowrap;
+  /* A long line wraps (two lines at most) so the word being sung never
+     falls off the end. */
+  text-wrap: balance;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
   text-shadow: 0 2px 8px rgba(0,0,0,0.82);
   box-shadow: 0 12px 34px -22px rgba(0,0,0,0.85);
   pointer-events: none;
@@ -3796,9 +3803,9 @@ video.bg-layer {
   border-color: var(--art-frame);
 }
 .joined-highway-grid {
-  position: absolute;
-  inset: 0;
-  z-index: 1;
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
   display: grid;
   grid-template-columns: repeat(var(--joined-count), minmax(0, 1fr));
 }
@@ -7606,3 +7613,939 @@ html.is-dragging-take * { cursor: grabbing !important; }
 .insp-note-grid button[data-tone="cymbal"] svg { color: var(--amber-solid); }
 .insp-note-grid button[data-tone="kick"] svg { color: #ff8a2a; }
 .drum-edit-note { margin: 2px 0 0; color: var(--text-faint); font-size: var(--fs-xs); }
+
+/* ---- play mode: the toggle, the HUD and the Controls sheet ---- */
+.stage-play-wrap {
+  position: absolute;
+  z-index: 7;
+  bottom: var(--sp-3);
+  left: var(--sp-3);
+  display: inline-flex;
+}
+.stage-play-toggle {
+  appearance: none;
+  width: 36px;
+  height: 36px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-box);
+  background: rgba(5, 8, 16, 0.62);
+  color: rgba(245, 248, 255, 0.86);
+  cursor: pointer;
+  transition: background .12s, color .12s, transform .16s cubic-bezier(.3, 1.6, .5, 1);
+}
+.stage-play-toggle svg { width: 20px; height: 20px; }
+.stage-play-toggle:not(:disabled):hover { background: rgba(5, 8, 16, 0.86); color: #fff; transform: scale(1.06); }
+.stage-play-toggle.on { background: var(--purple-bri); color: #fff; }
+.stage-play-toggle.on:not(:disabled):hover { background: var(--purple-bri); filter: brightness(1.08); }
+.stage-play-toggle:disabled { opacity: .45; cursor: not-allowed; }
+.stage-play-toggle:focus-visible { outline: 2px solid var(--purple-bri); outline-offset: 2px; }
+
+/* Against the highway's right rail, slanted along it (PlayHud places it and sets the slant from the board's size).
+   Its rows are straightened back, so only the panel's edges follow the rail and the text stays upright. */
+.play-hud {
+  --hud-accent: #21d07a;
+  --hud-miss: #ff5a62;
+  position: absolute;
+  z-index: 6;
+  right: var(--sp-3);
+  bottom: var(--sp-3);
+  width: 188px;
+  display: grid;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4) var(--sp-3) var(--sp-3);
+  border-radius: var(--r-card);
+  background: rgba(5, 8, 16, 0.74);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  color: #f5f8ff;
+  pointer-events: none;
+  user-select: none;
+  transform: scale(var(--hud-scale, 1)) skewX(var(--hud-skew, 0deg));
+  transform-origin: left bottom;
+}
+.play-hud > * { transform: skewX(calc(var(--hud-skew, 0deg) * -1)); }
+.play-hud.is-over { background: rgba(5, 8, 16, 0.86); }
+.play-hud-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); min-height: 28px; }
+.play-hud-score {
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xl);
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.play-hud-tag {
+  padding: 2px var(--sp-2);
+  border-radius: var(--r-pill);
+  background: rgba(255, 255, 255, 0.14);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+}
+.play-hud-tag:empty { visibility: hidden; }
+.play-hud-stars { display: flex; gap: 3px; margin-top: calc(var(--sp-1) * -1); }
+.play-hud-star { position: relative; width: 16px; height: 16px; }
+.play-hud-star svg { position: absolute; inset: 0; width: 100%; height: 100%; color: rgba(255, 255, 255, 0.16); }
+.play-hud-star .play-hud-star-fill {
+  color: #ffd84a;
+  clip-path: inset(0 calc(100% - var(--fill, 0%)) 0 0);
+  transition: clip-path .25s ease-out;
+}
+.play-hud-stars.is-gold .play-hud-star-fill { color: #ffb21e; filter: drop-shadow(0 0 4px rgba(255, 178, 30, 0.8)); }
+
+.play-hud-combo { display: flex; align-items: center; gap: var(--sp-3); }
+.play-hud-ring { position: relative; flex: none; width: 64px; height: 64px; }
+.play-hud-ring svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.play-hud-ring circle {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.14);
+  stroke-width: 7;
+  transition: stroke .15s;
+}
+.play-hud-ring circle.on { stroke: var(--hud-accent); }
+.play-hud.is-max .play-hud-ring svg { filter: drop-shadow(0 0 5px var(--hud-accent)); }
+.play-hud-mult {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--hud-accent);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xl);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  transition: color .15s;
+}
+.play-hud.is-result .play-hud-mult { font-size: var(--fs-md); }
+.play-hud-ring::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(255, 90, 98, 0.6), rgba(255, 90, 98, 0) 100%);
+  opacity: 0;
+}
+.play-hud-ring.up { animation: play-hud-up .4s cubic-bezier(.3, 1.6, .5, 1); }
+.play-hud-ring.miss { animation: play-hud-shake .36s ease-out; }
+.play-hud-ring.miss::after { animation: play-hud-flash .45s ease-out; }
+.play-hud-ring.miss .play-hud-mult { animation: play-hud-miss-text .45s ease-out; }
+@keyframes play-hud-up { 0% { transform: scale(1); } 40% { transform: scale(1.2); } 100% { transform: scale(1); } }
+@keyframes play-hud-shake {
+  0%, 100% { transform: none; }
+  20% { transform: translateX(-5px) rotate(-4deg); }
+  45% { transform: translateX(4px) rotate(3deg); }
+  70% { transform: translateX(-2px); }
+}
+@keyframes play-hud-flash { 0% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes play-hud-miss-text { 0%, 40% { color: var(--hud-miss); } 100% { color: var(--hud-accent); } }
+
+.play-hud-streak { display: grid; gap: 2px; min-width: 0; transform-origin: 20% 60%; }
+.play-hud-streak b {
+  font-family: var(--font-mono);
+  font-size: var(--fs-3xl);
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.play-hud-streak.broke { animation: play-hud-break .5s cubic-bezier(.3, 1.6, .5, 1); }
+@keyframes play-hud-break {
+  0% { transform: scale(1.35) rotate(-4deg); color: var(--hud-miss); }
+  35% { transform: scale(.88) rotate(3deg); color: var(--hud-miss); }
+  70% { transform: scale(1.06); color: #ff8d92; }
+  100% { transform: none; color: inherit; }
+}
+.play-hud-label { color: rgba(245, 248, 255, 0.62); font-size: var(--fs-xs); font-weight: 600; }
+.play-hud-num { font-family: var(--font-mono); font-size: var(--fs-md); font-weight: 700; font-variant-numeric: tabular-nums; }
+.play-hud-foot { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 2px var(--sp-2); }
+
+.play-hud-meter {
+  position: relative;
+  height: 12px;
+  border-radius: var(--r-pill);
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+.play-hud-meter i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0;
+  border-radius: var(--r-pill);
+  background: linear-gradient(90deg, #4cc3f0, #9be8ff);
+  transition: width .12s linear;
+}
+.play-hud-meter-star { position: absolute; right: 2px; top: 1px; width: 10px; height: 10px; color: rgba(255, 255, 255, 0.5); }
+.play-hud.is-ready .play-hud-meter { animation: play-hud-ready .8s ease-in-out infinite alternate; }
+.play-hud.is-ready .play-hud-meter-star,
+.play-hud.is-star .play-hud-meter-star { color: #fff; }
+.play-hud.is-star .play-hud-meter i { background: linear-gradient(90deg, #9be8ff, #fff); }
+.play-hud.is-star .play-hud-streak b { color: #bff1ff; }
+@keyframes play-hud-ready { from { box-shadow: 0 0 0 0 rgba(127, 220, 255, 0); } to { box-shadow: 0 0 10px 2px rgba(127, 220, 255, 0.75); } }
+@media (prefers-reduced-motion: reduce) {
+  .play-hud-streak.broke, .play-hud-ring.up, .play-hud-ring.miss, .play-hud.is-ready .play-hud-meter { animation: none; }
+  .play-hud-ring.miss::after { animation: play-hud-flash .45s ease-out; }
+  .stage-play-toggle { transition: none; }
+}
+
+.calib-input {
+  width: 56px;
+  height: 22px;
+  padding: 0 4px;
+  border: none;
+  border-radius: var(--r-box);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  text-align: center;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+.calib-input::-webkit-outer-spin-button,
+.calib-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.calib-input:focus-visible { outline: 2px solid var(--purple-bri); outline-offset: 1px; }
+.calib-unit { color: var(--text-faint); }
+
+.play-controls .ms-head { gap: var(--sp-2); }
+.play-controls-status { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.play-controls-pill {
+  padding: 3px var(--sp-3);
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--text-dim);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+.play-controls-pill.on { background: var(--green-bg); color: var(--green-fg); }
+.play-controls-grid { display: flex; flex-direction: column; gap: var(--sp-1); }
+.play-controls-head,
+.play-controls-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) repeat(2, minmax(0, 1fr));
+  align-items: center;
+  gap: var(--sp-2);
+}
+.play-controls-grid.has-midi .play-controls-head,
+.play-controls-grid.has-midi .play-controls-row { grid-template-columns: minmax(0, 1.25fr) repeat(3, minmax(0, 1fr)); }
+.play-controls-head { padding: 0 var(--sp-3); color: var(--text-faint); font-size: var(--fs-xs); font-weight: 600; }
+.play-controls-row {
+  appearance: none;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 var(--sp-3);
+  border: none;
+  border-radius: var(--r-box);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+  transition: background .12s, color .12s;
+}
+.play-controls-row:hover { background: var(--purple-bg); }
+.play-controls-row.is-learning { background: var(--purple-bg); color: var(--purple); }
+/* The song controls (Start / pause, Restart) sit apart from the instrument's own inputs. */
+.play-controls-row.is-song-first { position: relative; margin-top: var(--sp-3); }
+.play-controls-row.is-song-first::before {
+  content: "";
+  position: absolute;
+  left: var(--sp-3);
+  right: var(--sp-3);
+  top: calc(var(--sp-2) * -1);
+  border-top: 1px solid var(--border-soft);
+}
+.play-controls-name { display: flex; align-items: center; gap: var(--sp-2); font-weight: 700; white-space: nowrap; }
+.play-controls-name i { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--dot); }
+.play-controls-bind { min-width: 0; overflow-wrap: anywhere; line-height: 1.35; font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-dim); }
+.play-controls-wait { grid-column: 2 / -1; font-weight: 700; }
+
+/* Compare: vocals run in full-width bands across the top, the fret boards
+   below them in the chosen layout. One band over highways is about a third of
+   the stage, several share about half; vocals alone stack over the whole
+   stage. Bands are told apart by spacing and a soft scrim, not borders. */
+.joined-compare-body {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+}
+.joined-compare-body.has-bands { gap: 6px; }
+.joined-vocal-bands {
+  flex: 0 0 34%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 6px 0;
+}
+.joined-vocal-bands.is-multi { flex-basis: 48%; }
+.joined-compare-body.is-bands-only .joined-vocal-bands {
+  flex: 1 1 0;
+  padding-bottom: 6px;
+}
+.joined-vocal-band {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: var(--r-box);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.025));
+}
+/* Over a band the chip sits in the corner, on the band's own top edge. */
+.joined-vocal-band .joined-highway-label { top: 6px; left: 8px; }
+/* Under the bands the stage's top row is already clear of the highways. */
+.joined-compare-body.has-bands .joined-highway-slot .joined-highway-label { top: 8px; }
+/* The stage's top row (stems, layout, close) only covers the first band in
+   full screen, on the right; the chip is clear of it. */
+.compare-layout-tabs.is-disabled { cursor: not-allowed; }
+
+/* ========================= VOCALS EDIT TAB ========================= */
+/* The guitar editor's layout with a roll for words: the melody laid flat,
+   one blob per note with its syllable in it, the lines in a band on top. */
+.vedit-roll { padding-top: 0; }
+.vroll {
+  --vnote: #3a8ee6;
+  --vnote-hi: #5aa6f2;
+  --vnote-ink: #fff;
+  --vflag: var(--amber-solid);
+  display: flex;
+  min-width: 0;
+  border-radius: var(--r-card);
+  background: var(--surface-2);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  user-select: none;
+}
+.vroll-side {
+  flex: none;
+  width: 44px;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  z-index: 2;
+}
+.vroll-side-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 8px;
+  font: 800 10px var(--font-mono);
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+.vroll-keys { display: flex; flex-direction: column; }
+.vroll-keys span {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-right: 6px;
+  font: 700 10px var(--font-mono);
+  color: var(--text-dim);
+}
+.vroll-keys span.is-black { background: color-mix(in srgb, var(--text) 5%, transparent); }
+.vroll-scroll {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+.vroll-content { position: relative; padding-bottom: 6px; }
+
+/* The lines: one chip per phrase with its words. Amber ones need a look. */
+.vroll-lines { position: relative; }
+.vroll-line {
+  position: absolute;
+  top: 4px;
+  bottom: 2px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--vnote) 16%, var(--surface));
+  color: var(--text);
+  font: 600 var(--fs-xs) var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+  overflow: clip;
+  transition: background .12s, box-shadow .12s;
+}
+/* A line that starts off to the left keeps its words in view. */
+.vroll-line span { position: sticky; left: 8px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.vroll-line:hover { background: color-mix(in srgb, var(--vnote) 28%, var(--surface)); }
+.vroll-line.is-blank { background: var(--surface); color: var(--text-faint); font-style: italic; }
+.vroll-line.is-flag { background: var(--amber-bg); color: var(--amber-fg); }
+.vroll-line.is-flag i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--vflag);
+}
+.vroll-line.is-on { box-shadow: inset 0 0 0 var(--bw) var(--purple-bri); }
+
+.vroll-ruler {
+  position: relative;
+  cursor: pointer;
+  border-bottom: 1px solid var(--border-soft);
+}
+.vroll-ruler span {
+  position: absolute;
+  bottom: 3px;
+  padding-left: 4px;
+  font: 600 10px var(--font-mono);
+  color: var(--text-faint);
+}
+
+.vroll-pitch {
+  position: relative;
+  cursor: crosshair;
+}
+.vroll-pitch > i { position: absolute; left: 0; right: 0; pointer-events: none; }
+.vroll-black { background: color-mix(in srgb, var(--text) 4%, transparent); }
+.vroll-c { border-bottom: 1px solid color-mix(in srgb, var(--text) 12%, transparent); }
+.vroll-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  pointer-events: none;
+}
+/* The voice (or the stem picked on the stage) behind the notes. */
+.vroll-wave { position: absolute; left: 0; top: 0; height: 100%; pointer-events: none; }
+.vroll-links { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
+.vroll-links path {
+  fill: none;
+  stroke: color-mix(in srgb, var(--vnote) 55%, transparent);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.vroll-links path.is-slide { stroke: var(--vnote); stroke-width: 7; }
+
+/* A note: a blob with its syllable. */
+.vnote {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 0 6px;
+  border-radius: 7px;
+  background: var(--vnote);
+  color: var(--vnote-ink);
+  box-shadow: inset 0 -3px 0 rgba(0, 0, 0, .18);
+  font: 700 12px var(--font-ui);
+  cursor: grab;
+  transition: box-shadow .1s, background .1s;
+}
+.vnote span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.vnote em { font-style: normal; opacity: .6; }
+.vnote:hover { background: var(--vnote-hi); }
+/* The one being sung under the playhead. */
+.vnote.is-now { background: #ffd84d; color: #3b2d00; }
+/* No word yet: hollow, so the gaps show at a glance. */
+.vnote.is-empty {
+  background: color-mix(in srgb, var(--vnote) 14%, transparent);
+  box-shadow: inset 0 0 0 var(--bw) color-mix(in srgb, var(--vnote) 70%, transparent);
+}
+.vnote.is-empty::after {
+  content: "";
+  width: 4px;
+  height: 4px;
+  margin: auto;
+  border-radius: 50%;
+  background: var(--vnote);
+}
+.vnote.is-talky {
+  background: repeating-linear-gradient(90deg, var(--vnote) 0 7px, color-mix(in srgb, var(--vnote) 55%, transparent) 7px 11px);
+}
+.vnote.is-slide {
+  padding: 0;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--vnote) 75%, transparent);
+  box-shadow: none;
+}
+.vnote.is-guess { box-shadow: inset 0 -3px 0 rgba(0, 0, 0, .18), 0 0 0 var(--bw) var(--vflag); }
+.vnote.is-sel,
+.vnote.is-sel.is-guess,
+.vnote.is-sel.is-empty {
+  z-index: 3;
+  box-shadow: 0 0 0 var(--bw) var(--surface), 0 0 0 calc(var(--bw) * 2) var(--purple-bri);
+}
+.vnote.is-drag { z-index: 4; cursor: grabbing; opacity: .9; }
+/* The ends stretch the note. */
+.vnote-edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  cursor: ew-resize;
+}
+.vnote-edge.is-start { left: 0; border-radius: 7px 0 0 7px; }
+.vnote-edge.is-end { right: 0; border-radius: 0 7px 7px 0; }
+.vnote:hover .vnote-edge,
+.vnote.is-sizing .vnote-edge { background: rgba(255, 255, 255, .28); }
+/* On a narrow blob the grips sit just outside it, as small tabs. */
+.vnote-edge.is-outside { top: 3px; bottom: 3px; background: none; }
+.vnote-edge.is-start.is-outside { left: -7px; border-radius: 4px 0 0 4px; }
+.vnote-edge.is-end.is-outside { right: -7px; border-radius: 0 4px 4px 0; }
+.vnote:hover .vnote-edge.is-outside,
+.vnote.is-sizing .vnote-edge.is-outside,
+.vnote.is-sel .vnote-edge.is-outside { background: color-mix(in srgb, var(--vnote) 60%, transparent); }
+.vnote.is-sizing { z-index: 4; cursor: ew-resize; }
+
+/* The syllable being typed, over its note. */
+.vnote-type {
+  position: absolute;
+  z-index: 5;
+  height: 22px;
+  padding: 0 6px;
+  border: var(--bw) solid var(--purple-bri);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font: 700 12px var(--font-ui);
+  outline: none;
+  box-shadow: var(--shadow-pop);
+  box-sizing: border-box;
+}
+
+.vroll-playhead {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--orange);
+  pointer-events: none;
+  z-index: 4;
+}
+.vroll-playhead::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 0 0 5px 5px;
+  background: var(--orange);
+}
+.vroll-empty {
+  min-height: 300px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border-radius: var(--r-card);
+  background: var(--surface);
+  color: var(--text-dim);
+  font-size: var(--fs-sm);
+}
+.vroll-empty b { color: var(--text); font-size: var(--fs-md); }
+
+/* The toolbar's map of the song: each line a block, amber to check. */
+.vline-map {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  border-radius: var(--r-box);
+  background: var(--bg);
+  overflow: hidden;
+  cursor: pointer;
+  touch-action: none;
+}
+.vline-map i {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  border-radius: 3px;
+  background: #3a8ee6;
+  pointer-events: none;
+}
+.vline-map i.is-blank { background: color-mix(in srgb, #3a8ee6 35%, transparent); }
+.vline-map i.is-flag { background: var(--amber-solid); }
+.vline-head {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  width: 3px;
+  margin-left: -1.5px;
+  border-radius: 2px;
+  background: var(--orange);
+  pointer-events: none;
+}
+.vedit-hear { display: inline-flex; }
+.vedit-hear button { min-height: 28px; padding: 0 12px; }
+.vedit-hear button:disabled { opacity: .5; cursor: default; }
+
+/* The rail. */
+.vedit-tools button.is-on { background: var(--purple-bg); color: var(--purple); }
+.insp-note-grid button[data-tone="merge"] svg { color: #36c5f0; }
+.insp-note-grid button[data-tone="hold"] svg { color: #3a8ee6; }
+.insp-note-grid button[data-tone="talky"] svg { color: var(--amber-solid); }
+.insp-note-grid button[data-tone="join"] svg { color: var(--green-solid); }
+.vedit-tools .insp-note-delete { grid-column: auto; }
+.vedit-tools .vedit-remove { grid-column: 1 / -1; }
+.vedit-rest-btn { width: 100%; justify-content: center; margin-top: 6px; }
+.vedit-rest-btn svg { width: 14px; height: 14px; }
+.vedit-lyrics-row { display: flex; align-items: center; gap: 12px; }
+.vedit-lyrics-count { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.vedit-lyrics-count b { font: 700 var(--fs-lg) var(--font-display); color: var(--text); line-height: 1.1; }
+.vedit-lyrics-count span { font-size: var(--fs-xs); color: var(--text-dim); }
+.vedit-meter {
+  flex: 1;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.vedit-meter i { display: block; height: 100%; border-radius: 4px; background: #3a8ee6; transition: width .3s ease; }
+.vedit-lyrics-btn { width: 100%; justify-content: center; }
+.vedit-lyrics-btn svg { width: 15px; height: 15px; }
+.vedit-check .insp-eyebrow { gap: 6px; }
+.vedit-check-count {
+  min-width: 18px;
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--text-dim);
+  font: 700 10px var(--font-mono);
+  text-align: center;
+}
+.vedit-next {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font: 700 var(--fs-xs) var(--font-ui);
+  letter-spacing: 0;
+}
+.vedit-next svg { width: 12px; height: 12px; }
+.vedit-issues {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+.vedit-issues li { display: flex; align-items: center; gap: 2px; border-radius: var(--r-box); }
+.vedit-issues li.is-on { background: var(--purple-bg); }
+.vedit-issue {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  column-gap: 6px;
+  padding: 6px 8px 6px 4px;
+  border: 0;
+  border-radius: var(--r-box);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.vedit-issue:hover { background: var(--surface-2); }
+.vedit-issue-n {
+  grid-row: 1 / 3;
+  align-self: start;
+  margin-top: 1px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  background: var(--amber-bg);
+  color: var(--amber-fg);
+  font: 700 10px var(--font-mono);
+}
+.vedit-issue-words { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--fs-sm); font-weight: 600; }
+.vedit-issue-kind { font-size: var(--fs-xs); color: var(--text-faint); }
+.vedit-ok {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--r-box);
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.vedit-ok svg { width: 14px; height: 14px; }
+.vedit-ok:hover { background: var(--green-bg, var(--surface-2)); color: var(--green-solid); }
+
+/* The lyrics sheet. */
+.vedit-sheet { width: min(460px, calc(100% - 24px)); }
+.vedit-sheet-body { display: flex; flex-direction: column; gap: 10px; padding: 0 18px; }
+.vedit-sheet-text {
+  min-height: 300px;
+  resize: vertical;
+  padding: 12px 14px;
+  border: var(--bw) solid var(--border-soft);
+  border-radius: var(--r-box);
+  background: var(--surface-2);
+  color: var(--text);
+  font: 500 var(--fs-md)/1.55 var(--font-ui);
+  outline: none;
+}
+.vedit-sheet-text:focus { border-color: var(--purple-bd); }
+.vedit-sheet-row { display: flex; align-items: center; gap: 8px; }
+.vedit-sheet-info { flex: 1; min-width: 0; font-size: var(--fs-xs); color: var(--text-dim); }
+.vedit-sheet-lang { position: relative; display: inline-flex; align-items: center; }
+.vedit-sheet-lang select {
+  appearance: none;
+  height: 32px;
+  padding: 0 28px 0 10px;
+  border: var(--bw) solid var(--border-soft);
+  border-radius: var(--r-box);
+  background: var(--surface);
+  color: var(--text);
+  font: 600 var(--fs-sm) var(--font-ui);
+  cursor: pointer;
+}
+.vedit-sheet-lang svg { position: absolute; right: 8px; width: 12px; height: 12px; pointer-events: none; color: var(--text-dim); }
+.vedit-sheet-file { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; }
+.vedit-sheet-file svg { width: 14px; height: 14px; }
+.vedit-sheet-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 18px 16px;
+}
+.vedit-sheet-foot span { font-size: var(--fs-xs); color: var(--text-faint); }
+.vedit-sheet-fit { min-height: 40px; padding: 0 22px; }
+
+/* Vocals on Generate: the song's lyrics versions, one picked. */
+.lyric-lang { position: relative; display: inline-flex; align-items: center; min-width: 0; }
+.lyric-lang select {
+  appearance: none;
+  max-width: 150px;
+  height: 24px;
+  padding: 0 22px 0 8px;
+  border: 0;
+  border-radius: var(--r-box);
+  background: transparent;
+  color: var(--purple);
+  font: 700 var(--fs-xs) var(--font-ui);
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.lyric-lang select:hover:not(:disabled) { background: var(--purple-bg); }
+.lyric-lang select:disabled { color: var(--text-faint); cursor: default; }
+.lyric-lang svg { position: absolute; right: 6px; width: 11px; height: 11px; pointer-events: none; color: var(--purple); }
+.lyric-list {
+  display: flex;
+  flex-direction: column;
+  padding: 3px;
+  gap: 2px;
+  border-radius: var(--r-box);
+  background: var(--surface-2);
+}
+.lyric-row {
+  display: flex;
+  align-items: center;
+  border-radius: calc(var(--r-box) - 3px);
+  transition: background .1s;
+}
+.lyric-row:hover { background: color-mix(in srgb, var(--surface) 55%, transparent); }
+.lyric-row.active { background: var(--surface); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+.lyric-row-pick {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  text-align: left;
+  cursor: pointer;
+}
+.lyric-row.active .lyric-row-pick { color: var(--text); }
+.lyric-row-pick:disabled { cursor: not-allowed; opacity: .58; }
+.lyric-row-pick b {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+  font-weight: 700;
+}
+.lyric-row-pick small { flex: none; font-size: var(--fs-xs); color: var(--text-faint); }
+.lyric-dot {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid var(--border);
+  background: var(--surface);
+}
+.lyric-row.active .lyric-dot { border-color: var(--purple); background: var(--purple); box-shadow: inset 0 0 0 2px var(--surface); }
+.lyric-row-edit {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: calc(var(--r-box) - 3px);
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+.lyric-row-edit svg { width: 13px; height: 13px; }
+.lyric-row-edit:hover:not(:disabled),
+.lyric-row.editing .lyric-row-edit { color: var(--purple); }
+.lyric-row-edit:disabled { cursor: not-allowed; opacity: .58; }
+.lyric-add {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: var(--bw) dashed var(--purple-bd);
+  border-radius: var(--r-box);
+  background: var(--purple-bg);
+  color: var(--purple);
+  cursor: pointer;
+  transition: background .1s, border-color .1s;
+}
+.lyric-add:hover:not(:disabled) { border-style: solid; background: color-mix(in srgb, var(--purple-bg) 70%, var(--purple) 12%); }
+.lyric-add:disabled { cursor: not-allowed; opacity: .58; }
+.lyric-add > svg { flex: none; width: 16px; height: 16px; }
+.lyric-add span { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.lyric-add b { font-size: var(--fs-sm); font-weight: 700; }
+.lyric-add small { font-size: var(--fs-xs); font-weight: 500; color: var(--text-dim); line-height: 1.3; }
+.lyric-add.is-empty { justify-content: flex-start; min-height: 64px; padding: 12px 14px; text-align: left; }
+.lyric-add.is-empty > svg { width: 20px; height: 20px; }
+.lyric-sheet-start { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: var(--fs-sm); color: var(--text-dim); }
+.lyric-sheet-name {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  margin-left: -8px;
+  border: var(--bw) solid transparent;
+  border-radius: var(--r-box);
+  background: transparent;
+  color: var(--text);
+  font: 700 var(--fs-lg) var(--font-ui);
+  outline: none;
+}
+.lyric-sheet-name:hover { background: var(--surface-2); }
+.lyric-sheet-name:focus { border-color: var(--purple-bd); background: var(--surface); }
+.lyric-sheet-delete { display: inline-flex; align-items: center; gap: 6px; }
+.lyric-sheet-delete svg { width: 13px; height: 13px; }
+.lyric-sheet-delete:hover:not(:disabled) { color: var(--red-solid); }
+/* A syllable wider than its note: above the note, in the roll's ink. */
+.vnote.is-out { overflow: visible; }
+.vnote.is-out span {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 2px);
+  max-width: none;
+  overflow: visible;
+  color: var(--text);
+  font-size: 11px;
+  text-shadow: 0 0 3px var(--surface-2), 0 0 3px var(--surface-2);
+  pointer-events: none;
+}
+.vnote.is-out.is-sel span { color: var(--purple); }
+/* The vocals help is long: it opens up over the stage, where there's room. */
+.edit-menu.vedit-help {
+  top: auto;
+  bottom: calc(100% + 6px);
+  max-height: calc(100vh - 140px);
+  overflow-y: auto;
+}
+
+/* ---- drums Edit tab ---- */
+.pr-lane-label.is-kick span {
+  width: 20px; height: 8px;
+  border-radius: 4px;
+  box-shadow: inset 0 -2px 0 rgba(0,0,0,.22), 0 0 0 3px color-mix(in srgb, var(--lane) 22%, transparent);
+}
+.drum-edit-roll { position: relative; }
+.drum-edit-empty {
+  grid-area: 1 / 1;
+  align-self: center;
+  justify-self: center;
+  margin: 0;
+  text-align: center;
+  color: var(--text-dim);
+  font-size: var(--fs-md);
+}
+.drum-edit-empty b { display: block; color: var(--text); font-weight: 700; }
+.drum-map-empty { height: 36px; flex: 1; border-radius: var(--r-box); background: var(--surface-2); }
+.drum-edit-rail .insp-note-grid button.is-on { background: var(--purple-bg); color: var(--purple); }
+.insp-note-grid button[data-tone="fill"] svg { color: #ff5fa2; }
+
+/* The stage's speed, left of the stems' pill and drawn like it: a dark key
+   with the speed that opens into the others. Lit below full speed. */
+.stage-speed {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 4px;
+}
+.stage-speed-current,
+.stage-speed-key {
+  appearance: none;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-radius: var(--r-box);
+  background: rgba(5, 8, 16, 0.8);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+  color: #fff;
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background .12s, color .12s, width .18s cubic-bezier(.2,.7,.2,1), opacity .15s;
+}
+.stage-speed-current { padding: 0 12px 0 10px; }
+.stage-speed-current svg { width: 17px; height: 17px; flex: none; opacity: .8; }
+.stage-speed-current:hover { background: rgba(5, 8, 16, 0.92); }
+.stage-speed.is-slow .stage-speed-current { background: var(--purple-bri); }
+.stage-speed.is-slow .stage-speed-current svg { opacity: 1; }
+.stage-speed-key {
+  width: 0;
+  padding: 0;
+  justify-content: center;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  color: rgba(245, 248, 255, 0.82);
+}
+.stage-speed:hover .stage-speed-key,
+.stage-speed:focus-within .stage-speed-key,
+.stage-speed.is-open .stage-speed-key { width: 52px; opacity: 1; pointer-events: auto; }
+.stage-speed:not(:hover):not(:focus-within):not(.is-open) { gap: 0; }
+.stage-speed-key:hover,
+.stage-speed-key:focus-visible { background: color-mix(in srgb, var(--purple-bri) 40%, rgb(5, 8, 16)); color: #fff; }
+@media (prefers-reduced-motion: reduce) {
+  .stage-speed-current, .stage-speed-key { transition: none; }
+}
+/* Full screen: the speed and the stems on the highway itself, top right. */
+.stage-top-keys { position: absolute; z-index: 6; top: 10px; right: 12px; display: flex; align-items: center; }

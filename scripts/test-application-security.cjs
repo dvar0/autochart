@@ -28,16 +28,23 @@ async function main() {
       /select-hid-device|AUTOCHART_DISABLE_HID|Raw HID|setupHidPermissions|hidAccessEnabled|hidDeviceLabel/,
       "main process still exposes Raw HID support"
     );
+    // Only Web MIDI (no SysEx) for the app's own page; every other permission is denied.
     assert.match(
       mainProcessSource,
-      /setPermissionCheckHandler\(\(\) => false\)/,
+      /const appMidi = \(permission, webContents, url\) =>\s*permission === "midi" && isAllowedNavigationUrl\(/,
+      "main process permission rule is no longer limited to app-origin MIDI"
+    );
+    assert.match(
+      mainProcessSource,
+      /setPermissionCheckHandler\(\(webContents, permission, _origin, details\) =>\s*appMidi\(/,
       "main process no longer denies unrelated permission checks"
     );
     assert.match(
       mainProcessSource,
-      /setPermissionRequestHandler[\s\S]{0,200}callback\(false\)/,
+      /setPermissionRequestHandler\([\s\S]{0,120}callback\(appMidi\(/,
       "main process no longer denies unrelated permission requests"
     );
+    assert.doesNotMatch(mainProcessSource, /midiSysex/, "main process must not grant MIDI SysEx");
     assert.equal(safeFolderName("."), "song");
     assert.equal(safeFolderName(".."), "song");
     assert.equal(safeFolderName("CON"), "_CON");

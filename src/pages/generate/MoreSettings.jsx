@@ -90,9 +90,11 @@ function Row({ label, hint, info, children, disabled }) {
 }
 
 // Everything that isn't on the console itself: separation, timing, solos and
-// raw sampling. A compact popover hanging off the console's left edge; it
-// keeps one fixed layout, so settings a model doesn't have are disabled, not
-// hidden. Esc or a click outside closes it.
+// raw sampling. A compact popover hanging off the console's left edge. On
+// guitar it keeps one fixed layout, so settings a model doesn't have are
+// disabled, not hidden; on drums, bass or vocals it leaves out what that
+// part's model doesn't read (solos, style strength). Esc or a click outside
+// closes it.
 export default function MoreSettings({ project }) {
   const {
     busy,
@@ -106,7 +108,9 @@ export default function MoreSettings({ project }) {
     usesSourceChartSync,
     projectDefaultTimingDetector,
     setAdvancedSettingsOpen,
+    stemPart,
   } = project;
+  const onPart = Boolean(stemPart && stemPart !== "guitar");
   const panelRef = useRef(null);
 
   const close = () => setAdvancedSettingsOpen(false);
@@ -137,6 +141,9 @@ export default function MoreSettings({ project }) {
   const beatFinder = effectiveBeatFinder(c, selectedGenerator);
   const smoothingOn = c.timingSmoothing !== false;
   const changed = changedSettingsSummary(project);
+  const hasStyle = hasKnobs || generatorHasNps(selectedGenerator);
+  const showSolos = !onPart || marksSolos;
+  const showStyleStrength = !onPart || hasStyle;
 
   const resetAll = () => {
     setGenerationControls((current) => ({
@@ -216,32 +223,34 @@ export default function MoreSettings({ project }) {
           </Row>
         </div>
 
-        <div className="ms-group">
-          <h3>{t("Solos")}</h3>
-          <Row
-            label={t("Mark solos")}
-            hint={marksSolos ? t("Where the model hears one") : t("This model doesn't mark solos")}
-            disabled={!marksSolos}
-          >
-            <Toggle
-              on={marksSolos && c.solos !== false}
-              onClick={() => updateGenerationControl("solos", c.solos === false)}
-              disabled={busy || !marksSolos}
-            />
-          </Row>
-          <Row
-            label={t("Force a solo")}
-            hint={t("Adds one if the model found none")}
-            info={forceSoloInfo()}
-            disabled={!marksSolos || c.solos === false}
-          >
-            <Toggle
-              on={marksSolos && c.solos !== false && Boolean(c.forceSolo)}
-              onClick={() => updateGenerationControl("forceSolo", !c.forceSolo)}
-              disabled={busy || !marksSolos || c.solos === false}
-            />
-          </Row>
-        </div>
+        {showSolos && (
+          <div className="ms-group">
+            <h3>{t("Solos")}</h3>
+            <Row
+              label={t("Mark solos")}
+              hint={marksSolos ? t("Where the model hears one") : t("This model doesn't mark solos")}
+              disabled={!marksSolos}
+            >
+              <Toggle
+                on={marksSolos && c.solos !== false}
+                onClick={() => updateGenerationControl("solos", c.solos === false)}
+                disabled={busy || !marksSolos}
+              />
+            </Row>
+            <Row
+              label={t("Force a solo")}
+              hint={t("Adds one if the model found none")}
+              info={forceSoloInfo()}
+              disabled={!marksSolos || c.solos === false}
+            >
+              <Toggle
+                on={marksSolos && c.solos !== false && Boolean(c.forceSolo)}
+                onClick={() => updateGenerationControl("forceSolo", !c.forceSolo)}
+                disabled={busy || !marksSolos || c.solos === false}
+              />
+            </Row>
+          </div>
+        )}
 
         <div className="ms-group">
           <h3>{t("Sampling")}</h3>
@@ -263,19 +272,21 @@ export default function MoreSettings({ project }) {
               aria-label="Top-p"
             />
           </Row>
-          <Row
-            label={t("Style strength")}
-            hint={!hasKnobs && !generatorHasNps(selectedGenerator) ? t("This model has no style") : knobsSet ? t("How hard style is pushed") : t("Set a style first")}
-            disabled={!knobsSet}
-          >
-            <input
-              inputMode="decimal"
-              value={c.guidanceScale}
-              disabled={busy || !knobsSet}
-              onChange={(e) => updateAdvancedNumberControl("guidanceScale", e.target.value)}
-              aria-label={t("Style strength")}
-            />
-          </Row>
+          {showStyleStrength && (
+            <Row
+              label={t("Style strength")}
+              hint={!hasStyle ? t("This model has no style") : knobsSet ? t("How hard style is pushed") : t("Set a style first")}
+              disabled={!knobsSet}
+            >
+              <input
+                inputMode="decimal"
+                value={c.guidanceScale}
+                disabled={busy || !knobsSet}
+                onChange={(e) => updateAdvancedNumberControl("guidanceScale", e.target.value)}
+                aria-label={t("Style strength")}
+              />
+            </Row>
+          )}
         </div>
       </div>
     </section>

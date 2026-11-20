@@ -11,9 +11,26 @@
 //   done    the decode finished
 // Notes are [position in 48ths of the beat, fret bitmap (0 = open), sustain
 // in 48ths, flags (1 HOPO, 2 tap)]; a drum run's are pad hits [position, pads
-// (red, yellow, blue, green, kick), 0, flags (cymbals, 2x kick)]. Times are
-// performance.now() so the board
-// can animate what just changed.
+// (red, yellow, blue, green, kick), 0, flags (cymbals, 2x kick)]; a vocals
+// run's are [position, pitch (MIDI, 0 for talky), length in 48ths, kind (0
+// sung, 1 slide, 2 talky, 3 onset), phrase start]. Times are performance.now()
+// so the board can animate what just changed.
+//
+// The vocal language model (engine/lib/onnx/vocalLm.mjs, lmEvents) sends the
+// same plan, then its own events, and its steps carry each note's syllable:
+//   lm-phase    load, hear (the vocal and its beats), language (a guess),
+//               align (re-placing the syllables)
+//   lm-plan     the song's segments ([first beat, end beat]), whether lyrics
+//               were given, and the language
+//   lm-segment  one segment's stage: listen, lines, retry-lines, notes,
+//               retry-notes, align (the aligner hearing it)
+//   lm-lines    the segment's words so far, as the model writes them
+//   step        one beat written: set [[beat, notes, syllables]]
+//   lm-aligned  one segment's beats again (range [from, to)), the syllables
+//               where the aligner hears them
+// score.lm holds the segments and words; score.words each beat's syllables;
+// score.glide the latest segment's syllables, each with its old and new note,
+// and the notes the aligner added there, for the board to move.
 //
 // Between steps the board shows what the next step will likely set: the
 // engine commits the surest proposals first, as many as its cosine schedule
@@ -30,7 +47,7 @@ const sameNotes = (a, b) => {
   for (let i = 0; i < a.length; i += 1) {
     const x = a[i];
     const y = b[i];
-    if (x[0] !== y[0] || x[1] !== y[1] || x[2] !== y[2] || x[3] !== y[3]) return false;
+    if (x[0] !== y[0] || x[1] !== y[1] || x[2] !== y[2] || x[3] !== y[3] || x[4] !== y[4]) return false;
   }
   return true;
 };
@@ -74,8 +91,9 @@ function planScore(event, at) {
     beatTimes: Array.isArray(event.beatTimes) ? event.beatTimes.map(Number) : [],
     bars: barSpans(event.bars, n),
     sectionTypes: Array.isArray(event.sectionTypes) ? event.sectionTypes : [],
-    // "drums": notes are pad hits (drumBoardNotes in engine/lib/onnx/drumTokens.mjs)
-    instrument: event.instrument === "drums" ? "drums" : "guitar",
+    // "drums": notes are pad hits (drumBoardNotes in engine/lib/onnx/drumTokens.mjs);
+    // "vocals": sung notes (vocalBoardNotes in engine/lib/onnx/vocalTokens.mjs)
+    instrument: event.instrument === "drums" || event.instrument === "vocals" ? event.instrument : "guitar",
     phase: "loading",
     phaseAt: at,
     written: 0,
@@ -98,6 +116,9 @@ function planScore(event, at) {
     roundTotal: 0,
     roundSteps: 0,
     prev: new Array(n).fill(null),
+    words: new Array(n).fill(null),
+    lm: null,
+    glide: null,
     redraw: null,
     round: 0,
     step: 0,
@@ -128,6 +149,7 @@ export function mergeScoreEvent(score, event, at = now()) {
     }
     return next;
   }
+  if (event.kind.startsWith("lm-")) return mergeLmEvent(score, next, event, at);
   if (event.kind === "step") {
     const notes = score.notes.slice();
     const setAt = score.setAt.slice();
@@ -137,9 +159,11 @@ export function mergeScoreEvent(score, event, at = now()) {
     const round = Number(event.round) || 0;
     const step = Number(event.step) || 0;
     const sameRound = round === score.round && step > score.step && score.step > 0;
-    for (const [beat, beatNotes] of event.set || []) {
+    const words = score.words.slice();
+    for (const [beat, beatNotes, beatWords] of event.set || []) {
       if (beat < 0 || beat >= score.nBeats) continue;
       notes[beat] = beatNotes || [];
+      words[beat] = Array.isArray(beatWords) ? beatWords : null;
       setAt[beat] = at;
       if (prev[beat]) rewritten[beat] = !sameNotes(prev[beat], notes[beat]);
       prev[beat] = null;
@@ -162,8 +186,10 @@ export function mergeScoreEvent(score, event, at = now()) {
     const gap = at - score.stepAt;
     const pace = sameRound && gap > 0 ? (score.pace ? score.pace * 0.6 + gap * 0.4 : gap) : score.pace;
     const phase = round ? "redraw" : "draft";
+    if (score.lm) next.lm = { ...score.lm, beat: Math.max(score.lm.beat, ...(event.set || []).map(([beat]) => beat + 1)) };
     Object.assign(next, {
       notes,
+      words,
       setAt,
       prev,
       ghosts,
@@ -225,6 +251,177 @@ export function mergeScoreEvent(score, event, at = now()) {
   return score;
 }
 
+const LM_PHASES = { load: "loading", hear: "hear", language: "language", align: "align" };
+const LM_SEGMENT_PHASES = { listen: "listen", lines: "words", "retry-lines": "words", notes: "draft", "retry-notes": "draft", align: "align" };
+
+// Notes on one line of slots, for the glide: [slot (48ths from the song's
+// start), pitch, length, kind], with each one's beat, index and syllable.
+function flatNotes(perBeat, words) {
+  const out = [];
+  perBeat.forEach((notes, beat) => {
+    (notes || []).forEach((note, i) => out.push({ beat, i, slot: beat * 48 + note[0], pitch: note[1], length: note[2], kind: note[3], word: String(words?.[beat]?.[i] || "") }));
+  });
+  return out;
+}
+
+function mergeLmEvent(score, next, event, at) {
+  const lm = score.lm || { segments: [], index: -1, stage: "", stageAt: at, lines: [], lyrics: false, language: "", guessed: false, beat: 0, retries: 0 };
+  const setPhase = (phase) => {
+    if (score.phase !== phase) {
+      next.phase = phase;
+      next.phaseAt = at;
+    }
+  };
+  if (event.kind === "lm-phase") {
+    if (LM_PHASES[event.phase]) setPhase(LM_PHASES[event.phase]);
+    next.lm = { ...lm, stage: event.phase, stageAt: at };
+    return next;
+  }
+  if (event.kind === "lm-plan") {
+    const segments = (Array.isArray(event.segments) ? event.segments : [])
+      .map(([from, to]) => [Math.max(0, Number(from) || 0), Math.min(score.nBeats, Number(to) || 0)]);
+    next.lm = {
+      ...lm,
+      segments,
+      lines: lm.lines.length === segments.length ? lm.lines : segments.map(() => ""),
+      lyrics: Boolean(event.lyrics),
+      language: String(event.language || ""),
+      guessed: Boolean(event.guessed),
+      guessedAt: event.guessed ? at : lm.guessedAt,
+    };
+    return next;
+  }
+  if (event.kind === "lm-segment") {
+    const index = Number(event.index) || 0;
+    const segment = lm.segments[index];
+    const retry = event.phase === "retry-lines" || event.phase === "retry-notes";
+    next.lm = { ...lm, index, stage: event.phase, stageAt: at, retries: lm.retries + (retry ? 1 : 0) };
+    if (event.phase === "retry-lines") next.lm.lines = lm.lines.map((text, i) => (i === index ? "" : text));
+    // Notes again: the segment's beats go back to unwritten, a trace of
+    // what they were left behind.
+    if (event.phase === "retry-notes" && segment) {
+      const notes = score.notes.slice();
+      const setAt = score.setAt.slice();
+      const prev = score.prev.slice();
+      const words = score.words.slice();
+      for (let beat = segment[0]; beat < segment[1]; beat += 1) {
+        if (notes[beat]?.length) prev[beat] = notes[beat];
+        notes[beat] = null;
+        setAt[beat] = -1;
+        words[beat] = null;
+      }
+      Object.assign(next, { notes, setAt, prev, words });
+      next.lm.beat = segment[0];
+      next.setCount = notes.reduce((count, beat) => count + (beat ? 1 : 0), 0);
+      next.noteCount = notes.reduce((count, beat) => count + (beat ? beat.length : 0), 0);
+    }
+    if (event.phase === "notes" && segment) next.lm.beat = segment[0];
+    if (LM_SEGMENT_PHASES[event.phase]) setPhase(LM_SEGMENT_PHASES[event.phase]);
+    return next;
+  }
+  if (event.kind === "lm-lines") {
+    const index = Number(event.index) || 0;
+    const lines = lm.lines.slice();
+    lines[index] = String(event.text || "");
+    next.lm = { ...lm, lines, linesAt: at };
+    return next;
+  }
+  if (event.kind === "lm-aligned") {
+    // One segment's beats (the whole song without a range).
+    const [from, to] = Array.isArray(event.range)
+      ? [Math.max(0, Number(event.range[0]) || 0), Math.min(score.nBeats, Number(event.range[1]) || 0)]
+      : [0, score.nBeats];
+    const notes = score.notes.slice();
+    const words = score.words.slice();
+    const setAt = score.setAt.slice();
+    const prev = score.prev.slice();
+    for (let beat = from; beat < to; beat += 1) {
+      notes[beat] = [];
+      words[beat] = null;
+      setAt[beat] = at;
+      prev[beat] = null;
+    }
+    for (const [beat, beatNotes, beatWords] of event.set || []) {
+      if (beat < from || beat >= to) continue;
+      notes[beat] = beatNotes || [];
+      words[beat] = Array.isArray(beatWords) ? beatWords : null;
+    }
+    // The aligner keeps the notes where they are and hands the syllables
+    // round (the same ones, in the same order), adding a note where a
+    // syllable has none: each syllable glides from its old note to its new
+    // one, and the added notes pop in.
+    const inRange = (list) => list.map((beatNotes, beat) => (beat >= from && beat < to ? beatNotes : null));
+    const before = flatNotes(inRange(score.notes), score.words);
+    const after = flatNotes(inRange(notes), words);
+    const had = new Set(before.map((note) => `${note.slot}:${note.pitch}`));
+    const oldWords = before.filter((note) => note.word);
+    const moves = after.filter((note) => note.word).map((note, k) => ({ text: note.word, from: oldWords[k] || null, to: note }));
+    const fresh = after.filter((note) => !had.has(`${note.slot}:${note.pitch}`));
+    const moved = moves.filter((move) => !move.from || move.from.slot !== move.to.slot).length;
+    Object.assign(next, {
+      notes,
+      words,
+      setAt,
+      prev,
+      glide: after.length ? { moves, fresh, from, to, at } : null,
+      setCount: notes.reduce((count, beat) => count + (beat ? 1 : 0), 0),
+      noteCount: notes.reduce((count, beat) => count + (beat ? beat.length : 0), 0),
+      lm: { ...lm, beat: Math.max(lm.beat, to), moved: (lm.moved || 0) + moved },
+    });
+    setPhase("align");
+    return next;
+  }
+  return score;
+}
+
+// A vocals run's pitch range on the board: the sung and slid pitches of the
+// notes set so far (the proposals, which stray, only until a few are set),
+// trimmed of the odd stray ones, padded a little, and never narrower than an
+// octave. [low, high] in MIDI pitches, or null while nothing is sung yet. The
+// bounds are the model's own (36..84).
+const VOCAL_LO = 36;
+const VOCAL_HI = 84;
+const ENOUGH_NOTES = 10;
+export function vocalPitchRange(score, { pad = 2, minSpan = 12 } = {}) {
+  const histogram = (lists) => {
+    const counts = new Array(VOCAL_HI - VOCAL_LO + 1).fill(0);
+    let total = 0;
+    for (const notes of lists) {
+      for (const note of notes || []) {
+        if (note[3] > 1) continue;
+        counts[Math.max(VOCAL_LO, Math.min(VOCAL_HI, note[1])) - VOCAL_LO] += 1;
+        total += 1;
+      }
+    }
+    return { counts, total };
+  };
+  let { counts, total } = histogram(score?.notes || []);
+  if (total < ENOUGH_NOTES) ({ counts, total } = histogram([...(score?.notes || []), ...(score?.ghosts || []).map((ghost) => ghost?.[0])]));
+  if (!total) return null;
+  // with enough notes, the lowest and highest few are strays
+  const trim = total >= 40 ? Math.floor(total * 0.03) : 0;
+  let seen = 0;
+  let lo = 0;
+  for (; lo < counts.length; lo += 1) {
+    seen += counts[lo];
+    if (seen > trim) break;
+  }
+  seen = 0;
+  let hi = counts.length - 1;
+  for (; hi > 0; hi -= 1) {
+    seen += counts[hi];
+    if (seen > trim) break;
+  }
+  let low = VOCAL_LO + lo - pad;
+  let high = VOCAL_LO + hi + pad;
+  if (high - low < minSpan) {
+    const mid = (low + high) / 2;
+    low = mid - minSpan / 2;
+    high = mid + minSpan / 2;
+  }
+  return [Math.max(VOCAL_LO, low), Math.min(VOCAL_HI, high)];
+}
+
 // The bar a beat is in (index into score.bars).
 export function barOfBeat(score, beat) {
   const bars = score?.bars || [];
@@ -244,6 +441,7 @@ export function scoreStatus(score) {
   if (!score) return null;
   const nBars = score.bars.length;
   const counts = { done: score.setCount || 0, total: score.nBeats, notes: score.noteCount || 0 };
+  if (score.lm) return lmStatus(score, counts);
   switch (score.phase) {
     case "loading":
       return [msg("Getting the model ready"), {}];
@@ -263,3 +461,41 @@ export function scoreStatus(score) {
       return null;
   }
 }
+
+const LANGUAGE_NAMES = { en: "English", es: "Español", pt: "Português" };
+
+// The status row for the vocal language model's run.
+function lmStatus(score, counts) {
+  const { lm } = score;
+  const part = { part: lm.index + 1, parts: lm.segments.length };
+  const stage = lm.stage;
+  switch (score.phase) {
+    case "loading":
+      return [msg("Getting the model ready"), {}];
+    case "hear":
+      return [msg("Listening to the vocal"), {}];
+    case "language":
+      return [msg("Listening for the language"), {}];
+    case "listen":
+      return [msg("Listening · part {part} of {parts}"), part];
+    case "words": {
+      // the language as the language picker names it (its own name)
+      const vars = { ...part, language: LANGUAGE_NAMES[lm.language] || "" };
+      if (stage === "retry-lines") return [msg("Writing the words again · part {part} of {parts}"), part];
+      if (!vars.language) return lm.lyrics ? [msg("Reading the lyrics · part {part} of {parts}"), part] : [msg("Writing the words · part {part} of {parts}"), part];
+      return lm.lyrics ? [msg("Reading the lyrics · {language} · part {part} of {parts}"), vars] : [msg("Writing the words · {language} · part {part} of {parts}"), vars];
+    }
+    case "draft":
+      if (stage === "retry-notes") return [msg("Writing the notes again · part {part} of {parts}"), part];
+      return [msg("Writing notes · {done} of {total} beats · {notes} notes"), counts];
+    case "align":
+      return lm.moved == null
+        ? [msg("Placing each syllable where it's sung"), {}]
+        : [msg("Placing each syllable where it's sung · {count} moved"), { count: lm.moved }];
+    case "done":
+      return [msg("Finishing the chart"), {}];
+    default:
+      return null;
+  }
+}
+

@@ -8,25 +8,14 @@ import {
   useState,
 } from "react";
 import { GameEngine } from "./GameEngine.js";
-import { HighwayRenderer } from "./HighwayRenderer.js";
+import { createHighwayRenderer, replaceHighwayRenderer } from "./createHighwayRenderer.js";
+import { computeBeatGrid } from "./beatGrid.js";
 import { t } from "../i18n/index.js";
 import HighwayBackground from "./HighwayBackground.jsx";
 import { annotateNotes, markStarNotes, resolveStarPhrases } from "./noteFlags.js";
 import { hasElectronLibrary } from "../services/runtimeBridge.js";
 import { stemStyleFor, useStemStyles } from "./stemStyle.js";
-import { highwayTilt, useHighwaySettings } from "./HighwaySettingsMenu.jsx";
-
-function computeBeats(tempoMap, resolution, endTime) {
-  const beats = [];
-  if (!tempoMap || !resolution) return beats;
-  for (let tick = 0; ; tick += resolution) {
-    const seconds = tempoMap.tickToSeconds(tick);
-    if (seconds > endTime + 2) break;
-    beats.push(seconds);
-    if (beats.length > 200000) break;
-  }
-  return beats;
-}
+import { highwayClassic, highwayTilt, useHighwaySettings } from "./HighwaySettingsMenu.jsx";
 
 function cloneRenderableNotes(track, starPhrases) {
   const notes = (track?.notes || []).map((note, index) => ({
@@ -47,10 +36,40 @@ function cloneRenderableNotes(track, starPhrases) {
   return notes;
 }
 
+const isVocalChart = (chart) => chart?.track?.instrument === "vocals";
+
+// The state the engine's clock and notes come from: the first fret-board
+// chart, since vocals have no notes to judge.
+function baseState(states) {
+  return states.find((state) => !state.vocal) || states[0];
+}
+
+function prepareVocalState(chart, canvas, index) {
+  const { track } = chart;
+  const renderer = createHighwayRenderer(canvas, { kind: "vocals", band: true });
+  renderer.setInstrument("vocals");
+  renderer.setVocals(track.vocals);
+  renderer.setNotes([]);
+  renderer.setBeatTimes(track.vocals?.beats?.times || [], track.vocals?.beats?.strengths || null);
+  renderer.resize();
+  return {
+    ...chart,
+    index,
+    track,
+    vocal: true,
+    compareOffset: Math.max(0, Number(chart.compareOffset) || 0),
+    renderer,
+    renderNotes: [],
+    noteCursor: 0,
+    lastChartTime: null,
+  };
+}
+
 function prepareRenderState(chart, canvas, index) {
   if (!chart?.track || !canvas) return null;
+  if (isVocalChart(chart)) return prepareVocalState(chart, canvas, index);
   const inElectron = hasElectronLibrary();
-  const renderer = new HighwayRenderer(canvas, {
+  const renderer = createHighwayRenderer(canvas, {
     zMax: highwayTilt(),
     effectProfile: inElectron ? "rich" : "lite",
   });
@@ -58,9 +77,10 @@ function prepareRenderState(chart, canvas, index) {
   const starPhrases = resolveStarPhrases(chart.track.starPower, chart.track.tempoMap);
   const notes = cloneRenderableNotes(chart.track, starPhrases);
   const lastTime = notes.length ? notes[notes.length - 1].endTime : 0;
-  const beatTimes = computeBeats(chart.track.tempoMap, chart.track.song?.resolution || 192, lastTime);
+  const grid = computeBeatGrid(chart.track.tempoMap, chart.track.song?.resolution || 192, lastTime);
+  const beatTimes = grid.times;
   renderer.setNotes(notes);
-  renderer.setBeatTimes(beatTimes);
+  renderer.setBeatTimes(beatTimes, grid.strengths);
   renderer.setStarPhrases(starPhrases);
   renderer.setSoloPhrases(chart.track.solos || []);
   renderer.resize();
@@ -133,7 +153,7 @@ function trackSync(track, audioCtx) {
 function createJoinedRendererAdapter(getStates, getEngine) {
   return {
     setNotes(notes) {
-      const base = getStates()[0];
+      const base = baseState(getStates());
       if (base) {
         base.renderNotes = notes;
         base.noteCursor = 0;
@@ -141,16 +161,16 @@ function createJoinedRendererAdapter(getStates, getEngine) {
         base.renderer.setNotes(notes);
       }
     },
-    setBeatTimes(times) {
-      const base = getStates()[0];
-      if (base) base.renderer.setBeatTimes(times);
+    setBeatTimes(times, strengths = null) {
+      const base = baseState(getStates());
+      if (base) base.renderer.setBeatTimes(times, strengths);
     },
     setStarPhrases(phrases) {
-      const base = getStates()[0];
+      const base = baseState(getStates());
       if (base) base.renderer.setStarPhrases(phrases);
     },
     setSoloPhrases(phrases) {
-      const base = getStates()[0];
+      const base = baseState(getStates());
       if (base) base.renderer.setSoloPhrases(phrases);
     },
     setReduceMotion(on) {
@@ -160,7 +180,7 @@ function createJoinedRendererAdapter(getStates, getEngine) {
       for (const state of getStates()) state.renderer.clearEffects();
     },
     flashLane(lane, songTime) {
-      const base = getStates()[0];
+      const base = baseState(getStates());
       base?.renderer.flashLane?.(lane, songTime);
     },
     resize() {
@@ -168,7 +188,7 @@ function createJoinedRendererAdapter(getStates, getEngine) {
     },
     draw(baseSongTime = 0) {
       const states = getStates();
-      const base = states[0];
+      const base = baseState(states);
       if (!base) return;
       const audioCtx = getEngine()?.audioCtx || null;
       const baseSync = trackSync(base.track, audioCtx);
@@ -176,7 +196,7 @@ function createJoinedRendererAdapter(getStates, getEngine) {
       const audioPosition = globalTime - baseSync;
       for (const state of states) {
         const chartTime = audioPosition + trackSync(state.track, audioCtx) - (state.compareOffset || 0);
-        if (state !== base) advanceVisualState(state, chartTime);
+        if (state !== base && !state.vocal) advanceVisualState(state, chartTime);
         state.renderer.draw(chartTime);
       }
     },
@@ -445,9 +465,11 @@ function JoinedHighwayCompare(
 
         // The engine hands its notes back to the first lane, so give it the lane's flagged notes
         // (HOPO/tap kind, star marks), not the raw track's.
-        const baseTrack = { ...states[0].track, notes: states[0].renderNotes };
+        // A vocals base has no notes for the engine to judge.
+        const base = baseState(states);
+        const baseTrack = base.vocal ? { ...base.track, notes: [] } : { ...base.track, notes: base.renderNotes };
         engine.setTrack(baseTrack);
-        engine.setChartTimeOffset(states[0].compareOffset || 0);
+        engine.setChartTimeOffset(base.compareOffset || 0);
         engine.seek(Math.max(0, Math.min(Number(initialTimeRef.current) || 0, engine.duration || 0)));
         setReady(true);
         if (playOnReadyRef.current) await playPreview();
@@ -462,6 +484,7 @@ function JoinedHighwayCompare(
       if (motionMq && onMotionPref) motionMq.removeEventListener("change", onMotionPref);
       if (engineRef.current === engine) engineRef.current = null;
       if (adapterRef.current === adapter) adapterRef.current = null;
+      for (const state of statesRef.current) state.renderer.dispose?.();
       statesRef.current = [];
     };
   }, [hasAudio, chartsKey, playPreview, setPlayingState, stopEngine, syncVideo]);
@@ -510,10 +533,25 @@ function JoinedHighwayCompare(
     return () => cancelAnimationFrame(raf);
   }, [stemGraph, stemStyle, ready]);
 
-  // Tilt is shared with the single preview's Highway settings.
+  // Tilt and look are shared with the single preview's Highway settings.
   const { tilt } = useHighwaySettings();
+  // A canvas keeps the kind of drawing it started with, so a look change
+  // gets fresh ones (keyed below) and each renderer moves onto its new canvas.
+  const look = highwayClassic() ? "classic" : "webgl";
   useEffect(() => {
-    for (const state of statesRef.current) state.renderer.setPerspective(tilt);
+    let moved = false;
+    for (const state of statesRef.current) {
+      // The vocals stage has one look and keeps its canvas.
+      if (state.vocal) continue;
+      const canvas = canvasRefs.current[state.index];
+      if (!canvas || state.renderer.canvas === canvas) continue;
+      state.renderer = replaceHighwayRenderer(state.renderer, canvas, { effectProfile: hasElectronLibrary() ? "rich" : "lite" });
+      moved = true;
+    }
+    if (moved && !engineRef.current?.running) adapterRef.current?.draw(engineRef.current?.chartTime || 0);
+  }, [look, ready]);
+  useEffect(() => {
+    for (const state of statesRef.current) if (!state.vocal) state.renderer.setPerspective(tilt);
     if (!engineRef.current?.running) adapterRef.current?.draw(engineRef.current?.chartTime || 0);
   }, [tilt, ready]);
 
@@ -552,30 +590,57 @@ function JoinedHighwayCompare(
 
   useEffect(() => stopEngine, [stopEngine]);
 
+  // Vocals are bands across the top; the fret boards keep the chosen layout
+  // below them. Each keeps its place in the pick order for its badge.
+  const bandSlots = [];
+  const highwaySlots = [];
+  visibleCharts.forEach((chart, index) => (isVocalChart(chart) ? bandSlots : highwaySlots).push({ chart, index }));
+  const renderSlot = (chart, index, slotClass, keyedByLook) => (
+    <div className={slotClass} key={`${chart.id || index}-${index}`}>
+      <canvas
+        // A fret board's canvas is new when the look changes; the vocals
+        // stage draws the same either way.
+        key={keyedByLook ? look : "vocals"}
+        ref={(node) => {
+          canvasRefs.current[index] = node;
+        }}
+        className="joined-highway-canvas"
+      />
+      <div className="joined-highway-label">
+        <span className="compare-badge">{chart.badge || index + 1}</span>
+        <span className="joined-highway-name" title={chart.name || t("Chart")}>
+          {chart.name || t("Chart")}
+        </span>
+      </div>
+    </div>
+  );
+
   return (
     <div className={`preview joined-compare-preview${className ? ` ${className}` : ""}`}>
       <div className="highway-wrap preview-stage joined-compare-stage" ref={stageRef}>
         <HighwayBackground background={background} videoRef={videoRef} onVideoReady={() => syncVideo(engineRef.current?.songTime || 0, Boolean(engineRef.current?.running))} />
         <div
-          className={`joined-highway-grid joined-highway-grid-${visibleCharts.length || 1} is-${layout === "grid" ? "grid" : "side"}`}
-          style={{ "--joined-count": visibleCharts.length || 1 }}
+          className={`joined-compare-body${bandSlots.length ? " has-bands" : ""}${bandSlots.length && !highwaySlots.length ? " is-bands-only" : ""}`}
         >
-          {visibleCharts.map((chart, index) => (
-            <div className="joined-highway-slot" key={`${chart.id || index}-${index}`}>
-              <canvas
-                ref={(node) => {
-                  canvasRefs.current[index] = node;
-                }}
-                className="joined-highway-canvas"
-              />
-              <div className="joined-highway-label">
-                <span className="compare-badge">{chart.badge || index + 1}</span>
-                <span className="joined-highway-name" title={chart.name || t("Chart")}>
-                  {chart.name || t("Chart")}
-                </span>
-              </div>
+          {bandSlots.length > 0 && (
+            // Vocals run across the top: one band over highways takes about a
+            // third of the stage, several share about half, and with no
+            // highways they stack over the whole stage.
+            <div
+              className={`joined-vocal-bands${bandSlots.length > 1 ? " is-multi" : ""}`}
+              style={{ "--band-count": bandSlots.length }}
+            >
+              {bandSlots.map(({ chart, index }) => renderSlot(chart, index, "joined-vocal-band", false))}
             </div>
-          ))}
+          )}
+          {highwaySlots.length > 0 && (
+            <div
+              className={`joined-highway-grid joined-highway-grid-${highwaySlots.length} is-${layout === "grid" ? "grid" : "side"}`}
+              style={{ "--joined-count": highwaySlots.length }}
+            >
+              {highwaySlots.map(({ chart, index }) => renderSlot(chart, index, "joined-highway-slot", true))}
+            </div>
+          )}
         </div>
         {!visibleCharts.length && <div className="highway-empty">{t("Choose two chart versions to compare.")}</div>}
         {visibleCharts.length > 0 && !ready && !error && (

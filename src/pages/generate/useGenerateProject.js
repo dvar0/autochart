@@ -1309,11 +1309,22 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     }
   }, [songId, onSaved]);
 
+  // A vocals model that reads lyrics gets the picked words and their language
+  // with the run's settings (a CPU retry reuses them).
+  const withLyrics = (settings, runGenerator, lyrics) => {
+    if (!runGenerator?.capabilities?.lyrics || !lyrics) return settings;
+    const resolved = { ...settings.generation.resolved, lyrics: lyrics.text || "", lyricsLanguage: lyrics.language || "" };
+    return { ...settings, generation: { ...settings.generation, resolved } };
+  };
+
   const buildRunSettings = (activeId = null, runGenerator = null) => {
     const selectedRunGenerator = runGenerator || effectiveGenerator(generators, generatorId, generatorPreferences);
+    // A part's model with one difficulty (vocals) makes that one, whatever
+    // the guitar's difficulty is.
+    const partDifficulties = runGenerator ? generatorDifficultyIds(runGenerator) : null;
     const generationSettings = buildGenerationSettings({
       generatorId: selectedRunGenerator?.id || generatorId || DEFAULT_GENERATOR_ID,
-      controls: generationControls,
+      controls: partDifficulties?.length === 1 ? { ...generationControls, difficulty: partDifficulties[0] } : generationControls,
       generator: selectedRunGenerator,
       defaultTimingDetector: projectDefaultTimingDetector,
     });
@@ -1378,6 +1389,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const partGenerators = {
     drums: partGeneratorFrom(generators, "drums"),
     bass: partGeneratorFrom(generators, "bass"),
+    vocals: partGeneratorFrom(generators, "vocals"),
   };
   const partDemucsArtifactFor = (part) => separationForLeadIn(
     compatibleDemucsArtifacts,
@@ -1807,17 +1819,18 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     });
   };
 
-  // part "drums" or "bass" runs that part's model and saves the take in the
+  // part "drums", "bass" or "vocals" runs that part's model and saves the take in the
   // part; partSlots are the part's slots as shown, saved first when the song
   // has none yet, so a new take doesn't push an imported one out.
-  const handleGenerate = async ({ hardwareMode, settingsSnapshot, sourceSnapshot, part = "guitar", partSlots = null } = {}) => {
+  // lyrics: { text, language } for a vocals model that reads them.
+  const handleGenerate = async ({ hardwareMode, settingsSnapshot, sourceSnapshot, part = "guitar", partSlots = null, lyrics = null } = {}) => {
     if (generationInFlightRef.current) return;
-    const partRun = part === "drums" || part === "bass";
+    const partRun = part === "drums" || part === "bass" || part === "vocals";
     const runPartGenerator = partRun ? partGenerators[part] : null;
     const runGenerator = partRun ? runPartGenerator : selectedGenerator;
     const runGeneratorLabel = partRun ? runPartGenerator?.label || part : selectedGeneratorLabel;
     if (partRun && !runPartGenerator) {
-      setStatusMsg(part === "bass" ? t("No bass model is installed.") : t("No drum model is installed."));
+      setStatusMsg(part === "vocals" ? t("No vocals model is installed.") : part === "bass" ? t("No bass model is installed.") : t("No drum model is installed."));
       return;
     }
     const runAudioFile = pendingAudioFile || importedSong?.audioFile || null;
@@ -1849,7 +1862,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     let runSettings;
     let retrySource;
     try {
-      runSettings = settingsSnapshot || buildRunSettings(null, runPartGenerator);
+      runSettings = settingsSnapshot || withLyrics(buildRunSettings(null, runPartGenerator), runPartGenerator, lyrics);
       const runUsesSourceChartSync = runSettings.generation.resolved.timingDetector === SOURCE_CHART_TIMING_DETECTOR_ID;
       if (runUsesSourceChartSync && !sourceChartPayload?.text) {
         setStatusMsg(t("Imported chart sync needs the song's notes.chart."));
@@ -2695,7 +2708,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
 
   // Action types that mutate the chart and therefore need a draft + dirty flag.
   const EDITOR_MUTATING = new Set([
-    "moveNotes", "deleteNotes", "addNote", "toggleTap", "toggleForce", "paintNoteFlag", "setSustain",
+    "moveNotes", "deleteNotes", "addNote", "removeLane", "toggleTap", "toggleForce", "paintNoteFlag", "setSustain",
     "quantizeSelection", "splitChords", "eraseGesture", "addRange", "updateRange", "deleteRanges", "deleteSelection",
     "applyRedo", "pickRedoTakes", "undo", "redo",
   ]);
@@ -2888,10 +2901,14 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   // Switching tabs keeps the editor session: picks, selections, undo
   // history and the playhead all survive a trip to Generate and back. The
   // session is only replaced when a different take is selected.
-  const openWorkTab = async (tab) => {
+  // `part`: the part being edited. Drums, bass and vocals have editors of
+  // their own, so a song with no guitar take can still open them.
+  const [partTabOpen, setPartTabOpen] = useState(false);
+  const openWorkTab = async (tab, { part = "guitar" } = {}) => {
     if (tab === workTab) return;
     if (tab === "generate") {
       setWorkTab("generate");
+      setPartTabOpen(false);
       if (editorDirty) void saveEditorDraft({ quiet: true });
       return;
     }
@@ -2899,7 +2916,16 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       setWorkTab(tab);
       return;
     }
-    if (editBlockedReason) return;
+    if (editBlockedReason) {
+      if (part === "guitar" || !hasMedia || busyAction === "generating" || busyAction === "separating") return;
+      setPartTabOpen(true);
+      setAdvancedSettingsOpen(false);
+      setDeckTab("takes");
+      setPreviewMode("single");
+      setLiveStageFocused(false);
+      setWorkTab(tab);
+      return;
+    }
     const editingId = editorDraftVersionId || editorSourceVersionId;
     if (!hasEditorSession || selectedSingleVersion.id !== editingId) {
       if (editorDirty && !(await saveEditorDraft({ quiet: true }))) return;
@@ -2911,7 +2937,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     setLiveStageFocused(false);
     setWorkTab(tab);
   };
-  const activeWorkTab = workTab !== "generate" && hasEditorSession ? workTab : "generate";
+  const activeWorkTab = workTab !== "generate" && (hasEditorSession || partTabOpen) ? workTab : "generate";
 
   const editorPreviewTrack = useMemo(
     () => (editorState.doc ? buildEditorPreviewTrack(editorState.doc) : null),
@@ -2927,24 +2953,35 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const sourceFillFamily = FILL_IN_FAMILIES.find((family) =>
     family.generatorId === sourceGeneratorId || family.inpaintGeneratorId === sourceGeneratorId);
   const sourceKey = editorSourceVersion?.id || "";
+  // A model outside the families (Fretformer 3) that can inpaint takes its
+  // own turns: listed once downloaded, and its takes start on it.
+  const sourceInpaintGenerator = generators.find((g) => g.id === sourceGeneratorId && g.capabilities?.inpaint) || null;
   const inpaintGeneratorId = (inpaintPick.sourceKey === sourceKey && inpaintPick.generatorId)
-    || sourceFillFamily?.inpaintGeneratorId || INPAINT_GENERATOR_ID;
-  const inpaintModels = FILL_IN_FAMILIES.map((family) => {
-    const generator = generators.find((g) => g.id === family.inpaintGeneratorId);
-    return {
-      generatorId: family.inpaintGeneratorId,
-      label: family.label,
-      ready: Boolean(generator?.setup?.ready),
-      message: generator?.setup?.ready ? "" : t("Download {model} in Settings first", { model: family.label }),
-    };
-  });
+    || sourceFillFamily?.inpaintGeneratorId || sourceInpaintGenerator?.id || INPAINT_GENERATOR_ID;
+  const inpaintModels = [
+    ...FILL_IN_FAMILIES.map((family) => {
+      const generator = generators.find((g) => g.id === family.inpaintGeneratorId);
+      return {
+        generatorId: family.inpaintGeneratorId,
+        label: family.label,
+        ready: Boolean(generator?.setup?.ready),
+        message: generator?.setup?.ready ? "" : t("Download {model} in Settings first", { model: family.label }),
+      };
+    }),
+    ...generators
+      .filter((generator) => generator.capabilities?.inpaint
+        && (generator.capabilities?.instrument || "guitar") === "guitar"
+        && generator.setup?.ready
+        && !FILL_IN_FAMILIES.some((family) => family.inpaintGeneratorId === generator.id))
+      .map((generator) => ({ generatorId: generator.id, label: generator.label, ready: true, message: "" })),
+  ];
   const inpaintModel = inpaintModels.find((model) => model.generatorId === inpaintGeneratorId) || null;
   const inpaintGenerator = generators.find((g) => g.id === inpaintGeneratorId && g.capabilities?.inpaint) || null;
   // The browser preview has no engine; the edit screen mocks Inpaint there.
   const inpaintBlockedReason = !canInpaint()
     ? ""
     : !inpaintGenerator || (inpaintGenerator.setup && !inpaintGenerator.setup.ready)
-      ? inpaintModel?.message || t("Download {model} in Settings first", { model: "Fretformer 2" })
+      ? inpaintModel?.message || t("Download {model} in Settings first", { model: inpaintGenerator?.label || "Fretformer 2" })
       : !(requiresPathBackedAudio() ? importedSong?.audioSource : importedSong?.audioFile)
         ? t("Save the song first")
         : "";
@@ -3107,7 +3144,10 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     liveGeneration,
     liveAnalysisAudioBuffer,
     liveStageFocused,
-    showingLiveStage: busyAction === "generating" && (liveStageFocused || !track),
+    // A run on another part keeps to that part's stage. With no guitar take
+    // to show, a guitar run holds the stage; a drums, bass or vocals run
+    // gives it up when one of that part's takes is picked.
+    showingLiveStage: busyAction === "generating" && (genRun?.part || stemPart) === stemPart && (liveStageFocused || (stemPart === "guitar" && !track)),
     setLiveStageFocused,
     reportPreviewPlaying,
     handleGenerate,
@@ -3132,6 +3172,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     applyEditorChange,
     saveEditorDraft,
     workTab: activeWorkTab,
+    hasEditorSession,
     openWorkTab,
     editBlockedReason,
     requestEditorSeek,
@@ -3185,6 +3226,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     compareSelection,
     toggleCompareSelection,
     setPartTakes,
+    stemPart,
     setStemPart,
     partGenerator,
     songParts,

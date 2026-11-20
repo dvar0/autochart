@@ -334,7 +334,9 @@ async function main() {
   try {
     result = command === "prepare-demucs"
       ? await prepareDemucsOnnx(job, jobPath, { lifecycle })
-      : job.inpaint
+      // the fill-in command carries chartText/regions; a beat-diffusion
+      // inpaint carries tokensPath/holes and runs as a generate
+      : job.inpaint && !job.inpaint.tokensPath
         ? await inpaintOnnx(job, jobPath, { lifecycle })
         : await generateOnnx(job, jobPath, { lifecycle });
   } catch (error) {
@@ -1249,6 +1251,15 @@ async function generateOnnx(job, jobPath, { lifecycle = createGenerationLifecycl
   let transcriberExecutionProvider = null;
   const device = resolveOnnxDevice(job);
   const settings = normalizeTranscriberSettings(job, generator);
+  // Beat-diffusion inpainting (dev/test): the tokens of an existing take plus
+  // the hole spans to refill, read from the file a writeTokens run wrote.
+  if (job.inpaint && job.inpaint.tokensPath) {
+    const tokensFile = JSON.parse(await fs.readFile(path.resolve(job.inpaint.tokensPath), "utf8"));
+    if (!Array.isArray(tokensFile.tokens)) {
+      throw new Error(`inpaint: ${job.inpaint.tokensPath} has no tokens array`);
+    }
+    settings.inpaint = { tokens: tokensFile.tokens, holes: Array.isArray(job.inpaint.holes) ? job.inpaint.holes : [] };
+  }
   let demucsStage = null;
   let beatStage = null;
   let activeGenerationStage = "audio";
@@ -1391,7 +1402,7 @@ async function generateOnnx(job, jobPath, { lifecycle = createGenerationLifecycl
     const chartDir = path.join(outputDir, "chart");
     const chartPath = path.join(chartDir, "notes.chart");
     await fs.mkdir(chartDir, { recursive: true });
-    const { text: chartText, noteLineCount, events, issues, structureMarks } = onnxLib.chartFromTokens({
+    const { text: chartText, noteLineCount, events, issues, structureMarks, vocals } = onnxLib.chartFromTokens({
       tokens,
       structure,
       nBeats,
@@ -1402,12 +1413,23 @@ async function generateOnnx(job, jobPath, { lifecycle = createGenerationLifecycl
       difficulty: settings.difficulty,
       chartFormat: onnxLib.chartFormatOf(manifest),
       instrument: onnxLib.instrumentOf(manifest),
+      vocalTake: transcription.vocalTake || null,
     });
     await writeVerifiedAtomic(chartPath, chartText, {
       rootDirectory: outputDir,
       label: "Chart output",
     });
     emit({ type: "log", stage: "chart", stream: "stdout", message: `chart: wrote ${chartPath} (${noteLineCount} note lines, ${events.length} events)` });
+    // Dev/test: the take's tokens, so an inpaint run can refill parts of it.
+    if (job.writeTokens) {
+      const tokensPath = path.join(chartDir, "tokens.json");
+      await writeVerifiedAtomic(
+        tokensPath,
+        `${JSON.stringify({ tokens, nBeats, prefix: transcription.prefix.cond }, null, 2)}\n`,
+        { rootDirectory: outputDir, label: "Chart tokens" }
+      );
+      emit({ type: "log", stage: "chart", stream: "stdout", message: `chart: wrote ${tokensPath} (${tokens.length} tokens, ${nBeats} beats)` });
+    }
     const reportPath = path.join(chartDir, "full_song_report.json");
     const fullReport = {
       schemaVersion: 1,
@@ -1478,6 +1500,12 @@ async function generateOnnx(job, jobPath, { lifecycle = createGenerationLifecycl
         demucsModel: demucsStage.demucsModel || null,
       },
       generatedStats: null,
+      // A vocals take's pitched notes (a .chart can't hold them): the song's
+      // saved vocals form, kept with the take.
+      ...(vocals ? { vocals } : {}),
+      // A model that writes words: whether lyrics were pasted, the language
+      // and the lines it wrote.
+      ...(transcription.lyrics ? { lyrics: transcription.lyrics } : {}),
     };
     fullReport.generatedStats = await chartTimingStats(chartPath);
     await writeVerifiedAtomic(
@@ -1619,8 +1647,10 @@ async function generateOnnx(job, jobPath, { lifecycle = createGenerationLifecycl
 // fill-in-the-middle model, on the chart's own tempo map (no beat tracking).
 // job.inpaint: { chartText, difficulty, regions: [{ startTick, endTick }],
 // knobs: { [knobName]: 0..6 } (missing = auto), tries: 1..8, seed }.
-// Writes the chart with each region's chosen try spliced in and returns
-// every try's note lines and seam score per region.
+// A beat-diffusion model takes its own branch (pipeline.mjs
+// inpaintBeatDiffusion) instead of the fill-in model; both write the chart
+// with each region's chosen try spliced in and return every try's note lines
+// and seam score per region.
 async function inpaintOnnx(job, jobPath, { lifecycle = createGenerationLifecycle({ emit }) } = {}) {
   const generator = await resolveGeneratorConfig(job.generatorId, job);
   const onnxLib = require("../lib/onnx");
@@ -1647,124 +1677,176 @@ async function inpaintOnnx(job, jobPath, { lifecycle = createGenerationLifecycle
     const result = await lifecycle.runStage("transcription", async () => {
       emit({ type: "stage", stage: "transcription", status: "running", backend: "onnxruntime-node" });
       const manifest = await onnxLib.loadModelsManifest(ENGINE_ROOT, job);
-      const stage = manifest.stages.transcriber;
-      if (!stage.fim) throw new Error(`${generator.label} can't regenerate part of a chart.`);
-      const modelConfig = stage.modelConfig || {};
-      const structure = stage.structure || null;
-      const channelOrder = stage.channelOrder.map(String);
-      const knobNames = descriptorKnobNames(generator);
-
-      const fullMono = await decodeFullMono(onnxLib, audioPath);
-      const audioDuration = fullMono.length / 22050;
-      const grid = sourceChartBeatGrid(chartText, { audioDuration });
-      const resolution = grid.resolution;
-      const runtime = await resolveOnnxTranscriberDevice(job, onnxLib, manifest, resolveOnnxDevice(job));
-      const melSession = await onnxLib.loadMelSession(manifest, runtime.device);
-      const { beatMel, beatMask, nBeats } = await onnxLib.buildBeatMel({
-        melSession,
-        fullMono22050: fullMono,
-        stemMonos22050: {},
-        melTables: demucsStage.melTables || null,
-        beatTimes: Float64Array.from(grid.beatTimes),
-        maxBeats: Number(modelConfig.maxBeats || 1280),
-        audioDuration,
-        channelOrder,
-        refOnlyMixes: stage.refOnlyMixes || onnxLib.DEFAULT_REF_ONLY_MIXES,
-        log: (m) => emit({ type: "log", stage: "transcription", stream: "stdout", message: m }),
-      });
-
-      // Bar spans in ticks -> merged beat holes inside the song.
-      const holes = [];
-      const spans = (Array.isArray(request.regions) ? request.regions : [])
-        .map((r) => [Math.max(0, Math.floor(Number(r.startTick) / resolution)), Math.min(nBeats, Math.ceil(Number(r.endTick) / resolution))])
-        .filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && b > a)
-        .sort((x, y) => x[0] - y[0]);
-      for (const span of spans) {
-        const last = holes[holes.length - 1];
-        if (last && span[0] <= last[1]) last[1] = Math.max(last[1], span[1]);
-        else holes.push(span.slice());
-      }
-      if (!holes.length) throw new Error("Pick bars inside the song to regenerate.");
-
-      const stream = onnxLib.readChartStream(chartText, difficulty, {
-        sectionTypes: structure ? structure.SECTION_TYPES : [],
-        sectionLabels: stage.fim.sectionLabels,
-      });
-      const tokens = onnxLib.encodeStream(stream.events, nBeats, {
-        difficulty,
-        solos: stream.solos,
-        sections: stream.sections,
-        structure,
-        sectionFlag: Boolean(structure && structure.mode === "solo_sections"),
-      });
-      const { prefixBiasOf } = await onnxLib.prefixBiasMaker(manifest);
-
-      const encoderSession = await onnxLib.loadEncoderSessions(manifest, runtime.device);
-      const session = await onnxLib.loadFimDecoderSession(manifest, runtime.device);
-      executionProvider = onnxLib.sessionDevice ? onnxLib.sessionDevice(session, runtime.device) : runtime.device;
-      emit({ type: "stage", stage: "transcription", status: "running", backend: "onnxruntime-node", device: executionProvider });
-      const encoderCtx = await onnxLib.runEncoder(encoderSession, beatMel, beatMask, nBeats);
-
-      const candidates = integerValue(request.tries, 1, { min: 1, max: 8 });
-      const holeBeats = holes.map(([a, b]) => b - a);
-      const totalWork = holeBeats.reduce((sum, n) => sum + n, 0) * candidates;
-      // Chosen fills so far, so progress shows finished holes beside the one being written.
-      const kept = [];
-      const linesOf = (fillTokens, startBeat) =>
-        onnxLib.flattenNoteLines(onnxLib.eventsToChartNotes(onnxLib.fillEvents(fillTokens, startBeat), resolution));
-      const regionOf = (hole, noteLines) => ({ startTick: hole[0] * resolution, endTick: hole[1] * resolution, noteLines });
-      let lastSent = 0;
-      let decoded;
-      try {
-        emit({ type: "log", stage: "transcription", stream: "stdout", message: `inpaint: ${holes.length} span(s) over ${nBeats} beats, ${candidates} tries each, seed ${seed}, device ${executionProvider}` });
-        decoded = await onnxLib.inpaint({
+      let regions;
+      let holesOut;
+      let triesOut;
+      let resolution;
+      if (onnxLib.beatDiffusionStage(manifest)) {
+        // A beat-diffusion model re-charts the picked bars itself (pipeline.mjs
+        // inpaintBeatDiffusion): the chart is read back into its beats, every
+        // region refilled per try over one audio encoding, each try scored.
+        const runtime = await resolveOnnxTranscriberDevice(job, onnxLib, manifest, resolveOnnxDevice(job));
+        emit({
+          type: "log",
+          stage: "transcription",
+          stream: "stdout",
+          message: `transcription: sessions requested on ${runtime.device}${runtime.note ? ` (${runtime.note})` : ""}`,
+        });
+        const fullMono = await decodeFullMono(onnxLib, audioPath);
+        const audioDuration = fullMono.length / 22050;
+        const grid = sourceChartBeatGrid(chartText, { audioDuration });
+        const decoded = await onnxLib.inpaintBeatDiffusion({
           manifest,
-          session,
-          encoderCtx,
-          nBeats,
-          tokens,
-          holes,
+          device: runtime.device,
+          settings,
+          seed,
           knobs: plainObject(request.knobs),
-          knobNames,
-          makePrefixBias: prefixBiasOf,
-          guidanceScale: settings.guidanceScale,
-          temperature: Number(stage.fim.temperature ?? settings.temperature),
-          topP: Number(stage.fim.topP ?? settings.topP),
-          rng: onnxLib.makeRng(seed),
-          candidates,
-          onProgress: ({ hole, candidate, beats, fill }) => {
-            const now = Date.now();
-            if (now - lastSent < 150) return;
-            lastSent = now;
-            const before = holeBeats.slice(0, hole).reduce((sum, n) => sum + n, 0) * candidates;
-            emit({
-              type: "inpaint_progress",
-              done: before + candidate * holeBeats[hole] + beats,
-              total: totalWork,
-              hole,
-              holes: holes.length,
-              candidate,
-              candidates,
-              regions: [...kept, regionOf(holes[hole], linesOf(fill, holes[hole][0]))],
-            });
+          knobNames: descriptorKnobNames(generator),
+          chartText,
+          difficulty,
+          regions: Array.isArray(request.regions) ? request.regions : [],
+          tries: integerValue(request.tries, 1, { min: 1, max: 8 }),
+          fullMono,
+          melTables: demucsStage.melTables || null,
+          audioDuration,
+          beatTimes: Float64Array.from(grid.beatTimes),
+          resolution: grid.resolution,
+          syncLines: grid.syncLines,
+          log: (m) => emit({ type: "log", stage: "transcription", stream: "stdout", message: m }),
+          onDevice: (device) => {
+            executionProvider = device;
+            emit({ type: "stage", stage: "transcription", status: "running", backend: "onnxruntime-node", device, requestedDevice: runtime.device });
           },
-          onHole: (fill) => kept.push(regionOf([fill.startBeat, fill.endBeat], linesOf(fill.fills[fill.chosen], fill.startBeat))),
+          onProgress: (progress) => emit({ type: "inpaint_progress", ...progress }),
+        });
+        executionProvider = executionProvider || decoded.device;
+        regions = decoded.regions;
+        holesOut = decoded.holes;
+        triesOut = decoded.tries;
+        resolution = grid.resolution;
+        emit({ type: "stage", stage: "transcription", status: "completed", backend: "onnxruntime-node", device: executionProvider });
+      } else {
+        const stage = manifest.stages.transcriber;
+        if (!stage.fim) throw new Error(`${generator.label} can't regenerate part of a chart.`);
+        const modelConfig = stage.modelConfig || {};
+        const structure = stage.structure || null;
+        const channelOrder = stage.channelOrder.map(String);
+        const knobNames = descriptorKnobNames(generator);
+
+        const fullMono = await decodeFullMono(onnxLib, audioPath);
+        const audioDuration = fullMono.length / 22050;
+        const grid = sourceChartBeatGrid(chartText, { audioDuration });
+        resolution = grid.resolution;
+        const runtime = await resolveOnnxTranscriberDevice(job, onnxLib, manifest, resolveOnnxDevice(job));
+        const melSession = await onnxLib.loadMelSession(manifest, runtime.device);
+        const { beatMel, beatMask, nBeats } = await onnxLib.buildBeatMel({
+          melSession,
+          fullMono22050: fullMono,
+          stemMonos22050: {},
+          melTables: demucsStage.melTables || null,
+          beatTimes: Float64Array.from(grid.beatTimes),
+          maxBeats: Number(modelConfig.maxBeats || 1280),
+          audioDuration,
+          channelOrder,
+          refOnlyMixes: stage.refOnlyMixes || onnxLib.DEFAULT_REF_ONLY_MIXES,
           log: (m) => emit({ type: "log", stage: "transcription", stream: "stdout", message: m }),
         });
-      } finally {
-        for (const t of [encoderCtx.alignedMemory, encoderCtx.crossK, encoderCtx.crossV]) onnxLib.disposeGpuTensor(t);
-      }
-      emit({ type: "stage", stage: "transcription", status: "completed", backend: "onnxruntime-node", device: executionProvider });
 
-      activeStage = "chart";
-      return lifecycle.runStage("chart", async () => {
-        emit({ type: "stage", stage: "chart", status: "running", backend: "onnxruntime-node" });
-        const regions = decoded.holes.map((hole) => ({
+        // Bar spans in ticks -> merged beat holes inside the song.
+        const holes = [];
+        const spans = (Array.isArray(request.regions) ? request.regions : [])
+          .map((r) => [Math.max(0, Math.floor(Number(r.startTick) / resolution)), Math.min(nBeats, Math.ceil(Number(r.endTick) / resolution))])
+          .filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && b > a)
+          .sort((x, y) => x[0] - y[0]);
+        for (const span of spans) {
+          const last = holes[holes.length - 1];
+          if (last && span[0] <= last[1]) last[1] = Math.max(last[1], span[1]);
+          else holes.push(span.slice());
+        }
+        if (!holes.length) throw new Error("Pick bars inside the song to regenerate.");
+
+        const stream = onnxLib.readChartStream(chartText, difficulty, {
+          sectionTypes: structure ? structure.SECTION_TYPES : [],
+          sectionLabels: stage.fim.sectionLabels,
+        });
+        const tokens = onnxLib.encodeStream(stream.events, nBeats, {
+          difficulty,
+          solos: stream.solos,
+          sections: stream.sections,
+          structure,
+          sectionFlag: Boolean(structure && structure.mode === "solo_sections"),
+        });
+        const { prefixBiasOf } = await onnxLib.prefixBiasMaker(manifest);
+
+        const encoderSession = await onnxLib.loadEncoderSessions(manifest, runtime.device);
+        const session = await onnxLib.loadFimDecoderSession(manifest, runtime.device);
+        executionProvider = onnxLib.sessionDevice ? onnxLib.sessionDevice(session, runtime.device) : runtime.device;
+        emit({ type: "stage", stage: "transcription", status: "running", backend: "onnxruntime-node", device: executionProvider });
+        const encoderCtx = await onnxLib.runEncoder(encoderSession, beatMel, beatMask, nBeats);
+
+        const candidates = integerValue(request.tries, 1, { min: 1, max: 8 });
+        const holeBeats = holes.map(([a, b]) => b - a);
+        const totalWork = holeBeats.reduce((sum, n) => sum + n, 0) * candidates;
+        // Chosen fills so far, so progress shows finished holes beside the one being written.
+        const kept = [];
+        const linesOf = (fillTokens, startBeat) =>
+          onnxLib.flattenNoteLines(onnxLib.eventsToChartNotes(onnxLib.fillEvents(fillTokens, startBeat), resolution));
+        const regionOf = (hole, noteLines) => ({ startTick: hole[0] * resolution, endTick: hole[1] * resolution, noteLines });
+        let lastSent = 0;
+        let decoded;
+        try {
+          emit({ type: "log", stage: "transcription", stream: "stdout", message: `inpaint: ${holes.length} span(s) over ${nBeats} beats, ${candidates} tries each, seed ${seed}, device ${executionProvider}` });
+          decoded = await onnxLib.inpaint({
+            manifest,
+            session,
+            encoderCtx,
+            nBeats,
+            tokens,
+            holes,
+            knobs: plainObject(request.knobs),
+            knobNames,
+            makePrefixBias: prefixBiasOf,
+            guidanceScale: settings.guidanceScale,
+            temperature: Number(stage.fim.temperature ?? settings.temperature),
+            topP: Number(stage.fim.topP ?? settings.topP),
+            rng: onnxLib.makeRng(seed),
+            candidates,
+            onProgress: ({ hole, candidate, beats, fill }) => {
+              const now = Date.now();
+              if (now - lastSent < 150) return;
+              lastSent = now;
+              const before = holeBeats.slice(0, hole).reduce((sum, n) => sum + n, 0) * candidates;
+              emit({
+                type: "inpaint_progress",
+                done: before + candidate * holeBeats[hole] + beats,
+                total: totalWork,
+                hole,
+                holes: holes.length,
+                candidate,
+                candidates,
+                regions: [...kept, regionOf(holes[hole], linesOf(fill, holes[hole][0]))],
+              });
+            },
+            onHole: (fill) => kept.push(regionOf([fill.startBeat, fill.endBeat], linesOf(fill.fills[fill.chosen], fill.startBeat))),
+            log: (m) => emit({ type: "log", stage: "transcription", stream: "stdout", message: m }),
+          });
+        } finally {
+          for (const t of [encoderCtx.alignedMemory, encoderCtx.crossK, encoderCtx.crossV]) onnxLib.disposeGpuTensor(t);
+        }
+        emit({ type: "stage", stage: "transcription", status: "completed", backend: "onnxruntime-node", device: executionProvider });
+        regions = decoded.holes.map((hole) => ({
           startTick: hole.startBeat * resolution,
           endTick: hole.endBeat * resolution,
           chosen: hole.chosen,
           tries: hole.fills.map((fill, i) => ({ noteLines: linesOf(fill, hole.startBeat), seam: hole.seams[i] })),
         }));
+        holesOut = decoded.holes.map(({ startBeat, endBeat, chosen, seams, cfg, bins }) => ({ startBeat, endBeat, chosen, seams, cfg, bins }));
+        triesOut = candidates;
+      }
+
+      activeStage = "chart";
+      return lifecycle.runStage("chart", async () => {
+        emit({ type: "stage", stage: "chart", status: "running", backend: "onnxruntime-node" });
         const chartDir = path.join(outputDir, "chart");
         const chartPath = path.join(chartDir, "notes.chart");
         await fs.mkdir(chartDir, { recursive: true });
@@ -1789,8 +1871,8 @@ async function inpaintOnnx(job, jobPath, { lifecycle = createGenerationLifecycle
             resolution,
             seed,
             regions,
-            holes: decoded.holes.map(({ startBeat, endBeat, chosen, seams, cfg, bins }) => ({ startBeat, endBeat, chosen, seams, cfg, bins })),
-            tries: candidates,
+            holes: holesOut,
+            tries: triesOut,
           },
           provenance: {
             kind: "autochart-engine-onnx-inpaint",
@@ -1831,10 +1913,7 @@ async function resolveOnnxTranscriberDevice(job, onnxLib, manifest, resolvedDevi
   if (["cpu", "webgpu", "cuda"].includes(override)) {
     return { device: override, note: `forced by AUTOCHART_ONNX_TRANSCRIBER_DEVICE` };
   }
-  const encoderGraph = onnxLib.graphPath(
-    manifest,
-    onnxLib.beatDiffusionStage(manifest) ? onnxLib.BEAT_DIFFUSION_ROLES.audio : "transcriber-encoder",
-  );
+  const encoderGraph = onnxLib.graphPath(manifest, onnxLib.transcriberProbeRole(manifest));
   if (resolvedDevice !== "cuda") {
     return { device: await onnxLib.resolveDevice(resolvedDevice, encoderGraph), note: "" };
   }

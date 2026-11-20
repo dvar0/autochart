@@ -21,6 +21,8 @@
 //                                            [--seed <int>]
 //                                            [--generator <id>]
 //                                            [--timing-detector <id>]
+//                                            [--hardware cpu|webgpu]
+//                                            [--lyrics <text file>] [--language en|es|pt]
 //                                            [--keep-output]
 //
 // Defaults pick the shortest `song.ogg` from the model repo's customs folder
@@ -76,6 +78,9 @@ function parseArgs(argv) {
     else if (arg === "--seed") args.seed = Number.parseInt(next(), 10);
     else if (arg === "--generator") args.generator = String(next());
     else if (arg === "--timing-detector") args.timingDetector = String(next());
+    else if (arg === "--hardware") args.hardware = String(next());
+    else if (arg === "--lyrics") args.lyrics = path.resolve(next());
+    else if (arg === "--language") args.language = String(next());
     else if (arg === "--keep-output") args.keepOutput = true;
     else if (arg === "--help" || arg === "-h") args.help = true;
     else throw new Error(`Unknown option: ${arg}`);
@@ -165,6 +170,9 @@ function buildJob({
   generator,
   modelsFolder,
   timingDetector = "beat_this_custom_timing",
+  hardware = "",
+  lyrics = "",
+  language = "",
 }) {
   // A representative non-auto knob (chords=3) so CFG + descriptor tokens are
   // actually exercised. Guidance > 1 with knobsActive triggers CFG.
@@ -227,8 +235,12 @@ function buildJob({
         seed,
         knobs,
         guidanceScale,
+        // vocals models that read lyrics
+        ...(lyrics ? { lyrics } : {}),
+        ...(language ? { lyricsLanguage: language } : {}),
       },
     },
+    ...(hardware ? { hardwareMode: hardware } : {}),
     engine: {
       platform: process.platform,
       runtime: generator.runtime || null,
@@ -400,6 +412,9 @@ async function main() {
     generator,
     modelsFolder: args.modelsFolder,
     timingDetector: args.timingDetector,
+    hardware: args.hardware,
+    lyrics: args.lyrics ? await fs.readFile(args.lyrics, "utf8") : "",
+    language: args.language,
   });
   await fs.writeFile(jobPath, `${JSON.stringify(job, null, 2)}\n`, "utf8");
   log("job", jobPath);
@@ -449,6 +464,31 @@ async function main() {
 
   // notes.chart validation
   const chartText = await fs.readFile(result.chartPath, "utf8");
+  // A vocals model's notes are in the report (a .chart holds only its
+  // phrases): pitched notes, phrases, and the take's tempo map.
+  if (generator.capabilities?.instrument === "vocals") {
+    const report = result.reportPath ? await readJson(result.reportPath) : null;
+    const line = report?.vocals?.lines?.[0];
+    if (!line || !line.notes.length) throw new Error("The vocals run's report has no notes.");
+    if (!line.phrases.length) throw new Error("The vocals run's report has no phrases.");
+    if (!report.vocals.sync?.bpms?.length) throw new Error("The vocals run's report has no tempo map.");
+    if (!/\[SyncTrack\]/.test(chartText) || !/phrase_start/.test(chartText)) throw new Error("The vocals chart has no tempo map or phrases.");
+    const pitches = line.notes.map((note) => note[2]);
+    const kinds = { sung: 0, slide: 0, talky: 0 };
+    for (const note of line.notes) kinds[note[3] === "+" ? "slide" : note[3].endsWith("#") ? "talky" : "sung"] += 1;
+    const words = line.notes.filter((note) => note[3] && note[3] !== "+" && note[3] !== "#").length;
+    const partials = events.filter((e) => e.type === "partial_chart");
+    log("vocals", {
+      notes: line.notes.length, ...kinds, phrases: line.phrases.length, syllables: words,
+      ...(report.lyrics ? { lyricsGiven: report.lyrics.given, language: report.lyrics.language, lines: report.lyrics.lines.length } : {}),
+      pitchRange: `${Math.min(...pitches)}-${Math.max(...pitches)}`,
+      resolution: report.vocals.resolution, partials: partials.length, wallSeconds: wallSeconds.toFixed(1),
+    });
+    if (!partials.some((e) => e.done || e.complete)) throw new Error("No final partial_chart event.");
+    await fs.writeFile(path.join(scratch, "vocals.json"), `${JSON.stringify(report.vocals)}\n`, "utf8");
+    log("vocals smoke passed");
+    return;
+  }
   // A drum or bass model writes the difficulty's drum or bass part instead of guitar.
   const partSuffix = { drums: "Drums", bass: "DoubleBass" }[generator.capabilities?.instrument] || "Single";
   const noteSection = `${args.difficulty[0].toUpperCase()}${args.difficulty.slice(1)}${partSuffix}`;

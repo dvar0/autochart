@@ -264,7 +264,8 @@
         "mdTiming": true,
         "structureMarkers": ["solos", "sections"],
         "starPower": true,
-        "liveScore": true
+        "liveScore": true,
+        "inpaint": true
       },
       "separation": {
         "model": "mel-student",
@@ -362,6 +363,47 @@
       },
       "models": {
         "onnxFolder": "fretformer-v3-bass"
+      },
+      "runtime": {
+        "backend": "onnxruntime-node",
+        "executionProvider": "cpu"
+      }
+    },
+    {
+      "id": "autochart.fretformer.v3-vocals-large-onnx",
+      "label": "Vocals",
+      "titleTag": "Vocals",
+      "badge": "Beta",
+      "description": "Rock Band style vocals with words: it hears the singer, reads the lyrics you paste, writes each line, then the notes with their syllables, and places every syllable where it is sung. Slides, talky parts and phrases. Uses Fretformer 3's stem model and beat finder.",
+      "status": "experimental",
+      "availability": "installed",
+      "platforms": [
+        "linux",
+        "darwin",
+        "win32"
+      ],
+      "capabilities": {
+        "instrument": "vocals",
+        "difficulties": [
+          "expert"
+        ],
+        "requiresGpu": false,
+        "usesTimingCache": true,
+        "usesStemCache": true,
+        "mdTiming": true,
+        "liveScore": true,
+        "sampling": false,
+        "lyrics": true,
+        "lyricsLanguages": ["en", "es", "pt"]
+      },
+      "separation": {
+        "model": "mel-student",
+        "stemSet": "mel_student",
+        "cacheSubdir": "stems_mel_student",
+        "stems": ["drums", "bass", "vocals", "guitar", "other", "piano"]
+      },
+      "models": {
+        "onnxFolder": "vocals-large"
       },
       "runtime": {
         "backend": "onnxruntime-node",

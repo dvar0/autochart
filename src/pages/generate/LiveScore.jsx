@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { DRUM_COLORS, FRET_COLORS, KICK_COLOR, OPEN_NOTE_COLOR, STEM_COLORS } from "../../data/notePalette.js";
+import { vocalPitchRange } from "./liveDiffusion.js";
 import { sectionKind } from "./edit/editRegions.js";
 import { progressAt, STEM_LANES } from "./liveScore.js";
 
@@ -22,7 +23,28 @@ import { progressAt, STEM_LANES } from "./liveScore.js";
 // toms as blocks, cymbals as taller round pills in a lighter shade, and each
 // kick a column down the whole row under the pads, as on the highway; a kick
 // lands with a thump that pushes out through the row, a cymbal with a ring, a
-// tom with a quick strike. Everything moves at the
+// tom with a quick strike. A vocals run's board draws a melody: each row's
+// height is the song's sung pitch range (widening, eased, as notes arrive),
+// and every note is a crisp blue dash at its pitch (a thin one, about 4px at the
+// app's board width and chunkier as the row grows), as long as it is sung and
+// never shorter than a visible dash (over twice its height when thin), so a line
+// reads as a melody contour. Thin bars are flat; only chunky ones get a bevel
+// and a faint division between same-pitch neighbours, and a thin same-pitch run
+// is one unbroken bar. Inside a phrase a hairline joins each note to the one
+// before it, a slide is a thin stroke gliding to the next pitch (its bar a touch
+// lighter), and talky notes are quiet bars mid-height. The board stays calm
+// while it writes: a proposal is one faint thin dash, none shimmer, and a note
+// that locks in is the same dash brightening in a hot shade and cooling, with
+// only a flat halo (no round glow, no growing in height). A revision's weak bars
+// keep a faint trace of their old notes in place. The vocal language model
+// goes through the song a segment at a time: a band lights the stretch it is
+// hearing (breathing while it listens), the words type out inside the band
+// as the model writes them, then the notes land beat by beat behind a caret,
+// each with its syllable under it, and the typed words fade. At the end the
+// band goes back over the song with the aligner, and every syllable glides
+// to the note where it is sung, left to right, the ones that move lit up and
+// the notes the aligner adds popping in.
+// Everything moves at the
 // real speed of the run; animations only ease what already happened. Draws at
 // most 60 times a second, 30 where a frame is costly, and stops when idle: on a
 // slow device the board shares the CPU with the run.
@@ -88,6 +110,14 @@ const SHIMMER_MS = 1700;
 const UNSURE = -0.8;
 // How long a step's lock-ins ripple out, at most.
 const RIPPLE_MS = 480;
+// the vocal language model's board
+const BAND_MOVE_MS = 320;
+const BREATH_MS = 1600;
+const WORDS_FADE_MS = 700;
+const GLIDE_MS = 560;
+const GLIDE_SPREAD_MS = 900;
+const CARET_BLINK_MS = 1000;
+const LM_WORKING = ["hear", "language", "listen", "words", "align"];
 const SWEEP_MS = 520;
 const TRACK = 16;
 // The stage's top bar (.live-stage-head, 48px) and a little air under it.
@@ -113,6 +143,13 @@ function lighter(hex, amount) {
   const n = Number.parseInt(hex.slice(1), 16);
   const mix = (v) => Math.round(v + (255 - v) * amount);
   return `rgb(${mix((n >> 16) & 255)},${mix((n >> 8) & 255)},${mix(n & 255)})`;
+}
+
+// A lighter shade of a hex color, with an alpha.
+function shade(hex, amount, alpha = 1) {
+  const n = Number.parseInt(hex.slice(1), 16);
+  const mix = (v) => Math.round(v + (255 - v) * amount);
+  return `rgba(${mix((n >> 16) & 255)},${mix((n >> 8) & 255)},${mix(n & 255)},${alpha})`;
 }
 
 function fmtTime(seconds) {
@@ -338,6 +375,10 @@ function drawBeatNotes(ctx, L, score, beat, notes, scale = 1, ghost = false) {
     drawDrumNotes(ctx, L, score, beat, notes, scale, ghost);
     return;
   }
+  if (score.instrument === "vocals") {
+    drawVocalNotes(ctx, L, score, beat, notes, scale, ghost);
+    return;
+  }
   const r = Math.min(L.noteW, L.noteH) / 2;
   for (const [pos, mask, sustain, flags] of notes) {
     const { row, x } = timeX(L, beatTime(score, beat + pos / 48));
@@ -502,6 +543,296 @@ function drawDrumHit(ctx, L, score, beat, notes, flashF, amount = 1, color = nul
   }
 }
 
+// Vocal mode. The row's height is the song's pitch range, high notes up; a
+// note is a bar at its pitch for as long as it is sung, so a line reads as a
+// melody contour. [position, pitch, length, kind, phrase start]: kinds 0 sung,
+// 1 slide (joined to the note before it by a bending band), 2 talky (a quiet
+// bar mid-height, no pitch), 3 onset (a short quiet bar). Inside a phrase each
+// note is joined to the one before it by a hairline, so a phrase reads as one
+// line; a phrase start breaks it.
+const VOCAL_COLOR = FRET_COLORS[3];
+const VOCAL_DEEP = "#2c6fbf";
+const ONSET_SLOTS = 12;
+// The longest silence a phrase's line still crosses, in seconds.
+const VOCAL_LINK_GAP = 1.2;
+
+function vocalGeometry(L) {
+  const H = L.laneH * 5;
+  // a dash, not a bead: a thin bar where the row is narrow (about 4px at the
+  // app's board width), growing with the row up to a chunkier one
+  const h = Math.max(3.5, Math.min(7.5, H * 0.075, 4.4 + (L.rowW - 700) / 125));
+  const pad = h / 2 + 3;
+  const { lo, hi } = L.range;
+  const k = (H - 2 * pad) / Math.max(1, hi - lo);
+  return {
+    H,
+    h,
+    // a bar never gets shorter than this, so a short note is a horizontal dash
+    // and never a dot: over twice its height on a thin bar, about its height on
+    // a chunky one
+    minW: Math.max(4, Math.round(h * (2.3 - 1.3 * clamp01((h - 4) / 3.5)))),
+    // chunky bars carry a bevel and a faint division between same-pitch
+    // neighbours; thin ones stay flat and run on as one line
+    chunky: h >= 6,
+    pad,
+    yOf: (row, pitch) => row.y + pad + (hi - Math.max(lo, Math.min(hi, pitch))) * k,
+    mid: (row) => row.y + H / 2,
+  };
+}
+
+// Where a note sits, in the rows it crosses: [{ row, x0, x1, y }].
+function vocalSpans(L, G, score, beat, note) {
+  const [pos, pitch, length, kind] = note;
+  const t0 = beatTime(score, beat + pos / 48);
+  const t1 = beatTime(score, beat + (pos + (kind === 3 ? ONSET_SLOTS : length)) / 48);
+  const spans = [];
+  eachSpan(L, t0, Math.max(t1, t0 + 1e-3), (row, x0, x1) => {
+    const y = kind >= 2 ? G.mid(row) : G.yOf(row, pitch);
+    // half a pixel short of its end on a chunky bar, where two notes on one
+    // pitch keep a faint division; never past the row
+    spans.push({ row, x0, x1: Math.max(x0 + 2, Math.min(Math.max(x1 - (G.chunky ? 0.5 : 0), x0 + G.minW), L.gutter + L.rowW + 3)), y });
+  });
+  return spans;
+}
+
+// The pitched note before notes[index]: earlier in this beat, or the nearest
+// earlier beat with any. Null when it isn't known yet (that beat isn't set).
+function vocalBefore(score, beat, index, notes, ghost) {
+  for (let i = index - 1; i >= 0; i -= 1) {
+    if (notes[i][3] <= 1) return { beat, note: notes[i] };
+  }
+  for (let b = beat - 1; b >= Math.max(0, beat - 8); b -= 1) {
+    const list = (ghost && score.ghosts[b]?.[0]) || score.notes[b];
+    if (!list) return null;
+    if (list.length) {
+      const last = list[list.length - 1];
+      return last[3] <= 1 ? { beat: b, note: last } : null;
+    }
+  }
+  return null;
+}
+
+// What joins a pitched note to the one before it, inside a phrase: a slide's
+// stroke gliding to its pitch (thinner than a note, nearly the bar's color), or
+// a hairline from the end of one bar to the start of the next. Drawn under the
+// bars.
+function drawVocalLink(ctx, L, G, score, beat, note, before, scale) {
+  const from = vocalSpans(L, G, score, before.beat, before.note).pop();
+  const to = vocalSpans(L, G, score, beat, note)[0];
+  if (!from || !to || from.row !== to.row) return;
+  const endT = beatTime(score, before.beat + (before.note[0] + before.note[2]) / 48);
+  const startT = beatTime(score, beat + note[0] / 48);
+  if (startT - endT > VOCAL_LINK_GAP) return;
+  const slide = note[3] === 1;
+  // the same pitch again, touching: one line (a chunky bar keeps a faint
+  // division, a thin one runs on with none)
+  if (!slide && scale >= 0.99 && before.note[3] === 0 && note[3] === 0 && before.note[1] === note[1] && to.x0 - from.x1 < (G.chunky ? 3 : 4)) {
+    const hh = G.h;
+    const x = Math.max(L.gutter, Math.min(from.x1, to.x0) - 2);
+    const w = Math.max(from.x1, to.x0) + 2 - x;
+    if (!G.chunky) {
+      ctx.fillStyle = VOCAL_COLOR;
+      ctx.fillRect(x, to.y - hh / 2, w, hh);
+      return;
+    }
+    const rim = 1;
+    ctx.fillStyle = VOCAL_DEEP;
+    ctx.fillRect(x, to.y - hh / 2, w, hh);
+    ctx.fillStyle = VOCAL_COLOR;
+    ctx.fillRect(x, to.y - hh / 2, w, hh - rim);
+    ctx.fillStyle = "rgba(20,40,90,0.3)";
+    ctx.fillRect(to.x0 - 0.25, to.y - hh / 2 + 0.5, 0.75, hh - 1);
+    return;
+  }
+  const endX = Math.min(from.x1, timeX(L, endT).x);
+  // a bigger jump takes a longer glide, so it bends instead of standing upright
+  const lead = slide ? Math.min(22, 7 + Math.abs(to.y - from.y) * 0.4) : 2;
+  // (never from before the note it leaves, so two quick slides don't cross)
+  const xs = Math.max(L.gutter, from.x0, Math.min(endX, to.x0 - lead));
+  const xe = to.x0 + (slide ? G.h / 2 : 0);
+  const mx = (xs + xe) / 2;
+  ctx.lineCap = "round";
+  if (slide) {
+    ctx.lineWidth = Math.max(1.5, G.h * 0.36) * scale;
+    ctx.strokeStyle = shade(VOCAL_COLOR, 0.1, 0.95);
+  } else {
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = tint(VOCAL_COLOR, 0.55 * scale);
+  }
+  ctx.beginPath();
+  ctx.moveTo(xs, from.y);
+  ctx.bezierCurveTo(mx, from.y, mx, to.y, xe, to.y);
+  ctx.stroke();
+}
+
+// A note's bar: a crisp dash with a small corner. It grows from its left end
+// (its height holds, so a note springing in is a dash, never a dot); on a chunky
+// bar sung notes get a darker lower edge and a bright top edge, a thin bar is
+// flat, a slide's bar is a lighter shade, and talky and onset notes are quiet
+// and flat. `look`: "ghost" a proposal (a faint thin dash), "old" what a
+// revision lifted out (flat, thinner, a trace of what was there).
+function vocalBar(ctx, x, y, w, h, kind, scale, look = null, chunky = false) {
+  const thin = look === "ghost" ? 0.75 : look === "old" ? 0.7 : 1;
+  const hh = h * thin * (0.8 + 0.2 * Math.min(1, scale));
+  const ww = Math.max(hh * 2, w * clamp01(scale));
+  const y0 = y - hh / 2;
+  const r = Math.min(look === "ghost" ? 1 : 1.75, hh * 0.35);
+  if (look || kind >= 2) {
+    ctx.fillStyle = kind >= 2 && !look ? tint(VOCAL_COLOR, 0.45) : VOCAL_COLOR;
+    ctx.beginPath();
+    ctx.roundRect(x, y0, ww, hh, r);
+    ctx.fill();
+    return;
+  }
+  const slide = kind === 1;
+  if (!chunky) {
+    ctx.fillStyle = slide ? lighter(VOCAL_COLOR, 0.2) : VOCAL_COLOR;
+    ctx.beginPath();
+    ctx.roundRect(x, y0, ww, hh, r);
+    ctx.fill();
+    return;
+  }
+  ctx.fillStyle = VOCAL_DEEP;
+  ctx.beginPath();
+  ctx.roundRect(x, y0, ww, hh, r);
+  ctx.fill();
+  ctx.fillStyle = slide ? lighter(VOCAL_COLOR, 0.2) : VOCAL_COLOR;
+  ctx.beginPath();
+  ctx.roundRect(x, y0, ww, hh - 1, r);
+  ctx.fill();
+  // a bright top edge: a little body, still crisp
+  if (ww > r * 3) {
+    ctx.fillStyle = lighter(VOCAL_COLOR, 0.28);
+    ctx.fillRect(x + r, y0, ww - r * 2, 1);
+  }
+}
+
+// `ghost`: true for a proposal, "old" for what a revision lifted out.
+function drawVocalNotes(ctx, L, score, beat, notes, scale = 1, ghost = false) {
+  const G = vocalGeometry(L);
+  const look = ghost === "old" ? "old" : ghost ? "ghost" : null;
+  if (!look) {
+    notes.forEach((note, i) => {
+      if (note[3] > 1 || note[4]) return;
+      const before = vocalBefore(score, beat, i, notes, ghost);
+      if (before) drawVocalLink(ctx, L, G, score, beat, note, before, scale);
+    });
+  }
+  for (const note of notes) {
+    for (const span of vocalSpans(L, G, score, beat, note)) {
+      vocalBar(ctx, span.x0, span.y, span.x1 - span.x0, G.h, note[3], scale, look, G.chunky);
+    }
+  }
+}
+
+// A lock-in's burn: the dashes again in a hot shade (the same bars, the same
+// height), which cools away, so the note reads as brightening in place.
+function drawVocalHot(ctx, L, score, beat, notes, alpha, color, scale = 1) {
+  const G = vocalGeometry(L);
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = lighter(color || VOCAL_COLOR, 0.7);
+  ctx.beginPath();
+  for (const note of notes) {
+    for (const span of vocalSpans(L, G, score, beat, note)) {
+      const hh = (note[3] >= 2 ? G.h * 0.8 : G.h) * (0.8 + 0.2 * Math.min(1, scale));
+      const ww = Math.max(hh * 2, (span.x1 - span.x0) * clamp01(scale));
+      ctx.roundRect(span.x0, span.y - hh / 2, ww, hh, Math.min(1.75, hh * 0.35));
+    }
+  }
+  ctx.fill();
+  ctx.globalAlpha = 1;
+}
+
+// A note's syllable, just under its bar, unless it would run into the one
+// before it on the row (ends: each row's last syllable's right edge).
+const WORD_COLOR = "rgba(232,236,250,0.74)";
+function syllablePlace(L, G, score, slot, note) {
+  const span = vocalSpans(L, G, score, 0, [slot, note[1], note[2], note[3]])[0];
+  return span && { x: span.x0, y: Math.min(span.y + G.h / 2 + 2, span.row.y + G.H - 9), row: span.row.index };
+}
+function drawSyllable(ctx, L, G, score, slot, note, word, ends, font) {
+  const text = String(word || "").trim();
+  if (!text || note[3] === 1) return;
+  const place = syllablePlace(L, G, score, slot, note);
+  if (!place) return;
+  ctx.font = `600 9px ${font}`;
+  const w = ctx.measureText(text).width;
+  const end = ends.get(place.row) ?? -Infinity;
+  if (place.x < end + 3 || place.x + w > L.gutter + L.rowW + 6) return;
+  ends.set(place.row, place.x + w);
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
+  ctx.fillStyle = WORD_COLOR;
+  ctx.fillText(text, place.x, place.y);
+}
+
+// The words a segment's model has written so far, typed inside its band:
+// wrapped over the band's rows, the latest kept when they don't all fit, and
+// a caret after the last letter while it is still typing.
+function wrapWords(ctx, text, widths) {
+  const words = String(text || "").replace(/\s*\n\s*/g, " / ").split(/\s+/).filter(Boolean);
+  const fit = (from) => {
+    const lines = [];
+    let slot = 0;
+    let line = "";
+    for (let i = from; i < words.length; i += 1) {
+      const tryLine = line ? `${line} ${words[i]}` : words[i];
+      if (ctx.measureText(tryLine).width <= widths[slot] || !line) {
+        line = tryLine;
+        continue;
+      }
+      lines.push(line);
+      slot += 1;
+      if (slot >= widths.length) return null;
+      line = words[i];
+    }
+    if (line) lines.push(line);
+    return lines;
+  };
+  for (let from = 0; from < words.length; from += 1) {
+    const lines = fit(from);
+    if (lines) return lines;
+  }
+  return [];
+}
+
+function drawTypedWords(ctx, L, score, from, to, text, alpha, caret, font, cache) {
+  const lineH = 13;
+  const spans = [];
+  eachSpan(L, beatTime(score, from), beatTime(score, to), (row, x0, x1) => spans.push({ row, x0, x1 }));
+  const perRow = Math.max(1, Math.floor((L.laneH * 5 - 10) / lineH));
+  const slots = [];
+  for (const span of spans) {
+    if (span.x1 - span.x0 < 30) continue;
+    for (let i = 0; i < perRow; i += 1) slots.push({ span, i, w: span.x1 - span.x0 - 14 });
+  }
+  if (!slots.length) return;
+  ctx.font = `500 11px ${font}`;
+  const key = `${text}|${slots.map((slot) => Math.round(slot.w)).join(",")}`;
+  if (cache.key !== key) {
+    cache.key = key;
+    cache.lines = wrapWords(ctx, text, slots.map((slot) => slot.w));
+  }
+  const lines = cache.lines;
+  ctx.globalAlpha = alpha;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
+  ctx.fillStyle = INK;
+  let endX = null;
+  lines.forEach((line, i) => {
+    const { span, i: j } = slots[i];
+    const x = span.x0 + 7;
+    const y = span.row.y + 5 + j * lineH;
+    ctx.fillText(line, x, y);
+    endX = { x: x + ctx.measureText(line).width + 2, y };
+  });
+  if (caret && caret > 0.5) {
+    const at = endX || { x: slots[0].span.x0 + 7, y: slots[0].span.row.y + 5 };
+    ctx.fillRect(at.x, at.y, 1.5, 11);
+  }
+  ctx.globalAlpha = 1;
+}
+
 // Soft light around notes: a blurred dot per color, drawn once and stretched
 // over each note head with "lighter", so it reads as the note glowing.
 const glowSprites = new Map();
@@ -546,6 +877,22 @@ function drawBeatGlow(ctx, L, score, beat, notes, amount, spread = 0, color = nu
         if (pads & (1 << lane)) ctx.drawImage(glowSprite(color || DRUM_COLORS[lane]), x - w / 2, G.padY(row, lane) - h / 2, w, h);
       }
     }
+    ctx.globalAlpha = 1;
+    return;
+  }
+  if (score.instrument === "vocals") {
+    const G = vocalGeometry(L);
+    // bars are thin and many: a flat halo hugging each dash, never a round glow
+    ctx.globalAlpha = Math.min(1, amount) * 0.3;
+    ctx.fillStyle = color || VOCAL_COLOR;
+    ctx.beginPath();
+    const pad = 1.25 + 1.5 * spread;
+    for (const note of notes) {
+      for (const span of vocalSpans(L, G, score, beat, note)) {
+        ctx.roundRect(span.x0 - pad, span.y - G.h / 2 - pad, Math.max(G.h * 2, span.x1 - span.x0) + pad * 2, G.h + pad * 2, 2 + pad / 2);
+      }
+    }
+    ctx.fill();
     ctx.globalAlpha = 1;
     return;
   }
@@ -655,6 +1002,13 @@ function drawCaret(ctx, L, pos) {
   ctx.fill();
 }
 
+// When the board's last syllable glide ends (performance.now() time; 0 with
+// none): a run that ends mid-glide keeps its board until then.
+export function glideEndsAt(score) {
+  const glide = score?.glide;
+  return glide ? glide.at + GLIDE_SPREAD_MS + GLIDE_MS + POP_MS : 0;
+}
+
 export default function LiveScore({ map, score = null, writer = false, part = "guitar", leaving = false }) {
   const wrapRef = useRef(null);
   const canvasRef = useRef(null);
@@ -723,6 +1077,23 @@ export default function LiveScore({ map, score = null, writer = false, part = "g
     let shown = [];
     let pops = [];
     let scoreOf = null;
+    // Which beats' notes are drawn into the notes layer (a vocal slide's line
+    // needs the note before it), and a vocal run's pitch range: the shown one
+    // eases toward the target it has to cover.
+    let baked = [];
+    let range = { lo: 55, hi: 70, target: null, at: 0, seen: null };
+    let rangeMoving = false;
+    // The vocal language model's board: each row's last syllable (so they
+    // don't run together), the band (where it was, for its move), the typed
+    // words' wrap, the caret, and the notes gliding to the aligner's places.
+    let wordEnds = new Map();
+    let band = null;
+    const typed = { key: "", lines: [] };
+    let caretAt = null;
+    let glideOf = null;
+    // the segments whose syllables are moving: { moves, fresh, from, to, at,
+    // freshAt }
+    let glides = [];
 
     const resetScore = () => {
       if (!L) return;
@@ -732,7 +1103,13 @@ export default function LiveScore({ map, score = null, writer = false, part = "g
       ghostsAt = -Infinity;
       oldOf = null;
       shown = [];
+      baked = [];
       pops = [];
+      wordEnds = new Map();
+      band = null;
+      caretAt = null;
+      glideOf = null;
+      glides = [];
     };
 
     const rebuild = (current, W, H, dpr) => {
@@ -742,6 +1119,7 @@ export default function LiveScore({ map, score = null, writer = false, part = "g
       canvas.style.width = `${W}px`;
       canvas.style.height = `${H}px`;
       L = layoutRows(current.seconds, W, H, writerRef.current ? TRACK : 0, partRef.current);
+      L.range = range;
       base = newLayer(canvas, dpr);
       drawBase(base.ctx, L, font);
       mix = newLayer(canvas, dpr);
@@ -782,11 +1160,131 @@ export default function LiveScore({ map, score = null, writer = false, part = "g
       ctx.globalAlpha = 1;
     };
 
+    // Draws a beat's notes into the notes layer. A vocal slide's line comes out
+    // of the note before it, so a beat that lands after the beat following it
+    // draws that line too.
+    const vocalRun = (s) => s.instrument === "vocals";
+
+    const bake = (s, b, list, withWords = true) => {
+      drawBeatNotes(notes.ctx, L, s, b, list);
+      baked[b] = true;
+      if (s.instrument !== "vocals") return;
+      const words = withWords && s.words?.[b];
+      if (words) {
+        const G = vocalGeometry(L);
+        list.forEach((note, i) => drawSyllable(notes.ctx, L, G, s, b * 48 + note[0], note, words[i], wordEnds, uiFont));
+      }
+      for (let next = b + 1; next < Math.min(s.nBeats, b + 9); next += 1) {
+        const after = s.notes[next];
+        if (!after) break;
+        if (!after.length) continue;
+        if (baked[next] && after[0][3] <= 1 && !after[0][4]) {
+          const prev = vocalBefore(s, next, 0, after, false);
+          if (prev?.beat === b) drawVocalLink(notes.ctx, L, vocalGeometry(L), s, next, after[0], prev, 1);
+        }
+        break;
+      }
+    };
+
+    // The proposals, on their layers: faint, the unsure ones shimmering, the
+    // changed ones flashing.
+    const paintGhosts = (s) => {
+      for (const layer of [ghosts, fresh, ...shimmer]) layer.ctx.clearRect(0, 0, L.W, L.H);
+      for (let b = 0; b < s.nBeats; b += 1) {
+        const ghost = s.ghosts[b];
+        if (!ghost || !ghost[0].length) continue;
+        // the surer the model is of a proposal, the more it shows
+        // (a vocal board stays calm: no shimmer, fainter proposals)
+        const quiet = vocalRun(s);
+        const unsure = !reduced && !quiet && ghost[1] < UNSURE;
+        const ctx = unsure ? shimmer[((b * 2654435761) >>> 0) % 3].ctx : ghosts.ctx;
+        const sure = Math.exp(Math.max(-4, ghost[1]));
+        ctx.globalAlpha = quiet ? 0.4 + 0.3 * sure : 0.16 + 0.34 * sure;
+        drawBeatNotes(ctx, L, s, b, ghost[0], 0.82, true);
+        ctx.globalAlpha = 1;
+        if (s.ghostChangedAt[b] === s.stepAt) drawBeatNotes(fresh.ctx, L, s, b, ghost[0], 0.82, true);
+      }
+    };
+
+    // Everything baked, drawn again (a vocal run's pitch range moved).
+    const repaintVocals = (s) => {
+      const waiting = new Set(pops.filter((pop) => !pop.baked).map((pop) => pop.beat));
+      notes.ctx.clearRect(0, 0, L.W, L.H);
+      old.ctx.clearRect(0, 0, L.W, L.H);
+      baked = [];
+      wordEnds = new Map();
+      for (let b = 0; b < s.nBeats; b += 1) {
+        // where syllables are gliding, the notes already there stay baked (the
+        // added ones and the syllables are drawn each frame)
+        const glide = glides.find((item) => b >= item.from && b < item.to);
+        if (glide) {
+          const list = shown[b]?.filter((note, i) => !glide.freshAt.has(`${b}:${i}`));
+          if (list?.length) bake(s, b, list, false);
+          continue;
+        }
+        if (shown[b] && !waiting.has(b)) bake(s, b, shown[b]);
+        if (s.prev[b]?.length) drawBeatNotes(old.ctx, L, s, b, s.prev[b], 1, vocalRun(s) && "old");
+      }
+      paintGhosts(s);
+    };
+
+    // A vocal run's pitch range follows what is sung so far, eased; it only
+    // moves once the fit is a couple of semitones off, so it doesn't fidget.
+    const readRange = (s, instant) => {
+      if (range.seen && range.seen[0] === s.notes && range.seen[1] === s.ghosts) return;
+      range.seen = [s.notes, s.ghosts];
+      const fit = vocalPitchRange(s);
+      if (!fit) return;
+      const had = range.target;
+      if (had && !instant && Math.abs(fit[0] - had[0]) < 2 && Math.abs(fit[1] - had[1]) < 2) return;
+      range.target = fit;
+      if (!had || instant) {
+        range.lo = fit[0];
+        range.hi = fit[1];
+        range.at = 0;
+      }
+    };
+
+    const easeRange = (s, t) => {
+      rangeMoving = false;
+      if (!range.target) return;
+      const dt = Math.min(100, Math.max(0, t - (range.at || t)));
+      range.at = t;
+      const [tlo, thi] = range.target;
+      if (Math.abs(range.lo - tlo) < 0.02 && Math.abs(range.hi - thi) < 0.02) {
+        if (range.lo !== tlo || range.hi !== thi) {
+          range.lo = tlo;
+          range.hi = thi;
+          repaintVocals(s);
+        }
+        return;
+      }
+      const k = reduced ? 1 : 1 - Math.exp(-dt / 140);
+      range.lo += (tlo - range.lo) * k;
+      range.hi += (thi - range.hi) * k;
+      rangeMoving = true;
+      repaintVocals(s);
+    };
+
     // Bakes a beat's notes; a redraw takes notes away, so it repaints the layer.
     const readScore = (s, t, instant) => {
       if (scoreOf !== s.beatTimes) {
         scoreOf = s.beatTimes;
         resetScore();
+        range = { lo: 55, hi: 70, target: null, at: 0, seen: null };
+        L.range = range;
+      }
+      if (s.instrument === "vocals") readRange(s, instant);
+      // The aligner's places: the syllables glide there (drawn each frame), then
+      // bake where they landed.
+      if (s.glide && glideOf !== s.glide) {
+        glideOf = s.glide;
+        shown = s.notes.slice();
+        pops = [];
+        // a segment placed again before its last glide ended takes its place
+        glides = glides.filter((item) => item.to <= s.glide.from || item.from >= s.glide.to);
+        if (!instant && !reduced) glides.push({ ...s.glide, freshAt: new Set(s.glide.fresh.map((note) => `${note.beat}:${note.i}`)) });
+        repaintVocals(s);
       }
       let removed = shown.length !== s.nBeats;
       if (removed) shown = new Array(s.nBeats).fill(null);
@@ -795,10 +1293,12 @@ export default function LiveScore({ map, score = null, writer = false, part = "g
       }
       if (removed) {
         notes.ctx.clearRect(0, 0, L.W, L.H);
+        baked = [];
         pops = [];
+        wordEnds = new Map();
         for (let b = 0; b < s.nBeats; b += 1) {
           shown[b] = s.notes[b] && (shown[b] || instant) ? s.notes[b] : null;
-          if (shown[b]) drawBeatNotes(notes.ctx, L, s, b, shown[b]);
+          if (shown[b]) bake(s, b, shown[b]);
         }
       }
       // This step's beats lock in one after another, the surest first,
@@ -807,7 +1307,7 @@ export default function LiveScore({ map, score = null, writer = false, part = "g
       for (let b = 0; b < s.nBeats; b += 1) {
         if (!s.notes[b] || shown[b] === s.notes[b]) continue;
         shown[b] = s.notes[b];
-        if (instant) drawBeatNotes(notes.ctx, L, s, b, s.notes[b]);
+        if (instant) bake(s, b, s.notes[b]);
         else landed.push(b);
       }
       if (landed.length) {
@@ -820,25 +1320,14 @@ export default function LiveScore({ map, score = null, writer = false, part = "g
       if (oldOf !== s.prev) {
         oldOf = s.prev;
         old.ctx.clearRect(0, 0, L.W, L.H);
-        for (let b = 0; b < s.nBeats; b += 1) if (s.prev[b]?.length) drawBeatNotes(old.ctx, L, s, b, s.prev[b]);
+        for (let b = 0; b < s.nBeats; b += 1) if (s.prev[b]?.length) drawBeatNotes(old.ctx, L, s, b, s.prev[b], 1, vocalRun(s) && "old");
       }
       if (ghostsOf !== s.ghosts) {
         ghostsOf = s.ghosts;
         [ghosts, oldGhosts] = [oldGhosts, ghosts];
         ghostsAt = instant ? -Infinity : t;
         freshAt = instant ? -Infinity : t;
-        for (const layer of [ghosts, fresh, ...shimmer]) layer.ctx.clearRect(0, 0, L.W, L.H);
-        for (let b = 0; b < s.nBeats; b += 1) {
-          const ghost = s.ghosts[b];
-          if (!ghost || !ghost[0].length) continue;
-          // the surer the model is of a proposal, the more it shows
-          const unsure = !reduced && ghost[1] < UNSURE;
-          const ctx = unsure ? shimmer[((b * 2654435761) >>> 0) % 3].ctx : ghosts.ctx;
-          ctx.globalAlpha = 0.16 + 0.34 * Math.exp(Math.max(-4, ghost[1]));
-          drawBeatNotes(ctx, L, s, b, ghost[0], 0.82, true);
-          ctx.globalAlpha = 1;
-          if (s.ghostChangedAt[b] === s.stepAt) drawBeatNotes(fresh.ctx, L, s, b, ghost[0], 0.82, true);
-        }
+        paintGhosts(s);
       }
     };
 
@@ -874,6 +1363,122 @@ export default function LiveScore({ map, score = null, writer = false, part = "g
       ? (current.gridFinal ? current.seconds : current.beatReached)
       : progressAt(current.beat, t) * current.seconds);
 
+    // The vocal language model's segment: a band over the stretch it hears
+    // (moving from the last one, breathing while it listens), the words it
+    // writes typed inside, fading once the notes come, and while it writes
+    // notes a caret easing beat to beat.
+    const drawLm = (ctx, s, t, instant) => {
+      const { lm } = s;
+      const segment = lm.segments[lm.index];
+      // (the band leaves once the aligner has placed the last segment)
+      const placed = s.glide && segment && s.glide.from === segment[0] && s.glide.to === segment[1];
+      const active = segment && !placed && ["listen", "words", "draft", "align"].includes(s.phase);
+      if (!active) {
+        band = null;
+        caretAt = null;
+        return;
+      }
+      const [from, to] = segment;
+      if (!band || band.index !== lm.index) {
+        const was = band && !instant && !reduced ? band.now : null;
+        band = { index: lm.index, from: was ? was[0] : from, to: was ? was[1] : to, at: t, now: [from, to] };
+      }
+      const move = easeOut(clamp01((t - band.at) / BAND_MOVE_MS));
+      const a = lerp(band.from, from, move);
+      const b = lerp(band.to, to, move);
+      band.now = [a, b];
+      const retry = lm.stage === "retry-lines" || lm.stage === "retry-notes";
+      const breath = s.phase === "listen" && !reduced ? 0.5 + 0.5 * Math.sin(((t - lm.stageAt) / BREATH_MS) * 2 * Math.PI - Math.PI / 2) : 0;
+      const fill = (s.phase === "align" ? 0.05 : 0.07) + 0.06 * breath + (retry ? 0.04 : 0);
+      const stroke = 0.4 + 0.3 * breath + (retry ? 0.25 : 0);
+      eachSpan(L, beatTime(s, a), beatTime(s, b), (row, x0, x1) => {
+        ctx.beginPath();
+        ctx.roundRect(x0, row.y - 2, x1 - x0, L.laneH * 5 + 4, 6);
+        ctx.fillStyle = `rgba(${REDRAW_COLOR},${fill})`;
+        ctx.fill();
+        ctx.strokeStyle = `rgba(${REDRAW_COLOR},${stroke})`;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      });
+      // the words: full while they are written, fading as the notes land
+      const text = lm.lines[lm.index] || "";
+      if (text && move >= 1 && s.phase !== "align") {
+        const fade = s.phase === "draft" ? 1 - clamp01((t - lm.stageAt) / WORDS_FADE_MS) * 0.82 : 1;
+        const blink = s.phase === "words" && !reduced ? (((t - (lm.linesAt || 0)) % CARET_BLINK_MS) < CARET_BLINK_MS / 2 ? 1 : 0) : 0;
+        drawTypedWords(ctx, L, s, from, to, text, 0.9 * fade, blink, uiFont, typed);
+      }
+      // the caret where the notes are being written
+      if (s.phase === "draft") {
+        const target = Math.max(from, Math.min(to, lm.beat));
+        caretAt = caretAt == null || instant || reduced ? target : caretAt + (target - caretAt) * 0.25;
+        if (Math.abs(caretAt - target) < 0.01) caretAt = target;
+        drawCaret(ctx, L, beatTime(s, caretAt) / mapRef.current.seconds);
+      } else {
+        caretAt = null;
+      }
+    };
+
+    // The syllables moving to the notes the aligner heard them on, left to
+    // right through each segment as it's placed: each one hops along to its
+    // new note, lit while it moves, which brightens as it lands; a note the
+    // aligner added pops in under it. Then the segment bakes where it landed.
+    const drawGlide = (ctx, s, t, glide) => {
+      const G = vocalGeometry(L);
+      const { moves, fresh, from, to, at } = glide;
+      const first = from * 48;
+      const span = Math.max(1, (to - from) * 48);
+      const startOf = (slot) => at + (clamp01((slot - first) / span)) * GLIDE_SPREAD_MS;
+      const noteOf = (n) => [n.slot, n.pitch, n.length, n.kind, 0];
+      let moving = false;
+      for (const n of fresh) {
+        const k = clamp01((t - startOf(n.slot) - GLIDE_MS * 0.6) / POP_MS);
+        if (k < 1) moving = true;
+        if (k <= 0) continue;
+        const scale = 0.4 + 0.6 * easeOutBack(k);
+        for (const item of vocalSpans(L, G, s, 0, noteOf(n))) {
+          vocalBar(ctx, item.x0, item.y, item.x1 - item.x0, G.h, n.kind, scale, null, G.chunky);
+        }
+        drawVocalHot(ctx, L, s, 0, [noteOf(n)], 0.85 * (1 - k) ** 2, REDRAW_HEX, scale);
+      }
+      ctx.font = `600 9px ${uiFont}`;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      const ends = new Map();
+      for (const { text, from: src0, to: dest0 } of moves) {
+        const word = text.trim();
+        const dest = syllablePlace(L, G, s, dest0.slot, noteOf(dest0));
+        if (!word || dest0.kind === 1 || !dest) continue;
+        const src = (src0 && syllablePlace(L, G, s, src0.slot, noteOf(src0))) || dest;
+        const moved = src.x !== dest.x || src.y !== dest.y;
+        const start = startOf(Math.min(src0 ? src0.slot : dest0.slot, dest0.slot));
+        const p = clamp01((t - start) / GLIDE_MS);
+        const landed = t - start - GLIDE_MS;
+        if (p < 1 || (moved && landed < POP_MS)) moving = true;
+        if (!moved || p >= 1 || p <= 0) {
+          // at rest: the same overlap rule as a baked syllable
+          const rest = p >= 1 ? dest : src;
+          const w = ctx.measureText(word).width;
+          const end = ends.get(rest.row) ?? -Infinity;
+          if (rest.x < end + 3 || rest.x + w > L.gutter + L.rowW + 6) continue;
+          ends.set(rest.row, rest.x + w);
+          ctx.fillStyle = WORD_COLOR;
+          ctx.fillText(word, rest.x, rest.y);
+          if (moved && landed >= 0 && landed < POP_MS) drawVocalHot(ctx, L, s, 0, [noteOf(dest0)], 0.7 * (1 - landed / POP_MS) ** 2, REDRAW_HEX);
+          continue;
+        }
+        const e = p * p * (3 - 2 * p);
+        const hop = Math.min(12, 4 + Math.abs(dest.x - src.x) * 0.15) * Math.sin(Math.PI * e);
+        ctx.fillStyle = REDRAW_HEX;
+        ctx.fillText(word, lerp(src.x, dest.x, e), lerp(src.y, dest.y, e) - hop);
+      }
+      return moving;
+    };
+    const drawGlides = (ctx, s, t) => {
+      const before = glides.length;
+      glides = glides.filter((glide) => drawGlide(ctx, s, t, glide));
+      if (glides.length !== before) repaintVocals(s);
+    };
+
     const tick = (t) => {
       frame = requestAnimationFrame(tick);
       const current = mapRef.current;
@@ -883,12 +1488,12 @@ export default function LiveScore({ map, score = null, writer = false, part = "g
       const fadingIn = t - (current.mixAt ?? -1e9) < MIX_FADE_MS;
       const s = scoreRef.current?.nBeats ? scoreRef.current : null;
       const warm = current.phase === "warm" && !reduced && (!s || s.phase === "loading");
-      const working = Boolean(s) && ["layout", "check", "redraw", "draft"].includes(s.phase);
-      const busy = hushActive.length || pops.length || t - ghostsAt < GHOST_MS || t - freshAt < FRESH_MS || (quietAt !== null && !quietDone);
+      const working = Boolean(s) && ["layout", "check", "redraw", "draft", ...LM_WORKING].includes(s.phase);
+      const busy = hushActive.length || pops.length || rangeMoving || glides.length || t - ghostsAt < GHOST_MS || t - freshAt < FRESH_MS || (quietAt !== null && !quietDone);
       const moving = busy || working;
       if (!dirty && !splitting && !beating && !fadingIn && !warm && !moving && !barsActive.length && !ticksActive.length && t > windowBusyUntil && current.updatedAt === last.updatedAt && (s?.updatedAt ?? 0) === last.scoreAt) return;
       // Between passes only the glow and shimmer move: 30 frames a second is plenty.
-      const calm = !busy && !splitting && !beating && !barsActive.length && !ticksActive.length && s && (s.phase === "draft" || s.phase === "redraw");
+      const calm = !busy && !splitting && !beating && !barsActive.length && !ticksActive.length && s && ["draft", "redraw", ...LM_WORKING].includes(s.phase);
       if (t - last.t < (drawCost > COSTLY_DRAW_MS || calm ? SLOW_FRAME_MS : FRAME_MS) - 2) return;
       const drawStart = performance.now();
       last = { t, updatedAt: current.updatedAt, scoreAt: s?.updatedAt ?? 0 };
@@ -938,6 +1543,7 @@ export default function LiveScore({ map, score = null, writer = false, part = "g
         : s.written;
       if (s) {
         readScore(s, t, instant);
+        if (s.instrument === "vocals") easeRange(s, t);
         const upTo = s.phase === "loading" ? 0 : laying ? caretBeat : s.nBeats;
         const nextKey = `${Math.floor(upTo)}|${s.stars?.length || 0}`;
         if (nextKey !== structureKey) {
@@ -1107,7 +1713,7 @@ export default function LiveScore({ map, score = null, writer = false, part = "g
         }
         // Checking: a thin line scans the song, again and again until the check
         // is in, and the notes it passes light up behind it.
-        if (s.phase === "check") {
+        if (s.phase === "check" || s.phase === "hear" || s.phase === "language") {
           const p = reduced ? clamp01((t - s.phaseAt) / SWEEP_MS) : ((t - s.phaseAt) % CHECK_LOOP_MS) / CHECK_LOOP_MS;
           const x = L.gutter + p * L.rowW;
           const trail = Math.min(90, L.rowW * 0.08);
@@ -1138,13 +1744,16 @@ export default function LiveScore({ map, score = null, writer = false, part = "g
             ctx.fillRect(x - 0.75, row.y, 1.5, L.laneH * 5);
           }
         }
+        if (s.lm) drawLm(ctx, s, t, instant);
         // What a revision took away, lifted out and faint; this pass's
         // proposals, the unsure ones shimmering and the changed ones flashing;
         // the notes.
         px(() => {
           const lift = reduced || !s.redraw ? 1 : easeOut(clamp01((t - s.redraw.at) / LIFT_MS));
-          ctx.globalAlpha = 0.2 + 0.8 * (1 - lift);
-          ctx.drawImage(old.canvas, 0, -Math.sin(Math.PI * lift) * L.laneH * 0.35 * dpr);
+          // (vocal notes fade to a faint trace where they were, they don't rise)
+          const trace = vocalRun(s);
+          ctx.globalAlpha = trace ? 0.3 + 0.7 * (1 - lift) : 0.2 + 0.8 * (1 - lift);
+          ctx.drawImage(old.canvas, 0, trace ? 0 : -Math.sin(Math.PI * lift) * L.laneH * 0.35 * dpr);
           const fade = reduced ? 1 : clamp01((t - ghostsAt) / GHOST_MS);
           if (fade < 1) {
             ctx.globalAlpha = 1 - fade;
@@ -1160,7 +1769,7 @@ export default function LiveScore({ map, score = null, writer = false, part = "g
           const flash = reduced ? 0 : 1 - clamp01((t - freshAt) / FRESH_MS);
           if (flash > 0) {
             ctx.globalCompositeOperation = "lighter";
-            ctx.globalAlpha = 0.45 * flash * flash;
+            ctx.globalAlpha = (vocalRun(s) ? 0.25 : 0.45) * flash * flash;
             ctx.drawImage(fresh.canvas, 0, 0);
             ctx.globalCompositeOperation = "source-over";
           }
@@ -1181,7 +1790,7 @@ export default function LiveScore({ map, score = null, writer = false, part = "g
           for (const b of s.next) {
             const ghost = s.ghosts[b];
             if (!ghost || !ghost[0].length) continue;
-            ctx.globalAlpha = 0.25 + 0.6 * g;
+            ctx.globalAlpha = vocalRun(s) ? 0.2 + 0.4 * g : 0.25 + 0.6 * g;
             drawBeatNotes(ctx, L, s, b, ghost[0], 0.82 + 0.12 * g, true);
           }
           ctx.globalAlpha = 1;
@@ -1202,7 +1811,7 @@ export default function LiveScore({ map, score = null, writer = false, part = "g
             return true;
           }
           if (k >= 1 && !pop.baked) {
-            drawBeatNotes(notes.ctx, L, s, pop.beat, pop.notes);
+            bake(s, pop.beat, pop.notes);
             drawBeatNotes(ctx, L, s, pop.beat, pop.notes);
             pop.baked = true;
           } else if (!pop.baked) {
@@ -1218,14 +1827,20 @@ export default function LiveScore({ map, score = null, writer = false, part = "g
             const amount = pop.rewritten === false ? 0.25 : 1;
             ctx.globalCompositeOperation = "lighter";
             drawBeatGlow(ctx, L, s, pop.beat, pop.notes, 0.75 * cool * amount, easeOut(f), pop.rewritten ? REDRAW_HEX : null);
-            ctx.globalAlpha = 0.6 * (1 - f) ** 3 * amount;
-            drawBeatNotes(ctx, L, s, pop.beat, pop.notes);
-            ctx.globalAlpha = 1;
+            if (vocalRun(s)) {
+              ctx.globalCompositeOperation = "source-over";
+              drawVocalHot(ctx, L, s, pop.beat, pop.notes, 0.85 * (1 - f) ** 2 * amount * clamp01(k * 3), pop.rewritten ? REDRAW_HEX : null, k < 1 ? 0.4 + 0.6 * easeOutBack(k) : 1);
+            } else {
+              ctx.globalAlpha = 0.6 * (1 - f) ** 3 * amount;
+              drawBeatNotes(ctx, L, s, pop.beat, pop.notes);
+              ctx.globalAlpha = 1;
+            }
             ctx.globalCompositeOperation = "source-over";
             if (s.instrument === "drums") drawDrumHit(ctx, L, s, pop.beat, pop.notes, f, amount, pop.rewritten ? REDRAW_HEX : null);
           }
           return !pop.baked || f < 1;
         });
+        if (glides.length) drawGlides(ctx, s, t);
         if (laying && caretBeat < s.nBeats) drawCaret(ctx, L, beatTime(s, caretBeat) / current.seconds);
       }
       if (current.phase === "split" && current.split && splitPos < 1) drawCaret(ctx, L, splitPos);

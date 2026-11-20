@@ -226,9 +226,14 @@ function setupWindowSecurity(win) {
   });
 
   const session = win.webContents.session;
-  session.setPermissionCheckHandler(() => false);
-  session.setPermissionRequestHandler((_webContents, _permission, callback) => {
-    callback(false);
+  // Play mode reads drum kits over Web MIDI (notes only, never SysEx). That is
+  // the one permission the app's own page gets; everything else is denied.
+  const appMidi = (permission, webContents, url) =>
+    permission === "midi" && isAllowedNavigationUrl(url || webContents?.getURL?.() || "");
+  session.setPermissionCheckHandler((webContents, permission, _origin, details) =>
+    appMidi(permission, webContents, details?.requestingUrl));
+  session.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    callback(appMidi(permission, webContents, details?.requestingUrl));
   });
 }
 

@@ -4,7 +4,9 @@
 const assert = require("node:assert/strict");
 const { beatsMapEvent, framePower, mixLevels, stemLevels, roundTimes } = require("../engine/lib/onnx/songMap.mjs");
 const { mergeSongMap, progressAt } = require("../src/pages/generate/liveScore.js");
-const { mergeScoreEvent, nextCommitCount, scoreStatus } = require("../src/pages/generate/liveDiffusion.js");
+const { mergeScoreEvent, nextCommitCount, scoreStatus, vocalPitchRange } = require("../src/pages/generate/liveDiffusion.js");
+const { vocalBoardNotes, vocalGrid, NOTE_BASE, SLIDE_BASE, LEN_BASE, PHRASE_TOKEN, ONSET_TOKEN, TALKY_TOKEN } = require("../engine/lib/onnx/vocalTokens.mjs");
+const { POS_BASE } = require("../engine/lib/onnx/chartEventStream.mjs");
 
 const RATE = 100;
 const sine = (length, amp) => Float32Array.from({ length }, (_, i) => amp * Math.sin(i * 0.3));
@@ -200,6 +202,58 @@ assert.equal(mergeSongMap(null, stage("demucs", { downloading: true }), 0).phase
   assert.equal(score.prev[0], null);
 }
 
+// A vocals run's beat: POS [PHRASE] (ONSET | TALKY LEN | NOTE p LEN | SLIDE p LEN)
+// becomes [position, pitch, length, kind (0 sung, 1 slide, 2 talky, 3 onset),
+// phrase start], the way the full grid reads it.
+{
+  const pos = (n) => POS_BASE + n;
+  const sung = (pitch) => NOTE_BASE + pitch - 36;
+  const slide = (pitch) => SLIDE_BASE + pitch - 36;
+  const beat = [pos(0), PHRASE_TOKEN, sung(60), LEN_BASE + 10, pos(24), slide(64), LEN_BASE + 8, pos(36), TALKY_TOKEN, LEN_BASE + 6, pos(44), ONSET_TOKEN];
+  assert.deepEqual(vocalBoardNotes(beat), [
+    [0, 60, 16, 0, 1],
+    [24, 64, 12, 1, 0],
+    [36, 0, 8, 2, 0],
+    [44, 0, 0, 3, 0],
+  ]);
+  // it agrees with the full grid on what each note is, where it starts and how long it lasts
+  const whole = vocalGrid([beat]);
+  assert.deepEqual(whole.map(([slot, length, pitch, kind, phrase]) => [slot, pitch, length, ["sung", "slide", "talky", "onset"].indexOf(kind), phrase ? 1 : 0]), vocalBoardNotes(beat));
+  // a missing length is a beat; a note needs a position; a note cuts the one before it short
+  assert.deepEqual(vocalBoardNotes([pos(10), sung(50)]), [[10, 50, 48, 0, 0]]);
+  assert.deepEqual(vocalBoardNotes([sung(50), LEN_BASE + 3]), []);
+  assert.deepEqual(vocalBoardNotes([pos(0), sung(50), LEN_BASE + 20, pos(10), sung(52), LEN_BASE + 1]), [[0, 50, 10, 0, 0], [10, 52, 2, 0, 0]]);
+  assert.deepEqual(vocalBoardNotes([]), []);
+}
+
+// The score takes a vocals run: the plan keeps the instrument, steps and redraws carry
+// the vocal notes like any others, and the board's pitch range fits what is sung.
+{
+  const beatTimes = Array.from({ length: 9 }, (_, i) => i / 2);
+  let score = mergeScoreEvent(null, { kind: "plan", nBeats: 8, beatTimes, bars: [0, 4], sectionTypes: null, instrument: "vocals" }, 0);
+  assert.equal(score.instrument, "vocals");
+  assert.equal(mergeScoreEvent(null, { kind: "plan", nBeats: 2, beatTimes: [0, 1, 2], bars: [], instrument: "drums" }, 0).instrument, "drums");
+  assert.equal(mergeScoreEvent(null, { kind: "plan", nBeats: 2, beatTimes: [0, 1, 2], bars: [] }, 0).instrument, "guitar");
+  assert.equal(vocalPitchRange(score), null, "nothing sung yet");
+  const a = [[0, 60, 24, 0, 1], [24, 62, 24, 1, 0]];
+  const b = [[0, 0, 24, 2, 0]];
+  const c = [[0, 71, 48, 0, 0]];
+  score = mergeScoreEvent(score, { kind: "step", round: 0, step: 1, total: 2, set: [[0, a], [1, b]], ghosts: [[2, c, -0.4], [3, [[0, 55, 12, 0, 0]], -2]] }, 1);
+  assert.deepEqual(score.notes[0], a);
+  assert.deepEqual(score.notes[1], b);
+  assert.equal(score.noteCount, 3);
+  assert.equal(score.setCount, 2);
+  assert.deepEqual(vocalPitchRange(score), [53, 73], "padded two semitones around 55..71 (talky notes have no pitch)");
+  assert.deepEqual(vocalPitchRange({ notes: [[[0, 60, 12, 0, 0]]], ghosts: [] }), [54, 66], "never narrower than an octave");
+  assert.deepEqual(vocalPitchRange({ notes: [[[0, 0, 12, 3, 0]]], ghosts: [null] }), null);
+  // a changed pitch is a different note, a changed phrase start too
+  score = mergeScoreEvent(score, { kind: "redraw", round: 1, picked: [[0, 2]], repeats: [] }, 2);
+  assert.equal(score.notes[0], null);
+  score = mergeScoreEvent(score, { kind: "step", round: 1, step: 1, total: 1, set: [[0, [[0, 60, 24, 0, 0], a[1]]], [1, b]], ghosts: [] }, 3);
+  assert.equal(score.rewritten[0], true, "a rewrite that only moves the phrase start is a change");
+  assert.equal(score.rewritten[1], false);
+}
+
 // The next step sets what the cosine schedule frees, at least one, and the last sets the rest.
 assert.equal(nextCommitCount(100, 4, 1, 92), 92 - Math.floor(100 * Math.cos(Math.PI / 4)));
 assert.equal(nextCommitCount(100, 4, 3, 10), 10);
@@ -212,6 +266,18 @@ assert.equal(nextCommitCount(100, 4, 1, 0), 0);
   const jobs = require("node:fs").readFileSync(require("node:path").join(__dirname, "../engine/web/jobs.mjs"), "utf8");
   for (const kind of ["mix", "stems", "beats"]) {
     assert.ok(jobs.includes(`type: "song_map", kind: "${kind}"`), `web jobs send the ${kind} map`);
+  }
+}
+
+// The vocals run streams its steps to the board, and its generator asks for the board.
+{
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const pipeline = fs.readFileSync(path.join(__dirname, "../engine/lib/onnx/pipeline.mjs"), "utf8");
+  assert.ok(pipeline.includes("diffusionEvents(onDiffusion, null, vocalBoardNotes, VOCAL_INSTRUMENT)"), "vocals stream board notes");
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "../engine/manifest.json"), "utf8"));
+  for (const generator of manifest.generators.filter((g) => ["drums", "bass", "vocals"].includes(g.capabilities?.instrument))) {
+    assert.equal(generator.capabilities.liveScore, true, `${generator.id} keeps the live board`);
   }
 }
 

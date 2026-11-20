@@ -2,6 +2,7 @@ import {
   descriptorKnobsForGenerator,
   formatNps,
   generatorHasNps,
+  generatorMarksSolos,
   GENERATION_DIFFICULTIES,
   GENERATION_PRESETS,
   NPS_MAX,
@@ -15,6 +16,7 @@ import GenerationProgress from "./GenerationProgress.jsx";
 import StyleFader, { KNOB_COLORS } from "./StyleFader.jsx";
 import { changedSettingsSummary } from "./MoreSettings.jsx";
 import WorkTabs from "./WorkTabs.jsx";
+import { LyricsField } from "./vocals/LyricSets.jsx";
 import { BETA_MODELS, MODEL_FAMILIES, isBetaGenerator } from "../../data/modelFamilies.js";
 import { t } from "../../i18n/index.js";
 import { generatorDifficultyIds } from "../../services/projectRun.js";
@@ -86,14 +88,20 @@ function NpsField({ generator, value, difficulty, disabled, onChange }) {
 // The right rail: what to make (model, difficulty), how loose (sampling, style,
 // seed), lead-in, then a one-line summary of everything else, which lives in
 // the More settings sheet. Generations and final assembly live in the takes
-// deck, not here. On drums or bass the same rail runs that part's model: it
-// takes the difficulty, sampling, seed and lead-in, and style and NPS where
-// the model has them (bass does, drums don't).
+// deck, not here. On drums, bass or vocals the same rail runs that part's
+// model and shows only what that model reads: lead-in always, sampling and
+// seed unless the model writes its one best guess (capabilities.sampling
+// false), difficulty when it has a choice, style and NPS where it has them
+// (bass does, drums and vocals don't). Vocals add the song's lyrics and their
+// language. Guitar keeps one fixed layout, since
+// its models switch in place: a setting one lacks is disabled there.
 export default function Console({ project, parts = null }) {
   const onPart = Boolean(parts && !parts.isGuitar);
   const part = onPart ? parts.part : "guitar";
   const partGenerator = onPart ? project.partGenerators?.[part] || null : null;
   const onBass = part === "bass";
+  const onVocals = part === "vocals";
+  const noPartModel = part === "vocals" ? t("No vocals model") : onBass ? t("No bass model") : t("No drum model");
   const {
     hasMedia,
     busy,
@@ -143,6 +151,10 @@ export default function Console({ project, parts = null }) {
   const hasKnobs = Boolean(selectedGenerator?.capabilities?.descriptorKnobs);
   const styleKnobs = descriptorKnobsForGenerator(selectedGenerator);
   const allKnobsAuto = styleKnobs.every((knob) => (generationControls[knob.key] ?? "auto") === "auto");
+  const showDifficulty = !onPart || visibleDifficulties.length > 1;
+  const showStyle = !onPart || hasKnobs;
+  const showNps = !onPart || generatorHasNps(selectedGenerator);
+  const showSampling = !onPart || selectedGenerator?.capabilities?.sampling !== false;
   const generatorChoices = selectableGenerators || [];
   const changed = changedSettingsSummary(project);
   // The browser version downloads a model the first time it runs; Generate
@@ -166,7 +178,7 @@ export default function Console({ project, parts = null }) {
         ? t("Choose a media file first.")
         : !generatorId
           ? onPart
-            ? onBass ? t("No bass model is installed.") : t("No drum model is installed.")
+            ? onVocals ? t("No vocals model is installed.") : onBass ? t("No bass model is installed.") : t("No drum model is installed.")
             : t("The chart generation engine is unavailable.")
           : selectedGeneratorSetup?.ready === false
             ? selectedGeneratorSetup.message || t("Download the model in Settings.")
@@ -176,7 +188,7 @@ export default function Console({ project, parts = null }) {
 
   return (
     <aside className="console-rail">
-      <WorkTabs project={project} />
+      <WorkTabs project={project} part={part} />
       <section className="rail-sec">
         {!hasMedia ? (
           <ol className="console-steps">
@@ -207,7 +219,7 @@ export default function Console({ project, parts = null }) {
             <div className="model-plate">
               <div className="model-plate-top">
                 {onPart ? (
-                  <div className="model-plate-name">{partGenerator?.label || (onBass ? t("No bass model") : t("No drum model"))}</div>
+                  <div className="model-plate-name">{partGenerator?.label || noPartModel}</div>
                 ) : generatorChoices.length > 1 ? (
                   <label className="model-plate-picker">
                     <select
@@ -234,144 +246,158 @@ export default function Console({ project, parts = null }) {
               )}
             </div>
 
-            <div className="variant-field generation-field">
-              <div className="field-line">
-                <label>{t("Difficulty")}</label>
-                {visibleDifficulties.length === 1 && <small>{t("Set by this model")}</small>}
-              </div>
-              <div className="difficulty-segments" role="radiogroup" aria-label={t("Chart difficulty")}>
-                {visibleDifficulties.map((option) => (
-                  <button
-                    key={option.id}
-                    className={
-                      `diff-seg tone-${option.tone}` +
-                      (generationControls.difficulty === option.id ? " active" : "")
-                    }
-                    onClick={() => updateGenerationControl("difficulty", option.id)}
-                    disabled={busy}
-                    role="radio"
-                    aria-checked={generationControls.difficulty === option.id}
-                  >
-                    {t(option.name)}
-                  </button>
-                ))}
-              </div>
-            </div>
+            {onVocals && (
+              <LyricsField lyrics={parts.lyrics} disabled={busy} />
+            )}
 
-            <div className="variant-field generation-field">
-              <div className="field-line">
-                <label>{t("Sampling")}</label>
-                <small>{t(selectedPreset.summary)}</small>
+            {showDifficulty && (
+              <div className="variant-field generation-field">
+                <div className="field-line">
+                  <label>{t("Difficulty")}</label>
+                  {visibleDifficulties.length === 1 && <small>{t("Set by this model")}</small>}
+                </div>
+                <div className="difficulty-segments" role="radiogroup" aria-label={t("Chart difficulty")}>
+                  {visibleDifficulties.map((option) => (
+                    <button
+                      key={option.id}
+                      className={
+                        `diff-seg tone-${option.tone}` +
+                        (generationControls.difficulty === option.id ? " active" : "")
+                      }
+                      onClick={() => updateGenerationControl("difficulty", option.id)}
+                      disabled={busy}
+                      role="radio"
+                      aria-checked={generationControls.difficulty === option.id}
+                    >
+                      {t(option.name)}
+                    </button>
+                  ))}
+                </div>
               </div>
-              <div className="preset-grid">
-                {GENERATION_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    className={generationControls.presetId === preset.id ? "active" : ""}
-                    onClick={() => applyGenerationPreset(preset.id)}
-                    disabled={busy}
-                  >
-                    <b>{t(preset.name)}</b>
-                  </button>
-                ))}
-              </div>
-            </div>
+            )}
 
-            <div className={"variant-field generation-field style-field" + (hasKnobs ? "" : " is-off")}>
-              <div className="field-line">
-                <label>{t("Style")}</label>
-                {hasKnobs ? (
-                  <button
-                    type="button"
-                    className="field-link"
-                    onClick={() =>
-                      setGenerationControls((current) => ({
-                        ...current,
-                        ...Object.fromEntries(styleKnobs.map((knob) => [knob.key, "auto"])),
-                      }))
-                    }
-                    disabled={busy || allKnobsAuto}
-                  >
-                    {t("All auto")}
-                  </button>
-                ) : (
-                  <small>{t("Not on this model")}</small>
-                )}
+            {showSampling && (
+              <div className="variant-field generation-field">
+                <div className="field-line">
+                  <label>{t("Sampling")}</label>
+                  <small>{t(selectedPreset.summary)}</small>
+                </div>
+                <div className="preset-grid">
+                  {GENERATION_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      className={generationControls.presetId === preset.id ? "active" : ""}
+                      onClick={() => applyGenerationPreset(preset.id)}
+                      disabled={busy}
+                    >
+                      <b>{t(preset.name)}</b>
+                    </button>
+                  ))}
+                </div>
               </div>
-              <div className="style-faders" style={{ "--knob-count": styleKnobs.length }}>
-                {styleKnobs.map((knob, index) => (
-                  <StyleFader
-                    key={knob.id}
-                    knob={knob}
-                    color={KNOB_COLORS[index % KNOB_COLORS.length]}
-                    raw={hasKnobs ? generationControls[knob.key] ?? "auto" : "auto"}
-                    disabled={busy || !hasKnobs}
-                    onChange={(value) => updateGenerationControl(knob.key, value)}
+            )}
+
+            {showStyle && (
+              <div className={"variant-field generation-field style-field" + (hasKnobs ? "" : " is-off")}>
+                <div className="field-line">
+                  <label>{t("Style")}</label>
+                  {hasKnobs ? (
+                    <button
+                      type="button"
+                      className="field-link"
+                      onClick={() =>
+                        setGenerationControls((current) => ({
+                          ...current,
+                          ...Object.fromEntries(styleKnobs.map((knob) => [knob.key, "auto"])),
+                        }))
+                      }
+                      disabled={busy || allKnobsAuto}
+                    >
+                      {t("All auto")}
+                    </button>
+                  ) : (
+                    <small>{t("Not on this model")}</small>
+                  )}
+                </div>
+                <div className="style-faders" style={{ "--knob-count": styleKnobs.length }}>
+                  {styleKnobs.map((knob, index) => (
+                    <StyleFader
+                      key={knob.id}
+                      knob={knob}
+                      color={KNOB_COLORS[index % KNOB_COLORS.length]}
+                      raw={hasKnobs ? generationControls[knob.key] ?? "auto" : "auto"}
+                      disabled={busy || !hasKnobs}
+                      onChange={(value) => updateGenerationControl(knob.key, value)}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {showNps && (
+              <NpsField
+                generator={selectedGenerator}
+                value={generationControls.nps}
+                difficulty={generationControls.difficulty}
+                disabled={busy}
+                onChange={(value) => updateGenerationControl("nps", value)}
+              />
+            )}
+
+            {showSampling && (
+              <div className="variant-field generation-field">
+                <div className="field-line">
+                  <label>{t("Seed")}</label>
+                </div>
+                <div className="seed-row">
+                  <div className="seed-mode">
+                    <button
+                      className={generationControls.seedMode === "random" ? "active" : ""}
+                      onClick={() => setGenerationControls((current) => ({ ...current, seedMode: "random", seed: "" }))}
+                      disabled={busy}
+                    >
+                      {t("Random")}
+                    </button>
+                    <button
+                      className={generationControls.seedMode === "fixed" ? "active" : ""}
+                      onClick={() =>
+                        setGenerationControls((current) => ({
+                          ...current,
+                          seedMode: "fixed",
+                          seed: current.seed || randomSeedValue(),
+                        }))
+                      }
+                      disabled={busy}
+                    >
+                      {t("Fixed")}
+                    </button>
+                  </div>
+                  <input
+                    inputMode="numeric"
+                    value={generationControls.seed}
+                    placeholder={generationControls.seedMode === "random" ? t("random") : t("Seed")}
+                    disabled={busy || generationControls.seedMode === "random"}
+                    onChange={(e) => updateGenerationControl("seed", e.target.value.replace(/[^\d-]/g, ""))}
+                    aria-label={t("Variation seed")}
                   />
-                ))}
-              </div>
-            </div>
-
-            <NpsField
-              generator={selectedGenerator}
-              value={generationControls.nps}
-              difficulty={generationControls.difficulty}
-              disabled={busy}
-              onChange={(value) => updateGenerationControl("nps", value)}
-            />
-
-            <div className="variant-field generation-field">
-              <div className="field-line">
-                <label>{t("Seed")}</label>
-              </div>
-              <div className="seed-row">
-                <div className="seed-mode">
                   <button
-                    className={generationControls.seedMode === "random" ? "active" : ""}
-                    onClick={() => setGenerationControls((current) => ({ ...current, seedMode: "random", seed: "" }))}
-                    disabled={busy}
-                  >
-                    {t("Random")}
-                  </button>
-                  <button
-                    className={generationControls.seedMode === "fixed" ? "active" : ""}
+                    className="seed-spark"
                     onClick={() =>
                       setGenerationControls((current) => ({
                         ...current,
                         seedMode: "fixed",
-                        seed: current.seed || randomSeedValue(),
+                        seed: randomSeedValue(),
                       }))
                     }
                     disabled={busy}
+                    title={t("Pick fixed seed")}
+                    aria-label={t("Pick fixed seed")}
                   >
-                    {t("Fixed")}
+                    <I.spark />
                   </button>
                 </div>
-                <input
-                  inputMode="numeric"
-                  value={generationControls.seed}
-                  placeholder={generationControls.seedMode === "random" ? t("random") : t("Seed")}
-                  disabled={busy || generationControls.seedMode === "random"}
-                  onChange={(e) => updateGenerationControl("seed", e.target.value.replace(/[^\d-]/g, ""))}
-                  aria-label={t("Variation seed")}
-                />
-                <button
-                  className="seed-spark"
-                  onClick={() =>
-                    setGenerationControls((current) => ({
-                      ...current,
-                      seedMode: "fixed",
-                      seed: randomSeedValue(),
-                    }))
-                  }
-                  disabled={busy}
-                  title={t("Pick fixed seed")}
-                  aria-label={t("Pick fixed seed")}
-                >
-                  <I.spark />
-                </button>
               </div>
-            </div>
+            )}
 
             <div className="variant-field generation-field lead-in-field">
               <div className="lead-in-label">
@@ -404,7 +430,7 @@ export default function Console({ project, parts = null }) {
               <I.gear />
               <span className="more-settings-text">
                 <b>{t("More settings")}</b>
-                <small title={changed.join(" · ")}>{changed.length ? changed.join(" · ") : t("Timing, solos, sampling")}</small>
+                <small title={changed.join(" · ")}>{changed.length ? changed.join(" · ") : generatorMarksSolos(selectedGenerator) || !onPart ? t("Timing, solos, sampling") : t("Timing, sampling")}</small>
               </span>
               <I.chevRight />
             </button>
@@ -422,7 +448,7 @@ export default function Console({ project, parts = null }) {
                     : modelDownload
                       ? downloadSelectedModel
                       : onPart
-                        ? () => handleGenerate({ part, partSlots: parts.slotsByPart[part] })
+                        ? () => handleGenerate({ part, partSlots: parts.slotsByPart[part], lyrics: onVocals ? parts.lyrics.forModel : null })
                         : () => handleGenerate()
                 }
                 disabled={
@@ -436,7 +462,7 @@ export default function Console({ project, parts = null }) {
                 title={generateDisabledReason || (modelDownload ? modelDownload.action : t("Generate a chart"))}
               >
                 {!generatorId && !runActive ? (
-                  onPart ? onBass ? t("No bass model") : t("No drum model") : t("Engine unavailable")
+                  onPart ? noPartModel : t("Engine unavailable")
                 ) : modelDownload?.installing && !runActive ? (
                   <>
                     <ProgressRing value={modelDownload.percent} /> {modelDownload.percent != null ? t("Downloading {percent}%", { percent: modelDownload.percent }) : t("Downloading…")}
@@ -461,7 +487,7 @@ export default function Console({ project, parts = null }) {
                   </>
                 ) : (
                   <>
-                    <I.boltFill /> {onPart ? onBass ? t("Generate bass") : t("Generate drums") : t("Generate chart")}
+                    <I.boltFill /> {onPart ? onVocals ? t("Generate vocals") : onBass ? t("Generate bass") : t("Generate drums") : t("Generate chart")}
                   </>
                 )}
               </button>

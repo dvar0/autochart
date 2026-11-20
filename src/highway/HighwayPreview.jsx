@@ -3,10 +3,12 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
 } from "react";
-import { HighwayRenderer } from "./HighwayRenderer.js";
+import { createHighwayRenderer, replaceHighwayRenderer } from "./createHighwayRenderer.js";
+import { computeBeatGrid } from "./beatGrid.js";
 import { t } from "../i18n/index.js";
 import { GameEngine } from "./GameEngine.js";
 import {
@@ -15,6 +17,7 @@ import {
   resolveLyricPhrases,
   resolveStarPhrases,
   markStarNotes,
+  vocalLyricPhrases,
 } from "./noteFlags.js";
 import DensityStrip from "./DensityStrip.jsx";
 import HighwayBackground from "./HighwayBackground.jsx";
@@ -22,7 +25,24 @@ import { I } from "../icons.jsx";
 import { useOwnedFullscreen } from "../hooks/useOwnedFullscreen.js";
 import { hasElectronLibrary } from "../services/runtimeBridge.js";
 import { stemStyleFor, useStemStyles } from "./stemStyle.js";
-import HighwaySettingsMenu, { highwayTilt, useHighwaySettings } from "./HighwaySettingsMenu.jsx";
+import HighwaySettingsMenu, { highwayClassic, highwayTilt, useHighwaySettings } from "./HighwaySettingsMenu.jsx";
+import { createPlaySession } from "../lib/play/session.js";
+import { createPlayClock } from "../lib/play/clock.js";
+import { createInputHub } from "../lib/play/input/inputHub.js";
+import { playBindings } from "./playBindings.js";
+import PlayHud from "./PlayHud.jsx";
+import PlayControlsSheet from "./PlayControlsSheet.jsx";
+
+// Play mode starts the song this far before the playhead, so the notes have time to arrive.
+const PLAY_LEAD_IN_SECONDS = 1.5;
+// A run's first note comes at least this long after Play, even if that means silence before the song starts.
+const FIRST_NOTE_LEAD_SECONDS = 2.5;
+
+// Chart time of the first note a run still has to judge (notes are time sorted), or null.
+function firstPendingTime(notes) {
+  for (const note of notes || []) if (note.play?.state === "pending") return note.time;
+  return null;
+}
 
 const HIGHWAY_VOLUME_KEY = "highway.volume";
 
@@ -36,17 +56,6 @@ function loadHighwayVolume() {
     return 1;
   }
 }
-function computeBeats(tempoMap, resolution, endTime) {
-  const beats = [];
-  if (!tempoMap || !resolution) return beats;
-  for (let tick = 0; ; tick += resolution) {
-    const seconds = tempoMap.tickToSeconds(tick);
-    if (seconds > endTime + 2) break;
-    beats.push(seconds);
-    if (beats.length > 200000) break;
-  }
-  return beats;
-}
 function fmtTime(seconds) {
   let value = Number(seconds);
   if (!Number.isFinite(value) || value < 0) value = 0;
@@ -59,12 +68,13 @@ function lyricWordParts(phrase) {
   return words.map((word, index) => ({
     key: `${word.tick}-${index}-${word.text}`,
     text: word.text,
-    sep: index > 0 && !words[index - 1].text.endsWith("-") ? " " : "",
+    sep: index > 0 && !(words[index - 1].joinNext ?? words[index - 1].text.endsWith("-")) ? " " : "",
     active: index === phrase.currentWordIndex,
   }));
 }
 
-/** Visual chart highway; intentionally has no playable instrument input. */
+/** Visual chart highway. Play mode (the gamepad button on the stage) judges the shown chart against keyboard,
+ * controller or MIDI drum input; outside it the highway is only a preview. */
 function HighwayPreview(
   {
     track,
@@ -84,6 +94,9 @@ function HighwayPreview(
     smoothFollow = true,
     playOnReady = false,
     showLyrics = true,
+    // The song's vocals (a vocals track, see buildVocalTrack): their words
+    // go over the highway in place of the chart's own lyric events.
+    lyricTrack = null,
     compareOffset = 0,
     videoOffset = 0,
     audioLeadInSeconds = 0,
@@ -93,6 +106,10 @@ function HighwayPreview(
     stemGraph = null,
     // Controls that sit on the stage itself (and go full screen with it).
     stageControls = null,
+    // False while the chart on show can't be played (a chart still being generated).
+    canPlay = true,
+    // Song seconds per real second: below 1 plays slower, at the same pitch.
+    speed = 1,
   },
   ref
 ) {
@@ -122,9 +139,38 @@ function HighwayPreview(
   const [lyricPhrases, setLyricPhrases] = useState([]);
   const [error, setError] = useState(null);
   const { tilt, lyrics: lyricsEnabled } = useHighwaySettings();
+  // A canvas keeps the kind of drawing it started with, so a look change
+  // gets a fresh one (keyed below) and the renderer moves onto it.
+  // Vocals get their own stage in place of the fret board.
+  const look = track?.instrument === "vocals" ? "vocals" : highwayClassic() ? "classic" : "webgl";
+  const lookRef = useRef(look);
+  lookRef.current = look;
   const [volume, setVolume] = useState(() => volumeProp !== undefined ? volumeProp : loadHighwayVolume());
   const [localMuted, setLocalMuted] = useState(false);
   const [highwayPanel, setHighwayPanel] = useState(false);
+  // Play mode: the session judges `track` (its chartText, part and difficulty) and the hub feeds it input.
+  const [playMode, setPlayMode] = useState(false);
+  const [playPhase, setPlayPhase] = useState("idle"); // idle | playing | paused | done
+  const [playError, setPlayError] = useState(null);
+  const [controlsOpen, setControlsOpen] = useState(false);
+  const [midiState, setMidiState] = useState(null);
+  const playModeRef = useRef(false);
+  const sessionRef = useRef(null);
+  const sessionKeyRef = useRef(null);
+  const sessionOffRef = useRef([]);
+  const hubRef = useRef(null);
+  const clockRef = useRef(null);
+  const hudRef = useRef(null);
+  const needsStartRef = useRef(true);
+  const startTimeRef = useRef(0);
+  const lastUpdateRef = useRef(0);
+  const controlsOpenRef = useRef(false);
+  const controlsHubRef = useRef(false);
+  const rearmTimerRef = useRef(0);
+  const frameRef = useRef(null);
+  const menuRef = useRef(null); // the Start/pause and Restart bindings
+  const finishRunRef = useRef(null);
+  controlsOpenRef.current = controlsOpen;
   const stemStyles = useStemStyles();
   const stemStyle = stemStyleFor(stemStyles, stemGraph?.ids);
   const lastVolumeRef = useRef(volume > 0 ? volume : 1);
@@ -155,6 +201,8 @@ function HighwayPreview(
     if (Math.abs(video.currentTime - mediaTime) > (shouldPlay ? 0.3 : 0.05)) {
       try { video.currentTime = mediaTime; } catch { /* metadata not ready */ }
     }
+    const rate = engineRef.current?.speed || 1;
+    if (video.playbackRate !== rate) video.playbackRate = rate;
     if (shouldPlay && audioTime >= videoOffsetRef.current) video.play().catch(() => {});
     else video.pause();
   }, []);
@@ -190,7 +238,7 @@ function HighwayPreview(
   useEffect(() => {
     if (!canvasRef.current) return undefined;
     const inElectron = hasElectronLibrary();
-    const renderer = new HighwayRenderer(canvasRef.current, { zMax: highwayTilt(), effectProfile: inElectron ? "rich" : "lite" });
+    const renderer = createHighwayRenderer(canvasRef.current, { zMax: highwayTilt(), effectProfile: inElectron ? "rich" : "lite", kind: lookRef.current });
     const engine = new GameEngine(renderer);
     const motionMq = window.matchMedia("(prefers-reduced-motion: reduce)");
     renderer.setReduceMotion(motionMq.matches);
@@ -200,17 +248,21 @@ function HighwayPreview(
     };
     motionMq.addEventListener("change", onMotionPref);
     engine.onProgress = (time, duration) => {
-      setProgress({ time, duration });
-      onProgressRef.current?.(time, duration);
+      // A play-mode lead-in runs the clock below zero; the timeline just waits at the start.
+      const shown = Math.max(0, time);
+      setProgress({ time: shown, duration });
+      onProgressRef.current?.(shown, duration);
       if (engine.running) syncVideo(time, true);
     };
     engine.onEnded = () => {
       setPlayingState(false);
       syncVideo(engine.songTime, false);
+      if (playModeRef.current) finishRunRef.current?.("done");
     };
     engine.setVolume(volumeProp !== undefined ? volumeProp : volume);
     engine.setMuted(muted || localMuted);
     engine.setStream(audioStreamRef.current);
+    engine.setSpeed(speedRef.current);
     rendererRef.current = renderer;
     engineRef.current = engine;
     if (import.meta.env.DEV) window.__highway = { engine, renderer };
@@ -220,13 +272,33 @@ function HighwayPreview(
       window.removeEventListener("resize", resizePreview);
       motionMq.removeEventListener("change", onMotionPref);
       engine.dispose();
+      rendererRef.current?.dispose?.();
     };
   }, [resizePreview, setPlayingState, syncVideo]);
+  useEffect(() => {
+    const old = rendererRef.current;
+    const engine = engineRef.current;
+    if (!old || !engine || !canvasRef.current || old.canvas === canvasRef.current) return;
+    const renderer = replaceHighwayRenderer(old, canvasRef.current, { effectProfile: hasElectronLibrary() ? "rich" : "lite", kind: look });
+    engine.renderer = renderer;
+    rendererRef.current = renderer;
+    if (import.meta.env.DEV) window.__highway = { engine, renderer };
+    resizePreview();
+    if (!engine.running) renderer.draw(engine.chartTime || 0);
+  }, [look, resizePreview]);
 
   useEffect(() => { engineRef.current?.setMuted(muted || localMuted); }, [localMuted, muted]);
   const audioStreamRef = useRef(audioStream);
   audioStreamRef.current = audioStream;
   useEffect(() => { engineRef.current?.setStream(audioStream); }, [audioStream]);
+  const speedRef = useRef(speed);
+  speedRef.current = speed;
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.setSpeed(speed);
+    syncVideo(engine.songTime, engine.running);
+  }, [speed, syncVideo]);
   useEffect(() => {
     if (volumeProp !== undefined) engineRef.current?.setVolume(volumeProp);
     else engineRef.current?.setVolume(volume);
@@ -236,23 +308,93 @@ function HighwayPreview(
     engineRef.current?.setChartTimeOffset(resolvedCompareOffset);
   }, [resolvedCompareOffset]);
 
-  const applyTrack = useCallback((nextTrack, { preserveTime = false, time = initialTimeRef.current } = {}) => {
+  const disposeSession = useCallback(() => {
+    for (const off of sessionOffRef.current) off();
+    sessionOffRef.current = [];
+    sessionRef.current?.dispose();
+    sessionRef.current = null;
+    sessionKeyRef.current = null;
+  }, []);
+  // The judged run of `nextTrack`: made once per chart, part and difficulty, with its events wired to the
+  // highway's hit effects.
+  const ensureSession = useCallback((nextTrack) => {
+    const text = nextTrack?.chartText;
+    const part = nextTrack?.part;
+    const difficulty = nextTrack?.difficulty;
+    if (!text || !part || !difficulty) return null;
+    const key = sessionKeyRef.current;
+    if (sessionRef.current && key && key.text === text && key.part === part && key.difficulty === difficulty) return sessionRef.current;
+    disposeSession();
+    let session;
+    try {
+      session = createPlaySession({ chartText: text, part, difficulty });
+    } catch (err) {
+      setPlayError(err?.code || "chart-load-failed");
+      return null;
+    }
+    setPlayError(null);
+    sessionRef.current = session;
+    sessionKeyRef.current = { text, part, difficulty };
+    const at = () => engineRef.current?.chartTime || 0;
+    sessionOffRef.current = [
+      session.on("hit", (ev) => {
+        const renderer = rendererRef.current;
+        if (!renderer) return;
+        const time = at();
+        if (session.part === "drums") renderer.flashLane(ev.lane, time, ev.pad ? !!ev.pad.cymbal : undefined);
+        else for (const lane of ev.note.open ? [0, 1, 2, 3, 4] : ev.note.frets) renderer.flashLane(lane, time);
+      }),
+      session.on("overstrum", () => rendererRef.current?.flashOverstrum(at())),
+      session.on("overhit", () => rendererRef.current?.flashOverstrum(at())),
+      session.on("starPower", (ev) => rendererRef.current?.setPlayStar(ev.active, at())),
+      // A missed note: the strike line flashes red, as for a wrong strum, and the readout's ring shakes.
+      session.on("miss", () => { rendererRef.current?.flashOverstrum(at()); hudRef.current?.missed(); }),
+      session.on("comboReset", () => hudRef.current?.broke()),
+      session.on("finished", () => finishRunRef.current?.("done")),
+    ];
+    return session;
+  }, [disposeSession]);
+  // A fresh, paused session at the playhead: notes before it are skipped, so only what is ahead is drawn.
+  const rearmSession = useCallback(() => {
+    const session = sessionRef.current;
+    const engine = engineRef.current;
+    if (!session || !engine || engine.running) return;
+    session.start(Math.max(0, engine.chartTime));
+    session.pause();
+    needsStartRef.current = true;
+    hudRef.current?.reset();
+    hudRef.current?.update(session.stats);
+    rendererRef.current?.setPlayStar(false, engine.chartTime);
+    if (!engine.running) rendererRef.current?.draw(engine.chartTime);
+  }, []);
+
+  const applyTrack = useCallback((trackIn, { preserveTime = false, time = initialTimeRef.current } = {}) => {
     const engine = engineRef.current;
     const renderer = rendererRef.current;
-    if (!engine || !renderer || !nextTrack) return;
-    const phrases = resolveStarPhrases(nextTrack.starPower, nextTrack.tempoMap);
-    setLyricPhrases(resolveLyricPhrases(nextTrack.events, nextTrack.tempoMap));
+    if (!engine || !renderer || !trackIn) return;
+    // In play mode the highway shows the notes the session judges (HOPOs, taps and 2x kicks as the game sees
+    // them), not the app's own parse of the chart.
+    const session = playModeRef.current ? ensureSession(trackIn) : null;
+    const nextTrack = session ? { ...trackIn, notes: session.notes, playNotes: true } : trackIn;
+    if (session) renderer.setPlayMode(true, session.heldLanes);
+    else if (renderer.playMode) renderer.setPlayMode(false);
+    // Vocals draw their own lyrics and have no frets to strike.
+    const vocals = nextTrack.instrument === "vocals";
+    const phrases = vocals ? [] : resolveStarPhrases(nextTrack.starPower, nextTrack.tempoMap);
+    setLyricPhrases(vocals ? [] : resolveLyricPhrases(nextTrack.events, nextTrack.tempoMap));
     // Drums draw four pads and a kick bar; HOPOs and taps are guitar's.
     const drums = nextTrack.instrument === "drums";
-    renderer.setInstrument(drums ? "drums" : "guitar");
-    if (!drums) annotateNotes(nextTrack.notes, nextTrack.song.resolution);
-    markStarNotes(nextTrack.notes, phrases);
+    renderer.setInstrument(drums ? "drums" : vocals ? "vocals" : "guitar");
+    renderer.setVocals?.(vocals ? nextTrack.vocals : null);
+    if (!drums && !vocals && !nextTrack.playNotes) annotateNotes(nextTrack.notes, nextTrack.song.resolution);
+    if (!vocals && !nextTrack.playNotes) markStarNotes(nextTrack.notes, phrases);
     const wasRunning = engine.running;
     const previousTime = preserveTime ? engine.songTime || engine.pausedSongTime || 0 : 0;
-    engine.setTrack(nextTrack);
+    engine.setTrack(vocals ? { ...nextTrack, notes: [] } : nextTrack);
     engine.setChartTimeOffset(resolvedCompareOffsetRef.current);
     const lastTime = nextTrack.notes.length ? nextTrack.notes[nextTrack.notes.length - 1].endTime : 0;
-    renderer.setBeatTimes(computeBeats(nextTrack.tempoMap, nextTrack.song.resolution, lastTime));
+    const grid = computeBeatGrid(nextTrack.tempoMap, nextTrack.song.resolution, lastTime);
+    renderer.setBeatTimes(grid.times, grid.strengths);
     renderer.setStarPhrases(phrases);
     renderer.setSoloPhrases(nextTrack.solos || []);
     renderer.resize();
@@ -263,7 +405,8 @@ function HighwayPreview(
       onProgressRef.current?.(startAt, engine.duration);
     } else if (!engine.running) renderer.draw(engine.chartTime);
     if (preserveTime && wasRunning && !engine.running) engine.play().then(() => syncVideo(engine.songTime, true)).catch(() => {});
-  }, [syncVideo]);
+    if (session) rearmSession();
+  }, [syncVideo, ensureSession, rearmSession]);
 
   useEffect(() => {
     const engine = engineRef.current;
@@ -361,24 +504,102 @@ function HighwayPreview(
     };
   }, [followTime, ready, smoothFollow, visualOnly]);
 
+  // Play mode: the run ended (every note judged, or the song). The HUD turns into the result.
+  const finishRun = useCallback((phase) => {
+    if (hubRef.current) hubRef.current.capture = false;
+    needsStartRef.current = true;
+    setPlayPhase(phase);
+    const session = sessionRef.current;
+    if (session) hudRef.current?.update(session.stats);
+    // The last note is judged: stop the song under the result, so Play starts a fresh run.
+    const engine = engineRef.current;
+    if (phase === "done" && engine?.running) {
+      engine.pause();
+      setPlayingState(false);
+      videoRef.current?.pause();
+    }
+  }, [setPlayingState]);
+  finishRunRef.current = finishRun;
+  // Play mode: start judging at the playhead, with the song starting a little before it; or carry on after a pause.
+  const startRun = useCallback(async (session) => {
+    const engine = engineRef.current;
+    const hub = hubRef.current;
+    const clock = clockRef.current;
+    if (!engine || !hub || !clock) return;
+    hub.drain();
+    if (needsStartRef.current || session.state === "idle") {
+      if (engine.pausedSongTime >= engine.duration || session.stats.finished) engine.seek(0);
+      const head = Math.max(0, engine.chartTime);
+      session.start(head);
+      startTimeRef.current = head;
+      lastUpdateRef.current = head;
+      needsStartRef.current = false;
+      hudRef.current?.reset();
+      hudRef.current?.update(session.stats);
+      rendererRef.current?.setPlayStar(false, head);
+      // Start a little before the playhead (never before the song), and early enough that the first note
+      // scrolls in rather than arriving with the Play press: when the chart starts right away, that means a
+      // moment of silence before the song (the clock runs from below zero).
+      const lead = Math.min(PLAY_LEAD_IN_SECONDS, Math.max(0, engine.songTime));
+      let from = engine.songTime - lead;
+      const first = firstPendingTime(session.notes);
+      if (first !== null) from = Math.min(from, first + engine.chartTimeOffset - FIRST_NOTE_LEAD_SECONDS);
+      if (engine.songTime - from > 0.01) engine.seekLeadIn(Math.max(from, -FIRST_NOTE_LEAD_SECONDS));
+    } else {
+      session.resume(clock.engineTime(engine.chartTime));
+      lastUpdateRef.current = clock.engineTime(engine.chartTime);
+      startTimeRef.current = -Infinity;
+    }
+    await engine.play();
+    hub.capture = true;
+    setPlayPhase("playing");
+    setPlayingState(true);
+    syncVideo(engine.songTime, true);
+  }, [setPlayingState, syncVideo]);
   const playPreview = useCallback(async () => {
     const engine = engineRef.current;
     if (!engine || !ready || engine.running) return;
+    // The faint note to add belongs to a paused stage.
+    rendererRef.current?.setGhost?.(null);
+    if (playModeRef.current) {
+      if (sessionRef.current) await startRun(sessionRef.current);
+      return;
+    }
     await engine.play();
     setPlayingState(true);
     syncVideo(engine.songTime, true);
-  }, [ready, setPlayingState, syncVideo]);
+  }, [ready, setPlayingState, syncVideo, startRun]);
   const pausePreview = useCallback(() => {
     const engine = engineRef.current;
     if (!engine || !engine.running) return;
     engine.pause();
     setPlayingState(false);
     videoRef.current?.pause();
+    if (playModeRef.current) {
+      const session = sessionRef.current;
+      if (session?.state === "playing") session.pause();
+      if (hubRef.current) hubRef.current.capture = false;
+      setPlayPhase((phase) => (phase === "done" ? phase : "paused"));
+      if (session) hudRef.current?.update(session.stats);
+    }
   }, [setPlayingState]);
   const restartPreview = useCallback(async () => {
     const engine = engineRef.current;
     if (!engine || !ready) return;
     const wasRunning = engine.running;
+    if (playModeRef.current) {
+      // Back to the top, ready to play again; nothing starts until Play.
+      if (hubRef.current) hubRef.current.capture = false;
+      engine.stop();
+      engine.reset();
+      setProgress({ time: 0, duration: engine.duration });
+      onProgressRef.current?.(0, engine.duration);
+      if (videoRef.current) videoRef.current.currentTime = 0;
+      setPlayingState(false);
+      setPlayPhase("idle");
+      rearmSession();
+      return;
+    }
     engine.stop();
     engine.reset();
     setProgress({ time: 0, duration: engine.duration });
@@ -389,15 +610,184 @@ function HighwayPreview(
       setPlayingState(true);
       syncVideo(0, true);
     } else setPlayingState(false);
-  }, [ready, setPlayingState, syncVideo]);
+  }, [ready, setPlayingState, syncVideo, rearmSession]);
   const seekPreview = useCallback((value) => {
     const engine = engineRef.current;
     if (!engine || !ready) return;
+    // Play mode: a seek ends the run; the next Play starts judging from the new playhead.
+    if (playModeRef.current && engine.running) pausePreview();
     engine.seek(value);
     setProgress({ time: value, duration: engine.duration });
     onProgressRef.current?.(value, engine.duration);
     syncVideo(value, engine.running);
-  }, [ready, syncVideo]);
+    if (playModeRef.current) {
+      needsStartRef.current = true;
+      setPlayPhase("idle");
+      clearTimeout(rearmTimerRef.current);
+      rearmTimerRef.current = setTimeout(rearmSession, 90);
+    }
+  }, [ready, syncVideo, pausePreview, rearmSession]);
+
+  // The wheel steps the paused stage through the song: up goes ahead, down
+  // back, a grid step a notch (the Edit tabs' grid there, a beat elsewhere).
+  // A touchpad's glide adds up to steps.
+  const stageRef = useRef(null);
+  const wheelSnapRef = useRef(null);
+  const visualOnlyRef = useRef(visualOnly);
+  visualOnlyRef.current = visualOnly;
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return undefined;
+    let glide = 0;
+    const onWheel = (e) => {
+      if (e.target !== canvasRef.current || e.ctrlKey || e.metaKey) return;
+      const engine = engineRef.current;
+      const grid = latestTrackRef.current;
+      if (!engine || !grid?.tempoMap || playModeRef.current || visualOnlyRef.current) return;
+      e.preventDefault();
+      const px = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1);
+      if (!px) return;
+      let steps;
+      if (Math.abs(px) >= 50) steps = Math.sign(px);
+      else {
+        glide += px;
+        steps = Math.trunc(glide / 40);
+        glide -= steps * 40;
+      }
+      if (!steps) return;
+      if (engine.running) pausePreview();
+      const resolution = grid.song?.resolution || 192;
+      const step = gridTicks(resolution, wheelSnapRef.current || "1/4") || gridTicks(resolution, "1/32");
+      const tick = grid.tempoMap.secondsToTick(engine.chartTime);
+      const ahead = -steps;
+      const target = ahead > 0
+        ? (Math.floor(tick / step + 1e-6) + ahead) * step
+        : Math.max(0, (Math.ceil(tick / step - 1e-6) + ahead) * step);
+      const value = grid.tempoMap.tickToSeconds(target) + engine.chartTimeOffset;
+      seekPreview(Math.max(0, Math.min(engine.duration || value, value)));
+    };
+    stage.addEventListener("wheel", onWheel, { passive: false });
+    return () => stage.removeEventListener("wheel", onWheel);
+  }, [pausePreview, seekPreview]);
+
+  // Every animation frame of a judged run (called by the engine just before it draws): the input that arrived
+  // goes into the session, then the session moves to this frame's time.
+  frameRef.current = () => {
+    const session = sessionRef.current;
+    const hub = hubRef.current;
+    const clock = clockRef.current;
+    if (!session || !hub || !clock || session.state !== "playing") return;
+    const now = clock.frameTime();
+    // The song's lead-in, before the playhead the run starts at: nothing to judge yet.
+    if (now < startTimeRef.current) { hub.drain(); return; }
+    hub.pump(session, clock);
+    const time = Math.max(now, lastUpdateRef.current);
+    lastUpdateRef.current = time;
+    session.update(time);
+    hudRef.current?.update(session.stats);
+  };
+
+  // The Start/pause and Restart bindings, from any device. Restart goes back to the top and plays straight away,
+  // so a run can be retried without leaving the controller.
+  menuRef.current = (ev) => {
+    if (!(ev.value > 0) || !playModeRef.current || controlsOpenRef.current || playBindings.learning) return;
+    if (ev.action === "pause") {
+      if (engineRef.current?.running) pausePreview();
+      else playPreview();
+    } else if (ev.action === "restart") {
+      restartPreview().then(() => playPreview());
+    }
+  };
+
+  const playBlock = !canPlay
+    ? t("Not while generating or editing")
+    : !track ? t("Import a song to preview the chart.")
+    : track.instrument === "vocals" ? t("Vocals can't be played yet")
+    : !track.chartText || !track.part ? t("Save this chart to play it")
+    : !ready ? t("Loading chart…")
+    : playError === "difficulty-missing" ? t("No notes at this difficulty")
+    : playError ? t("This chart can't be played")
+    : null;
+  // A different chart starts over with no earlier error.
+  useEffect(() => { setPlayError(null); }, [track]);
+
+  const startHub = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return null;
+    const hub = hubRef.current || (hubRef.current = createInputHub({ bindings: playBindings }));
+    // Judged on the clock the highway is drawn from, like YARG (one song clock for notes and inputs): what is
+    // on screen is what counts, even while the audio device settles (its reported latency can be off for a few
+    // seconds after silence, e.g. a lead-in, and the highway eases toward it).
+    if (!clockRef.current) clockRef.current = createPlayClock({ engine, source: "visual" });
+    clockRef.current.setInputOffsetMs(playBindings.inputOffsetMs);
+    hub.capture = false; // only a judged run takes the keys; until then the app's shortcuts (Space) work
+    if (!hub.running) hub.start({ part: latestTrackRef.current?.part || "guitar" }).then((r) => setMidiState(r.midi || null)).catch(() => {});
+    return hub;
+  }, []);
+  useEffect(() => playBindings.onChange(() => clockRef.current?.setInputOffsetMs(playBindings.inputOffsetMs)), []);
+
+  // Entering and leaving play mode.
+  useEffect(() => {
+    if (!playMode) return undefined;
+    const engine = engineRef.current;
+    if (!engine) return undefined;
+    playModeRef.current = true;
+    needsStartRef.current = true;
+    if (engine.running) { engine.pause(); setPlayingState(false); videoRef.current?.pause(); }
+    engine.playMode = true;
+    engine.onFrame = (time) => frameRef.current?.(time);
+    const offMenu = startHub()?.subscribe((ev) => menuRef.current?.(ev));
+    applyTrack(latestTrackRef.current, { preserveTime: true });
+    if (!sessionRef.current) setPlayMode(false); // the chart can't be judged (the error says why)
+    // Escape pauses; with nothing running it leaves play mode. A learning row or the Controls sheet take it first.
+    const onKey = (event) => {
+      if (event.key !== "Escape" || event.repeat || controlsOpenRef.current || playBindings.learning) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (engine.running) pausePreview();
+      else setPlayMode(false);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      offMenu?.();
+      clearTimeout(rearmTimerRef.current);
+      playModeRef.current = false;
+      engine.playMode = false;
+      engine.onFrame = null;
+      if (!controlsHubRef.current) hubRef.current?.stop();
+      else if (hubRef.current) hubRef.current.capture = false;
+      disposeSession();
+      setPlayPhase("idle");
+      try {
+        rendererRef.current?.setPlayMode(false);
+        if (latestTrackRef.current) applyTrack(latestTrackRef.current, { preserveTime: true });
+      } catch { /* the stage is going away */ }
+    };
+  }, [playMode, applyTrack, startHub, pausePreview, disposeSession, setPlayingState]);
+  // The hub follows the part on show.
+  useEffect(() => {
+    if (track?.part && hubRef.current?.running) hubRef.current.setPart(track.part).then((r) => { if (r?.midi) setMidiState(r.midi); }).catch(() => {});
+  }, [track?.part]);
+  useEffect(() => () => {
+    clearTimeout(rearmTimerRef.current);
+    hubRef.current?.stop();
+    disposeSession();
+  }, [disposeSession]);
+
+  const togglePlayMode = useCallback(() => setPlayMode((on) => !on), []);
+  const openControls = useCallback(() => {
+    if (!hubRef.current?.running) { startHub(); controlsHubRef.current = true; }
+    setHighwayPanel(false);
+    setControlsOpen(true);
+  }, [startHub]);
+  const closeControls = useCallback(() => {
+    setControlsOpen(false);
+    if (controlsHubRef.current) {
+      controlsHubRef.current = false;
+      if (!playModeRef.current) hubRef.current?.stop();
+    }
+  }, []);
 
   const handleVolumeChange = useCallback((event) => {
     if (volumeProp !== undefined) return;
@@ -439,6 +829,59 @@ function HighwayPreview(
     isPlaying: () => Boolean(engineRef.current?.running),
     getProgress: () => progress,
     getTime: () => engineRef.current?.chartTime || 0,
+    // Vocals: the note (its start time) under a point, and the note to ring.
+    vocalNoteAt: (clientX, clientY) => {
+      const canvas = canvasRef.current;
+      const renderer = rendererRef.current;
+      if (!canvas || !renderer?.hitTest) return null;
+      const box = canvas.getBoundingClientRect();
+      return renderer.hitTest(clientX - box.left, clientY - box.top, engineRef.current?.chartTime || 0);
+    },
+    markVocalNote: (time) => {
+      const renderer = rendererRef.current;
+      if (!renderer?.setMarkedNote) return;
+      renderer.setMarkedNote(time);
+      if (!engineRef.current?.running) renderer.draw(engineRef.current?.chartTime || 0);
+    },
+    // Edit tabs: the note (its time and lane) under a point, and the notes
+    // to ring.
+    noteAt: (clientX, clientY) => {
+      const canvas = canvasRef.current;
+      const renderer = rendererRef.current;
+      if (!canvas || !renderer?.hitTestNotes) return null;
+      const box = canvas.getBoundingClientRect();
+      return renderer.hitTestNotes(clientX - box.left, clientY - box.top);
+    },
+    markNotes: (list) => {
+      const renderer = rendererRef.current;
+      if (!renderer?.setMarkedNotes) return;
+      renderer.setMarkedNotes(list);
+      if (!engineRef.current?.running) renderer.draw(engineRef.current?.chartTime || 0);
+    },
+    // A point on the board: its chart time, depth and lane position (lane n's
+    // center is n + 0.5), or null off the board.
+    pointAt: (clientX, clientY) => {
+      const canvas = canvasRef.current;
+      const p = rendererRef.current?.proj;
+      const engine = engineRef.current;
+      if (!canvas || !p?.unproject || !engine) return null;
+      const box = canvas.getBoundingClientRect();
+      const at = p.unproject(clientX - box.left, clientY - box.top);
+      if (!at) return null;
+      return { time: engine.chartTime + at.d * p.lookAhead, d: at.d, lane: at.lane };
+    },
+    // The note a click would add, drawn faint (null for none).
+    setGhost: (note) => {
+      const renderer = rendererRef.current;
+      if (!renderer?.setGhost) return;
+      renderer.setGhost(note);
+      if (!engineRef.current?.running) renderer.draw(engineRef.current?.chartTime || 0);
+    },
+    // The grid the wheel steps by ("1/16"...), or null for a beat.
+    setWheelSnap: (snap) => {
+      wheelSnapRef.current = snap || null;
+    },
+    getCanvas: () => canvasRef.current,
   }), [pausePreview, playPreview, progress, ready, restartPreview, seekPreview, resizePreview]);
 
   useEffect(() => {
@@ -460,20 +903,45 @@ function HighwayPreview(
   useEffect(() => { if (background?.type === "video") syncVideo(progress.time, playing); }, [background, playing, progress.time, resolvedVideoOffset, syncVideo]);
   useEffect(() => () => { if (followRafRef.current) cancelAnimationFrame(followRafRef.current); }, []);
 
-  const activeLyric = showLyrics && lyricsEnabled ? activeLyricPhrase(lyricPhrases, progress.time) : null;
+  // The vocals sit on the song's own timeline: this chart's time, back
+  // through its offset and lead-in, then into the vocals' offset.
+  const vocalPhrases = useMemo(() => vocalLyricPhrases(lyricTrack), [lyricTrack]);
+  const vocalTime = progress.time
+    + (Number(track?.song?.offset) || 0)
+    - (Number(audioLeadInSeconds) || 0)
+    - (Number(lyricTrack?.song?.offset) || 0);
+  const lyricsShown = showLyrics && lyricsEnabled && track?.instrument !== "vocals";
+  const activeLyric = !lyricsShown
+    ? null
+    : vocalPhrases.length
+      ? activeLyricPhrase(vocalPhrases, vocalTime)
+      : activeLyricPhrase(lyricPhrases, progress.time);
   const activeLyricWords = lyricWordParts(activeLyric);
   const mutedState = localMuted || volume <= 0;
 
   return (
     <div className={"preview" + (fullscreen ? " is-fullscreen" : "") + (className ? ` ${className}` : "")} ref={previewRef}>
-      <div className="highway-wrap preview-stage">
+      <div className="highway-wrap preview-stage" ref={stageRef}>
         <HighwayBackground background={background} videoRef={videoRef} onVideoReady={() => syncVideo(engineRef.current?.songTime || 0, Boolean(engineRef.current?.running))} />
-        <canvas ref={canvasRef} className="highway-canvas" />
+        <canvas key={look} ref={canvasRef} className="highway-canvas" />
         {activeLyric && activeLyricWords.length > 0 && <div className="highway-lyrics" aria-live="polite">{activeLyricWords.map((word) => <span key={word.key} className={word.active ? "highway-lyric-word active" : "highway-lyric-word"}>{word.sep}{word.text}</span>)}</div>}
         {!track && <div className="highway-empty">{t("Import a song to preview the chart.")}</div>}
         {track && !ready && !error && !visualOnly && <div className="highway-empty highway-loading">{t("Loading chart…")}</div>}
         {error && <div className="highway-empty play-error" role="alert">{error}</div>}
         {typeof stageControls === "function" ? stageControls(fullscreen) : stageControls}
+        <span className="stage-play-wrap" title={playBlock && !playMode ? playBlock : playMode ? t("Leave play mode (Esc)") : t("Play this chart")}>
+          <button
+            type="button"
+            className={"stage-play-toggle" + (playMode ? " on" : "")}
+            onClick={togglePlayMode}
+            disabled={Boolean(playBlock) && !playMode}
+            aria-pressed={playMode}
+            aria-label={playMode ? t("Leave play mode (Esc)") : t("Play this chart")}
+          >
+            <I.gamepad aria-hidden="true" />
+          </button>
+        </span>
+        {playMode && <PlayHud ref={hudRef} phase={playPhase} part={track?.part || "guitar"} />}
       </div>
       {!hideTransport && <div className="transport">
         <button className="transport-btn" onClick={playing ? pausePreview : playPreview} disabled={!ready}>{playing ? <><I.pause aria-hidden="true" /> {t("Pause")}</> : <><I.play aria-hidden="true" /> {t("Play")}</>}</button>
@@ -482,11 +950,18 @@ function HighwayPreview(
         <div className="timeline"><DensityStrip lanes={track ? [{ notes: track.notes, solos: track.solos }] : []} duration={progress.duration || 0} /><input className="seekbar" type="range" min={0} max={progress.duration || 0} step={0.05} value={Math.min(progress.time, progress.duration || 0)} onChange={(event) => seekPreview(Number(event.target.value))} disabled={!ready} aria-label={t("Preview position")} /></div>
         <span className="transport-time">{fmtTime(progress.duration)}</span>
         {volumeProp === undefined && <div className={"volume-control" + (mutedState ? " is-muted" : "")}><button className="volume-mute-btn" type="button" onClick={handleMuteToggle} title={mutedState ? t("Unmute chart audio") : t("Mute chart audio")} aria-label={mutedState ? t("Unmute chart audio") : t("Mute chart audio")} aria-pressed={mutedState}>{mutedState ? <I.volumeMute aria-hidden="true" /> : <I.volume aria-hidden="true" />}</button><input className="volume-slider" type="range" min={0} max={1} step={0.01} value={volume} onChange={handleVolumeChange} aria-label={t("Volume")} /></div>}
-        {!hideControls && <HighwaySettingsMenu open={highwayPanel} onOpenChange={setHighwayPanel} activeStem={stemGraph?.ids?.[0]} />}
+        {!hideControls && <HighwaySettingsMenu open={highwayPanel} onOpenChange={setHighwayPanel} activeStem={stemGraph?.ids?.[0]} onControls={track?.part ? openControls : null} />}
         <button className="transport-btn ghost icon-only" onClick={handleFullscreenToggle} title={fullscreen ? t("Exit full screen") : t("Full screen")} aria-label={fullscreen ? t("Exit full screen") : t("Full screen")}>{fullscreen ? <I.fullscreenExit aria-hidden="true" /> : <I.fullscreen aria-hidden="true" />}</button>
       </div>}
+      {controlsOpen && <PlayControlsSheet hub={hubRef.current} part={track?.part || "guitar"} midi={midiState} onClose={closeControls} />}
     </div>
   );
+}
+
+// A grid's step in ticks ("1/16" is a sixteenth note), 0 for none.
+function gridTicks(resolution, snap) {
+  const den = Number(String(snap || "").split("/")[1]);
+  return den > 0 ? (resolution * 4) / den : 0;
 }
 
 export default forwardRef(HighwayPreview);

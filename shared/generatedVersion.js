@@ -34,8 +34,11 @@ export function buildGeneratedVersion(result, baseVersion, settings, index = 1, 
   const difficulty = settings.difficulty || baseVersion?.settings?.difficulty || "expert";
   const generatorLabel = result.generatorLabel || result.provenance?.generatorLabel || settings.model || "Generated";
   const report = result.report || {};
-  const part = ["drums", "bass"].includes(settings.part) ? settings.part : null;
-  const noteCount = options.noteCount ?? (countGeneratedNotes(chartText, difficulty, part || "guitar") || Number(report.event_count || result.metrics?.eventCount || 0));
+  const part = ["drums", "bass", "vocals"].includes(settings.part) ? settings.part : null;
+  // A vocals take's .chart has only its phrases: its notes are the report's events.
+  const noteCount = options.noteCount ?? (part === "vocals"
+    ? Number(report.event_count || 0)
+    : countGeneratedNotes(chartText, difficulty, part || "guitar") || Number(report.event_count || result.metrics?.eventCount || 0));
   const durationSec =
     Number(report.package_validation?.audio_duration_seconds || result.metrics?.packageValidation?.audio_duration_seconds || 0) ||
     baseVersion?.meta?.durationSec || 0;

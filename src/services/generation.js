@@ -177,8 +177,8 @@ async function startChart(input) {
     versionName: input.versionName,
     parentVersionId: input.parentVersionId,
     replaceFinal: Boolean(input.replaceFinal),
-    // "drums" or "bass": the take is saved in that part of the song
-    ...(["drums", "bass"].includes(input.part) ? { part: input.part } : {}),
+    // "drums", "bass" or "vocals": the take is saved in that part of the song
+    ...(["drums", "bass", "vocals"].includes(input.part) ? { part: input.part } : {}),
     demucsSeparation: input.demucsSeparation,
     sourceTransform: input.sourceTransform,
     sourceChart: input.sourceChart,

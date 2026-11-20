@@ -205,7 +205,20 @@ export function normalizeTranscriberSettings(job, generator) {
     // re-charts from the likeliest solo start when none was sampled.
     solos: booleanValue(resolved.solos ?? controls.solos ?? job.solos, true),
     forceSolo: booleanValue(resolved.forceSolo ?? controls.forceSolo ?? job.forceSolo, false),
+    // Vocals models that read lyrics: the pasted text (none: they're written
+    // from the singing) and its language ("" lets the model guess).
+    lyrics: lyricsText(resolved.lyrics ?? controls.lyrics ?? job.lyrics),
+    lyricsLanguage: lyricsLanguage(resolved.lyricsLanguage ?? controls.lyricsLanguage ?? job.lyricsLanguage),
   };
+}
+
+const LYRICS_LANGUAGES = ["en", "es", "pt"];
+const MAX_LYRICS_CHARS = 20000;
+function lyricsText(value) {
+  return typeof value === "string" ? value.slice(0, MAX_LYRICS_CHARS) : "";
+}
+function lyricsLanguage(value) {
+  return LYRICS_LANGUAGES.includes(value) ? value : "";
 }
 
 export function effectiveTranscriberGeneration(job, settings) {

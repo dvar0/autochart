@@ -479,16 +479,18 @@ export default function TakesDeck({ project, parts = null }) {
     ? Object.fromEntries(FINAL_SLOT_ORDER.map((difficulty) => [difficulty, takesNewestFirst.find((v) => v.id === partSlots[difficulty]) || null]))
     : finalSlotVersions;
   const setPartSlot = onPart ? other.setSlot : updateFinalSlot;
-  // Clicking a drum or bass take shows it alone, as clicking a guitar take does.
+  // Clicking a drum, bass or vocals take shows it alone, as clicking a guitar
+  // take does, and leaves a run's live board.
   const previewTake = onPart
     ? (id) => {
       other.select(id);
+      setLiveStageFocused(false);
       if (previewMode === "compare") project.exitCompare();
     }
     : previewVersion;
   const removeTakes = onPart ? other.remove : removeCandidate;
   const selectedTakeId = onPart
-    ? previewMode === "single" ? other.selectedId : ""
+    ? previewMode === "single" && !showingLiveStage ? other.selectedId : ""
     : !showingLiveStage && previewMode === "single" ? selectedSingleVersion?.id : "";
   const holdsSlot = (version) => FINAL_SLOT_ORDER.some((difficulty) => partSlots[difficulty] === version.id);
 
@@ -701,6 +703,8 @@ export default function TakesDeck({ project, parts = null }) {
     const removable = v.source !== "imported-chart";
     const assignable = Boolean(v.chart?.text);
     const inCompare = compareSelection.includes(v.id);
+    // Vocals compare too, as bands over the highways.
+    const comparable = true;
     const isSelected = selectedTakeId === v.id;
     const sparkNotes = v.track?.notes || [];
     const nps = chartNps(sparkNotes);
@@ -731,7 +735,7 @@ export default function TakesDeck({ project, parts = null }) {
           (justGeneratedId === v.id ? " just-added" : "")
         }
         onClick={(e) => {
-          if (e.shiftKey) toggleCompareSelection(v.id);
+          if (e.shiftKey && comparable) toggleCompareSelection(v.id);
           else previewTake(v.id);
         }}
         role="button"
@@ -820,6 +824,7 @@ export default function TakesDeck({ project, parts = null }) {
               <input
                 type="checkbox"
                 checked={inCompare}
+                disabled={!comparable}
                 onChange={() => toggleCompareSelection(v.id)}
                 aria-label={t("Compare {take}", { take: v.name })}
                 tabIndex={showingDemucs ? -1 : 0}

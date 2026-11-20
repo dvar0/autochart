@@ -344,6 +344,7 @@ export async function runGenerate(job, emit, runtime) {
     },
     difficulty: settings.difficulty,
     chartFormat: chartFormatOf(manifest),
+    vocalTake: transcription.vocalTake || null,
   });
   emit({ type: "stage", stage: "chart", status: "completed", backend: BACKEND, noteLineCount: chart.noteLineCount, eventCount: chart.events.length });
 

@@ -135,7 +135,8 @@ async function stemMelTables({
 }
 
 // melTables: the separation's stored tables; without them they are made
-// from stemMonos22050 first.
+// from stemMonos22050 first. keepDb: channels whose mels come back as dB
+// under the shared reference ([80 * nFramesFinal], before normalizing).
 async function buildBeatMel({
   melSession,
   fullMono22050,
@@ -147,6 +148,7 @@ async function buildBeatMel({
   log = null,
   channelOrder = CHANNEL_ORDER,
   refOnlyMixes = DEFAULT_REF_ONLY_MIXES,
+  keepDb = [],
 }) {
   const tables = melTables || await stemMelTables({
     melSession, fullMono22050, stemMonos22050, channelOrder, refOnlyMixes, log,
@@ -181,6 +183,7 @@ async function buildBeatMel({
   }
 
   const normed = {};
+  const db = {};
   for (const name of channelOrder) {
     const { mel, nFrames } = mels[name];
     const shared = new Float32Array(80 * nFramesFinal);
@@ -190,6 +193,7 @@ async function buildBeatMel({
       }
     }
     normed[name] = normalizeMelDb(shared);
+    if (keepDb.includes(name)) db[name] = shared;
   }
 
   let nBeats = beatTimes.length - 1;
@@ -226,7 +230,7 @@ async function buildBeatMel({
   }
 
   const beatMask = new Uint8Array(nBeats).fill(1);
-  return { beatMel: out, beatMask, nBeats, nChannels, nFramesFinal, refDb, melTables: tables };
+  return { beatMel: out, beatMask, nBeats, nChannels, nFramesFinal, refDb, melTables: tables, db };
 }
 
 export {

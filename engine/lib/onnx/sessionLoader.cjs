@@ -317,8 +317,13 @@ async function createSession(defaultPath, options = {}) {
   return session;
 }
 
+// Where Node has Float16Array, onnxruntime-common turns fp16 data into one,
+// which onnxruntime-node's binding reads as empty: fp16 inputs keep their
+// Uint16Array.
 function tensor(type, data, dims) {
-  return new ort.Tensor(type, data, dims);
+  const t = new ort.Tensor(type, data, dims);
+  if (type === "float16" && data instanceof Uint16Array && !(t.data instanceof Uint16Array)) t.cpuData = data;
+  return t;
 }
 async function runSession(session, inputs) {
   return session.run(inputs);
@@ -348,6 +353,23 @@ function startStftWorkers(count) {
   });
 }
 
+// Model folder files read in pieces (the vocal model's embedding rows): one
+// open handle per file.
+const modelFiles = new Map();
+async function readModelBytes(manifest, file, offset = 0, length = null) {
+  const full = path.join(manifest.folder, file);
+  if (length == null) return new Uint8Array(await fs.promises.readFile(full));
+  let handle = modelFiles.get(full);
+  if (!handle) {
+    handle = fs.promises.open(full, "r");
+    modelFiles.set(full, handle);
+  }
+  const out = new Uint8Array(length);
+  const { bytesRead } = await (await handle).read(out, 0, length, offset);
+  if (bytesRead !== length) throw new Error(`${file}: read ${bytesRead} of ${length} bytes at ${offset}`);
+  return out;
+}
+
 function clearSessionCache() {
   sessionCache.clear();
   resetAutoDeviceResolution();
@@ -360,6 +382,7 @@ installHost({
   sessionDevice,
   graphSource: graphPath,
   loadTables: async (manifest, file) => loadNpz(path.join(manifest.folder, file)),
+  readModelBytes,
   hardwareThreads,
   startStftWorkers,
 });

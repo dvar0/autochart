@@ -223,6 +223,12 @@ async function loadTables(manifest, file) {
   return parseNpz(await fetchModelFile(new URL(file, manifest.baseUrl).href));
 }
 
+// A model folder file (cached whole by the model store), or a piece of it.
+async function readModelBytes(manifest, file, offset = 0, length = null) {
+  const bytes = await fetchModelFile(new URL(file, manifest.baseUrl).href);
+  return length == null ? bytes : bytes.subarray(offset, offset + length);
+}
+
 // Frees every loaded model. The browser has far less memory than the desktop,
 // so the engine drops each stage's models once the stage is done.
 export async function releaseSessions(match = null) {
@@ -271,6 +277,7 @@ export async function installWebHost({ wasmPaths = null, threads = null } = {}) 
     sessionDevice,
     graphSource,
     loadTables,
+    readModelBytes,
     hardwareThreads: () => globalThis.navigator?.hardwareConcurrency || 1,
     startStftWorkers,
   });

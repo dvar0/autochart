@@ -18,9 +18,11 @@ function withSeparation(sourceArtifacts = {}, result, now) {
   } };
 }
 
-// Commit before replying to the renderer. A drum or bass take (input.part
-// "drums" or "bass") goes in that part of the song (record.parts.drums or
-// record.parts.bass: takes and final slots), apart from the guitar takes. A
+// Commit before replying to the renderer. A drum, bass or vocals take
+// (input.part "drums", "bass" or "vocals") goes in that part of the song
+// (record.parts[part]: takes and final slots), apart from the guitar takes. A
+// vocals take keeps its pitched notes (the run's report.vocals) and, as one
+// vocals chart serves every difficulty, fills the slots that are empty. A
 // navigation, reload, or lost IPC listener cannot turn a successfully
 // generated chart into an orphaned result.
 async function persistGeneratedTake(context, projectId, result, input = {}) {
@@ -31,7 +33,7 @@ async function persistGeneratedTake(context, projectId, result, input = {}) {
   const { buildGeneratedVersion } = await import("../shared/generatedVersion.js");
   const { importedFinalSlotSeed } = await import("../shared/finalSlots.js");
   let savedVersion;
-  if (input.part === "drums" || input.part === "bass") {
+  if (["drums", "bass", "vocals"].includes(input.part)) {
     const partName = input.part;
     await libraryStore.updateSong(context, projectId, (record) => {
       const part = record.parts?.[partName] || {};
@@ -42,8 +44,18 @@ async function persistGeneratedTake(context, projectId, result, input = {}) {
       savedVersion = buildGeneratedVersion(result, null, {
         difficulty, generation: input.generation, sourceTransform: result.sourceTransform, part: partName,
       }, takes.length + 1, { id: `gen_${result.jobId.replaceAll("-", "")}`, name: typeof input.versionName === "string" ? input.versionName : undefined });
+      if (partName === "vocals") {
+        const vocals = result.report?.vocals;
+        if (!vocals || !Array.isArray(vocals.lines)) throw new Error("The vocals run returned no vocals.");
+        // A model that writes words says whether they came from pasted lyrics
+        // and what language it heard.
+        const words = result.report?.lyrics;
+        savedVersion = { ...savedVersion, vocals, ...(words ? { words: { given: Boolean(words.given), language: String(words.language || "") } } : {}) };
+      }
       const slots = { easy: "", medium: "", hard: "", expert: "", ...(part.slots || {}) };
-      slots[difficulty] = (input.replaceFinal ? "" : slots[difficulty]) || savedVersion.id;
+      for (const slot of partName === "vocals" ? Object.keys(slots) : [difficulty]) {
+        slots[slot] = (input.replaceFinal ? "" : slots[slot]) || savedVersion.id;
+      }
       const now = Date.now();
       return { record: {
         ...record, updatedAt: now, status: record.status === "generating" ? "charted" : record.status,

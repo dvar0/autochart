@@ -259,7 +259,7 @@ export default function ProjectBar({ project, parts }) {
         />
       </div>
 
-      {parts && <PartSwitch parts={parts} compact={compactParts} disabled={!project.hasMedia || project.busyAction === "generating"} />}
+      {parts && <PartSwitch parts={parts} compact={compactParts} disabled={!project.hasMedia} />}
 
       <div className="project-bar-actions">
         <BarPopover icon={<I.music />} label={t("Song")} isSet={Boolean(sourceAudioFile)} className="song-pop">

@@ -10,9 +10,14 @@ import PreviewStage from "./PreviewStage.jsx";
 import TakesDeck from "./TakesDeck.jsx";
 import Console from "./Console.jsx";
 import MoreSettings from "./MoreSettings.jsx";
+import { LyricSetSheet } from "./vocals/LyricSets.jsx";
 import EditTimeline from "./edit/EditTimeline.jsx";
 import EditInspector from "./edit/EditInspector.jsx";
 import useEditWorkspace from "./edit/useEditWorkspace.js";
+import useVocalEditor from "./vocals/useVocalEditor.js";
+import { LyricsSheet, VocalEditRail, VocalEditTimeline } from "./vocals/VocalEdit.jsx";
+import useDrumEditor from "./drums/useDrumEditor.js";
+import { DrumEditRail, DrumEditTimeline } from "./drums/DrumEdit.jsx";
 import LibraryFolderPrompt from "../../components/LibraryFolderPrompt.jsx";
 
 import UnsupportedGenerationState from "./UnsupportedGenerationState.jsx";
@@ -29,8 +34,13 @@ import { t } from "../../i18n/index.js";
 export default function GeneratePage({ importedSong, initialFile = null, onOpenSongFolders, onSongTitle, onSaved, onGeneratedSong, onProjectIdentified, onSetup, onOpenSettings, active = true, workspaceKey, onBusyChange, theme = "light" }) {
   const project = useGenerateProject({ importedSong, onSaved, onGeneratedSong, onProjectIdentified, visible: active });
   const highwayRef = useRef(null);
-  const ws = useEditWorkspace(project, highwayRef, active);
   const parts = useParts(project);
+  // The drums editor has its own keys, so guitar's step aside on that part.
+  const ws = useEditWorkspace(project, highwayRef, active, parts.part !== "drums", parts.part !== "drums" && parts.part !== "vocals");
+  const vocalEditing = active && parts.part === "vocals" && project.workTab === "edit";
+  const vocalEd = useVocalEditor(project, parts, highwayRef, vocalEditing);
+  const drumEditing = active && parts.part === "drums" && project.workTab !== "generate";
+  const drumEd = useDrumEditor(project, parts, highwayRef, drumEditing);
 
   // The rail wears the song's color, as the Library's panel does. The color
   // settles once typing pauses, so each keystroke doesn't draw a cover.
@@ -112,7 +122,18 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
         <div className={"gen-screen" + (editing ? " is-editing" : "")} data-tab={project.workTab} style={{ "--art-accent": tint }}>
           <ProjectBar project={project} parts={parts} />
           <PreviewStage project={project} parts={parts} ws={ws} highwayRef={highwayRef} onOpenSongFolders={onOpenSongFolders} />
-          {editing && other ? (
+          {editing && parts.part === "vocals" ? (
+            <>
+              <VocalEditTimeline project={project} ed={vocalEd} highwayRef={highwayRef} active={vocalEditing} />
+              <VocalEditRail project={project} ed={vocalEd} />
+              {vocalEd.lyricsOpen && <LyricsSheet ed={vocalEd} />}
+            </>
+          ) : editing && parts.part === "drums" ? (
+            <>
+              <DrumEditTimeline project={project} ed={drumEd} highwayRef={highwayRef} active={drumEditing} />
+              <DrumEditRail project={project} ed={drumEd} />
+            </>
+          ) : editing && other ? (
             <>
               <PartEditTimeline part={other.id} take={partTake} difficulty={partDifficulty} />
               <PartEditRail part={other.id} project={project} take={partTake} difficulty={partDifficulty} />
@@ -127,6 +148,9 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
               {project.hasMedia && <TakesDeck project={project} parts={parts} />}
               <Console project={project} parts={parts} />
               {project.hasMedia && project.advancedSettingsOpen && <MoreSettings project={project} />}
+              {project.hasMedia && parts.part === "vocals" && parts.lyrics.editing && (
+                <LyricSetSheet key={parts.lyrics.editingId} lyrics={parts.lyrics} />
+              )}
             </>
           )}
         </div>

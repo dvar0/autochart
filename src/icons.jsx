@@ -507,6 +507,22 @@ export const I = {
       <path d="M5 12h14" />
     </svg>
   ),
+  // A speedometer: the stage's playback speed.
+  speed: (p) => (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      {...p}
+    >
+      <path d="M4.2 17.5a9 9 0 1 1 15.6 0" />
+      <path d="M12 14.5l-3.5-4.5" />
+      <circle cx="12" cy="14.5" r="1.4" fill="currentColor" stroke="none" />
+    </svg>
+  ),
   restart: (p) => (
     <svg
       viewBox="0 0 24 24"
@@ -589,6 +605,22 @@ export const I = {
       <path d="M4 11V9a3 3 0 0 1 3-3h13" />
       <path d="M7 21l-3-3 3-3" />
       <path d="M20 13v2a3 3 0 0 1-3 3H4" />
+    </svg>
+  ),
+  gamepad: (p) => (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      {...p}
+    >
+      <path d="M7 6h10a5 5 0 0 1 4.8 6.4l-1 3.6a2.6 2.6 0 0 1-4.4 1L15 15H9l-1.4 2a2.6 2.6 0 0 1-4.4-1l-1-3.6A5 5 0 0 1 7 6z" />
+      <path d="M8 9.5v3M6.5 11h3" />
+      <circle cx="15.5" cy="10" r="0.6" fill="currentColor" />
+      <circle cx="17.5" cy="12" r="0.6" fill="currentColor" />
     </svg>
   ),
   reuse: (p) => (

@@ -55,7 +55,11 @@
     "test:chart-interoperability": "node scripts/test-chart-interoperability.cjs",
     "test:clone-hero-export": "node scripts/test-clone-hero-export.cjs",
     "test:yarg-export": "node scripts/test-yarg-export.cjs",
+    "test:yarg-engine": "node scripts/test-yarg-engine.cjs",
+    "test:play-session": "node scripts/test-play-session.mjs",
     "test:live-score": "node scripts/test-live-score.cjs",
+    "test:vocal-lyrics": "node scripts/test-vocal-lyrics.mjs",
+    "test:drum-edit": "node scripts/test-drum-edit.mjs",
     "test:web-audio": "node scripts/test-web-audio.cjs",
     "test:web-model-download": "node scripts/test-web-model-download.mjs",
     "test:source-chart-timing": "node engine/test/source-chart-timing.cjs",
@@ -155,7 +159,10 @@
       "docs/lgpl-2.1.txt",
       "docs/xiph-bsd.txt",
       "docs/libvpx-bsd.txt",
-      "docs/dav1d-bsd.txt"
+      "docs/dav1d-bsd.txt",
+      "docs/lgpl-3.0.txt",
+      "docs/gpl-3.0.txt",
+      "docs/moonscraper-bsd.txt"
     ],
     "extraResources": [
       {

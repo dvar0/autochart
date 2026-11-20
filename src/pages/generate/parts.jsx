@@ -1,18 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { msg } from "../../i18n/index.js";
+import { partHasInpaint } from "../../data/generationSettings.js";
 import { parseChart } from "../../lib/chart/parseChart.js";
 import { buildPlayablePartTrack } from "../../lib/chart/tempoMap.js";
+import { buildVocalTrack, readChartVocals, vocalNoteCount, VOCALS_FORMAT } from "../../lib/chart/vocals.js";
 import { emptyFinalSlots, FINAL_SLOT_ORDER, getVersionDifficulty } from "../../services/finalChart.js";
+import { newVersionId } from "../../services/songSchema.js";
+import { nextEditName } from "./edit/chartEditor.js";
 import { STEM_ICONS } from "./LiveScore.jsx";
+import { useLyricSets } from "./vocals/LyricSets.jsx";
 
 // The parts of a song a person can chart. Each part has its own takes and its
 // own final slots; the song (audio, stems, beat map, export) is shared.
-// Vocals are planned; its pill sits there switched off.
+// Vocals have no Inpaint; their Edit tab is the lyrics editor.
 export const PARTS = [
   { id: "guitar", label: msg("Guitar"), ready: true },
   { id: "drums", label: msg("Drums"), ready: true },
   { id: "bass", label: msg("Bass"), ready: true },
-  { id: "vocals", label: msg("Vocals"), ready: false },
+  { id: "vocals", label: msg("Vocals"), ready: true },
 ];
 
 // A part's mark, the same drawing the live board uses for its stem.
@@ -80,6 +85,39 @@ function importedPartTakes(text, part, durationSec) {
     });
 }
 
+// The song's vocals as a take: the ones its notes.mid brought (saved with the
+// song at import), else the lyrics in its notes.chart. One vocals chart
+// serves every difficulty, so it fills all four slots.
+function importedVocalTakes(saved, chartText) {
+  const source = saved?.format === VOCALS_FORMAT ? saved : readChartVocals(chartText);
+  if (!source) return [];
+  let track = null;
+  try {
+    track = buildVocalTrack(source);
+  } catch {
+    track = null;
+  }
+  if (!track) return [];
+  const count = vocalNoteCount(track);
+  return [{
+    id: "vocals_imported",
+    part: "vocals",
+    badge: "A",
+    name: "Imported Clone Hero",
+    source: "imported-chart",
+    status: "charted",
+    difficulty: "expert",
+    allSlots: true,
+    createdAt: 0,
+    noteCount: count,
+    settings: { difficulty: "expert" },
+    meta: { durationSec: track.duration, noteCount: count },
+    track,
+    // The saved form, for the editor.
+    vocals: source,
+  }];
+}
+
 // The slot a take fills, else the difficulty it was made for.
 function takeDifficulty(take, slots) {
   return FINAL_SLOT_ORDER.find((difficulty) => slots?.[difficulty] === take?.id) || getVersionDifficulty(take);
@@ -93,8 +131,27 @@ function takeFor(takes, slots, difficulty) {
 }
 
 // A take a part's model made, playable: its chart parsed for its difficulty.
+// A vocals take carries its vocals in the saved tick form instead of a chart.
 function generatedPartTake(version, part, badge) {
   const difficulty = getVersionDifficulty(version);
+  if (part === "vocals") {
+    let track = null;
+    try {
+      track = version.vocals?.format === VOCALS_FORMAT ? buildVocalTrack(version.vocals) : null;
+    } catch {
+      track = null;
+    }
+    const count = track ? vocalNoteCount(track) : version.meta?.noteCount ?? 0;
+    return {
+      ...version,
+      part,
+      badge,
+      difficulty,
+      noteCount: count,
+      meta: { ...version.meta, noteCount: count, durationSec: Math.max(version.meta?.durationSec || 0, track?.duration || 0) },
+      track,
+    };
+  }
   let track = null;
   try {
     track = buildPlayablePartTrack(parseChart(version.chart?.text || ""), part, difficulty);
@@ -125,12 +182,10 @@ function patchMeta(meta = {}, patch = {}) {
 // One part's takes and slots. What the part holds is saved in the song
 // (project.songParts[part]): the model's takes, the final slots, and the
 // imported takes removed or renamed.
-function usePartTakes(project, part, importedChartText, importedDuration) {
+// `imported`: the takes the imported song has for the part.
+function usePartTakes(project, part, imported) {
   const saved = project.songParts?.[part] || null;
   const [selectedId, setSelectedId] = useState("");
-  // Parsing a chart takes a moment, so it runs only when the chart changes.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const imported = useMemo(() => importedPartTakes(importedChartText, part, importedDuration), [importedChartText, part]);
   const savedTakes = saved?.takes;
   const generated = useMemo(() => (Array.isArray(savedTakes) ? savedTakes : []), [savedTakes]);
   const removedKey = (saved?.removed || []).join(",");
@@ -150,7 +205,9 @@ function usePartTakes(project, part, importedChartText, importedDuration) {
   // Until the song saves the part's slots, the imported difficulties fill them.
   const importedSlots = useMemo(() => {
     const slots = emptyFinalSlots();
-    for (const take of imported) slots[take.difficulty] = take.id;
+    for (const take of imported) {
+      for (const difficulty of take.allSlots ? FINAL_SLOT_ORDER : [take.difficulty]) slots[difficulty] = take.id;
+    }
     return slots;
   }, [imported]);
   const slots = useMemo(() => {
@@ -172,6 +229,8 @@ function usePartTakes(project, part, importedChartText, importedDuration) {
   }, [justMade, takes]);
 
   const save = (patch) => project.saveSongPart?.(part, {
+    // What else the part keeps (the vocals an import brought) stays.
+    ...(saved || {}),
     takes: generated,
     slots,
     removed: removedKey ? removedKey.split(",") : [],
@@ -198,6 +257,92 @@ function usePartTakes(project, part, importedChartText, importedDuration) {
       }
       save({ takes: nextTakes, meta });
     },
+    // A hand edit of a vocals take. The first one makes "<name> Edit 1" (the
+    // take it came from stays as it was, as on guitar) and moves the final
+    // slots the source held onto it; later ones change that copy. Returns
+    // the edited take's id.
+    // `extra`: more of the part to save with it (the song's lyrics).
+    saveVocals: (take, vocals, extra = null) => {
+      const noteCount = vocals.lines?.[0]?.notes?.filter((note) => note[3] !== "+").length || 0;
+      const now = Date.now();
+      const own = generated.find((item) => item.id === take.id);
+      if (own?.meta?.edited) {
+        save({
+          takes: generated.map((item) => (item.id === take.id
+            ? { ...item, updatedAt: now, meta: { ...item.meta, noteCount }, vocals }
+            : item)),
+          ...(extra || {}),
+        });
+        return take.id;
+      }
+      const id = newVersionId("edit");
+      const copy = {
+        id,
+        name: nextEditName({ name: take.meta?.customName || take.name }, takes.map((item) => item.name)),
+        source: "generated",
+        status: "charted",
+        part,
+        parentId: take.id,
+        createdAt: now,
+        updatedAt: now,
+        settings: { ...(take.settings || {}), model: "Edited" },
+        meta: { ...(own?.meta || {}), durationSec: take.meta?.durationSec || 0, noteCount, edited: true, editedFromId: take.id, customName: undefined },
+        vocals,
+      };
+      delete copy.meta.customName;
+      save({
+        takes: [...generated, copy],
+        slots: Object.fromEntries(Object.entries(slots).map(([key, value]) => [key, value === take.id ? id : value])),
+        ...(extra || {}),
+      });
+      setSelectedId(id);
+      return id;
+    },
+    // A hand edit of a drum take, given as the take's new `.chart` text (an
+    // imported take's copy holds the whole imported chart). Copies and slots
+    // as saveVocals does: the first edit makes "<name> Edit 1" and moves the
+    // final slots the source held onto it; later ones change that copy.
+    // Returns the edited take's id.
+    saveDrums: (take, chartText) => {
+      const difficulty = getVersionDifficulty(take);
+      let noteCount = 0;
+      try {
+        noteCount = buildPlayablePartTrack(parseChart(chartText), part, difficulty).notes.length;
+      } catch {
+        noteCount = 0;
+      }
+      const now = Date.now();
+      const own = generated.find((item) => item.id === take.id);
+      if (own?.meta?.edited) {
+        save({
+          takes: generated.map((item) => (item.id === take.id
+            ? { ...item, updatedAt: now, meta: { ...item.meta, noteCount }, chart: { ...item.chart, text: chartText } }
+            : item)),
+        });
+        return take.id;
+      }
+      const id = newVersionId("edit");
+      const copy = {
+        id,
+        name: nextEditName({ name: take.meta?.customName || take.name }, takes.map((item) => item.name)),
+        source: "generated",
+        status: "charted",
+        part,
+        parentId: take.id,
+        createdAt: now,
+        updatedAt: now,
+        settings: { ...(take.settings || {}), difficulty, model: "Edited" },
+        meta: { ...(own?.meta || {}), durationSec: take.meta?.durationSec || 0, noteCount, edited: true, editedFromId: take.id },
+        chart: { text: chartText },
+      };
+      delete copy.meta.customName;
+      save({
+        takes: [...generated, copy],
+        slots: Object.fromEntries(Object.entries(slots).map(([key, value]) => [key, value === take.id ? id : value])),
+      });
+      setSelectedId(id);
+      return id;
+    },
     remove: (list) => {
       const ids = new Set([].concat(list).map((take) => take.id));
       const removed = new Set(removedKey ? removedKey.split(",") : []);
@@ -221,10 +366,20 @@ export default function useParts(project) {
   const importedSource = (project.candidateVersions || []).find((version) => version.source === "imported-chart" && version.chart?.text);
   const importedChartText = importedSource?.chart?.text || "";
   const importedDuration = importedSource?.meta?.durationSec || 0;
-  const drums = usePartTakes(project, "drums", importedChartText, importedDuration);
-  const bass = usePartTakes(project, "bass", importedChartText, importedDuration);
-  const byPart = { drums, bass };
+  // Parsing a chart takes a moment, so it runs only when the chart changes.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const importedDrums = useMemo(() => importedPartTakes(importedChartText, "drums", importedDuration), [importedChartText]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const importedBass = useMemo(() => importedPartTakes(importedChartText, "bass", importedDuration), [importedChartText]);
+  const savedVocals = project.songParts?.vocals?.imported || null;
+  const importedVocals = useMemo(() => importedVocalTakes(savedVocals, importedChartText), [savedVocals, importedChartText]);
+  const drums = usePartTakes(project, "drums", importedDrums);
+  const bass = usePartTakes(project, "bass", importedBass);
+  const vocals = usePartTakes(project, "vocals", importedVocals);
+  const byPart = { drums, bass, vocals };
   const other = byPart[part] || null;
+  // The song's saved lyrics for the vocals model (Generate on vocals).
+  const lyrics = useLyricSets(project, part, vocals);
 
   // Each song opens on guitar. A new song getting its id from its first take
   // stays on the part it's on.
@@ -239,9 +394,10 @@ export default function useParts(project) {
   const setPartTakes = project.setPartTakes;
   const drumTakes = drums.takes;
   const bassTakes = bass.takes;
+  const vocalTakes = vocals.takes;
   useEffect(() => {
-    setPartTakes?.([...drumTakes, ...bassTakes]);
-  }, [drumTakes, bassTakes, setPartTakes]);
+    setPartTakes?.([...drumTakes, ...bassTakes, ...vocalTakes]);
+  }, [drumTakes, bassTakes, vocalTakes, setPartTakes]);
   // Stems follow the part's model (the Separation tab, the stage's stems).
   const setStemPart = project.setStemPart;
   useEffect(() => {
@@ -250,16 +406,38 @@ export default function useParts(project) {
 
   const drumSlots = drums.slots;
   const bassSlots = bass.slots;
+  const vocalSlots = vocals.slots;
+  // The vocals picked for the final chart (the hardest slot that has a
+  // take): their words show over every part's highway.
+  const lyricTrack = useMemo(() => {
+    for (const difficulty of [...FINAL_SLOT_ORDER].reverse()) {
+      const take = vocalSlots[difficulty] && vocalTakes.find((item) => item.id === vocalSlots[difficulty]);
+      if (take?.track) return take.track;
+    }
+    return null;
+  }, [vocalSlots, vocalTakes]);
+
   const slotsByPart = useMemo(
-    () => ({ guitar: project.cleanedFinalSlots || emptyFinalSlots(), drums: drumSlots, bass: bassSlots }),
-    [project.cleanedFinalSlots, drumSlots, bassSlots]
+    () => ({ guitar: project.cleanedFinalSlots || emptyFinalSlots(), drums: drumSlots, bass: bassSlots, vocals: vocalSlots }),
+    [project.cleanedFinalSlots, drumSlots, bassSlots, vocalSlots]
   );
+
+  // A part whose model can't redo bars has no Inpaint: there that tab goes
+  // to Edit.
+  const workTab = project.workTab;
+  const openWorkTab = project.openWorkTab;
+  const inpaints = partHasInpaint(part, project.partGenerators?.[part]);
+  useEffect(() => {
+    if (!inpaints && workTab === "regen") void openWorkTab?.("edit");
+  }, [inpaints, workTab, openWorkTab]);
 
   // Switching parts keeps the tab. On Inpaint or Edit it also keeps the
   // difficulty: Expert guitar opens Expert drums, and back.
   const setPart = (id) => {
     if (id === part) return;
     const editing = project.workTab !== "generate";
+    // A song with no guitar take has no guitar editor to go back to.
+    if (editing && id === "guitar" && !project.hasEditorSession) void project.openWorkTab?.("generate");
     if (editing) {
       const current = part === "guitar"
         ? project.selectedSingleVersion
@@ -283,5 +461,11 @@ export default function useParts(project) {
     other,
     drums,
     bass,
+    vocals,
+    // The imported song's chart, for what a part's own take doesn't carry
+    // (its sections).
+    importedChartText,
+    lyricTrack,
+    lyrics,
   };
 }

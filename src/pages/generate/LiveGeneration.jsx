@@ -3,13 +3,14 @@ import { createPortal } from "react-dom";
 import HighwayPreview from "../../highway/HighwayPreview.jsx";
 import useSpaceToPlay from "../../hooks/useSpaceToPlay.js";
 import LiveNoteStrip from "./LiveNoteStrip.jsx";
-import LiveScore from "./LiveScore.jsx";
+import LiveScore, { glideEndsAt } from "./LiveScore.jsx";
 import { StageSignal } from "./StageAnimations.jsx";
 import { scoreStatus } from "./liveDiffusion.js";
 import { describeRunStage, runDownload, runHeadline, runProgressPercent, runIsStreaming, runIsSeparating } from "./GenerationProgress.jsx";
 import { BETA_MODELS, MODEL_FAMILIES } from "../../data/modelFamilies.js";
 import { I } from "../../icons.jsx";
 import { StageStemChips, useStageStems } from "./StageStems.jsx";
+import StageSpeed, { useStageSpeed } from "./StageSpeed.jsx";
 import { t, tn } from "../../i18n/index.js";
 
 // The diffusion board's status line, translated (liveDiffusion.scoreStatus).
@@ -90,7 +91,7 @@ function liveCompareOffset(project, liveAudioLead) {
 // partTrack: another part's take (drums, bass), shown on this same highway so
 // switching parts swaps the notes without rebuilding the board or decoding
 // the song again. It plays over the song itself, with no lead-in.
-export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, editTrack = null, partTrack = null, editing: editingProp, resume = null, onProgress, stemSlot = null }) {
+export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, editTrack = null, partTrack = null, editing: editingProp, resume = null, onProgress, stemSlot = null, lyricTrack = null }) {
   const isLive = project.showingLiveStage && !partTrack;
   const live = project.liveGeneration;
   const phase = liveBoardPhase(project);
@@ -99,6 +100,7 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
   const download = phase === "downloading" ? runDownload(project.genRun) : null;
   const hasSelectedTrack = Boolean(project.track);
   const setLiveStageFocused = project.setLiveStageFocused;
+  const [speed, setSpeed] = useStageSpeed();
 
   // A beat-diffusion model writes its notes on the board itself
   // (liveDiffusion.js), so the board stays for the whole run.
@@ -117,15 +119,28 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
   // highway; a writer's board stays until Play. A first download keeps its
   // own signal.
   const scoreOn = isLive && !download && (writer ? !livePlaying : phase !== "notes");
-  const [scoreShown, setScoreShown] = useState(scoreOn);
+  // A vocal run ends while its last syllables are still gliding to their
+  // notes: the board stays on the run's last state until they land.
+  const runScore = project.genRun?.score || null;
+  const runPart = project.genRun?.part || "guitar";
+  const holdUntil = !scoreOn && writer && !livePlaying && project.busyAction !== "generating" && runPart === project.stemPart ? glideEndsAt(runScore) : 0;
+  const holding = holdUntil > performance.now();
+  const [, setHoldTick] = useState(0);
   useEffect(() => {
-    if (scoreOn) {
+    if (!holding) return undefined;
+    const timer = setTimeout(() => setHoldTick((n) => n + 1), holdUntil - performance.now() + 20);
+    return () => clearTimeout(timer);
+  }, [holding, holdUntil]);
+  const boardOn = scoreOn || holding;
+  const [scoreShown, setScoreShown] = useState(boardOn);
+  useEffect(() => {
+    if (boardOn) {
       setScoreShown(true);
       return undefined;
     }
     const timer = setTimeout(() => setScoreShown(false), SCORE_FADE_MS);
     return () => clearTimeout(timer);
-  }, [scoreOn]);
+  }, [boardOn]);
   const ownHighwayRef = useRef(null);
   const highwayRef = sharedHighwayRef || ownHighwayRef;
   const editing = editingProp ?? Boolean(editTrack);
@@ -248,14 +263,17 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
               onProgress={onProgress}
               hideTransport={editing || (isLive && !livePlaying)}
               hideControls={isLive}
+              canPlay={!isLive && !editTrack}
               visualOnly={isLive && !livePlaying}
               stemGraph={isLive ? null : stems.stemGraph}
-              // The stems sit in the stage's top row; in full screen that row
-              // is gone, so they go on the highway itself.
+              lyricTrack={isLive ? null : lyricTrack}
+              speed={isLive ? 1 : speed}
+              // The speed and the stems sit in the stage's top row; in full
+              // screen that row is gone, so they go on the highway itself.
               stageControls={isLive ? null : (fullscreen) => (
                 fullscreen
-                  ? <StageStemChips stems={stems} highwayRef={highwayRef} />
-                  : stemSlot ? createPortal(<StageStemChips inline stems={stems} highwayRef={highwayRef} />, stemSlot) : null
+                  ? <div className="stage-top-keys"><StageSpeed speed={speed} onChange={setSpeed} /><StageStemChips inline stems={stems} highwayRef={highwayRef} /></div>
+                  : stemSlot ? createPortal(<><StageSpeed speed={speed} onChange={setSpeed} /><StageStemChips inline stems={stems} highwayRef={highwayRef} /></>, stemSlot) : null
               )}
             />
             {isLive && !livePlaying && (
@@ -272,7 +290,7 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
         ) : download ? (
           <StageSignal mode={signalMode(phase)} />
         ) : null}
-        {scoreShown && <LiveScore map={project.genRun?.map || null} score={score} writer={writer} part={project.genRun?.part || "guitar"} leaving={!scoreOn} />}
+        {scoreShown && <LiveScore map={project.genRun?.map || null} score={holding ? runScore : score} writer={writer} part={runPart} leaving={!boardOn} />}
         {isLive && (
           // The step and how far the whole run is, the same words and number
           // as the progress panel. The board lays its rows out below it.
@@ -371,7 +389,7 @@ export function LiveGenerationTakeCard({ project, selected = false, onClick }) {
       <div className="take-meta">
         {separating
           ? t("Vocals, guitar, bass, drums")
-          : [beatLabel(live), tn(live?.noteCount || 0, "{count} note", "{count} notes")].filter(Boolean).join(" · ")}
+          : [beatLabel(live), tn((live?.instrument === "vocals" ? live?.eventCount : live?.noteCount) || 0, "{count} note", "{count} notes")].filter(Boolean).join(" · ")}
       </div>
       {!separating && (
         <div className="take-tags">

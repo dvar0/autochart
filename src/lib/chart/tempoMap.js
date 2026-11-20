@@ -54,7 +54,8 @@ export function buildTempoMap(sync, resolution) {
     return seg.tick + (t - seg.time) / seg.secondsPerTick;
   }
 
-  return { segments, tickToSeconds, secondsToTick };
+  const timeSignatures = sync.timeSignatures || [];
+  return { segments, timeSignatures, tickToSeconds, secondsToTick };
 }
 
 // Annotates every note (and its sustain tail) with absolute seconds.
@@ -81,7 +82,7 @@ export function buildPlayableTrack(chart, difficulty = "expert") {
       `Difficulty "${difficulty}" not in chart (have: ${available.join(", ") || "none"})`
     );
   }
-  return fretTrack(chart, track, tempoMap);
+  return { ...playIdentity(chart, "guitar", difficulty), ...fretTrack(chart, track, tempoMap) };
 }
 
 // The same for a bass difficulty: five frets like guitar, drawn on the guitar highway.
@@ -92,7 +93,7 @@ export function buildPlayableBassTrack(chart, difficulty = "expert") {
     const available = Object.keys(chart.bassTracks || {});
     throw new Error(`No ${difficulty} bass in chart (have: ${available.join(", ") || "none"})`);
   }
-  return { instrument: "bass", ...fretTrack(chart, track, tempoMap) };
+  return { instrument: "bass", ...playIdentity(chart, "bass", difficulty), ...fretTrack(chart, track, tempoMap) };
 }
 
 // A part's playable track: "guitar", "bass" or "drums".
@@ -100,6 +101,11 @@ export function buildPlayablePartTrack(chart, part = "guitar", difficulty = "exp
   if (part === "drums") return buildPlayableDrumTrack(chart, difficulty);
   if (part === "bass") return buildPlayableBassTrack(chart, difficulty);
   return buildPlayableTrack(chart, difficulty);
+}
+
+// What play mode needs to judge this track: the chart's own text, the part and the difficulty.
+function playIdentity(chart, part, difficulty) {
+  return { chartText: chart.sourceText || "", part, difficulty };
 }
 
 function fretTrack(chart, track, tempoMap) {
@@ -129,6 +135,7 @@ export function buildPlayableDrumTrack(chart, difficulty = "expert") {
   }
   return {
     instrument: "drums",
+    ...playIdentity(chart, "drums", difficulty),
     song: chart.song,
     tempoMap,
     notes: resolveNoteTimes(track.notes, tempoMap),

@@ -16,6 +16,8 @@
 //     graph (on that device, for a graph with deviceFiles); createSession
 //     then takes options.deviceSources { device: source }
 //   loadTables(manifest, file) -> Map of the npz's arrays (see parseNpz)
+//   readModelBytes(manifest, file, offset?, length?) -> Uint8Array of a model
+//     folder file (the whole file, or length bytes from offset)
 // and may provide:
 //   hardwareThreads() -> logical CPU count
 //   startStftWorkers(count) -> worker adapters (see workerPool.mjs), or null
@@ -73,6 +75,10 @@ export function createGraphSession(manifest, role, options = {}) {
 
 export function loadTables(manifest, file) {
   return current().loadTables(manifest, file);
+}
+
+export function readModelBytes(manifest, file, offset = 0, length = null) {
+  return current().readModelBytes(manifest, file, offset, length);
 }
 
 export function hardwareThreads() {

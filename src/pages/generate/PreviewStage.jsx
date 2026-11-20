@@ -1081,12 +1081,20 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
     setCompareProgress({ time, duration });
     ws.onProgress(time, duration);
   };
-  const compareLyricTrack = selectedCompareVersions[0]?.track || baseTrack;
+  // Vocals compare as bands with their own karaoke; the chip below is for
+  // the lyric events of a guitar chart.
+  const isVocalVersion = (version) => version?.part === "vocals" || version?.track?.instrument === "vocals";
+  // A vocals take that can't be drawn never borrows the guitar's track.
+  const compareTrackOf = (version) => (isVocalVersion(version) ? version.track : version.track || baseTrack);
+  const compareVocalBand = compareVersions.some(isVocalVersion);
+  const compareOnlyVocals = compareVersions.length > 0 && compareVersions.every(isVocalVersion);
+  const compareLyricVersion = selectedCompareVersions.find((version) => !isVocalVersion(version));
+  const compareLyricTrack = compareLyricVersion ? compareLyricVersion.track || baseTrack : null;
   const compareLyricPhrases =
-    previewMode === "compare"
-      ? resolveLyricPhrases(compareLyricTrack?.events, compareLyricTrack?.tempoMap)
+    previewMode === "compare" && compareLyricTrack
+      ? resolveLyricPhrases(compareLyricTrack.events, compareLyricTrack.tempoMap)
       : [];
-  const compareLyricTime = compareProgress.time - compareOffsetForVersion(selectedCompareVersions[0]);
+  const compareLyricTime = compareProgress.time - (compareLyricVersion ? compareOffsetForVersion(compareLyricVersion) : 0);
   const { lyrics: lyricsOn } = useHighwaySettings();
   const compareLyric = lyricsOn ? activeLyricPhrase(compareLyricPhrases, compareLyricTime) : null;
   const showingDemucsStage = deckTab === "demucs";
@@ -1147,10 +1155,16 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
   // full-screen element, in the same corner, so the layout can still change.
   const compareActions = (
     <div className="stage-overlay-actions">
-      <div className="segmented compare-layout-tabs" aria-label={t("Compare layout")}>
+      {/* Vocals only: they stack, so the highway layouts have nothing to do. */}
+      <div
+        className={"segmented compare-layout-tabs" + (compareOnlyVocals ? " is-disabled" : "")}
+        aria-label={t("Compare layout")}
+        title={compareOnlyVocals ? t("Vocals stack") : undefined}
+      >
         <button
           className={compareLayout === "side" ? "active" : ""}
           aria-pressed={compareLayout === "side"}
+          disabled={compareOnlyVocals}
           onClick={() => handleCompareLayout("side")}
         >
           {t("Side by side")}
@@ -1158,6 +1172,7 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
         <button
           className={compareLayout === "grid" ? "active" : ""}
           aria-pressed={compareLayout === "grid"}
+          disabled={compareOnlyVocals}
           onClick={() => handleCompareLayout("grid")}
         >
           {t("Grid")}
@@ -1228,6 +1243,7 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
           {folderError || (sourceAudioFile
             ? forPart === "drums" ? t("Generate drums to preview them.")
               : forPart === "bass" ? t("Generate bass to preview it.")
+              : forPart === "vocals" ? t("This song has no vocals. Import a song with a notes.mid to see them.")
               : t("Generate a chart to preview it.")
             : canOpenFolders
               ? t("Drop a song, music video or Clone Hero song folder here, or click to browse.")
@@ -1287,7 +1303,7 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
           {!showingDemucsStage && compareHasCharts && !compareFullscreen && compareActions}
         </div>
       </div>
-      {!showingDemucsStage && previewMode === "compare" && compareLyric && (
+      {!showingDemucsStage && previewMode === "compare" && compareLyric && !compareVocalBand && (
         <div className="compare-head-lyrics" title={compareLyric.text}>
           {compareLyric.text}
         </div>
@@ -1312,6 +1328,7 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
           resume={handoff}
           onProgress={editing && !onPart ? ws.onProgress : undefined}
           stemSlot={stemSlot}
+          lyricTrack={parts?.lyricTrack || null}
         />
       ) : !track && !compareHasCharts ? (
         renderEmptyStage(false)
@@ -1343,9 +1360,11 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
                   ? t("Drums · {take}", { take: takeCardName(version, project.generators || []) })
                   : version.part === "bass"
                     ? t("Bass · {take}", { take: takeCardName(version, project.generators || []) })
-                    : takeCardName(version, project.generators || []),
+                    : version.part === "vocals"
+                      ? t("Vocals · {take}", { take: takeCardName(version, project.generators || []) })
+                      : takeCardName(version, project.generators || []),
                 badge: version.badge || COMPARE_SLOT_LABELS[index] || String(index + 1),
-                track: version.track || baseTrack,
+                track: compareTrackOf(version),
                 compareOffset: compareOffsetForVersion(version),
                 stemShift: stemShiftForVersion(version),
               }))}
@@ -1378,8 +1397,8 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
               <DensityStrip
                 lanes={compareVersions.map(
                   (version, index) => ({
-                    notes: (version.track || baseTrack)?.notes || [],
-                    solos: (version.track || baseTrack)?.solos,
+                    notes: compareTrackOf(version)?.notes || [],
+                    solos: compareTrackOf(version)?.solos,
                     offset: compareOffsetForVersion(version),
                     color: COMPARE_LANE_COLORS[index % COMPARE_LANE_COLORS.length],
                   })

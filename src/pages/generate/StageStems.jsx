@@ -58,8 +58,9 @@ function liveStem({ key, song, powers, stem, separationLead, takeLead }) {
 // the chart's own Offset. Returns what the stage needs: the chips' rows, the
 // graph for the highway and the audio to play (null: the song itself).
 // audio: false for a view that only draws the pick (the piano roll): no
-// meters.
-export function useStageStems(project, { takeLead = 0, chartOffset = 0, enabled = true, audio: wantAudio = true } = {}) {
+// meters. look: the stem drawn while nothing is picked (the vocals roll
+// shows the voice).
+export function useStageStems(project, { takeLead = 0, chartOffset = 0, enabled = true, audio: wantAudio = true, look = null } = {}) {
   const stemSetId = generatorStemSetId(project.partGenerator);
   const rows = stemRowsFor(stemSetId);
   // The separation the take lines up with: its own lead-in's, else the one
@@ -105,7 +106,9 @@ export function useStageStems(project, { takeLead = 0, chartOffset = 0, enabled 
   }, [tablesPath, stemSetId, enabled, wantAudio]);
   const levels = meters.path === tablesPath ? meters.levels : null;
 
-  const pickedIds = useMemo(() => (!picked ? [] : picked === "mix" ? ["mix"] : stemParts(picked)), [picked]);
+  // What's drawn: the pick, else the view's own stem.
+  const drawn = picked || (enabled && tablesPath && look && rows.some((row) => row.id === look) ? look : null);
+  const pickedIds = useMemo(() => (!drawn ? [] : drawn === "mix" ? ["mix"] : stemParts(drawn)), [drawn]);
 
   // What's drawn: one pick's graph with its waveform, made in a worker
   // (stemLook.js). The last pick stays drawn until the new one is whole, so
@@ -113,7 +116,7 @@ export function useStageStems(project, { takeLead = 0, chartOffset = 0, enabled 
   // draws the waveform waits for it, the others show the graph at once.
   const styles = useStemStyles();
   const [shown, setShown] = useState(null); // { key, ids, graph, wave }
-  const lookKey = picked && tablesPath ? `${tablesPath}|${picked}|${separationLead}` : "";
+  const lookKey = drawn && tablesPath ? `${tablesPath}|${drawn}|${separationLead}` : "";
   useEffect(() => {
     if (!lookKey) {
       setShown(null);
@@ -126,10 +129,10 @@ export function useStageStems(project, { takeLead = 0, chartOffset = 0, enabled 
       : "#b58cff";
     const songBytes = project.songBytes;
     const waveArgs = { path: tablesPath, rowIds, songBytes, leadInSeconds: separationLead };
-    const waveNow = songBytes ? stemLookWaveNow({ ...waveArgs, stem: picked }) : null;
+    const waveNow = songBytes ? stemLookWaveNow({ ...waveArgs, stem: drawn }) : null;
     const wave = waveNow
       ? Promise.resolve(waveNow)
-      : songBytes ? stemLookWave({ ...waveArgs, stem: picked, urgent: true }) : Promise.reject(new Error("No song."));
+      : songBytes ? stemLookWave({ ...waveArgs, stem: drawn, urgent: true }) : Promise.reject(new Error("No song."));
     wave.catch((err) => console.warn("[stage stems] No waveform:", err));
     stemLookGraph(tablesPath, rowIds, ids, color).then((graph) => {
       if (cancelled) return;
@@ -142,7 +145,7 @@ export function useStageStems(project, { takeLead = 0, chartOffset = 0, enabled 
     if (songBytes) {
       wave.finally(() => {
         for (const id of ["mix", ...rowIds]) {
-          if (id !== picked) stemLookWave({ ...waveArgs, stem: id }).catch(() => {});
+          if (id !== drawn) stemLookWave({ ...waveArgs, stem: id }).catch(() => {});
         }
       }).catch(() => {});
     }
