@@ -1,12 +1,6 @@
 import { I } from "../../icons.jsx";
 import { msg, t } from "../../i18n/index.js";
-import { partHasInpaint } from "../../data/generationSettings.js";
-
-function noInpaintReason(part) {
-  if (part === "vocals") return t("Vocals can't be inpainted yet");
-  if (part === "bass") return t("Bass can't be inpainted yet");
-  return t("Drums can't be inpainted yet");
-}
+import { PART_BY_ID } from "../../data/modelFamilies.js";
 
 const TABS = [
   { id: "generate", label: msg("Generate"), icon: I.boltFill, title: msg("Make new takes") },
@@ -25,8 +19,9 @@ export default function WorkTabs({ project, part = "guitar" }) {
     ? t("Generate a take first")
     : busyAction === "generating" || busyAction === "separating" ? t("Wait for the generation to finish") : "";
   const blockedReason = part === "guitar" ? editBlockedReason : partBlocked;
-  const inpaints = partHasInpaint(part, project.partGenerators?.[part]);
-  const locked = inpaints ? {} : { regen: noInpaintReason(part) };
+  const inpaints = project.partInpaints(part);
+  const noInpaint = PART_BY_ID[part].noInpaint;
+  const locked = inpaints || !noInpaint ? {} : { regen: t(noInpaint) };
   return (
     <div className="work-tabs-bar">
       <div className="work-tabs" role="tablist" aria-label={t("Mode")}>

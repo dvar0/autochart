@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { msg } from "../../i18n/index.js";
-import { partHasInpaint } from "../../data/generationSettings.js";
+import { PART_INFO } from "../../../shared/partTracks.js";
 import { parseChart } from "../../lib/chart/parseChart.js";
 import { buildPlayablePartTrack } from "../../lib/chart/tempoMap.js";
 import { buildVocalTrack, readChartVocals, vocalNoteCount, VOCALS_FORMAT } from "../../lib/chart/vocals.js";
@@ -9,16 +8,6 @@ import { newVersionId } from "../../services/songSchema.js";
 import { nextEditName } from "./edit/chartEditor.js";
 import { STEM_ICONS } from "./LiveScore.jsx";
 import { useLyricSets } from "./vocals/LyricSets.jsx";
-
-// The parts of a song a person can chart. Each part has its own takes and its
-// own final slots; the song (audio, stems, beat map, export) is shared.
-// Vocals have no Inpaint; their Edit tab is the lyrics editor.
-export const PARTS = [
-  { id: "guitar", label: msg("Guitar"), ready: true },
-  { id: "drums", label: msg("Drums"), ready: true },
-  { id: "bass", label: msg("Bass"), ready: true },
-  { id: "vocals", label: msg("Vocals"), ready: true },
-];
 
 // A part's mark, the same drawing the live board uses for its stem.
 export function PartIcon({ part, className = "" }) {
@@ -33,30 +22,24 @@ export function PartIcon({ part, className = "" }) {
   );
 }
 
-// Drums and bass are charted apart from guitar, each with its own model,
-// takes and final slots, saved in the song (project.songParts[part]).
-// Each part's track in a .chart file ("ExpertDrums", "ExpertDoubleBass").
-const TRACK_SUFFIX = { drums: "Drums", bass: "DoubleBass" };
-const TRACKS_KEY = { drums: "drumTracks", bass: "bassTracks" };
-
 // A part's takes: each difficulty an imported chart has for it (Easy first,
 // so the deck, newest first, leads with Expert), already in its final slot,
 // so a song from Clone Hero opens with its drums and bass ready to look at;
 // then the takes the part's model made, saved in the song's part.
 function partTakeName(chart, part, difficulty) {
-  const key = `${difficulty[0].toUpperCase()}${difficulty.slice(1)}${TRACK_SUFFIX[part]}Name`;
+  const key = `${difficulty[0].toUpperCase()}${difficulty.slice(1)}${PART_INFO[part].suffix}Name`;
   return String(chart.song?.raw?.[key] || "").trim();
 }
 
 function importedPartTakes(text, part, durationSec) {
-  if (!text.includes(`${TRACK_SUFFIX[part]}]`)) return [];
+  if (!text.includes(`${PART_INFO[part].suffix}]`)) return [];
   let chart;
   try {
     chart = parseChart(text);
   } catch {
     return [];
   }
-  const tracks = chart[TRACKS_KEY[part]] || {};
+  const tracks = chart[PART_INFO[part].tracksKey] || {};
   const charted = FINAL_SLOT_ORDER.filter((difficulty) => tracks[difficulty]);
   return charted
     .map((difficulty, index) => {
@@ -330,7 +313,7 @@ function usePartTakes(project, part, imported) {
 
 // The part being worked on, and the other parts' takes (drums, bass).
 export default function useParts(project) {
-  const [part, setPartState] = useState("guitar");
+  const { stemPart: part, setStemPart: setPartState } = project;
   const songKey = project.songId || "";
   // What the Edit tab had open when the part changed, for the message on a
   // part that has no take for that difficulty.
@@ -370,11 +353,6 @@ export default function useParts(project) {
   useEffect(() => {
     setPartTakes?.([...drumTakes, ...bassTakes, ...vocalTakes]);
   }, [drumTakes, bassTakes, vocalTakes, setPartTakes]);
-  // Stems follow the part's model (the Separation tab, the stage's stems).
-  const setStemPart = project.setStemPart;
-  useEffect(() => {
-    setStemPart?.(part);
-  }, [part, setStemPart]);
 
   const drumSlots = drums.slots;
   const bassSlots = bass.slots;
@@ -398,7 +376,7 @@ export default function useParts(project) {
   // to Edit.
   const workTab = project.workTab;
   const openWorkTab = project.openWorkTab;
-  const inpaints = partHasInpaint(part, project.partGenerators?.[part]);
+  const inpaints = project.partInpaints(part);
   useEffect(() => {
     if (!inpaints && workTab === "regen") void openWorkTab?.("edit");
   }, [inpaints, workTab, openWorkTab]);

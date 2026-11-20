@@ -45,9 +45,9 @@ export function usePlayhead(store) {
 // for the note tools. Each tab keeps its selection while the other is open,
 // and the roll only answers to the open tab. Every change autosaves into the
 // edited draft take; the source take is never touched.
-// `stageOn` lets the stage edit this part's notes (off for drums and vocals,
-// whose editors have their own).
-export default function useEditWorkspace(project, highwayRef, visible = true, keysOn = true, stageOn = true) {
+// `keys` is the guitar editor's undo keys and `stage` lets the stage edit the
+// part's notes (off for drums and vocals, whose editors have their own).
+export default function useEditWorkspace(project, highwayRef, { visible = true, keys: keysOn = true, stage: stageOn = true } = {}) {
   const {
     editor,
     workTab,
@@ -55,7 +55,6 @@ export default function useEditWorkspace(project, highwayRef, visible = true, ke
     applyEditorChange,
     undoEditorChange,
     redoEditorChange,
-    editorPlayingSink,
   } = project;
   const active = visible && workTab !== "generate";
   const tab = workTab !== "generate" ? workTab : "regen";
@@ -232,12 +231,6 @@ export default function useEditWorkspace(project, highwayRef, visible = true, ke
     if (!doc) setPlaying(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionKey]);
-  useEffect(() => {
-    editorPlayingSink.current = setPlaying;
-    return () => {
-      editorPlayingSink.current = null;
-    };
-  }, [editorPlayingSink]);
   useEffect(() => {
     if (!visible) setPlaying(false);
   }, [visible]);
@@ -671,6 +664,7 @@ export default function useEditWorkspace(project, highwayRef, visible = true, ke
     snap,
     setSnap,
     playing,
+    setPlaying,
     playhead,
     seekTime,
     rollApiRef,

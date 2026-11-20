@@ -455,13 +455,6 @@ export function generatorMarksSolos(generator = null) {
   return Array.isArray(markers) && markers.includes("solos");
 }
 
-// Whether a part's model can redo bars of a take (the Inpaint tab). Guitar
-// always can, through its inpaint model; another part only when its own model
-// says so.
-export function partHasInpaint(part = "guitar", generator = null) {
-  return part === "guitar" || Boolean(generator?.capabilities?.inpaint);
-}
-
 export function isGenerationModified(
   controls = DEFAULT_GENERATION_CONTROLS,
   generator = null,

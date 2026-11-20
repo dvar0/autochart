@@ -32,8 +32,9 @@ async function persistGeneratedTake(context, projectId, result, input = {}) {
   }
   const { buildGeneratedVersion } = await import("../shared/generatedVersion.js");
   const { importedFinalSlotSeed } = await import("../shared/finalSlots.js");
+  const { PART_INFO } = await import("../shared/partTracks.js");
   let savedVersion;
-  if (["drums", "bass", "vocals"].includes(input.part)) {
+  if (PART_INFO[input.part]?.ownTakes) {
     const partName = input.part;
     await libraryStore.updateSong(context, projectId, (record) => {
       const part = record.parts?.[partName] || {};
@@ -53,7 +54,7 @@ async function persistGeneratedTake(context, projectId, result, input = {}) {
         savedVersion = { ...savedVersion, vocals, ...(words ? { words: { given: Boolean(words.given), language: String(words.language || "") } } : {}) };
       }
       const slots = { easy: "", medium: "", hard: "", expert: "", ...(part.slots || {}) };
-      for (const slot of partName === "vocals" ? Object.keys(slots) : [difficulty]) {
+      for (const slot of PART_INFO[partName].allSlots ? Object.keys(slots) : [difficulty]) {
         slots[slot] = (input.replaceFinal ? "" : slots[slot]) || savedVersion.id;
       }
       const now = Date.now();

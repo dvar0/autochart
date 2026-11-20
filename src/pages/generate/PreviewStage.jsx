@@ -10,6 +10,7 @@ import { SongArchiveError } from "../../services/songArchives.js";
 import { I } from "../../icons.jsx";
 import { takeCardName, takeTitle } from "./takeNames.js";
 import { GenerationPreviewStage } from "./LiveGeneration.jsx";
+import { PART_BY_ID } from "../../data/modelFamilies.js";
 import { StemSeparationStage } from "./StageAnimations.jsx";
 import {
   COMPARE_LANE_COLORS,
@@ -1191,10 +1192,7 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
         </div>
         <div className={"dz-sub" + (folderError ? " is-error" : "")} role={folderError ? "alert" : undefined}>
           {folderError || (sourceAudioFile
-            ? forPart === "drums" ? t("Generate drums to preview them.")
-              : forPart === "bass" ? t("Generate bass to preview it.")
-              : forPart === "vocals" ? t("This song has no vocals. Import a song with a notes.mid to see them.")
-              : t("Generate a chart to preview it.")
+            ? t(PART_BY_ID[forPart || "guitar"].emptyStage)
             : canOpenFolders
               ? t("Drop a song, music video or Clone Hero song folder here, or click to browse.")
               : t("Drop a song or music video here, or click to browse."))}
@@ -1272,6 +1270,7 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
           project={project}
           highwayRef={highwayRef}
           editTrack={editing && !onPart ? ws.previewTrack : null}
+          onEditorPlaying={ws?.setPlaying}
           // A run in flight takes the stage on any part.
           partTrack={onPart && !showingLiveStage ? partTake.track : null}
           editing={onPart ? editing : undefined}
@@ -1306,13 +1305,9 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
                 id: version.id,
                 updatedAt: version.updatedAt,
                 // A drum or bass take says so, since every part can be on stage.
-                name: version.part === "drums"
-                  ? t("Drums · {take}", { take: takeCardName(version, project.generators || []) })
-                  : version.part === "bass"
-                    ? t("Bass · {take}", { take: takeCardName(version, project.generators || []) })
-                    : version.part === "vocals"
-                      ? t("Vocals · {take}", { take: takeCardName(version, project.generators || []) })
-                      : takeCardName(version, project.generators || []),
+                name: PART_BY_ID[version.part]?.compareName
+                  ? t(PART_BY_ID[version.part].compareName, { take: takeCardName(version, project.generators || []) })
+                  : takeCardName(version, project.generators || []),
                 badge: version.badge || COMPARE_SLOT_LABELS[index] || String(index + 1),
                 track: compareTrackOf(version),
                 compareOffset: compareOffsetForVersion(version),
@@ -1329,7 +1324,7 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
               playOnReady={comparePlaying}
               className="joined-compare-shell"
               onProgress={regenCompare ? regenProgress : (time, duration) => setCompareProgress({ time, duration })}
-              onPlayingChange={regenCompare ? project.setEditorPlaying : undefined}
+              onPlayingChange={regenCompare ? ws.setPlaying : undefined}
             />
           )}
 

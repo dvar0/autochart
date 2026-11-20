@@ -3,6 +3,7 @@ import useCoverAccent from "../../hooks/useCoverAccent.js";
 import { coverArtSeed } from "../../lib/coverArt/render.js";
 import useGenerateProject from "./useGenerateProject.js";
 import useParts from "./parts.jsx";
+import { PART_BY_ID } from "../../data/modelFamilies.js";
 import { PartEditRail, PartEditTimeline } from "./DrumStage.jsx";
 import { FINAL_SLOT_ORDER, getVersionDifficulty } from "../../services/finalChart.js";
 import ProjectBar, { useSettledSeed } from "./ProjectBar.jsx";
@@ -36,10 +37,11 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
   const highwayRef = useRef(null);
   const parts = useParts(project);
   // The drums editor has its own keys, so guitar's step aside on that part.
-  const ws = useEditWorkspace(project, highwayRef, active, parts.part !== "drums", parts.part !== "drums" && parts.part !== "vocals");
-  const vocalEditing = active && parts.part === "vocals" && project.workTab === "edit";
+  const { editor, guitarKeys, stageEdit } = PART_BY_ID[parts.part];
+  const ws = useEditWorkspace(project, highwayRef, { visible: active, keys: guitarKeys, stage: stageEdit });
+  const vocalEditing = active && editor === "vocals" && project.workTab === "edit";
   const vocalEd = useVocalEditor(project, parts, highwayRef, vocalEditing);
-  const drumEditing = active && parts.part === "drums" && project.workTab !== "generate";
+  const drumEditing = active && editor === "drums" && project.workTab !== "generate";
   const drumEd = useDrumEditor(project, parts, highwayRef, drumEditing);
 
   // The rail wears the song's color, as the Library's panel does. The color
@@ -118,13 +120,13 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
         <div className={"gen-screen" + (editing ? " is-editing" : "")} data-tab={project.workTab} style={{ "--art-accent": tint }}>
           <ProjectBar project={project} parts={parts} />
           <PreviewStage project={project} parts={parts} ws={ws} highwayRef={highwayRef} onOpenSongFolders={onOpenSongFolders} />
-          {editing && parts.part === "vocals" ? (
+          {editing && editor === "vocals" ? (
             <>
               <VocalEditTimeline project={project} ed={vocalEd} highwayRef={highwayRef} active={vocalEditing} />
               <VocalEditRail project={project} ed={vocalEd} />
               {vocalEd.lyricsOpen && <LyricsSheet ed={vocalEd} />}
             </>
-          ) : editing && parts.part === "drums" ? (
+          ) : editing && editor === "drums" ? (
             <>
               <DrumEditTimeline project={project} ed={drumEd} highwayRef={highwayRef} active={drumEditing} />
               <DrumEditRail project={project} ed={drumEd} />
@@ -144,7 +146,7 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
               {project.hasMedia && <TakesDeck project={project} parts={parts} />}
               <Console project={project} parts={parts} />
               {project.hasMedia && project.advancedSettingsOpen && <MoreSettings project={project} />}
-              {project.hasMedia && parts.part === "vocals" && parts.lyrics.editing && (
+              {project.hasMedia && editor === "vocals" && parts.lyrics.editing && (
                 <LyricSetSheet key={parts.lyrics.editingId} lyrics={parts.lyrics} />
               )}
             </>

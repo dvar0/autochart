@@ -8,13 +8,31 @@
 
 import { versionLeadInMs } from "./projectFile.js";
 
-export const PART_TRACK_SUFFIX = Object.freeze({ drums: "Drums", bass: "DoubleBass" });
-export const EXPORTED_PARTS = Object.freeze(Object.keys(PART_TRACK_SUFFIX));
+// What varies by part, in one place (the UI's wording for each part is in
+// src/pages/generate/parts.jsx).
+//   suffix: the part's track in a .chart ("ExpertDrums"); vocals have none
+//   tracksKey: where parseChart puts the part's tracks
+//   notePattern: a note line of the part's track, group 1 the tick
+//   kind: how the highway, play mode and live board draw it
+//   editor: which Edit tab it gets (the guitar editor, the drums roll, the
+//     vocals lyrics editor, or a still roll)
+//   ownTakes: has its own model, takes and final slots (record.parts[id])
+//   allSlots: one take serves every difficulty
+//   exported: its slots go into an exported notes.chart as tracks
+//   guitarKeys / stageEdit: the guitar editor's undo keys, and notes edited on the highway
+export const PART_INFO = Object.freeze({
+  guitar: { suffix: "Single", tracksKey: null, notePattern: /^\s*(\d+)\s*=\s*N\s+([0-4]|7)\s+\d+/, kind: "guitar", editor: "guitar", guitarKeys: true, stageEdit: true },
+  drums: { suffix: "Drums", tracksKey: "drumTracks", notePattern: /^\s*(\d+)\s*=\s*N\s+([0-4]|32)\s+\d+/, kind: "drums", editor: "drums", ownTakes: true, exported: true, guitarKeys: false, stageEdit: false },
+  bass: { suffix: "DoubleBass", tracksKey: "bassTracks", notePattern: /^\s*(\d+)\s*=\s*N\s+([0-4]|7)\s+\d+/, kind: "guitar", editor: "roll", ownTakes: true, exported: true, guitarKeys: true, stageEdit: true },
+  vocals: { suffix: null, tracksKey: null, notePattern: null, kind: "vocals", editor: "vocals", ownTakes: true, allSlots: true, guitarKeys: true, stageEdit: false },
+});
+export const PART_IDS = Object.freeze(Object.keys(PART_INFO));
+export const EXPORTED_PARTS = Object.freeze(PART_IDS.filter((id) => PART_INFO[id].exported));
 const DIFFICULTIES = ["easy", "medium", "hard", "expert"];
 const FINAL_VERSION_ID = "final_chart";
 
 export function partSectionName(part, difficulty) {
-  return `${difficulty[0].toUpperCase() + difficulty.slice(1)}${PART_TRACK_SUFFIX[part]}`;
+  return `${difficulty[0].toUpperCase() + difficulty.slice(1)}${PART_INFO[part].suffix}`;
 }
 
 // The id the app gives an imported chart's track for a part and difficulty.

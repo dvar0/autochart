@@ -7,7 +7,8 @@ import { coverArtSeed } from "../../lib/coverArt/render.js";
 import { DIFF } from "../../data/difficultyMetadata.js";
 import { GENERATION_DIFFICULTIES } from "../../data/generationSettings.js";
 import { FINAL_SLOT_ORDER } from "../../services/finalChart.js";
-import { PartIcon, PARTS } from "./parts.jsx";
+import { PartIcon } from "./parts.jsx";
+import { PARTS } from "../../data/modelFamilies.js";
 import { t } from "../../i18n/index.js";
 
 // The generated cover a song without album art gets in the Library and its
@@ -132,11 +133,9 @@ function PartSwitch({ parts, disabled, compact }) {
       {PARTS.map((item) => {
         const slots = parts.slotsByPart[item.id] || {};
         const filled = FINAL_SLOT_ORDER.filter((difficulty) => slots[difficulty]);
-        const summary = !item.ready
-          ? t("coming later")
-          : filled.length
-            ? filled.map((difficulty) => DIFF[difficulty]?.name || difficulty).join(", ")
-            : t("nothing in the final chart yet");
+        const summary = filled.length
+          ? filled.map((difficulty) => DIFF[difficulty]?.name || difficulty).join(", ")
+          : t("nothing in the final chart yet");
         return (
           <button
             key={item.id}
@@ -145,7 +144,7 @@ function PartSwitch({ parts, disabled, compact }) {
             aria-label={t(item.label)}
             className={"part-pill" + (parts.part === item.id ? " active" : "")}
             onClick={() => parts.setPart(item.id)}
-            disabled={disabled || !item.ready}
+            disabled={disabled}
             title={t("{part}: {summary}", { part: t(item.label), summary })}
           >
             <PartIcon part={item.id} />

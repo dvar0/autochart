@@ -1,12 +1,11 @@
+import { PART_INFO } from "./partTracks.js";
 import { chartSongMetadata, chartDifficulties, provenanceFields, updateChartMetadata } from "./chartProvenance.js";
 
 // Shared by the renderer and Electron's durable generation completion handler.
 // Drum takes count hit instants in the drum track (kick, pads, 2x kick).
 export function countGeneratedNotes(text, difficulty = "expert", part = "guitar") {
-  const drums = part === "drums";
-  const suffix = { drums: "Drums", bass: "DoubleBass" }[part] || "Single";
+  const { suffix, notePattern } = PART_INFO[part];
   const section = `${difficulty[0].toUpperCase()}${difficulty.slice(1)}${suffix}`;
-  const notePattern = drums ? /^\s*(\d+)\s*=\s*N\s+([0-4]|32)\s+\d+/ : /^\s*(\d+)\s*=\s*N\s+([0-4]|7)\s+\d+/;
   let active = false;
   const ticks = new Set();
   for (const line of String(text || "").split(/\r?\n/)) {
@@ -34,7 +33,7 @@ export function buildGeneratedVersion(result, baseVersion, settings, index = 1, 
   const difficulty = settings.difficulty || baseVersion?.settings?.difficulty || "expert";
   const generatorLabel = result.generatorLabel || result.provenance?.generatorLabel || settings.model || "Generated";
   const report = result.report || {};
-  const part = ["drums", "bass", "vocals"].includes(settings.part) ? settings.part : null;
+  const part = PART_INFO[settings.part]?.ownTakes ? settings.part : null;
   // A vocals take's .chart has only its phrases: its notes are the report's events.
   const noteCount = options.noteCount ?? (part === "vocals"
     ? Number(report.event_count || 0)

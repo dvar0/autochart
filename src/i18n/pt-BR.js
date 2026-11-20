@@ -1172,7 +1172,6 @@ export default {
   "Drums can't be inpainted yet": "Ainda não dá para fazer inpaint de bateria",
   "Make one on the Generate tab, or pick another difficulty.": "Faça um na aba Gerar ou escolha outra dificuldade.",
   "No take": "Sem take",
-  "coming later": "chega mais tarde",
   "Take name": "Nome do take",
   "{name} · double-click to rename": "{name} · clique duas vezes para renomear",
   "Could not save the take.": "Não foi possível salvar o take.",

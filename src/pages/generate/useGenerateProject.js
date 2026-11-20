@@ -25,7 +25,7 @@ import {
   buildSourceReplacementRecord,
 } from "./sourceReplacement.js";
 import { createEditorState, editorReducer } from "./edit/editorReducer.js";
-import { MODEL_FAMILIES, defaultGeneratorIdFrom, partGeneratorFrom, savedGeneratorChoice, selectableGeneratorsFrom } from "../../data/modelFamilies.js";
+import { DEFAULT_INPAINT_GENERATOR_ID, PART_BY_ID, MODEL_FAMILIES, defaultGeneratorIdFrom, generatorPart, partCanInpaint, partGeneratorFrom, savedGeneratorChoice, selectableGeneratorsFrom } from "../../data/modelFamilies.js";
 import {
   LITE_FAMILY, LITE_GENERATOR_ID, nextSeparationClock, separationIsSlow, separationSecondsLeft,
 } from "./liteOffer.js";
@@ -111,7 +111,6 @@ export { generatorStemSetId, hasSeparation, separationStemSet };
 
 // Inpaint's model: Fretformer 2 stays the Generate model; its Inpaint
 // sibling rewrites picked bars.
-const INPAINT_GENERATOR_ID = "autochart.fretformer.v2-inpaint-onnx";
 // Families with a fill-in-the-middle model, in the order the picker lists them.
 const FILL_IN_FAMILIES = MODEL_FAMILIES.filter((family) => family.inpaintGeneratorId);
 // The Inpaint model's style knobs, for the browser preview where no generator is listed.
@@ -731,9 +730,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const [editorDraftVersionId, setEditorDraftVersionId] = useState("");
   const [editorDirty, setEditorDirty] = useState(false);
   const [editorSavedAt, setEditorSavedAt] = useState(0);
-  // The Edit workspace owns the play flag; the stage reports into it here.
-  const editorPlayingSink = useRef(null);
-  const setEditorPlaying = useCallback((playing) => editorPlayingSink.current?.(playing), []);
   const editorSavingRef = useRef(false);
   // Edits made this session whose place in the final chart isn't saved yet.
   const editSlotsUnsavedRef = useRef(new Set());
@@ -1795,12 +1791,12 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   // lyrics: { text, language } for a vocals model that reads them.
   const handleGenerate = async ({ hardwareMode, settingsSnapshot, sourceSnapshot, part = "guitar", partSlots = null, lyrics = null } = {}) => {
     if (generationInFlightRef.current) return;
-    const partRun = part === "drums" || part === "bass" || part === "vocals";
+    const partRun = Boolean(PART_BY_ID[part].ownTakes);
     const runPartGenerator = partRun ? partGenerators[part] : null;
     const runGenerator = partRun ? runPartGenerator : selectedGenerator;
     const runGeneratorLabel = partRun ? runPartGenerator?.label || part : selectedGeneratorLabel;
     if (partRun && !runPartGenerator) {
-      setStatusMsg(part === "vocals" ? t("No vocals model is installed.") : part === "bass" ? t("No bass model is installed.") : t("No drum model is installed."));
+      setStatusMsg(t(PART_BY_ID[part].noModelInstalled));
       return;
     }
     const runAudioFile = pendingAudioFile || importedSong?.audioFile || null;
@@ -2909,7 +2905,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   // own turns: listed once downloaded, and its takes start on it.
   const sourceInpaintGenerator = generators.find((g) => g.id === sourceGeneratorId && g.capabilities?.inpaint) || null;
   const inpaintGeneratorId = (inpaintPick.sourceKey === sourceKey && inpaintPick.generatorId)
-    || sourceFillFamily?.inpaintGeneratorId || sourceInpaintGenerator?.id || INPAINT_GENERATOR_ID;
+    || sourceFillFamily?.inpaintGeneratorId || sourceInpaintGenerator?.id || DEFAULT_INPAINT_GENERATOR_ID;
   const inpaintModels = [
     ...FILL_IN_FAMILIES.map((family) => {
       const generator = generators.find((g) => g.id === family.inpaintGeneratorId);
@@ -2922,7 +2918,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     }),
     ...generators
       .filter((generator) => generator.capabilities?.inpaint
-        && (generator.capabilities?.instrument || "guitar") === "guitar"
+        && generatorPart(generator) === "guitar"
         && generator.setup?.ready
         && !FILL_IN_FAMILIES.some((family) => family.inpaintGeneratorId === generator.id))
       .map((generator) => ({ generatorId: generator.id, label: generator.label, ready: true, message: "" })),
@@ -3120,8 +3116,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     hasEditorSession,
     openWorkTab,
     editBlockedReason,
-    setEditorPlaying,
-    editorPlayingSink,
     undoEditorChange,
     redoEditorChange,
     demucsArtifacts,
@@ -3173,6 +3167,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     songParts,
     saveSongPart,
     partGenerators,
+    partInpaints: (part) => partCanInpaint(generators, part),
     toggleCompareMode,
     exitCompare,
     // final slots

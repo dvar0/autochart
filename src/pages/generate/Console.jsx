@@ -17,7 +17,7 @@ import StyleFader, { KNOB_COLORS } from "./StyleFader.jsx";
 import { changedSettingsSummary } from "./MoreSettings.jsx";
 import WorkTabs from "./WorkTabs.jsx";
 import { LyricsField } from "./vocals/LyricSets.jsx";
-import { BETA_MODELS, MODEL_FAMILIES, isBetaGenerator } from "../../data/modelFamilies.js";
+import { BETA_MODELS, MODEL_FAMILIES, PART_BY_ID, isBetaGenerator } from "../../data/modelFamilies.js";
 import { t } from "../../i18n/index.js";
 import { generatorDifficultyIds } from "../../services/projectRun.js";
 
@@ -99,9 +99,9 @@ export default function Console({ project, parts = null }) {
   const onPart = Boolean(parts && !parts.isGuitar);
   const part = onPart ? parts.part : "guitar";
   const partGenerator = onPart ? project.partGenerators?.[part] || null : null;
-  const onBass = part === "bass";
+  const partText = PART_BY_ID[part];
   const onVocals = part === "vocals";
-  const noPartModel = part === "vocals" ? t("No vocals model") : onBass ? t("No bass model") : t("No drum model");
+  const noPartModel = onPart ? t(partText.noModel) : "";
   const {
     hasMedia,
     busy,
@@ -178,7 +178,7 @@ export default function Console({ project, parts = null }) {
         ? t("Choose a media file first.")
         : !generatorId
           ? onPart
-            ? onVocals ? t("No vocals model is installed.") : onBass ? t("No bass model is installed.") : t("No drum model is installed.")
+            ? t(partText.noModelInstalled)
             : t("The chart generation engine is unavailable.")
           : selectedGeneratorSetup?.ready === false
             ? selectedGeneratorSetup.message || t("Download the model in Settings.")
@@ -487,7 +487,7 @@ export default function Console({ project, parts = null }) {
                   </>
                 ) : (
                   <>
-                    <I.boltFill /> {onPart ? onVocals ? t("Generate vocals") : onBass ? t("Generate bass") : t("Generate drums") : t("Generate chart")}
+                    <I.boltFill /> {t(partText.generate)}
                   </>
                 )}
               </button>

@@ -1,4 +1,5 @@
-import { t } from "../i18n/index.js";
+import { msg, t } from "../i18n/index.js";
+import { PART_IDS, PART_INFO } from "../../shared/partTracks.js";
 
 // How Settings and the model picker present the engine's generators. A family
 // is one download (its catalog pack): its generator drafts charts (Generate),
@@ -58,6 +59,8 @@ export const BETA_MODELS = Object.freeze([
 ]);
 
 export const CATALOG_DEFAULT_GENERATOR_ID = "autochart.fretformer.v2-onnx";
+// The inpaint model a take falls back to when it has none of its own.
+export const DEFAULT_INPAINT_GENERATOR_ID = MODEL_FAMILIES[0].inpaintGeneratorId;
 
 // Fretformer 1 was the only model before 0.2.0, so a project having it saved
 // wasn't a choice: those projects follow the default unless it was picked.
@@ -87,6 +90,12 @@ export function selectableGeneratorsFrom(generators = [], preferences = {}) {
     && (preferences.fillInDrafts || !isBetaGenerator(generator.id)));
 }
 
+// Whether a part has an Inpaint tab: some generator that charts the part
+// says it can redo bars (capabilities.inpaint).
+export function partCanInpaint(generators = [], part = "guitar") {
+  return generators.some((generator) => generator.capabilities?.inpaint && generatorPart(generator) === part);
+}
+
 // Another part's model ("drums", "bass"): the first one that can run, else the first one.
 export function partGeneratorFrom(generators = [], part) {
   const models = generators.filter((generator) => generatorPart(generator) === part);
@@ -106,3 +115,44 @@ export function defaultGeneratorIdFrom(generators = [], preferences = {}) {
   if (ready.length) return ready[0].id;
   return usable[0]?.id || CATALOG_DEFAULT_GENERATOR_ID;
 }
+
+// The parts of a song a person can chart. Each part has its own takes and
+// its own final slots; the song (audio, stems, beat map, export) is shared.
+// What varies by part is in PART_INFO (shared/partTracks.js); this adds the
+// wording. Vocals have no Inpaint; their Edit tab is the lyrics editor.
+const PART_TEXT = {
+  guitar: {
+    label: msg("Guitar"),
+    generate: msg("Generate chart"),
+    emptyStage: msg("Generate a chart to preview it."),
+  },
+  drums: {
+    label: msg("Drums"),
+    generate: msg("Generate drums"),
+    noModel: msg("No drum model"),
+    noModelInstalled: msg("No drum model is installed."),
+    noInpaint: msg("Drums can't be inpainted yet"),
+    emptyStage: msg("Generate drums to preview them."),
+    compareName: msg("Drums · {take}"),
+  },
+  bass: {
+    label: msg("Bass"),
+    generate: msg("Generate bass"),
+    noModel: msg("No bass model"),
+    noModelInstalled: msg("No bass model is installed."),
+    noInpaint: msg("Bass can't be inpainted yet"),
+    emptyStage: msg("Generate bass to preview it."),
+    compareName: msg("Bass · {take}"),
+  },
+  vocals: {
+    label: msg("Vocals"),
+    generate: msg("Generate vocals"),
+    noModel: msg("No vocals model"),
+    noModelInstalled: msg("No vocals model is installed."),
+    noInpaint: msg("Vocals can't be inpainted yet"),
+    emptyStage: msg("This song has no vocals. Import a song with a notes.mid to see them."),
+    compareName: msg("Vocals · {take}"),
+  },
+};
+export const PARTS = PART_IDS.map((id) => ({ id, ...PART_INFO[id], ...PART_TEXT[id] }));
+export const PART_BY_ID = Object.fromEntries(PARTS.map((part) => [part.id, part]));

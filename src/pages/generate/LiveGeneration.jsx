@@ -91,7 +91,7 @@ function liveCompareOffset(project, liveAudioLead) {
 // partTrack: another part's take (drums, bass), shown on this same highway so
 // switching parts swaps the notes without rebuilding the board or decoding
 // the song again. It plays over the song itself, with no lead-in.
-export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, editTrack = null, partTrack = null, editing: editingProp, resume = null, onProgress, stemSlot = null, lyricTrack = null }) {
+export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, editTrack = null, partTrack = null, editing: editingProp, onEditorPlaying, resume = null, onProgress, stemSlot = null, lyricTrack = null }) {
   const isLive = project.showingLiveStage && !partTrack;
   const live = project.liveGeneration;
   const phase = liveBoardPhase(project);
@@ -162,7 +162,7 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
     : Number(project.audioLeadInSeconds) || 0;
   const handlePlayingChange = (playing) => {
     project.reportPreviewPlaying?.(!isLive && playing);
-    project.setEditorPlaying?.(!isLive && playing);
+    onEditorPlaying?.(!isLive && playing);
   };
 
   useEffect(() => {
