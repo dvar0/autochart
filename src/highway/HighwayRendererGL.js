@@ -8,66 +8,39 @@
 // texture atlas and drawn as textured quads; sustains, stem graphs, bars and
 // glows are shaded quads. A frame is a handful of draw calls.
 
-import { LANE_COUNT, LANE_COLORS, createProjection } from "./projection.js";
-import { DRUM_COLORS, KICK_COLOR, OPEN_NOTE_COLOR } from "../data/notePalette.js";
-import { barSecondsFor, stemBars } from "./stemGraph.js";
-import { DRUM_MARK_RGBA, GHOST_ALPHA, ON_LINE, drumMarks, isDrumMarked, pickDrumGem } from "./drumPick.js";
-import { HighwayRenderer, EFFECT_PROFILES, STEM_FADE_MS } from "./HighwayRenderer.js";
-import { MISS_COLOR, MISS_ALPHA, GEM_HIDDEN, GEM_MISSED, judgedDepth, padState, PLAY_PAST_LINE, TAIL_NONE, TAIL_BURN, TAIL_DIM, chordLook, padLook, tailLook, playVisible, missFade } from "./playLook.js";
+import { KICK_COLOR, OPEN_NOTE_COLOR } from "../data/notePalette.js";
+import { DRUM_MARK_RGBA, GHOST_ALPHA } from "./drumPick.js";
+import { HighwayRenderer } from "./HighwayRenderer.js";
+import { MISS_COLOR, MISS_ALPHA, TAIL_NONE, TAIL_BURN, TAIL_DIM, tailLook } from "./playLook.js";
+import {
+  HighwayCore,
+  OVERSTRUM_LIFE,
+  HIT_FLASH_LIFE,
+  STAR_FADE_OUT,
+  STAR_PERIOD,
+  smoothstep,
+  lowerBoundNumber,
+  rgb01 as rgb,
+  shadeRgb,
+  rgba01 as rgba,
+  shadeCss,
+} from "./highwayCore.js";
 
-// Play mode: the star-power wash while the player's star power is on (and for a moment after).
-const PLAY_STAR_ON = [{ start: -1e6, end: 1e9 }];
-const OVERSTRUM_LIFE = 0.28;
 // A held fret rests this far up, between "down" (0) and a hit's full hop (1).
 const PRESS_LIFT = 0.35;
 
 // Star gems turn slowly (one turn in 16 s, fivefold so it repeats every 72°).
 // The turn is painted as this many frames and crossfaded between them.
 const STAR_FRAMES = 12;
-const STAR_PERIOD = (Math.PI * 2) / 5;
 // Rails: width as a fraction of the board's half width.
 const RAIL = 0.06;
 const MAX_BEATS = 32;
 const MAX_SOLOS = 4;
-// Star power sweeps up the board when it starts and fades when it ends.
-const STAR_FADE_OUT = 0.3;
-const NO_PHRASES = [];
+const SHAPE_LAYOUT = [["aRect", 4], ["aParams", 4], ["aC0", 4], ["aC1", 4], ["aC2", 4], ["aExtra", 4]];
+const SPRITE_LAYOUT = [["aDst", 4], ["aUvA", 4], ["aUvB", 4], ["aAM", 4]];
+const FLAME_LAYOUT = [["aRect", 4], ["aColor", 4], ["aParams", 4]];
+const QUAD_ORDER = [0, 1, 2, 0, 2, 3];
 
-function smoothstep(edge0, edge1, x) {
-  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
-  return t * t * (3 - 2 * t);
-}
-
-function lowerBound(values, target, key) {
-  let lo = 0;
-  let hi = values.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if ((key ? values[mid][key] : values[mid]) < target) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
-}
-
-// "#rrggbb" -> [r, g, b] in 0..1.
-function rgb(hex) {
-  const n = parseInt(hex.slice(1), 16);
-  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
-}
-// Toward white (amt > 0) or black (amt < 0).
-function shadeRgb(c, amt) {
-  const target = amt < 0 ? 0 : 1;
-  const t = Math.abs(amt);
-  return [c[0] + (target - c[0]) * t, c[1] + (target - c[1]) * t, c[2] + (target - c[2]) * t];
-}
-function rgba(c, a) {
-  return [c[0], c[1], c[2], a];
-}
-// "#rrggbb" toward white (amt > 0) or black (amt < 0), as a CSS color.
-function shadeCss(hex, amt, a = 1) {
-  const c = shadeRgb(rgb(hex), amt);
-  return `rgba(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)},${a})`;
-}
 // How high a fret's top stands, 0..1, `e` seconds after a hit: it snaps up
 // at once and eases back down into its socket.
 const FRET_SETTLE = 0.13;
@@ -1017,47 +990,15 @@ export function webglHighwaySupported() {
 
 // ---------------------------------------------------------------- renderer
 
-export class HighwayRendererGL {
-  constructor(canvas, { lookAhead = 1.4, zMax = 1.75, hitEffects = true, effectProfile = "lite" } = {}) {
-    this.canvas = canvas;
+export class HighwayRendererGL extends HighwayCore {
+  constructor(canvas, options) {
+    super(canvas, options);
     this.kind = "webgl";
-    this.instrument = "guitar";
-    this.laneCount = LANE_COUNT;
-    this.laneColors = LANE_COLORS;
-    this.lookAhead = lookAhead;
-    this.zMax = zMax;
-    this.effectProfile = EFFECT_PROFILES[effectProfile] || EFFECT_PROFILES.lite;
-    this.hitEffects = hitEffects;
-    this.reduceMotion = false;
-    // How hard the last kick lands, 0..1: kicks close together land softer.
-    this._kickPower = 1;
-    this.notes = [];
-    // The Edit tabs' pointer preview: a note drawn faint where a click adds it.
-    this._ghost = null;
-    this._ghostAlpha = 1;
-    this.maxSustainSeconds = 0;
-    this._sustainLanes = new Set();
-    this.hitFlash = new Map();
-    this._particles = [];
-    this._flames = [];
-    this._starPhrases = [];
-    this._soloPhrases = [];
-    this._beatTimes = null;
-    this._beatStrength = null;
-    this._stemLook = null;
-    this._stemLeaving = null;
-    this._stemFade = STEM_FADE_MS;
-    this._visNotes = [];
-    this._visDepths = [];
+    this._flameLifeScale = 1.5;
     this._pistons = [];
     this._fretHeld = new Float64Array(8).fill(-1e9);
-    this._cymbalHit = [];
-    // Play mode (setPlayMode): notes carry live judgement in `note.play`.
-    this.playMode = false;
-    this._playHeld = null;
-    this._playStar = null;
-    this._overAt = -1e9;
-    this._dpr = 1;
+    this._kickSince = -1;
+    this._laneBuf = new Float32Array(15);
     // The 2D painters, borrowed to paint gems, frets and flames once.
     this._painter = Object.create(HighwayRenderer.prototype);
     this._scratch = document.createElement("canvas");
@@ -1121,9 +1062,9 @@ export class HighwayRendererGL {
       gl.bindVertexArray(null);
       return { vao, buf };
     };
-    this._shapeVao = instanced(this._shape, [["aRect", 4], ["aParams", 4], ["aC0", 4], ["aC1", 4], ["aC2", 4], ["aExtra", 4]], 24);
-    this._spriteVao = instanced(this._sprite, [["aDst", 4], ["aUvA", 4], ["aUvB", 4], ["aAM", 4]], 16);
-    this._flameVao = instanced(this._flame, [["aRect", 4], ["aColor", 4], ["aParams", 4]], 12);
+    this._shapeVao = instanced(this._shape, SHAPE_LAYOUT, 24);
+    this._spriteVao = instanced(this._sprite, SPRITE_LAYOUT, 16);
+    this._flameVao = instanced(this._flame, FLAME_LAYOUT, 12);
 
     this._boardVao = gl.createVertexArray();
     gl.bindVertexArray(this._boardVao);
@@ -1153,7 +1094,7 @@ export class HighwayRendererGL {
     this._flameBatch = new FloatBatch(12, 64);
     this._commands = [];
     const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 2048;
-    this._atlas?.dispose?.();
+    if (this._atlas) this._atlas.dispose();
     this._atlas = new SpriteAtlas(gl, Math.min(2048, maxTex));
     this._atlasKey = "";
   }
@@ -1161,178 +1102,10 @@ export class HighwayRendererGL {
   dispose() {
     this.canvas.removeEventListener("webglcontextlost", this._onLost);
     this.canvas.removeEventListener("webglcontextrestored", this._onRestored);
-    this._atlas?.dispose();
+    this._atlas.dispose();
   }
 
-  // ------------------------------------------------------------ settings
-
-  setReduceMotion(on) {
-    this.reduceMotion = !!on;
-    if (this.reduceMotion) this.clearEffects();
-  }
-
-  setEffectProfile(profile) {
-    this.effectProfile = EFFECT_PROFILES[profile] || EFFECT_PROFILES.lite;
-  }
-
-  clearEffects() {
-    this.hitFlash.clear();
-    this._particles.length = 0;
-    this._flames.length = 0;
-  }
-
-  setLookAhead(seconds) {
-    this.lookAhead = Math.max(0.4, seconds);
-    this.resize();
-  }
-
-  setPerspective(zMax) {
-    this.zMax = Math.max(0.5, zMax);
-    this.resize();
-  }
-
-  setInstrument(instrument) {
-    const next = instrument === "drums" ? "drums" : "guitar";
-    if (next === this.instrument) return;
-    this.instrument = next;
-    this.laneCount = next === "drums" ? DRUM_COLORS.length : LANE_COUNT;
-    this.laneColors = next === "drums" ? DRUM_COLORS : LANE_COLORS;
-    this.cssWidth = 0;
-    this.resize();
-    this._prewarm();
-  }
-
-  // Play mode: the notes are judged by a play session, so nothing is struck on
-  // its own. `held` is the session's live heldLanes (fret lights follow it).
-  setPlayMode(on, held = null) {
-    this.playMode = !!on;
-    this._playHeld = on ? held : null;
-    this._playStar = null;
-    this._overAt = -1e9;
-    this.clearEffects();
-    this._prewarm();
-  }
-
-  // Star power on/off in play mode (the highway's wash follows it).
-  setPlayStar(on, songTime = 0) {
-    if (on) this._playStar = PLAY_STAR_ON;
-    else if (this._playStar === PLAY_STAR_ON) this._playStar = [{ start: -1e6, end: songTime }];
-  }
-
-  // A wrong strum or pad: the strike line flashes red for a moment.
-  flashOverstrum(songTime) {
-    this._overAt = songTime;
-  }
-
-  _starList() {
-    return this.playMode ? this._playStar || NO_PHRASES : this._starPhrases;
-  }
-
-  flashLane(lane, songTime, cymbal) {
-    if (lane === "kick") {
-      // A run of fast kicks lands softer, so it pulses instead of flickering.
-      const prev = this.hitFlash.get("kick");
-      const gap = prev !== undefined && songTime > prev ? songTime - prev : 1;
-      this._kickPower = 0.35 + 0.65 * smoothstep(0.08, 0.3, gap);
-    }
-    this.hitFlash.set(lane, songTime);
-    if (lane === "kick") {
-      if (this.instrument === "drums" && this.hitEffects && !this.reduceMotion) this._spawnKickBurst(songTime);
-      return;
-    }
-    if (this.instrument === "drums") this._cymbalHit[lane] = cymbal === undefined ? this._hitsCymbal(lane, songTime) : !!cymbal;
-    if (this.hitEffects && !this.reduceMotion) {
-      this._spawnHitBurst(lane, songTime);
-      this._spawnFlame(lane, songTime);
-    }
-  }
-
-  // Whether the drum note on `lane` at `time` is a cymbal.
-  _hitsCymbal(lane, time) {
-    const notes = this.notes || [];
-    for (let i = lowerBound(notes, time - 0.002, "time"); i < notes.length && notes[i].time <= time + 0.002; i++) {
-      if (notes[i].frets?.includes(lane)) return !!notes[i].cymbals?.includes(lane);
-    }
-    return false;
-  }
-
-  // Edit tabs: the note under a point, and the notes to ring.
-  hitTestNotes(x, y) {
-    return pickDrumGem(this, x, y);
-  }
-
-  setMarkedNotes(list) {
-    this._drumMarks = drumMarks(list);
-  }
-
-  setGhost(note) {
-    this._ghost = note || null;
-  }
-
-  setNotes(notes) {
-    this.notes = notes;
-    this.maxSustainSeconds = notes.reduce((max, n) => Math.max(max, Math.max(0, (n.endTime || n.time) - n.time)), 0);
-    this._prewarm();
-  }
-
-  // `strengths` (optional, same length): 2 marks the first beat of a bar.
-  setBeatTimes(times, strengths = null) {
-    this._beatTimes = times;
-    this._beatStrength = strengths;
-  }
-
-  setStarPhrases(phrases) {
-    this._starPhrases = phrases || [];
-  }
-
-  setSoloPhrases(phrases) {
-    this._soloPhrases = (phrases || [])
-      .map((phrase) => ({ start: Number(phrase.start), end: Number(phrase.end) }))
-      .filter((phrase) => Number.isFinite(phrase.start) && Number.isFinite(phrase.end) && phrase.end > phrase.start)
-      .sort((a, b) => a.start - b.start);
-  }
-
-  setStemGraph(graph, offsetSeconds = 0, style = "ribbon", wave = null) {
-    const next = graph ? { graph, offset: Number(offsetSeconds) || 0, style, wave: wave || null, at: 0 } : null;
-    const current = this._stemLook;
-    if (current && next && current.graph === next.graph && current.style === next.style) {
-      current.offset = next.offset;
-      current.wave = next.wave;
-      return;
-    }
-    if (!current && !next) return;
-    const now = performance.now();
-    const fade = this.reduceMotion ? 0 : STEM_FADE_MS;
-    this._stemLeaving = current && fade ? { ...current, from: this._stemFadeIn(current, now), at: now } : null;
-    if (next) next.at = now;
-    this._stemLook = next;
-    this._stemFade = fade;
-  }
-
-  stemFading(now = performance.now()) {
-    const look = this._stemLeaving || this._stemLook;
-    return !!look && !!this._stemFade && now - look.at < this._stemFade;
-  }
-
-  _stemFadeIn(look, now) {
-    if (!this._stemFade) return 1;
-    return Math.max(0, Math.min(1, (now - look.at) / this._stemFade));
-  }
-
-  resize() {
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const rect = this.canvas.getBoundingClientRect();
-    const w = Math.max(1, Math.round(rect.width));
-    const h = Math.max(1, Math.round(rect.height));
-    if (w === this.cssWidth && h === this.cssHeight && dpr === this._dpr &&
-        this.proj?.lookAhead === this.lookAhead && this._projectionZ === this.zMax) return;
-    this.cssWidth = w;
-    this.cssHeight = h;
-    this.canvas.width = Math.round(w * dpr);
-    this.canvas.height = Math.round(h * dpr);
-    this._dpr = dpr;
-    this.proj = createProjection(w, h, this.lookAhead, this.zMax, this.laneCount);
-    this._projectionZ = this.zMax;
+  _onResize(dpr) {
     // Sprites are painted at the size they show at the strike line; a big
     // enough change repaints them.
     const strikeR = this.proj.gemRadiusNear * this.proj.project(0).scale * dpr;
@@ -1484,8 +1257,8 @@ export class HighwayRendererGL {
   // Two triangles; corners in order near-left, near-right, far-right, far-left.
   _quad(corners, color, alphas, mode = 0, held = 0, phase = 0, tail = 0, blend = "normal") {
     const cmd = this._command("strip", blend);
-    const order = [0, 1, 2, 0, 2, 3];
-    for (const k of order) {
+    for (let j = 0; j < 6; j++) {
+      const k = QUAD_ORDER[j];
       const c = corners[k];
       this._vertex(c[0], c[1], color, alphas[k], c[2] ?? 0, c[3] ?? 1, mode, held, phase, tail);
     }
@@ -1544,7 +1317,6 @@ export class HighwayRendererGL {
     upload(this._stripBuf, this._verts);
     upload(this._flameVao.buf, this._flameBatch);
 
-    const size = [p.width, p.height];
     for (const cmd of this._commands) {
       if (cmd.blend === "add") gl.blendFunc(gl.ONE, gl.ONE);
       else gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -1553,36 +1325,36 @@ export class HighwayRendererGL {
         if (!cmd.count) continue;
         const prog = this._shape;
         gl.useProgram(prog.program);
-        gl.uniform2f(prog.u("uSize"), size[0], size[1]);
+        gl.uniform2f(prog.u("uSize"), p.width, p.height);
         gl.uniform1f(prog.u("uDpr"), this._dpr);
         gl.bindVertexArray(this._shapeVao.vao);
-        this._bindInstances(this._shapeVao.buf, this._shape, [["aRect", 4], ["aParams", 4], ["aC0", 4], ["aC1", 4], ["aC2", 4], ["aExtra", 4]], 24, cmd.first);
+        this._bindInstances(this._shapeVao.buf, this._shape, SHAPE_LAYOUT, 24, cmd.first);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, cmd.count);
       } else if (cmd.type === "sprite") {
         if (!cmd.count) continue;
         const prog = this._sprite;
         gl.useProgram(prog.program);
-        gl.uniform2f(prog.u("uSize"), size[0], size[1]);
+        gl.uniform2f(prog.u("uSize"), p.width, p.height);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, this._atlas.pages[cmd.page].tex);
         gl.uniform1i(prog.u("uTex"), 0);
         gl.bindVertexArray(this._spriteVao.vao);
-        this._bindInstances(this._spriteVao.buf, this._sprite, [["aDst", 4], ["aUvA", 4], ["aUvB", 4], ["aAM", 4]], 16, cmd.first);
+        this._bindInstances(this._spriteVao.buf, this._sprite, SPRITE_LAYOUT, 16, cmd.first);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, cmd.count);
       } else if (cmd.type === "flame") {
         if (!cmd.count) continue;
         const prog = this._flame;
         gl.useProgram(prog.program);
-        gl.uniform2f(prog.u("uSize"), size[0], size[1]);
+        gl.uniform2f(prog.u("uSize"), p.width, p.height);
         gl.uniform1f(prog.u("uTime"), songTime);
         gl.bindVertexArray(this._flameVao.vao);
-        this._bindInstances(this._flameVao.buf, this._flame, [["aRect", 4], ["aColor", 4], ["aParams", 4]], 12, cmd.first);
+        this._bindInstances(this._flameVao.buf, this._flame, FLAME_LAYOUT, 12, cmd.first);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, cmd.count);
       } else if (cmd.type === "strip") {
         if (!cmd.count) continue;
         const prog = this._strip;
         gl.useProgram(prog.program);
-        gl.uniform2f(prog.u("uSize"), size[0], size[1]);
+        gl.uniform2f(prog.u("uSize"), p.width, p.height);
         gl.uniform1f(prog.u("uZMax"), this.zMax);
         gl.uniform1f(prog.u("uSong"), songTime);
         gl.uniform1f(prog.u("uMotion"), this.reduceMotion ? 0 : 1);
@@ -1625,10 +1397,12 @@ export class HighwayRendererGL {
     gl.uniform1i(prog.u("uMode"), mode);
     gl.uniform1f(prog.u("uStrikeR"), p.gemRadiusNear * p.project(0).scale);
     if (mode === 0) {
-      const lanes = new Float32Array(15);
+      const lanes = this._laneBuf;
       for (let i = 0; i < 5; i++) {
         const c = rgb(this.laneColors[i] || "#000000");
-        lanes.set(c, i * 3);
+        lanes[i * 3] = c[0];
+        lanes[i * 3 + 1] = c[1];
+        lanes[i * 3 + 2] = c[2];
       }
       gl.uniform3fv(prog.u("uLane"), lanes);
       this._beatUniforms(prog, songTime);
@@ -1645,9 +1419,9 @@ export class HighwayRendererGL {
     const beats = this._beatTimes;
     const out = (this._beatBuf ||= new Float32Array(MAX_BEATS * 4));
     let n = 0;
-    if (beats?.length) {
-      const start = lowerBound(beats, songTime - p.lookAhead * 0.25);
-      const end = lowerBound(beats, songTime + p.lookAhead * 1.05);
+    if (beats && beats.length) {
+      const start = lowerBoundNumber(beats, songTime - p.lookAhead * 0.25);
+      const end = lowerBoundNumber(beats, songTime + p.lookAhead * 1.05);
       for (let i = start; i < end && n < MAX_BEATS; i++) {
         out[n * 4] = beats[i];
         out[n * 4 + 1] = this._beatStrength ? this._beatStrength[i] || 1 : 1;
@@ -1678,17 +1452,6 @@ export class HighwayRendererGL {
     gl.uniform1i(prog.u("uSoloN"), n);
   }
 
-  // Star power at the strike line, 0..1: on for the phrase, fading after.
-  _starAtStrike(songTime) {
-    let amount = 0;
-    for (const ph of this._starList()) {
-      if (ph.start > songTime) break;
-      if (songTime < ph.end) amount = 1;
-      else if (songTime < ph.end + STAR_FADE_OUT) amount = Math.max(amount, 1 - (songTime - ph.end) / STAR_FADE_OUT);
-    }
-    return amount;
-  }
-
   _starUniforms(prog, songTime) {
     const gl = this.gl;
     let phrase = null;
@@ -1700,79 +1463,14 @@ export class HighwayRendererGL {
       gl.uniform4f(prog.u("uStar"), 0, 0, 0, 0);
       return;
     }
-    const pulse = this.reduceMotion ? 0.2 : 0.16 + 0.07 * Math.sin(songTime * 9);
-    gl.uniform4f(prog.u("uStar"), this.reduceMotion ? -100 : phrase.start, phrase.end, pulse, 1);
+    gl.uniform4f(prog.u("uStar"), this.reduceMotion ? -100 : phrase.start, phrase.end, this._starPulse(songTime), 1);
   }
 
   // ------------------------------------------------------------ stems
 
-  _drawStemGraph(songTime) {
-    const now = performance.now();
-    const leaving = this._stemLeaving;
-    if (leaving) {
-      const alpha = leaving.from * (1 - this._stemFadeIn(leaving, now));
-      if (alpha > 0) this._drawStemLayer(leaving, alpha, songTime);
-      else this._stemLeaving = null;
-    }
-    if (this._stemLook) this._drawStemLayer(this._stemLook, this._stemFadeIn(this._stemLook, now), songTime);
-  }
-
-  _drawStemLayer(look, alpha, songTime) {
-    if (alpha <= 0) return;
-    const g = look.graph;
-    const p = this.proj;
-    this._stemOffset = look.offset;
-    this._stemAlpha = alpha;
-    const fs = g.frameSeconds;
-    const first = Math.max(0, Math.floor((songTime - p.lookAhead * 0.2 + look.offset) / fs));
-    const last = Math.min(g.nFrames - 1, Math.ceil((songTime + p.lookAhead + look.offset) / fs));
-    if (last < first) return;
-    const style = look.style;
-    if (style === "bars" || style === "finebars") this._stemBars(g, look.wave, songTime, first, last, barSecondsFor(style));
-    else if (style === "pulses") {
-      const rows = [];
-      for (let f = first; f <= last; f++) {
-        const row = this._stemRow(g, f, songTime);
-        if (row) rows.push(row.y, row.half * (0.008 + 0.06 * Math.pow(g.level[f], 1.2)));
-      }
-      this._stemShape(g.color, rows, { fill: 0.55, edge: 0 });
-      this._stemHits(g, songTime, first, last, { min: 0.12, width: 0.85, height: 1.2, core: true });
-    } else if (style === "wave" && look.wave) {
-      const w = look.wave;
-      const i0 = Math.max(0, Math.floor((songTime - p.lookAhead * 0.2 + w.offset) * w.rate));
-      const i1 = Math.min(w.peaks.length - 1, Math.ceil((songTime + p.lookAhead + w.offset) * w.rate));
-      const rows = [];
-      for (let i = i0; i <= i1; i++) {
-        const row = this._stemRowAt(i / w.rate - w.offset, songTime);
-        if (row) rows.push(row.y, row.half * (0.01 + 0.66 * w.peaks[i]));
-      }
-      this._stemShape(g.color, rows, { fill: 0.42, edge: 0.7, edgeWidth: 1 });
-    } else {
-      const rows = [];
-      for (let f = first; f <= last; f++) {
-        const row = this._stemRow(g, f, songTime);
-        if (row) rows.push(row.y, row.half * (0.02 + 0.62 * Math.pow(g.level[f], 1.5)));
-      }
-      this._stemShape(g.color, rows);
-      this._stemHits(g, songTime, first, last);
-    }
-  }
-
-  _stemRowAt(seconds, songTime) {
-    const p = this.proj;
-    const d = p.depthForTime(seconds, songTime);
-    const { scale, y } = p.project(Math.min(1, d));
-    if (scale <= 0) return null;
-    return { y, half: p.halfWidthNear * scale, d };
-  }
-
-  _stemRow(g, f, songTime) {
-    return this._stemRowAt(f * g.frameSeconds - this._stemOffset, songTime);
-  }
-
   // A mirrored shape down the middle of the board, soft fill and a brighter
   // edge toward the strike line. rows: [y0, halfWidth0, y1, halfWidth1, ...].
-  _stemShape(hex, rows, { fill = 0.3, edge = 0.85, edgeWidth = 1.5 } = {}) {
+  _paintStemShape(hex, rows, fill, edge, edgeWidth) {
     if (rows.length < 4) return;
     const p = this.proj;
     const c = rgb(hex);
@@ -1808,74 +1506,17 @@ export class HighwayRendererGL {
     }
   }
 
-  _stemHits(g, songTime, first, last, { min = 0.15, width = 1, height = 1, core = false } = {}) {
-    const p = this.proj;
-    const hc = shadeRgb(rgb(g.color), 0.35);
-    const coreC = hc.map((v) => Math.min(1, v + 40 / 255));
-    for (let f = first; f <= last; f++) {
-      const k = g.onset[f];
-      if (k < min) continue;
-      const row = this._stemRow(g, f, songTime);
-      if (!row) continue;
-      const near = Math.max(0, Math.min(1, 1 - row.d));
-      const w = row.half * (0.3 + 0.55 * k) * width;
-      const h = Math.max(2, 7 * (row.half / p.halfWidthNear) * (0.45 + 0.55 * k) * height);
-      const a = (0.3 + 0.6 * k) * (0.3 + 0.7 * near) * this._stemAlpha;
-      this._shapeAt(p.centerX - w, row.y - h / 2, w * 2, h, {
-        ellipse: true, grad: 1, c0: rgba(hc, 0), c1: rgba(hc, 1), c2: rgba(hc, 0), alpha: a,
-      }, "add");
-      if (core) {
-        const cw = w * 0.42;
-        const ch = Math.max(1.5, h * 0.42);
-        const ca = (0.45 + 0.55 * k) * (0.35 + 0.65 * near) * this._stemAlpha;
-        this._shapeAt(p.centerX - cw, row.y - ch / 2, cw * 2, ch, { radius: ch / 2, c0: rgba(coreC, 1), alpha: ca }, "add");
-      }
+  _paintStemHit(cx, y, w, h, a, hc, core, cw, ch, ca, coreC) {
+    this._shapeAt(cx - w, y - h / 2, w * 2, h, {
+      ellipse: true, grad: 1, c0: rgba(hc, 0), c1: rgba(hc, 1), c2: rgba(hc, 0), alpha: a,
+    }, "add");
+    if (core) {
+      this._shapeAt(cx - cw, y - ch / 2, cw * 2, ch, { radius: ch / 2, c0: rgba(coreC, 1), alpha: ca }, "add");
     }
   }
 
-  _stemBars(g, wave, songTime, first, last, barSeconds) {
-    const p = this.proj;
-    const c = rgb(g.color);
-    if (!wave) {
-      const STEP = 2;
-      const start = first - (first % STEP);
-      for (let f = start; f <= last; f += STEP) {
-        const a = this._stemRow(g, f, songTime);
-        const z = this._stemRow(g, f + STEP, songTime);
-        if (!a || !z) continue;
-        let level = 0;
-        for (let i = f; i < f + STEP && i < g.nFrames; i++) level = Math.max(level, g.level[i]);
-        if (level < 0.04) continue;
-        const span = a.y - z.y;
-        const h = span * 0.62;
-        if (h < 0.4) continue;
-        const half = (a.half + z.half) / 2;
-        const w = half * (0.04 + 0.6 * Math.pow(level, 1.4));
-        const near = Math.max(0, Math.min(1, 1 - a.d));
-        const alpha = (0.22 + 0.5 * level) * (0.35 + 0.65 * near) * this._stemAlpha;
-        this._shapeAt(p.centerX - w, z.y + (span - h) / 2, w * 2, h, { radius: Math.min(h / 2, w), c0: rgba(c, 1), alpha });
-      }
-      return;
-    }
-    const bars = stemBars(wave, songTime - p.lookAhead * 0.2, songTime + p.lookAhead, barSeconds);
-    for (const bar of bars) {
-      const a = this._stemRowAt(bar.start, songTime);
-      const z = this._stemRowAt(bar.end, songTime);
-      if (!a || !z) continue;
-      const span = a.y - z.y;
-      if (span < 0.3) continue;
-      const h = span < 3 ? span : span * 0.66;
-      const half = (a.half + z.half) / 2;
-      const w = half * (0.015 + 0.64 * bar.value);
-      const f = Math.round((bar.start + this._stemOffset) / g.frameSeconds);
-      const hit = f >= 0 && f < g.nFrames ? Math.max(g.onset[f], g.onset[f - 1] || 0) : 0;
-      const near = Math.max(0, Math.min(1, 1 - a.d));
-      const lift = Math.min(1, hit * 1.2) * 0.5;
-      const alpha = (0.28 + 0.45 * bar.value + 0.2 * hit) * (0.4 + 0.6 * near) * this._stemAlpha;
-      this._shapeAt(p.centerX - w, z.y + (span - h) / 2, w * 2, h, {
-        radius: h >= 3 ? Math.min(h / 2, w, 3) : 0, c0: rgba(shadeRgb(c, lift), 1), alpha,
-      });
-    }
+  _paintStemBar(x, y, w, h, radius, c, lift, alpha) {
+    this._shapeAt(x, y, w, h, { radius, c0: rgba(lift > 0 ? shadeRgb(c, lift) : c, 1), alpha });
   }
 
   // ------------------------------------------------------------ strike zone
@@ -2040,7 +1681,7 @@ export class HighwayRendererGL {
     const p = this.proj;
     const { scale, y } = p.project(0);
     const r = p.gemRadiusNear * scale;
-    const FLASH = 0.12;
+    const FLASH = HIT_FLASH_LIFE;
     if (this.instrument === "drums") this._drawDrumBar(songTime, y, r, scale);
     const deck = this._deck;
     this._pistons.length = 0;
@@ -2239,7 +1880,7 @@ export class HighwayRendererGL {
   _drawDrumBar(songTime, y, r, scale) {
     const p = this.proj;
     const half = p.halfWidthNear * scale;
-    const since = this._kickSince ?? -1;
+    const since = this._kickSince;
     const kick = kickFlash(since, 0.22) * this._kickPower;
     const dy = 0;
     const kc = rgb(KICK_COLOR);
@@ -2323,25 +1964,6 @@ export class HighwayRendererGL {
     }
   }
 
-  // A short piece of the drum bar between two screen x's, bent along its
-  // arch, shaded from top to bottom.
-  _archSpan(x0, x1, y0, y1, c0, a0, c1, a1, blend = "normal") {
-    const cmd = this._command("strip", blend);
-    const N = 4;
-    for (let j = 0; j < N; j++) {
-      const xa = x0 + ((x1 - x0) * j) / N;
-      const xb = x0 + ((x1 - x0) * (j + 1)) / N;
-      const da = this._archAt(xa);
-      const db = this._archAt(xb);
-      const quad = [
-        [xa, y0 + da, c0, a0], [xb, y0 + db, c0, a0], [xb, y1 + db, c1, a1],
-        [xa, y0 + da, c0, a0], [xb, y1 + db, c1, a1], [xa, y1 + da, c1, a1],
-      ];
-      for (const [x, yy, c, a] of quad) this._vertex(x, yy, c, a, 0, 1, 0, 0, 0, 0);
-      cmd.count += 6;
-    }
-  }
-
   // The fret tops go in front of the fire, so they're seen hopping through it.
   _drawPistons() {
     for (const { pad, x, lane, color, lit, glow, lift, half, y, r, tilt, angle } of this._pistons) {
@@ -2363,42 +1985,6 @@ export class HighwayRendererGL {
   }
 
   // ------------------------------------------------------------ notes
-
-  _collectVisibleNotes(songTime) {
-    const p = this.proj;
-    const visNotes = this._visNotes;
-    const visDepths = this._visDepths;
-    const sustainLanes = this._sustainLanes;
-    sustainLanes.clear();
-    let count = 0;
-    // Play mode keeps a little more past the line: a missed gem drops from the line, behind its own time.
-    const past = this.playMode ? PLAY_PAST_LINE : 0.15;
-    const first = songTime - p.lookAhead * past - (this.maxSustainSeconds || 0);
-    const last = songTime + p.lookAhead * 1.05;
-    const start = lowerBound(this.notes, first, "time");
-    const end = lowerBound(this.notes, last, "time");
-    for (let i = start; i < end; i++) {
-      const note = this.notes[i];
-      if (this.playMode && note.play) {
-        if (!playVisible(note, songTime, sustainLanes)) continue;
-      } else {
-        const hit = note.time < songTime - ON_LINE;
-        const sustaining = note.sustain > 0 && note.endTime > songTime;
-        if (hit && !sustaining) continue;
-        if (hit && sustaining && !note.open) for (const l of note.frets) sustainLanes.add(l);
-      }
-      const d = p.depthForTime(note.time, songTime);
-      const dTail = note.sustain > 0 ? p.depthForTime(note.endTime, songTime) : d;
-      if (d > 1.05) continue;
-      if (dTail < -past) continue;
-      visNotes[count] = note;
-      visDepths[count] = d;
-      count++;
-    }
-    visNotes.length = count;
-    visDepths.length = count;
-    return count;
-  }
 
   _drawSustain(note, dHead, songTime) {
     if (!(note.sustain > 0 && note.endTime > note.time)) return;
@@ -2443,81 +2029,35 @@ export class HighwayRendererGL {
     }
   }
 
-  _drawHead(note, d, songTime) {
-    const play = this.playMode && note.play;
-    if (!play && note.time < songTime - ON_LINE) return;
-    const fade = (1 - smoothstep(0.78, 0.98, d)) * this._ghostAlpha;
-    if (fade <= 0) return;
+  _markGem(x, y, r, alpha) {
+    this._markRing(x - r * 1.36, y - r * 1.28, r * 2.72, r * 2.56, { ellipse: true }, alpha, r);
+  }
+
+  _drawOpenBar(d, note, missed, alpha) {
     const p = this.proj;
-    if (this.instrument === "drums") {
-      if (note.kick) {
-        const look = play ? padLook(note, "kick") : 1;
-        if (look !== GEM_HIDDEN) {
-          const dk = play ? judgedDepth(padState(note, "kick"), d, songTime, p) : d;
-          if (isDrumMarked(this._drumMarks, note, "kick")) this._markKickBar(dk, fade);
-          this._drawKickBar(dk, note, look === GEM_MISSED ? fade * MISS_ALPHA * missFade(dk) : fade);
-        }
-      }
-      for (const lane of note.frets) {
-        const look = play ? padLook(note, lane) : 1;
-        if (look === GEM_HIDDEN) continue;
-        const dl = play ? judgedDepth(padState(note, lane), d, songTime, p) : d;
-        const { x, y, scale } = p.place(lane, dl);
-        if (scale <= 0) continue;
-        if (isDrumMarked(this._drumMarks, note, lane)) {
-          const settleMark = 1 - smoothstep(0, 0.15, dl);
-          const rr = p.gemRadiusNear * scale;
-          this._markRing(x - rr * 1.36, y + this._archAt(x) * settleMark - rr * 1.28, rr * 2.72, rr * 2.56, { ellipse: true }, fade, rr);
-        }
-        const kind = note.cymbals?.includes(lane) ? "cymbal" : "tom";
-        const settle = 1 - smoothstep(0, 0.15, dl);
-        const missed = look === GEM_MISSED;
-        this._drawGem(x, y + this._archAt(x) * settle, p.gemRadiusNear * scale, missed ? MISS_COLOR : this.laneColors[lane], kind, missed ? false : note.star, songTime, missed ? fade * MISS_ALPHA * missFade(dl) : fade);
-      }
-      return;
-    }
-    const look = play ? chordLook(note) : 1;
-    if (look === GEM_HIDDEN) return;
-    if (play) d = judgedDepth(play, d, songTime, p);
-    const missed = look === GEM_MISSED;
-    const alpha = missed ? fade * MISS_ALPHA * missFade(d) : fade;
-    if (note.open) {
-      const { scale, y } = p.project(d);
-      if (scale <= 0) return;
-      const half = p.halfWidthNear * scale;
-      const h = Math.max(3, 14 * scale);
-      const x = p.centerX - half;
-      const top = y - h / 2;
-      if (isDrumMarked(this._drumMarks, note, "open")) this._markKickBar(d, alpha);
-      this._shapeAt(x, top + Math.max(1, h * 0.1), half * 2, h, { radius: h / 2, c0: [0, 0, 0, 0.55], alpha });
-      const oc = rgb(missed ? MISS_COLOR : OPEN_NOTE_COLOR);
-      const star = note.star && !missed;
-      const grad = star
-        ? { c0: [250 / 255, 253 / 255, 1, 0.98], c1: [205 / 255, 228 / 255, 1, 0.92], c2: [140 / 255, 170 / 255, 235 / 255, 0.85] }
-        : { c0: rgba(shadeRgb(oc, 0.42), 0.96), c1: rgba(shadeRgb(oc, 0.05), 0.9), c2: rgba(shadeRgb(oc, -0.28), 0.85) };
-      this._shapeAt(x, top, half * 2, h, { radius: h / 2, mid: 0.45, alpha, ...grad });
-      this._shapeAt(x + h / 2, top, half * 2 - h, Math.max(1, h * 0.2), {
-        c0: star ? [1, 1, 1, 0.85] : [244 / 255, 224 / 255, 1, 0.6], alpha,
-      });
-      return;
-    }
-    for (const lane of note.frets) {
-      const { x, y, scale } = p.place(lane, d);
-      if (scale <= 0) continue;
-      if (isDrumMarked(this._drumMarks, note, lane)) {
-        const rr = p.gemRadiusNear * scale;
-        this._markRing(x - rr * 1.36, y - rr * 1.28, rr * 2.72, rr * 2.56, { ellipse: true }, alpha, rr);
-      }
-      this._drawGem(x, y, p.gemRadiusNear * scale, missed ? MISS_COLOR : this.laneColors[lane], note.kind || "strum", missed ? false : note.star, songTime, alpha);
-    }
+    const { scale, y } = p.project(d);
+    if (scale <= 0) return;
+    const half = p.halfWidthNear * scale;
+    const h = Math.max(3, 14 * scale);
+    const x = p.centerX - half;
+    const top = y - h / 2;
+    this._shapeAt(x, top + Math.max(1, h * 0.1), half * 2, h, { radius: h / 2, c0: [0, 0, 0, 0.55], alpha });
+    const oc = rgb(missed ? MISS_COLOR : OPEN_NOTE_COLOR);
+    const star = note.star && !missed;
+    const grad = star
+      ? { c0: [250 / 255, 253 / 255, 1, 0.98], c1: [205 / 255, 228 / 255, 1, 0.92], c2: [140 / 255, 170 / 255, 235 / 255, 0.85] }
+      : { c0: rgba(shadeRgb(oc, 0.42), 0.96), c1: rgba(shadeRgb(oc, 0.05), 0.9), c2: rgba(shadeRgb(oc, -0.28), 0.85) };
+    this._shapeAt(x, top, half * 2, h, { radius: h / 2, mid: 0.45, alpha, ...grad });
+    this._shapeAt(x + h / 2, top, half * 2 - h, Math.max(1, h * 0.2), {
+      c0: star ? [1, 1, 1, 0.85] : [244 / 255, 224 / 255, 1, 0.6], alpha,
+    });
   }
 
   _drawGem(x, y, r, color, kind, star, songTime, alpha) {
     if (!(r > 0)) return;
     const drum = kind === "tom" || kind === "cymbal";
     if (star && !drum) {
-      const angle = this.reduceMotion ? 0 : (((songTime * Math.PI) / 8) % STAR_PERIOD + STAR_PERIOD) % STAR_PERIOD;
-      const pos = (angle / STAR_PERIOD) * STAR_FRAMES;
+      const pos = (this._starAngle(songTime) / STAR_PERIOD) * STAR_FRAMES;
       const f0 = Math.floor(pos) % STAR_FRAMES;
       const f1 = (f0 + 1) % STAR_FRAMES;
       const a = this._gemSprite(color, kind, true, f0);
@@ -2636,47 +2176,17 @@ export class HighwayRendererGL {
 
   // ------------------------------------------------------------ effects
 
-  _spawnHitBurst(lane, songTime) {
-    const fx = this.effectProfile;
-    if (this._particles.length > fx.particleCap) return;
-    const p = this.proj;
-    const { scale, y: strikeY } = p.project(0);
-    // Sparks fly off the top of the piston as it pops up.
-    const x = p.centerX + (p.laneCenterNear(lane) - p.centerX) * scale;
-    const y = strikeY + this._archAt(x) - p.gemRadiusNear * scale * (this.reduceMotion ? 0.1 : 0.9);
-    const color = rgb(this.laneColors[lane] || "#ffffff");
-    for (let i = 0; i < fx.particleCount; i++) {
-      const ang = -Math.PI / 2 + (Math.random() - 0.5) * Math.PI * 0.9;
-      const spd = (fx.particleSpeed + Math.random() * fx.particleSpeedJitter) * scale;
-      this._particles.push({
-        x, y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd, born: songTime,
-        life: fx.particleLife + Math.random() * fx.particleLifeJitter,
-        r: (2 + Math.random() * 2.5) * scale, color,
-      });
-    }
+  _particleColor(hex) {
+    return rgb(hex);
   }
 
-  _drawParticles(songTime) {
-    if (!this._particles.length) return;
-    const g = 700;
-    const alive = [];
-    for (const pt of this._particles) {
-      const e = songTime - pt.born;
-      if (e < 0 || e > pt.life) continue;
-      const x = pt.x + pt.vx * e;
-      const y = pt.y + pt.vy * e + 0.5 * g * e * e;
-      const a = 1 - e / pt.life;
-      const r = pt.r * (0.5 + a * 0.5);
-      this._shapeAt(x - r, y - r, r * 2, r * 2, { ellipse: true, c0: rgba(pt.color, 1), alpha: a });
-      alive.push(pt);
-    }
-    this._particles = alive;
+  // Sparks fly off the top of the piston as it pops up.
+  _hitBurstY(x, strikeY, scale) {
+    return strikeY + this._archAt(x) - this.proj.gemRadiusNear * scale * 0.9;
   }
 
-  _spawnFlame(lane, songTime) {
-    const fx = this.effectProfile;
-    if (this._flames.length >= fx.flameCap) this._flames.shift();
-    this._flames.push({ lane, born: songTime, life: fx.flameLife * 1.5, seed: Math.random() * 100, lean: (Math.random() - 0.5) * 0.3 });
+  _paintParticle(x, y, r, a, color) {
+    this._shapeAt(x - r, y - r, r * 2, r * 2, { ellipse: true, c0: rgba(color, 1), alpha: a });
   }
 
   // One column of fire, its root at (x, baseY).
@@ -2698,11 +2208,13 @@ export class HighwayRendererGL {
     const { scale, y: strikeY } = p.project(0);
     const r = p.gemRadiusNear * scale;
     const baseY = strikeY - r * 0.12;
-    const alive = [];
-    for (const f of this._flames) {
+    const list = this._flames;
+    let wCount = 0;
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
       const e = songTime - f.born;
       if (e < 0 || e > f.life) continue;
-      alive.push(f);
+      list[wCount++] = f;
       const age = e / f.life;
       const x = p.centerX + (p.laneCenterNear(f.lane) - p.centerX) * scale;
       const color = rgb(this.laneColors[f.lane] || "#ffffff");
@@ -2722,7 +2234,7 @@ export class HighwayRendererGL {
       const w = r * 2.6;
       this._flameAt(x, baseY + arch, w, h, color, 1, age, f.seed, 0, f.lean);
     }
-    this._flames = alive;
+    list.length = wCount;
     if (!this.hitEffects || this.reduceMotion) return;
     for (const lane of this._sustainLanes) {
       const x = p.centerX + (p.laneCenterNear(lane) - p.centerX) * scale;

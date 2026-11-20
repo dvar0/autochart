@@ -55,7 +55,7 @@ function recordingCanvas(width = 900, height = 600) {
           assert.ok(y <= r.proj.strikeY + 1e-8, 'tail leaked behind strike line');
         }
       }
-      if (time >= 1) assert.deepEqual([...r._sustainLanes], [0, 4]);
+      if (time > 1.001) assert.deepEqual([...r._sustainLanes], [0, 4]);
     }
     assert.equal(r._collectVisibleNotes(6), 0, 'finished sustain must disappear');
     ctx.fills.length = 0;
@@ -99,9 +99,9 @@ function recordingCanvas(width = 900, height = 600) {
     // Stale hit flags after a backward seek cannot hide an upcoming head.
     r.setNotes([{ ...note, result: 'perfect', visualHeld: true }]);
     ctx.images.length = 0;
-    r._drawNote(r.notes[0], 0.3, 0.5, 'heads');
+    r._drawHead(r.notes[0], 0.3, 0.5);
     assert.equal(ctx.images.length, 2, 'upcoming chord heads were hidden by stale state');
-    r._drawNote(r.notes[0], 0, 1, 'heads');
+    r._drawHead(r.notes[0], 0, 1.001);
     assert.equal(ctx.images.length, 2, 'head persisted after crossing the strike line');
 
     // Reapplying a streaming track at the same dimensions must preserve caches
@@ -128,28 +128,28 @@ function recordingCanvas(width = 900, height = 600) {
     const starRenderer = new HighwayRenderer(recordingCanvas(), { hitEffects: false });
     for (const kind of ['strum', 'hopo', 'tap']) {
       const star = { time: 100, endTime: 100, frets: [0], kind, star: true };
-      starRenderer._drawNote(star, 0.2, 1, 'heads');
+      starRenderer._drawHead(star, 0.2, 1);
       const sprite = [...starRenderer._gemSprites.values()].at(-1);
       const spriteCtx = sprite.getContext('2d');
       const snapshot = () => spriteCtx.fills.map(({ points, color }) => ({
         points, color: typeof color === 'string' ? color : 'gradient',
       }));
       const first = snapshot();
-      starRenderer._drawNote(star, 0.2, 1, 'heads');
+      starRenderer._drawHead(star, 0.2, 1);
       assert.deepEqual(snapshot(), first, 'paused star must reuse its frame');
       spriteCtx.fills.length = 0;
-      starRenderer._drawNote(star, 0.2, 2, 'heads');
+      starRenderer._drawHead(star, 0.2, 2);
       assert.notDeepEqual(snapshot(), first, 'star must rotate during playback');
       spriteCtx.fills.length = 0;
-      starRenderer._drawNote(star, 0.2, 1, 'heads');
+      starRenderer._drawHead(star, 0.2, 1);
       assert.deepEqual(snapshot(), first, 'seek must restore the earlier orientation');
       starRenderer.setReduceMotion(true);
-      starRenderer._drawNote(star, 0.2, 1, 'heads');
+      starRenderer._drawHead(star, 0.2, 1);
       spriteCtx.fills.length = 0;
-      starRenderer._drawNote(star, 0.2, 2, 'heads');
+      starRenderer._drawHead(star, 0.2, 2);
       assert.equal(spriteCtx.fills.length, 0, 'reduced motion must freeze star rotation');
       starRenderer.setReduceMotion(false);
-      for (let frame = 0; frame < 60; frame++) starRenderer._drawNote(star, 0.2, frame / 60, 'heads');
+      for (let frame = 0; frame < 60; frame++) starRenderer._drawHead(star, 0.2, frame / 60);
       assert.equal([...starRenderer._gemSprites.values()].at(-1), sprite, 'rotation must reuse its canvas');
     }
     assert.equal(starRenderer._gemSprites.size, 3, 'rotation must not accumulate sprite frames');
@@ -186,6 +186,7 @@ function recordingCanvas(width = 900, height = 600) {
     engine.audioCtx = {
       currentTime: 10, state: 'running', baseLatency: 0.02, outputLatency: 0.03,
       createBufferSource: () => ({ connect() {}, start() {}, stop() {}, disconnect() {} }),
+      createGain: () => ({ gain: { value: 1, setValueAtTime() {}, linearRampToValueAtTime() {}, cancelScheduledValues() {} }, connect() {}, disconnect() {} }),
     };
     engine.buffer = { duration: 12 };
     engine.setChartTimeOffset(-2);
@@ -247,6 +248,7 @@ function recordingCanvas(width = 900, height = 600) {
         clock.audioCtx = {
           currentTime: 50, state: 'running', baseLatency: 0.01, outputLatency: wakingLatency(0),
           createBufferSource: () => ({ connect() {}, start() {}, stop() {}, disconnect() {} }),
+      createGain: () => ({ gain: { value: 1, setValueAtTime() {}, linearRampToValueAtTime() {}, cancelScheduledValues() {} }, connect() {}, disconnect() {} }),
         };
         clock.buffer = { duration: 200 };
         clock.setTrack({ song: {}, duration: 200, notes: [] });

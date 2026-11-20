@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { GameEngine } from "./GameEngine.js";
+import { GameEngine, advanceVisualNotes, rearmVisualNotes } from "./GameEngine.js";
 import { createHighwayRenderer, replaceHighwayRenderer } from "./createHighwayRenderer.js";
 import { computeBeatGrid } from "./beatGrid.js";
 import { t } from "../i18n/index.js";
@@ -98,50 +98,14 @@ function prepareRenderState(chart, canvas, index) {
   };
 }
 
-function resetRenderNotesForTime(state, chartTime) {
-  state.renderer.clearEffects();
-  let cursor = 0;
-  for (let i = 0; i < state.renderNotes.length; i++) {
-    const note = state.renderNotes[i];
-    note.judged = false;
-    note.result = null;
-    note.ghosted = false;
-    note.sustainDropped = false;
-    note.sustainHoldGraceUntil = 0;
-    note.visualHeld = false;
-    if (note.time < chartTime) {
-      note.judged = true;
-      note.result = "perfect";
-      note.visualHeld = note.sustain > 0 && note.endTime > chartTime;
-      cursor = i + 1;
-    }
-  }
-  state.noteCursor = cursor;
-  state.lastChartTime = chartTime;
-}
-
 function advanceVisualState(state, chartTime) {
   const jumped =
     state.lastChartTime == null ||
     chartTime < state.lastChartTime - 0.2 ||
     chartTime > state.lastChartTime + 0.75;
-  if (jumped) resetRenderNotesForTime(state, chartTime);
+  if (jumped) state.noteCursor = rearmVisualNotes(state.renderNotes, chartTime, state.renderer);
   state.lastChartTime = chartTime;
-  while (state.noteCursor < state.renderNotes.length) {
-    const note = state.renderNotes[state.noteCursor];
-    if (note.judged) {
-      state.noteCursor += 1;
-      continue;
-    }
-    if (note.time > chartTime) break;
-    note.judged = true;
-    note.result = "perfect";
-    note.visualHeld = note.sustain > 0 && note.endTime > chartTime;
-    const lanes = note.open ? [0, 1, 2, 3, 4] : note.frets;
-    for (const lane of lanes) state.renderer.flashLane(lane, note.time);
-    if (note.kick) state.renderer.flashLane("kick", note.time);
-    state.noteCursor += 1;
-  }
+  state.noteCursor = advanceVisualNotes(state.renderNotes, state.noteCursor, chartTime, state.renderer);
 }
 
 function trackSync(track, audioCtx) {

@@ -2,103 +2,19 @@
 // or audio — call draw(songTime) each frame from the game loop. Decoupled from
 // React so the per-frame work never touches the reconciler.
 
+import { KICK_COLOR, OPEN_NOTE_COLOR } from "../data/notePalette.js";
+import { DRUM_MARK_CSS, GHOST_ALPHA } from "./drumPick.js";
+import { MISS_COLOR, MISS_ALPHA, TAIL_NONE, TAIL_BURN, TAIL_DIM, tailLook } from "./playLook.js";
 import {
-  LANE_COUNT,
-  LANE_COLORS,
-  createProjection,
-} from "./projection.js";
-import { DRUM_COLORS, KICK_COLOR, OPEN_NOTE_COLOR } from "../data/notePalette.js";
-import { barSecondsFor, stemBars } from "./stemGraph.js";
-import { DRUM_MARK_CSS, GHOST_ALPHA, ON_LINE, drumMarks, isDrumMarked, pickDrumGem } from "./drumPick.js";
-import { MISS_COLOR, MISS_ALPHA, GEM_HIDDEN, GEM_MISSED, judgedDepth, padState, PLAY_PAST_LINE, TAIL_NONE, TAIL_BURN, TAIL_DIM, chordLook, padLook, tailLook, playVisible, missFade } from "./playLook.js";
-
-// Play mode: the star-power wash while the player's star power is on.
-const PLAY_STAR_ON = { start: -1e6, end: 1e9 };
-const OVERSTRUM_LIFE = 0.28;
-
-// Blend a #rrggbb color toward white (amt > 0) or black (amt < 0), 0..1.
-function shade(hex, amt) {
-  const n = parseInt(hex.slice(1), 16);
-  const target = amt < 0 ? 0 : 255;
-  const t = Math.abs(amt);
-  const mix = (c) => Math.round(c + (target - c) * t);
-  return `rgb(${mix((n >> 16) & 255)},${mix((n >> 8) & 255)},${mix(n & 255)})`;
-}
-
-// Accept both palette hex colors and the rgb() values returned by shade().
-function rgba(hex, a) {
-  const [r, g, b] = colorToRgb(hex);
-  return `rgba(${r},${g},${b},${a})`;
-}
-
-function colorToRgb(color) {
-  if (color.startsWith("#")) {
-    const n = parseInt(color.slice(1), 16);
-    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-  }
-  const parts = color.match(/\d+/g)?.map(Number) || [255, 255, 255];
-  return [parts[0] ?? 255, parts[1] ?? 255, parts[2] ?? 255];
-}
-
-function smoothstep(edge0, edge1, x) {
-  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
-  return t * t * (3 - 2 * t);
-}
-
-function lowerBoundNumber(values, target) {
-  let lo = 0;
-  let hi = values.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (values[mid] < target) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
-}
-
-function lowerBoundNoteTime(notes, target) {
-  let lo = 0;
-  let hi = notes.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (notes[mid].time < target) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
-}
-
-// A newly picked stem (or style) crossfades over the last one this long.
-export const STEM_FADE_MS = 160;
-
-export const EFFECT_PROFILES = {
-  lite: {
-    particleCap: 120,
-    particleCount: 3,
-    particleLife: 0.24,
-    particleLifeJitter: 0.12,
-    particleSpeed: 70,
-    particleSpeedJitter: 110,
-    flameCap: 18,
-    flameLife: 0.18,
-    flameHeight: 3.5,
-    flameGlow: 1.35,
-  },
-  rich: {
-    particleCap: 340,
-    particleCount: 8,
-    particleLife: 0.3,
-    particleLifeJitter: 0.16,
-    particleSpeed: 90,
-    particleSpeedJitter: 160,
-    flameCap: 48,
-    flameLife: 0.24,
-    flameHeight: 4.4,
-    flameGlow: 1.65,
-  },
-};
-
-// Prerendered flame texture variants (see _flameSprites).
-const FLAME_SPRITE_VARIANTS = 4;
+  HighwayCore,
+  OVERSTRUM_LIFE,
+  HIT_FLASH_LIFE,
+  smoothstep,
+  lowerBoundNumber,
+  colorToRgb255 as colorToRgb,
+  shadeCss as shade,
+  rgbaCss as rgba,
+} from "./highwayCore.js";
 
 // One symmetric silhouette shared by every layer of a star-power gem.
 const STAR_POINTS = Array.from({ length: 10 }, (_, i) => {
@@ -107,52 +23,10 @@ const STAR_POINTS = Array.from({ length: 10 }, (_, i) => {
   return [Math.cos(angle) * radius, Math.sin(angle) * radius];
 });
 
-export class HighwayRenderer {
-  constructor(
-    canvas,
-    { lookAhead = 1.4, zMax = 1.75, hitEffects = true, effectProfile = "lite" } = {}
-  ) {
-    this.canvas = canvas;
+export class HighwayRenderer extends HighwayCore {
+  constructor(canvas, options) {
+    super(canvas, options);
     this.ctx = canvas.getContext("2d");
-    // Guitar: five fret lanes. Drums: four pads plus a kick bar across them.
-    this.instrument = "guitar";
-    this.laneCount = LANE_COUNT;
-    this.laneColors = LANE_COLORS;
-    this.lookAhead = lookAhead;
-    this.effectProfile = EFFECT_PROFILES[effectProfile] || EFFECT_PROFILES.lite;
-    // Perspective aggressiveness (depth at the horizon). See projection.js.
-    this.zMax = zMax;
-    this.notes = [];
-    // The Edit tabs' pointer preview: a note drawn faint where a click adds it.
-    this._ghost = null;
-    this._ghostAlpha = 1;
-    // Lanes with a sustain visually ringing this frame.
-    this._sustainLanes = new Set();
-    this.hitFlash = new Map();
-    // Live hit-burst particles, animated against songTime.
-    this._particles = [];
-    // Live flame jets shooting up from a strike button on a hit, keyed nowhere
-    // — just a flat list animated against songTime, like the particles.
-    this._flames = [];
-    // Star-power phrase ranges (seconds), for the highway glow.
-    this._starPhrases = [];
-    // Play mode (setPlayMode): notes carry live judgement in `note.play`.
-    this.playMode = false;
-    this._playHeld = null;
-    this._playStar = null;
-    this._overAt = -1e9;
-    // Solo phrase ranges (seconds), drawn as a violet runway with glowing rails.
-    this._soloPhrases = [];
-    // A stem laid under the notes (see stemGraph.js): the look shown, and the
-    // one it's taking over from while they crossfade (setStemGraph).
-    this._stemLook = null;
-    this._stemLeaving = null;
-    // The layer being drawn: its graph, offset, style, waveform and opacity.
-    this._stemGraph = null;
-    this._stemOffset = 0;
-    this._stemStyle = "ribbon";
-    this._stemWave = null;
-    this._stemAlpha = 1;
     this._gemSprites = new Map();
     // Static-geometry caches, rebuilt on resize: the board + lane lines layer,
     // the strike-line layer, and the pre-rendered fret-button sprites. Blitting
@@ -163,130 +37,14 @@ export class HighwayRenderer {
     this._buttonSprites = null;
     // Beat-rung gradient strips, keyed by quantized perspective scale.
     this._rungCache = new Map();
-    // Reusable scratch for the per-frame visible-note pass (no allocations).
-    this._visNotes = [];
-    this._visDepths = [];
-    this._dpr = 1;
-    // Reduced motion only quiets decorative glows and bursts; notes and sustain
-    // ribbons continue to scroll so the visual preview remains understandable.
-    this.reduceMotion = false;
-    this.hitEffects = hitEffects;
+    this._fogGrad = null;
+    this._hitRgb = [255, 255, 255];
+    this._hitCoreRgb = [255, 255, 255];
     this.resize();
   }
 
-  // Honor the user's prefers-reduced-motion preference. Toggled live from React.
-  setReduceMotion(on) {
-    this.reduceMotion = !!on;
-    if (this.reduceMotion) this.clearEffects();
-  }
-
-  setEffectProfile(profile) {
-    this.effectProfile = EFFECT_PROFILES[profile] || EFFECT_PROFILES.lite;
-  }
-
-  clearEffects() {
-    this.hitFlash.clear();
-    this._particles.length = 0;
-    this._flames.length = 0;
-  }
-
-  // Seconds of chart visible from the strike line to the horizon. Higher = more
-  // reaction time / slower scroll. Rebuilds the projection.
-  setLookAhead(seconds) {
-    this.lookAhead = Math.max(0.4, seconds);
-    this.resize();
-  }
-
-  // Perspective aggressiveness. Higher = notes accelerate harder into the strike
-  // zone; lower = flatter, more even approach. Rebuilds the projection.
-  setPerspective(zMax) {
-    this.zMax = Math.max(0.5, zMax);
-    this.resize();
-  }
-
-  // Switches between the guitar board and the drum board. What was drawn for
-  // the old lane layout is rebuilt; gem sprites stay cached (their keys name
-  // the kind of gem), so switching back and forth repaints nothing.
-  setInstrument(instrument) {
-    const next = instrument === "drums" ? "drums" : "guitar";
-    if (next === this.instrument) return;
-    this.instrument = next;
-    this.laneCount = next === "drums" ? DRUM_COLORS.length : LANE_COUNT;
-    this.laneColors = next === "drums" ? DRUM_COLORS : LANE_COLORS;
-    this.clearEffects();
-    this.cssWidth = 0;
-    this.resize();
-  }
-
-  // Play mode: the notes are judged by a play session, so nothing is struck on
-  // its own. `held` is the session's live heldLanes (fret lights follow it).
-  setPlayMode(on, held = null) {
-    this.playMode = !!on;
-    this._playHeld = on ? held : null;
-    this._playStar = null;
-    this._overAt = -1e9;
-    this.clearEffects();
-  }
-
-  // Star power on/off in play mode (the highway's wash follows it).
-  setPlayStar(on) {
-    this._playStar = on ? PLAY_STAR_ON : null;
-  }
-
-  // A wrong strum or pad: the strike line flashes red for a moment.
-  flashOverstrum(songTime) {
-    this._overAt = songTime;
-  }
-
-  // Visual strike feedback for notes crossing the near plane. Drums also
-  // flash "kick", which lights the kick line instead of a pad.
-  flashLane(lane, songTime) {
-    this.hitFlash.set(lane, songTime);
-    if (lane === "kick") return;
-    if (this.hitEffects && !this.reduceMotion) {
-      this._spawnHitBurst(lane, songTime);
-      this._spawnFlame(lane, songTime);
-    }
-  }
-
-  // Edit tabs: the note under a point, and the notes to ring.
-  hitTestNotes(x, y) {
-    return pickDrumGem(this, x, y);
-  }
-
-  setMarkedNotes(list) {
-    this._drumMarks = drumMarks(list);
-  }
-
-  setGhost(note) {
-    this._ghost = note || null;
-  }
-
-  setNotes(notes) {
-    this.notes = notes;
-    this.maxSustainSeconds = notes.reduce(
-      (max, n) => Math.max(max, Math.max(0, (n.endTime || n.time) - n.time)),
-      0
-    );
-  }
-
-
-  // Recompute backing-store size for the current element size + DPR.
-  resize() {
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const rect = this.canvas.getBoundingClientRect();
-    const w = Math.max(1, Math.round(rect.width));
-    const h = Math.max(1, Math.round(rect.height));
-    if (w === this.cssWidth && h === this.cssHeight && dpr === this._dpr &&
-        this.proj?.lookAhead === this.lookAhead && this._projectionZ === this.zMax) return;
-    this.cssWidth = w;
-    this.cssHeight = h;
-    this.canvas.width = Math.round(w * dpr);
-    this.canvas.height = Math.round(h * dpr);
+  _onResize(dpr) {
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    this._dpr = dpr;
-    this.proj = createProjection(w, h, this.lookAhead, this.zMax, this.laneCount);
-    this._projectionZ = this.zMax;
     // Geometry changed: rebuild the prerendered static layers and sprites.
     this._backLayer = null;
     this._strikeLayer = null;
@@ -307,13 +65,18 @@ export class HighwayRenderer {
     this._drawBeatLines(songTime);
     ctx.drawImage(this._strikeLayer, 0, 0, p.width, p.height);
     const visibleCount = this._collectVisibleNotes(songTime);
-    this._drawNotes(songTime, "sustains", visibleCount);
+    for (let i = visibleCount - 1; i >= 0; i--) {
+      const note = this._visNotes[i];
+      if (note.sustain > 0 && note.endTime > note.time) this._drawSustain(note, this._visDepths[i], songTime);
+    }
     this._drawStrikeZone(songTime);
     this._drawFlames(songTime);
-    this._drawNotes(songTime, "heads", visibleCount);
+    for (let i = visibleCount - 1; i >= 0; i--) {
+      this._drawHead(this._visNotes[i], this._visDepths[i], songTime);
+    }
     if (this._ghost) {
       this._ghostAlpha = GHOST_ALPHA;
-      this._drawNote(this._ghost, this.proj.depthForTime(this._ghost.time, songTime), songTime, "heads");
+      this._drawHead(this._ghost, p.depthForTime(this._ghost.time, songTime), songTime);
       this._ghostAlpha = 1;
     }
     this._drawHorizonFog();
@@ -541,103 +304,21 @@ export class HighwayRenderer {
     return strip;
   }
 
-  // A stem to lay under the notes (stemGraph.js buildStemGraph), or null.
-  // offsetSeconds: the stem's time at chart time 0 (its frame f sits at
-  // f * frameSeconds - offsetSeconds). wave: the stem's own samples as peaks,
-  // { peaks, rate, offset }, for the "wave" style. style (STEM_STYLES):
-  //   ribbon  how loud it is, as a soft ribbon, with a glow at each hit
-  //   bars    how loud it is, as a stack of rounded bars
-  //   pulses  only its hits, as glowing pills
-  //   wave    its waveform, from the audio itself
-  // Another stem (or style) crossfades in over STEM_FADE_MS; the same look
-  // with a new waveform or offset changes in place.
-  setStemGraph(graph, offsetSeconds = 0, style = "ribbon", wave = null) {
-    const next = graph ? { graph, offset: Number(offsetSeconds) || 0, style, wave: wave || null, at: 0 } : null;
-    const current = this._stemLook;
-    if (current && next && current.graph === next.graph && current.style === next.style) {
-      current.offset = next.offset;
-      current.wave = next.wave;
-      return;
-    }
-    if (!current && !next) return;
-    const now = performance.now();
-    const fade = this.reduceMotion ? 0 : STEM_FADE_MS;
-    // What's leaving fades from how far it had come in.
-    this._stemLeaving = current && fade ? { ...current, from: this._stemFadeIn(current, now), at: now } : null;
-    if (next) next.at = now;
-    this._stemLook = next;
-    this._stemFade = fade;
-  }
-
-  // True while a stem crossfade is still running (a paused board redraws
-  // until it's done).
-  stemFading(now = performance.now()) {
-    const fade = this._stemFade || 0;
-    return Boolean(
-      (this._stemLeaving && now - this._stemLeaving.at < fade) ||
-      (this._stemLook && now - this._stemLook.at < fade)
-    );
-  }
-
-  _stemFadeIn(look, now) {
-    const fade = this._stemFade || 0;
-    return fade ? Math.max(0, Math.min(1, (now - look.at) / fade)) : 1;
-  }
-
-  _drawStemGraph(songTime) {
-    const now = performance.now();
-    const leaving = this._stemLeaving;
-    if (leaving) {
-      const alpha = leaving.from * (1 - this._stemFadeIn(leaving, now));
-      if (alpha > 0) this._drawStemLayer(leaving, alpha, songTime);
-      else this._stemLeaving = null;
-    }
-    if (this._stemLook) this._drawStemLayer(this._stemLook, this._stemFadeIn(this._stemLook, now), songTime);
-  }
-
-  _drawStemLayer(look, alpha, songTime) {
-    if (alpha <= 0) return;
-    this._stemGraph = look.graph;
-    this._stemOffset = look.offset;
-    this._stemStyle = look.style;
-    this._stemWave = look.wave;
-    this._stemAlpha = alpha;
-    const g = look.graph;
+  _beginStemLayer(alpha) {
     const ctx = this.ctx;
-    const p = this.proj;
-    const fs = g.frameSeconds;
-    const first = Math.max(0, Math.floor((songTime - p.lookAhead * 0.2 + this._stemOffset) / fs));
-    const last = Math.min(g.nFrames - 1, Math.ceil((songTime + p.lookAhead + this._stemOffset) / fs));
-    if (last < first) return;
     ctx.save();
     this._traceBoardPath();
     ctx.clip();
     ctx.globalAlpha = alpha;
-    const style = this._stemStyle;
-    if (style === "bars" || style === "finebars") this._drawStemBars(g, songTime, first, last, barSecondsFor(style));
-    else if (style === "pulses") this._drawStemPulses(g, songTime, first, last);
-    else if (style === "wave" && this._stemWave) this._drawStemWave(g, songTime);
-    else this._drawStemRibbon(g, songTime, first, last);
-    ctx.restore();
   }
 
-  // Screen row of a moment `seconds` of chart time: { y, half (the board's
-  // half width there), d (depth) }, or null behind the viewer.
-  _stemRowAt(seconds, songTime) {
-    const p = this.proj;
-    const d = p.depthForTime(seconds, songTime);
-    const { scale, y } = p.project(Math.min(1, d));
-    if (scale <= 0) return null;
-    return { y, half: p.halfWidthNear * scale, d };
-  }
-
-  _stemRow(g, f, songTime) {
-    return this._stemRowAt(f * g.frameSeconds - this._stemOffset, songTime);
+  _endStemLayer() {
+    this.ctx.restore();
   }
 
   // A mirrored shape down the middle of the board: w(i) is its half width at
   // row i. Filled soft, edged brighter toward the strike line.
-  _fillStemShape(color, rows, { fill = 0.3, edge = 0.85, edgeWidth = 1.5 } = {}) {
+  _paintStemShape(color, rows, fill, edge, edgeWidth) {
     if (rows.length < 4) return;
     const ctx = this.ctx;
     const p = this.proj;
@@ -669,182 +350,62 @@ export class HighwayRenderer {
     }
   }
 
-  // Hits as glowing pills across the middle, wider and brighter the sharper
-  // the hit, fading at their ends so they never read as beat lines.
-  _drawStemHits(g, songTime, first, last, { min = 0.15, width = 1, height = 1, core = false } = {}) {
-    const ctx = this.ctx;
-    const p = this.proj;
-    ctx.globalCompositeOperation = "lighter";
-    const [hr, hg, hb] = colorToRgb(shade(g.color, 0.35));
-    for (let f = first; f <= last; f += 1) {
-      const k = g.onset[f];
-      if (k < min) continue;
-      const row = this._stemRow(g, f, songTime);
-      if (!row) continue;
-      const near = Math.max(0, Math.min(1, 1 - row.d));
-      const w = row.half * (0.3 + 0.55 * k) * width;
-      const h = Math.max(2, 7 * (row.half / p.halfWidthNear) * (0.45 + 0.55 * k) * height);
-      const glow = ctx.createLinearGradient(p.centerX - w, 0, p.centerX + w, 0);
-      glow.addColorStop(0, `rgba(${hr},${hg},${hb},0)`);
-      glow.addColorStop(0.5, `rgba(${hr},${hg},${hb},1)`);
-      glow.addColorStop(1, `rgba(${hr},${hg},${hb},0)`);
-      ctx.globalAlpha = (0.3 + 0.6 * k) * (0.3 + 0.7 * near) * this._stemAlpha;
-      ctx.fillStyle = glow;
-      ctx.beginPath();
-      ctx.ellipse(p.centerX, row.y, w, h / 2, 0, 0, Math.PI * 2);
-      ctx.fill();
-      if (core) {
-        // A solid rounded core, so the hit has a crisp edge to line up with.
-        const cw = w * 0.42;
-        const ch = Math.max(1.5, h * 0.42);
-        ctx.globalAlpha = (0.45 + 0.55 * k) * (0.35 + 0.65 * near) * this._stemAlpha;
-        ctx.fillStyle = `rgba(${Math.min(255, hr + 40)},${Math.min(255, hg + 40)},${Math.min(255, hb + 40)},1)`;
-        ctx.beginPath();
-        ctx.roundRect(p.centerX - cw, row.y - ch / 2, cw * 2, ch, ch / 2);
-        ctx.fill();
-      }
+  _beginStemHits(hc, coreC) {
+    this.ctx.globalCompositeOperation = "lighter";
+    this._hitRgb[0] = Math.round(hc[0] * 255);
+    this._hitRgb[1] = Math.round(hc[1] * 255);
+    this._hitRgb[2] = Math.round(hc[2] * 255);
+    if (coreC) {
+      this._hitCoreRgb[0] = Math.round(coreC[0] * 255);
+      this._hitCoreRgb[1] = Math.round(coreC[1] * 255);
+      this._hitCoreRgb[2] = Math.round(coreC[2] * 255);
     }
-    ctx.globalAlpha = this._stemAlpha;
-    ctx.globalCompositeOperation = "source-over";
   }
 
-  _drawStemRibbon(g, songTime, first, last) {
-    const rows = [];
-    for (let f = first; f <= last; f += 1) {
-      const row = this._stemRow(g, f, songTime);
-      if (row) rows.push(row.y, row.half * (0.02 + 0.62 * Math.pow(g.level[f], 1.5)));
-    }
-    this._fillStemShape(g.color, rows);
-    this._drawStemHits(g, songTime, first, last);
-  }
-
-  // Loudness as a stack of rounded bars, two frames each; a bar at a hit
-  // lights up toward white.
-  _drawStemBars(g, songTime, first, last, barSeconds) {
-    const wave = this._stemWave;
-    if (!wave) return this._drawStemFrameBars(g, songTime, first, last);
+  _paintStemHit(cx, y, w, h, a, hc, core, cw, ch, ca) {
     const ctx = this.ctx;
-    const p = this.proj;
-    const [r, gr, b] = colorToRgb(g.color);
-    const bars = stemBars(wave, songTime - p.lookAhead * 0.2, songTime + p.lookAhead, barSeconds);
-    for (const bar of bars) {
-      const a = this._stemRowAt(bar.start, songTime);
-      const z = this._stemRowAt(bar.end, songTime);
-      if (!a || !z) continue;
-      const span = a.y - z.y;
-      if (span < 0.3) continue;
-      // Far off the bars run together; near, each keeps a gap.
-      const h = span < 3 ? span : span * 0.66;
-      const half = (a.half + z.half) / 2;
-      const w = half * (0.015 + 0.64 * bar.value);
-      const f = Math.round((bar.start + this._stemOffset) / g.frameSeconds);
-      const hit = f >= 0 && f < g.nFrames ? Math.max(g.onset[f], g.onset[f - 1] || 0) : 0;
-      const near = Math.max(0, Math.min(1, 1 - a.d));
-      const lift = Math.min(1, hit * 1.2) * 0.5;
-      const mix = (c) => Math.round(c + (255 - c) * lift);
-      ctx.globalAlpha = (0.28 + 0.45 * bar.value + 0.2 * hit) * (0.4 + 0.6 * near) * this._stemAlpha;
-      ctx.fillStyle = `rgb(${mix(r)},${mix(gr)},${mix(b)})`;
+    const [hr, hg, hb] = this._hitRgb;
+    const glow = ctx.createLinearGradient(cx - w, 0, cx + w, 0);
+    glow.addColorStop(0, `rgba(${hr},${hg},${hb},0)`);
+    glow.addColorStop(0.5, `rgba(${hr},${hg},${hb},1)`);
+    glow.addColorStop(1, `rgba(${hr},${hg},${hb},0)`);
+    ctx.globalAlpha = a;
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.ellipse(cx, y, w, h / 2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    if (core) {
+      const [cr, cg, cb] = this._hitCoreRgb;
+      ctx.globalAlpha = ca;
+      ctx.fillStyle = `rgba(${cr},${cg},${cb},1)`;
       ctx.beginPath();
-      if (h >= 3) ctx.roundRect(p.centerX - w, z.y + (span - h) / 2, w * 2, h, Math.min(h / 2, w, 3));
-      else ctx.rect(p.centerX - w, z.y, w * 2, h);
+      ctx.roundRect(cx - cw, y - ch / 2, cw * 2, ch, ch / 2);
       ctx.fill();
     }
-    ctx.globalAlpha = this._stemAlpha;
   }
 
-  // Bars from the mel frames, while the stem's audio isn't ready.
-  _drawStemFrameBars(g, songTime, first, last) {
+  _endStemHits() {
+    this.ctx.globalAlpha = this._stemAlpha;
+    this.ctx.globalCompositeOperation = "source-over";
+  }
+
+  _paintStemBar(x, y, w, h, radius, c, lift, alpha) {
     const ctx = this.ctx;
-    const p = this.proj;
-    const STEP = 2;
-    const [r, gr, b] = colorToRgb(g.color);
-    const start = first - (first % STEP);
-    for (let f = start; f <= last; f += STEP) {
-      const a = this._stemRow(g, f, songTime);
-      const z = this._stemRow(g, f + STEP, songTime);
-      if (!a || !z) continue;
-      let level = 0;
-      for (let i = f; i < f + STEP && i < g.nFrames; i += 1) level = Math.max(level, g.level[i]);
-      if (level < 0.04) continue;
-      const span = a.y - z.y;
-      const h = span * 0.62;
-      if (h < 0.4) continue;
-      const half = (a.half + z.half) / 2;
-      const w = half * (0.04 + 0.6 * Math.pow(level, 1.4));
-      const near = Math.max(0, Math.min(1, 1 - a.d));
-      ctx.globalAlpha = (0.22 + 0.5 * level) * (0.35 + 0.65 * near) * this._stemAlpha;
-      ctx.fillStyle = `rgb(${r},${gr},${b})`;
-      ctx.beginPath();
-      ctx.roundRect(p.centerX - w, z.y + (span - h) / 2, w * 2, h, Math.min(h / 2, w));
-      ctx.fill();
-    }
-    ctx.globalAlpha = this._stemAlpha;
-  }
-
-  // Only the hits: a pill with a crisp core per hit, over a faint spine that
-  // swells with the stem's level.
-  _drawStemPulses(g, songTime, first, last) {
-    const rows = [];
-    for (let f = first; f <= last; f += 1) {
-      const row = this._stemRow(g, f, songTime);
-      if (row) rows.push(row.y, row.half * (0.008 + 0.06 * Math.pow(g.level[f], 1.2)));
-    }
-    this._fillStemShape(g.color, rows, { fill: 0.55, edge: 0 });
-    this._drawStemHits(g, songTime, first, last, { min: 0.12, width: 0.85, height: 1.2, core: true });
-  }
-
-  // The waveform from the audio itself: peaks every few milliseconds, so
-  // attacks are sharp, the way an audio editor draws it.
-  _drawStemWave(g, songTime) {
-    const w = this._stemWave;
-    const p = this.proj;
-    const i0 = Math.max(0, Math.floor((songTime - p.lookAhead * 0.2 + w.offset) * w.rate));
-    const i1 = Math.min(w.peaks.length - 1, Math.ceil((songTime + p.lookAhead + w.offset) * w.rate));
-    const rows = [];
-    for (let i = i0; i <= i1; i += 1) {
-      const row = this._stemRowAt(i / w.rate - w.offset, songTime);
-      if (row) rows.push(row.y, row.half * (0.01 + 0.66 * w.peaks[i]));
-    }
-    this._fillStemShape(g.color, rows, { fill: 0.42, edge: 0.7, edgeWidth: 1 });
-  }
-
-  // Optional: precomputed beat timestamps (seconds) for the beat grid.
-  setBeatTimes(times, strengths = null) {
-    this._beatTimes = times;
-    this._beatStrength = strengths;
-  }
-
-  // Star-power phrase ranges in seconds: [{ start, end }], start-sorted.
-  setStarPhrases(phrases) {
-    this._starPhrases = phrases || [];
-  }
-
-  // Solo phrase ranges in seconds: [{ start, end }], start-sorted.
-  setSoloPhrases(phrases) {
-    this._soloPhrases = (phrases || [])
-      .map((phrase) => ({
-        start: Number(phrase.start),
-        end: Number(phrase.end),
-      }))
-      .filter((phrase) => Number.isFinite(phrase.start) && Number.isFinite(phrase.end) && phrase.end > phrase.start)
-      .sort((a, b) => a.start - b.start);
-  }
-
-  // The phrase containing songTime, or null.
-  _starActive(songTime) {
-    if (this.playMode) return this._playStar;
-    for (const ph of this._starPhrases) {
-      if (ph.start > songTime) break; // sorted by start
-      if (songTime < ph.end) return ph;
-    }
-    return null;
+    const mix = (v) => Math.round((v + (1 - v) * lift) * 255);
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = `rgb(${mix(c[0])},${mix(c[1])},${mix(c[2])})`;
+    ctx.beginPath();
+    if (radius > 0 && ctx.roundRect) ctx.roundRect(x, y, w, h, radius);
+    else ctx.rect(x, y, w, h);
+    ctx.fill();
   }
 
   // While a star-power phrase is active, wash the highway in a pulsing cyan
   // glow that brightens toward the strike line, with an extra glow band at
   // the strike zone so the active phrase is readable at a glance.
   _drawStarGlow(songTime) {
-    if (!this._starActive(songTime)) return;
+    const star = this._starAtStrike(songTime);
+    if (star <= 0) return;
     const ctx = this.ctx;
     const p = this.proj;
     const far = p.project(1);
@@ -854,7 +415,7 @@ export class HighwayRenderer {
     ctx.clip();
 
     // Steady wash under reduced motion; gently pulsing otherwise.
-    const pulse = this.reduceMotion ? 0.2 : 0.16 + 0.07 * Math.sin(songTime * 9);
+    const pulse = this._starPulse(songTime) * star;
     const grad = ctx.createLinearGradient(0, far.y, 0, p.height);
     grad.addColorStop(0, "rgba(90,200,255,0)");
     grad.addColorStop(0.55, `rgba(105,210,255,${pulse * 0.45})`);
@@ -955,183 +516,55 @@ export class HighwayRenderer {
     ctx.restore();
   }
 
-  // One visibility pass per frame, shared by the sustain and head draw passes.
-  // Fills the reusable scratch arrays and returns the visible count.
-  _collectVisibleNotes(songTime) {
-    const p = this.proj;
-    const visNotes = this._visNotes;
-    const visDepths = this._visDepths;
-    const sustainLanes = this._sustainLanes;
-    sustainLanes.clear();
-    let count = 0;
-    const maxTail = this.maxSustainSeconds || 0;
-    // Play mode keeps a little more past the line: a missed gem drops from the line, behind its own time.
-    const past = this.playMode ? PLAY_PAST_LINE : 0.15;
-    const firstVisibleTime = songTime - p.lookAhead * past - maxTail;
-    const lastVisibleTime = songTime + p.lookAhead * 1.05;
-    const start = lowerBoundNoteTime(this.notes, firstVisibleTime);
-    const end = lowerBoundNoteTime(this.notes, lastVisibleTime);
-    for (let i = start; i < end; i++) {
-      const note = this.notes[i];
-      if (this.playMode && note.play) {
-        // Play mode: the session says what was hit, missed or is still held.
-        if (!playVisible(note, songTime, sustainLanes)) continue;
-      } else {
-      // Visual playback has no missed notes. Derive consumption from the same
-      // clock as geometry, including freshly streamed notes and paused seeks.
-      const hit = note.time < songTime - ON_LINE;
-      const sustaining = note.sustain > 0 && note.endTime > songTime;
-      // Consumed heads disappear while the remaining sustain stays visible.
-      if (hit && !sustaining) continue;
-      // A ringing, still-held sustain keeps its button lit for the hold. The
-      // visible window always contains a ringing note (see firstVisibleTime),
-      // so no sustain is missed here. Open notes press no frets, so they
-      // light nothing.
-      if (hit && sustaining && !note.open) {
-        for (const l of note.frets) sustainLanes.add(l);
-      }
-      }
-      const d = p.depthForTime(note.time, songTime);
-      const dTail = note.sustain > 0 ? p.depthForTime(note.endTime, songTime) : d;
-      if (d > 1.05) continue; // head still beyond the horizon
-      if (dTail < -past) continue; // whole note past the viewer
-      visNotes[count] = note;
-      visDepths[count] = d;
-      count++;
-    }
-    visNotes.length = count;
-    visDepths.length = count;
-    return count;
+  _markGem(x, y, r, alpha) {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.beginPath();
+    ctx.ellipse(x, y, r * 1.36, r * 1.28, 0, 0, Math.PI * 2);
+    this._strokeMark(Math.max(2, r * 0.13), r);
+    ctx.restore();
   }
 
-  _drawNotes(songTime, pass, count) {
-    // Draw far-to-near so nearer (larger) notes overlap correctly.
-    for (let i = count - 1; i >= 0; i--) {
-      this._drawNote(this._visNotes[i], this._visDepths[i], songTime, pass);
-    }
-  }
-
-  _drawNote(note, d, songTime, pass = "all") {
+  _drawOpenBar(d, note, missed, alpha) {
+    // Open note: a full-width bar across the board, beveled like the beat
+    // rungs so it reads as part of the same world rather than a flat stripe.
     const ctx = this.ctx;
     const p = this.proj;
-
-    if (pass !== "heads" && note.sustain > 0 && note.endTime > note.time) {
-      this._drawSustain(note, d, songTime);
-    }
-    if (pass === "sustains") return;
-
-    // Once struck, only the sustain tail remains — the gem is already gone.
-    // In play mode the session decides: hit gems vanish, missed ones fall on.
-    const play = this.playMode && note.play;
-    if (!play && note.time < songTime - ON_LINE) return;
-
-    // Notes materialize out of the horizon haze: ramp opacity over the far
-    // stretch so they fade in smoothly instead of popping in fully formed.
-    // Full opacity by d=0.78, gone by d=0.98 (just inside the 1.05 cull).
-    const fade = (1 - smoothstep(0.78, 0.98, d)) * this._ghostAlpha;
-    if (fade <= 0) return;
-
-    if (this.instrument === "drums") {
-      // The kick first, so pads hit with it sit on top of its bar.
-      if (note.kick) {
-        const look = play ? padLook(note, "kick") : 1;
-        if (look !== GEM_HIDDEN) {
-          const dk = play ? judgedDepth(padState(note, "kick"), d, songTime, p) : d;
-          if (isDrumMarked(this._drumMarks, note, "kick")) this._markKickBar(dk, fade);
-          this._drawKickBar(dk, note, look === GEM_MISSED ? fade * MISS_ALPHA * missFade(dk) : fade);
-        }
-      }
-      for (const lane of note.frets) {
-        const look = play ? padLook(note, lane) : 1;
-        if (look === GEM_HIDDEN) continue;
-        const dl = play ? judgedDepth(padState(note, lane), d, songTime, p) : d;
-        const { x, y, scale } = p.place(lane, dl);
-        if (scale <= 0) continue;
-        const r = p.gemRadiusNear * scale;
-        const missed = look === GEM_MISSED;
-        if (isDrumMarked(this._drumMarks, note, lane)) {
-          // A glowing ring around the gem (as the vocals stage rings its
-          // picked note), so the gem stays in view.
-          ctx.save();
-          ctx.globalAlpha = fade;
-          ctx.beginPath();
-          ctx.ellipse(x, y, r * 1.36, r * 1.28, 0, 0, Math.PI * 2);
-          this._strokeMark(Math.max(2, r * 0.13), r);
-          ctx.restore();
-        }
-        ctx.globalAlpha = missed ? fade * MISS_ALPHA * missFade(dl) : fade;
-        const kind = note.cymbals?.includes(lane) ? "cymbal" : "tom";
-        this._drawGem(x, y, r, missed ? MISS_COLOR : this.laneColors[lane], kind, missed ? false : note.star, songTime);
-        ctx.globalAlpha = 1;
-      }
-      return;
-    }
-
-    const look = play ? chordLook(note) : 1;
-    if (look === GEM_HIDDEN) return;
-    if (play) d = judgedDepth(play, d, songTime, p);
-    const missed = look === GEM_MISSED;
-    const alpha = missed ? fade * MISS_ALPHA * missFade(d) : fade;
+    const { scale, y } = p.project(d);
+    if (scale <= 0) return;
+    const half = p.halfWidthNear * scale;
+    const h = Math.max(3, 14 * scale);
+    const x = p.centerX - half;
+    const w = half * 2;
+    const top = y - h / 2;
     const star = note.star && !missed;
     const openColor = missed ? MISS_COLOR : OPEN_NOTE_COLOR;
 
-    if (note.open) {
-      // Open note: a full-width bar across the board, beveled like the beat
-      // rungs so it reads as part of the same world rather than a flat stripe.
-      const { scale, y } = p.project(d);
-      if (scale <= 0) return;
-      const half = p.halfWidthNear * scale;
-      const h = Math.max(3, 14 * scale);
-      const x = p.centerX - half;
-      const w = half * 2;
-      const top = y - h / 2;
+    ctx.globalAlpha = alpha;
+    // Dark contour so the bar separates from the board.
+    this._roundedBar(x, top + Math.max(1, h * 0.1), w, h, h / 2);
+    ctx.fillStyle = "rgba(0,0,0,0.55)";
+    ctx.fill();
 
-      if (isDrumMarked(this._drumMarks, note, "open")) this._markKickBar(d, alpha);
-      ctx.globalAlpha = alpha;
-      // Dark contour so the bar separates from the board.
-      this._roundedBar(x, top + Math.max(1, h * 0.1), w, h, h / 2);
-      ctx.fillStyle = "rgba(0,0,0,0.55)";
-      ctx.fill();
-
-      const grad = ctx.createLinearGradient(0, top, 0, top + h);
-      if (star) {
-        grad.addColorStop(0, "rgba(250,253,255,0.98)");
-        grad.addColorStop(0.45, "rgba(205,228,255,0.92)");
-        grad.addColorStop(1, "rgba(140,170,235,0.85)");
-      } else {
-        grad.addColorStop(0, rgba(shade(openColor, 0.42), 0.96));
-        grad.addColorStop(0.45, rgba(shade(openColor, 0.05), 0.9));
-        grad.addColorStop(1, rgba(shade(openColor, -0.28), 0.85));
-      }
-      this._roundedBar(x, top, w, h, h / 2);
-      ctx.fillStyle = grad;
-      ctx.fill();
-
-      // Bright leading edge, matching the rung bevel.
-      ctx.fillStyle = star ? "rgba(255,255,255,0.85)" : "rgba(244,224,255,0.6)";
-      ctx.fillRect(x, top, w, Math.max(1, h * 0.2));
-      ctx.globalAlpha = 1;
-      return;
+    const grad = ctx.createLinearGradient(0, top, 0, top + h);
+    if (star) {
+      grad.addColorStop(0, "rgba(250,253,255,0.98)");
+      grad.addColorStop(0.45, "rgba(205,228,255,0.92)");
+      grad.addColorStop(1, "rgba(140,170,235,0.85)");
+    } else {
+      grad.addColorStop(0, rgba(shade(openColor, 0.42), 0.96));
+      grad.addColorStop(0.45, rgba(shade(openColor, 0.05), 0.9));
+      grad.addColorStop(1, rgba(shade(openColor, -0.28), 0.85));
     }
+    this._roundedBar(x, top, w, h, h / 2);
+    ctx.fillStyle = grad;
+    ctx.fill();
 
-    for (const lane of note.frets) {
-      const { x, y, scale } = p.place(lane, d);
-      // A note far enough past the strike line projects to a non-positive
-      // scale (behind the viewpoint). Skip it — a negative radius would throw.
-      if (scale <= 0) continue;
-      const r = p.gemRadiusNear * scale;
-      if (isDrumMarked(this._drumMarks, note, lane)) {
-        ctx.save();
-        ctx.globalAlpha = alpha;
-        ctx.beginPath();
-        ctx.ellipse(x, y, r * 1.36, r * 1.28, 0, 0, Math.PI * 2);
-        this._strokeMark(Math.max(2, r * 0.13), r);
-        ctx.restore();
-      }
-      ctx.globalAlpha = alpha;
-      this._drawGem(x, y, r, missed ? MISS_COLOR : this.laneColors[lane], note.kind, star, songTime);
-      ctx.globalAlpha = 1;
-    }
+    // Bright leading edge, matching the rung bevel.
+    ctx.fillStyle = star ? "rgba(255,255,255,0.85)" : "rgba(244,224,255,0.6)";
+    ctx.fillRect(x, top, w, Math.max(1, h * 0.2));
+    ctx.globalAlpha = 1;
   }
 
   _drawSustain(note, dHead, songTime = 0) {
@@ -1171,10 +604,10 @@ export class HighwayRenderer {
       ribbon(p.centerX, p.centerX, halfHead, halfTail);
       const grad = ctx.createLinearGradient(0, tail.y, 0, head.y);
       grad.addColorStop(0, rgba(openColor, 0.08));
-      grad.addColorStop(1, rgba(OPEN_NOTE_COLOR, active ? 0.46 : 0.26));
+      grad.addColorStop(1, rgba(openColor, active ? 0.46 : 0.26));
       ctx.fillStyle = grad;
       ctx.fill();
-      ctx.strokeStyle = rgba(OPEN_NOTE_COLOR, active ? 0.85 : 0.5);
+      ctx.strokeStyle = rgba(openColor, active ? 0.85 : 0.5);
       ctx.lineWidth = 1.5;
       ctx.stroke();
       if (active) {
@@ -1242,15 +675,13 @@ export class HighwayRenderer {
 
   // Regular gems stay cached. Rotating stars reuse one canvas per style,
   // repainted once per song-time frame, regardless of how many notes use it.
-  _drawGem(x, y, r, color, kind = "strum", star = false, songTime = 0) {
+  _drawGem(x, y, r, color, kind = "strum", star = false, songTime = 0, alpha = 1) {
     if (!(r > 0)) return;
     const key = `${color}|${kind}|${star}`;
     let sprite = this._gemSprites.get(key);
     const radius = star ? 64 : 96;
     const half = radius * 2;
-    // Sixteen seconds per revolution. Fivefold symmetry repeats every 72°.
-    const period = Math.PI * 2 / 5;
-    const angle = this.reduceMotion ? 0 : ((songTime * Math.PI / 8) % period + period) % period;
+    const angle = this._starAngle(songTime);
     const drum = kind === "tom" || kind === "cymbal";
     const repaint = !sprite || (star && !drum && sprite.starAngle !== angle);
     if (!sprite) {
@@ -1271,7 +702,9 @@ export class HighwayRenderer {
         this.ctx = previous;
       }
     }
+    if (alpha !== 1) this.ctx.globalAlpha = alpha;
     this.ctx.drawImage(sprite, x - r * 2, y - r * 2, r * 4, r * 4);
+    if (alpha !== 1) this.ctx.globalAlpha = 1;
   }
 
   // Classic raised fret gems: a small cap above a sloping colored body,
@@ -1894,72 +1327,17 @@ export class HighwayRenderer {
     ctx.restore();
   }
 
-  // Throw a short-lived spark burst up from a lane's strike button on a hit.
-  _spawnHitBurst(lane, songTime) {
-    const fx = this.effectProfile;
-    if (this._particles.length > fx.particleCap) return; // safety cap on heavy charts
-    const p = this.proj;
-    const { scale, y } = p.project(0);
-    const x = p.centerX + (p.laneCenterNear(lane) - p.centerX) * scale;
-    const color = this.laneColors[lane] || "#ffffff";
-    const count = fx.particleCount;
-    for (let i = 0; i < count; i++) {
-      // Mostly upward (toward the horizon), with spread.
-      const ang = -Math.PI / 2 + (Math.random() - 0.5) * Math.PI * 0.9;
-      const spd = (fx.particleSpeed + Math.random() * fx.particleSpeedJitter) * scale;
-      this._particles.push({
-        x,
-        y,
-        vx: Math.cos(ang) * spd,
-        vy: Math.sin(ang) * spd,
-        born: songTime,
-        life: fx.particleLife + Math.random() * fx.particleLifeJitter,
-        r: (2 + Math.random() * 2.5) * scale,
-        color,
-      });
-    }
-  }
-
-  // Advance + draw live particles against the audio clock. Particles outside
-  // their lifetime (including after a seek backward) are dropped.
-  _drawParticles(songTime) {
-    if (!this._particles.length) return;
+  _paintParticle(x, y, r, a, color) {
     const ctx = this.ctx;
-    const g = 700; // gravity pulling sparks back down
-    const alive = [];
-    for (const pt of this._particles) {
-      const e = songTime - pt.born;
-      if (e < 0 || e > pt.life) continue;
-      const x = pt.x + pt.vx * e;
-      const y = pt.y + pt.vy * e + 0.5 * g * e * e;
-      const a = 1 - e / pt.life;
-      ctx.globalAlpha = a;
-      ctx.beginPath();
-      ctx.arc(x, y, pt.r * (0.5 + a * 0.5), 0, Math.PI * 2);
-      ctx.fillStyle = pt.color;
-      ctx.fill();
-      alive.push(pt);
-    }
-    ctx.globalAlpha = 1;
-    this._particles = alive;
+    ctx.globalAlpha = a;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
   }
 
-  // Spawn a flame jet rising from a lane's strike button on a hit. Like the
-  // Guitar Hero fret flames: an obvious tongue of fire shooting up the highway
-  // that makes a clean hit unmistakable. Decorative, so callers skip it under
-  // reduced motion. Stacking flames on rapid hits reads as a sustained blaze.
-  _spawnFlame(lane, songTime) {
-    const fx = this.effectProfile;
-    // Safety cap on dense charts: evict the OLDEST flame, never the new one —
-    // the freshest hit is exactly the fire the player needs to see.
-    if (this._flames.length >= fx.flameCap) this._flames.shift();
-    this._flames.push({
-      lane,
-      born: songTime,
-      life: fx.flameLife,
-      seed: Math.random() * 1000,
-      sprite: (Math.random() * FLAME_SPRITE_VARIANTS) | 0,
-    });
+  _endParticles() {
+    this.ctx.globalAlpha = 1;
   }
 
   // Prerendered flame textures, built once and scaled at draw time. Each
@@ -2079,7 +1457,8 @@ export class HighwayRenderer {
   // as it fades, with a slight sway. A seek backward leaves born > songTime,
   // which is culled like any expired flame.
   _drawFlames(songTime) {
-    if (!this._flames.length) return;
+    const list = this._flames;
+    if (!list.length) return;
     const ctx = this.ctx;
     const p = this.proj;
     const fx = this.effectProfile;
@@ -2089,13 +1468,14 @@ export class HighwayRenderer {
     // The sprite root sits on the button's upper face; its transparent bottom
     // padding must not pull it upward as the flame stretches.
     const baseY = strikeY - r * 0.12;
-    const alive = [];
+    let wCount = 0;
     ctx.save();
     ctx.globalCompositeOperation = "lighter"; // additive: fire builds on itself
-    for (const f of this._flames) {
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
       const e = songTime - f.born;
       if (e < 0 || e > f.life) continue;
-      alive.push(f);
+      list[wCount++] = f;
       const prog = e / f.life;
       // Envelope: snap up fast, ease out — the shape of a flame puff. The
       // quick attack is what keeps the hit feedback feeling tight.
@@ -2133,7 +1513,7 @@ export class HighwayRenderer {
       ctx.globalAlpha = 1;
     }
     ctx.restore();
-    this._flames = alive;
+    list.length = wCount;
   }
 
   // The strike zone: fret buttons at the near plane where notes are hit.
@@ -2142,7 +1522,7 @@ export class HighwayRenderer {
     const p = this.proj;
     const { scale, y } = p.project(0);
 
-    const FLASH = 0.12;
+    const FLASH = HIT_FLASH_LIFE;
     if (this.instrument === "drums") {
       // The kick line under the pads lights up on each kick.
       const kickAt = this.hitFlash.get("kick");

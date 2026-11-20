@@ -33,6 +33,44 @@ const STREAM_LOW_SECONDS = 0.12;
 export const SPEED_MIN = 0.25;
 export const SPEED_MAX = 1.5;
 
+export function rearmVisualNotes(notes, chartTime, renderer = null) {
+  if (renderer) renderer.clearEffects?.();
+  let next = 0;
+  for (let i = 0; i < notes.length; i++) {
+    const note = notes[i];
+    note.judged = false;
+    note.result = null;
+    note.ghosted = false;
+    note.sustainDropped = false;
+    note.sustainDropStartedAt = null;
+    note.sustainHoldGraceUntil = 0;
+    note.visualHeld = false;
+    if (note.time < chartTime) {
+      next = i + 1;
+      note.judged = true;
+      note.result = "perfect";
+      note.visualHeld = note.sustain > 0 && note.endTime > chartTime;
+    }
+  }
+  return next;
+}
+
+export function advanceVisualNotes(notes, cursor, chartTime, renderer) {
+  // Tracks are time sorted. Only visit newly crossed notes each frame.
+  while (cursor < notes.length) {
+    const note = notes[cursor];
+    if (note.time > chartTime) break;
+    cursor++;
+    note.judged = true;
+    note.result = "perfect";
+    note.visualHeld = note.sustain > 0 && note.endTime > chartTime;
+    const lanes = note.open ? [0, 1, 2, 3, 4] : note.frets;
+    for (let i = 0; i < lanes.length; i++) renderer.flashLane?.(lanes[i], note.time);
+    if (note.kick) renderer.flashLane?.("kick", note.time);
+  }
+  return cursor;
+}
+
 export class GameEngine {
   constructor(renderer) {
     this.renderer = renderer;
@@ -103,17 +141,7 @@ export class GameEngine {
   _freshNote(note, index) {
     return { ...note, index, judged: false, result: null, ghosted: false, sustainDropped: false, sustainDropStartedAt: null, sustainHoldGraceUntil: 0, visualHeld: false };
   }
-  _resetNote(note) {
-    note.judged = false;
-    note.result = null;
-    note.ghosted = false;
-    note.sustainDropped = false;
-    note.sustainDropStartedAt = null;
-    note.sustainHoldGraceUntil = 0;
-    note.visualHeld = false;
-  }
   reset() {
-    for (const note of this.notes) this._resetNote(note);
     this.pausedSongTime = 0;
     this.playOffset = 0;
     this.paused = false;
@@ -427,32 +455,11 @@ export class GameEngine {
   }
 
   _rearmNotes(chartTime, clearEffects = true) {
-    if (clearEffects) this.renderer.clearEffects?.();
-    this._nextNote = 0;
-    for (const note of this.notes) {
-      this._resetNote(note);
-      if (note.time < chartTime) {
-        this._nextNote++;
-        note.judged = true;
-        note.result = "perfect";
-        note.visualHeld = note.sustain > 0 && note.endTime > chartTime;
-      }
-    }
+    this._nextNote = rearmVisualNotes(this.notes, chartTime, clearEffects ? this.renderer : null);
   }
   _advanceVisualNotes(chartTime) {
     if (this.playMode) return;
-    // Tracks are time sorted. Only visit newly crossed notes each frame.
-    while (this._nextNote < this.notes.length) {
-      const note = this.notes[this._nextNote];
-      if (note.time > chartTime) break;
-      this._nextNote++;
-      note.judged = true;
-      note.result = "perfect";
-      note.visualHeld = note.sustain > 0 && note.endTime > chartTime;
-      const lanes = note.open ? [0, 1, 2, 3, 4] : note.frets;
-      for (const lane of lanes) this.renderer.flashLane?.(lane, note.time);
-      if (note.kick) this.renderer.flashLane?.("kick", note.time);
-    }
+    this._nextNote = advanceVisualNotes(this.notes, this._nextNote, chartTime, this.renderer);
   }
   stop() {
     this._haltLoop();

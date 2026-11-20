@@ -1,0 +1,704 @@
+// Shared state, projection/resize, visibility, stem crossfade, play-mode
+// dispatch, and hit-effect state for both highway renderers (2D and WebGL).
+
+import { LANE_COUNT, LANE_COLORS, createProjection } from "./projection.js";
+import { DRUM_COLORS } from "../data/notePalette.js";
+import { barSecondsFor, stemBars } from "./stemGraph.js";
+import { ON_LINE, drumMarks, isDrumMarked, pickDrumGem } from "./drumPick.js";
+import {
+  MISS_COLOR,
+  MISS_ALPHA,
+  GEM_HIDDEN,
+  GEM_MISSED,
+  judgedDepth,
+  padState,
+  PLAY_PAST_LINE,
+  chordLook,
+  padLook,
+  playVisible,
+  missFade,
+} from "./playLook.js";
+
+// A newly picked stem (or style) crossfades over the last one this long.
+export const STEM_FADE_MS = 160;
+export const OVERSTRUM_LIFE = 0.28;
+export const HIT_FLASH_LIFE = 0.12;
+// Star power fades out over this many seconds when a phrase ends.
+export const STAR_FADE_OUT = 0.3;
+// Fivefold star gems repeat every 72 deg.
+export const STAR_PERIOD = (Math.PI * 2) / 5;
+
+const PLAY_STAR_ON = [{ start: -1e6, end: 1e9 }];
+const NO_PHRASES = [];
+const PARTICLE_GRAVITY = 700;
+
+export const EFFECT_PROFILES = {
+  lite: {
+    particleCap: 120,
+    particleCount: 3,
+    particleLife: 0.24,
+    particleLifeJitter: 0.12,
+    particleSpeed: 70,
+    particleSpeedJitter: 110,
+    flameCap: 18,
+    flameLife: 0.18,
+    flameHeight: 3.5,
+    flameGlow: 1.35,
+  },
+  rich: {
+    particleCap: 340,
+    particleCount: 8,
+    particleLife: 0.3,
+    particleLifeJitter: 0.16,
+    particleSpeed: 90,
+    particleSpeedJitter: 160,
+    flameCap: 48,
+    flameLife: 0.24,
+    flameHeight: 4.4,
+    flameGlow: 1.65,
+  },
+};
+
+export function smoothstep(edge0, edge1, x) {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+export function lowerBoundNumber(values, target) {
+  let lo = 0;
+  let hi = values.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (values[mid] < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+export function lowerBoundNoteTime(notes, target) {
+  let lo = 0;
+  let hi = notes.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (notes[mid].time < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+// "#rrggbb" -> [r, g, b] in 0..1.
+export function rgb01(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
+
+// Blend [r, g, b] (0..1) toward white (amt > 0) or black (amt < 0).
+export function shadeRgb(c, amt) {
+  const target = amt < 0 ? 0 : 1;
+  const t = Math.abs(amt);
+  return [c[0] + (target - c[0]) * t, c[1] + (target - c[1]) * t, c[2] + (target - c[2]) * t];
+}
+
+export function rgba01(c, a) {
+  return [c[0], c[1], c[2], a];
+}
+
+// Accepts palette "#rrggbb" strings and "rgb(r,g,b)" strings.
+export function colorToRgb255(color) {
+  if (color.startsWith("#")) {
+    const n = parseInt(color.slice(1), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  const parts = color.match(/\d+/g);
+  if (!parts) return [255, 255, 255];
+  return [Number(parts[0]) || 0, Number(parts[1]) || 0, Number(parts[2]) || 0];
+}
+
+// Blend "#rrggbb" toward white (amt > 0) or black (amt < 0) as a CSS color.
+export function shadeCss(hex, amt, a = null) {
+  const c = shadeRgb(rgb01(hex), amt);
+  const r = Math.round(c[0] * 255);
+  const g = Math.round(c[1] * 255);
+  const b = Math.round(c[2] * 255);
+  return a === null ? `rgb(${r},${g},${b})` : `rgba(${r},${g},${b},${a})`;
+}
+
+export function rgbaCss(color, a) {
+  const [r, g, b] = colorToRgb255(color);
+  return `rgba(${r},${g},${b},${a})`;
+}
+
+export class HighwayCore {
+  constructor(canvas, { lookAhead = 1.4, zMax = 1.75, hitEffects = true, effectProfile = "lite" } = {}) {
+    this.canvas = canvas;
+    this.instrument = "guitar";
+    this.laneCount = LANE_COUNT;
+    this.laneColors = LANE_COLORS;
+    this.lookAhead = lookAhead;
+    this.zMax = zMax;
+    this.effectProfile = EFFECT_PROFILES[effectProfile] || EFFECT_PROFILES.lite;
+    this.hitEffects = hitEffects;
+    this.reduceMotion = false;
+    this.notes = [];
+    this.maxSustainSeconds = 0;
+    // The Edit tabs' pointer preview: a note drawn faint where a click adds it.
+    this._ghost = null;
+    this._ghostAlpha = 1;
+    // Lanes with a sustain visually ringing this frame.
+    this._sustainLanes = new Set();
+    this.hitFlash = new Map();
+    this._particles = [];
+    this._flames = [];
+    this._starPhrases = [];
+    this._soloPhrases = [];
+    this._beatTimes = null;
+    this._beatStrength = null;
+    this._drumMarks = null;
+    // Stem laid under the notes and the one crossfading out (setStemGraph).
+    this._stemLook = null;
+    this._stemLeaving = null;
+    this._stemFade = STEM_FADE_MS;
+    this._stemOffset = 0;
+    this._stemAlpha = 1;
+    this._stemRows = [];
+    // Reusable scratch for the per-frame visible-note pass (no allocations).
+    this._visNotes = [];
+    this._visDepths = [];
+    // Play mode (setPlayMode): notes carry live judgement in `note.play`.
+    this.playMode = false;
+    this._playHeld = null;
+    this._playStar = null;
+    this._overAt = -1e9;
+    // How hard the last kick lands, 0..1: kicks close together land softer.
+    this._kickPower = 1;
+    this._cymbalHit = [];
+    this._archK = 0;
+    this._flameLifeScale = 1;
+    this._dpr = 1;
+    this.cssWidth = 0;
+    this.cssHeight = 0;
+    this.proj = null;
+    this._projectionZ = 0;
+  }
+
+  dispose() {}
+  _prewarm() {}
+  _onResize() {}
+  _spawnKickBurst() {}
+  _beginStemLayer() {}
+  _endStemLayer() {}
+  _beginStemHits() {}
+  _endStemHits() {}
+  _endParticles() {}
+  _particleColor(hex) { return hex; }
+  _hitBurstY(x, strikeY) { return strikeY; }
+
+  setReduceMotion(on) {
+    this.reduceMotion = !!on;
+    if (this.reduceMotion) this.clearEffects();
+  }
+
+  setEffectProfile(profile) {
+    this.effectProfile = EFFECT_PROFILES[profile] || EFFECT_PROFILES.lite;
+  }
+
+  clearEffects() {
+    this.hitFlash.clear();
+    this._particles.length = 0;
+    this._flames.length = 0;
+  }
+
+  setLookAhead(seconds) {
+    this.lookAhead = Math.max(0.4, seconds);
+    this.resize();
+  }
+
+  setPerspective(zMax) {
+    this.zMax = Math.max(0.5, zMax);
+    this.resize();
+  }
+
+  setInstrument(instrument) {
+    const next = instrument === "drums" ? "drums" : "guitar";
+    if (next === this.instrument) return;
+    this.instrument = next;
+    this.laneCount = next === "drums" ? DRUM_COLORS.length : LANE_COUNT;
+    this.laneColors = next === "drums" ? DRUM_COLORS : LANE_COLORS;
+    this.clearEffects();
+    this.cssWidth = 0;
+    this.resize();
+    this._prewarm();
+  }
+
+  // Play mode: the notes are judged by a play session, so nothing is struck on
+  // its own. `held` is the session's live heldLanes (fret lights follow it).
+  setPlayMode(on, held = null) {
+    this.playMode = !!on;
+    this._playHeld = on ? held : null;
+    this._playStar = null;
+    this._overAt = -1e9;
+    this.clearEffects();
+    this._prewarm();
+  }
+
+  // Star power on/off in play mode (the highway's wash follows it).
+  setPlayStar(on, songTime = 0) {
+    if (on) this._playStar = PLAY_STAR_ON;
+    else if (this._playStar === PLAY_STAR_ON) this._playStar = [{ start: -1e6, end: songTime }];
+  }
+
+  // A wrong strum or pad: the strike line flashes red for a moment.
+  flashOverstrum(songTime) {
+    this._overAt = songTime;
+  }
+
+  // Visual strike feedback for notes crossing the near plane. Drums also
+  // flash "kick", which lights the kick line instead of a pad.
+  flashLane(lane, songTime, cymbal) {
+    if (lane === "kick") {
+      // A run of fast kicks lands softer, so it pulses instead of flickering.
+      const prev = this.hitFlash.get("kick");
+      const gap = prev !== undefined && songTime > prev ? songTime - prev : 1;
+      this._kickPower = 0.35 + 0.65 * smoothstep(0.08, 0.3, gap);
+    }
+    this.hitFlash.set(lane, songTime);
+    if (lane === "kick") {
+      if (this.instrument === "drums" && this.hitEffects && !this.reduceMotion) this._spawnKickBurst(songTime);
+      return;
+    }
+    if (this.instrument === "drums") {
+      this._cymbalHit[lane] = cymbal === undefined ? this._hitsCymbal(lane, songTime) : !!cymbal;
+    }
+    if (this.hitEffects && !this.reduceMotion) {
+      this._spawnHitBurst(lane, songTime);
+      this._spawnFlame(lane, songTime);
+    }
+  }
+
+  // Whether the drum note on `lane` at `time` is a cymbal.
+  _hitsCymbal(lane, time) {
+    const notes = this.notes;
+    for (let i = lowerBoundNoteTime(notes, time - 0.002); i < notes.length && notes[i].time <= time + 0.002; i++) {
+      const note = notes[i];
+      if (note.frets && note.frets.includes(lane)) return !!(note.cymbals && note.cymbals.includes(lane));
+    }
+    return false;
+  }
+
+  // Edit tabs: the note under a point, and the notes to ring.
+  hitTestNotes(x, y) {
+    return pickDrumGem(this, x, y);
+  }
+
+  setMarkedNotes(list) {
+    this._drumMarks = drumMarks(list);
+  }
+
+  setGhost(note) {
+    this._ghost = note || null;
+  }
+
+  setNotes(notes) {
+    this.notes = notes;
+    let max = 0;
+    for (let i = 0; i < notes.length; i++) {
+      const n = notes[i];
+      const dur = (n.endTime || n.time) - n.time;
+      if (dur > max) max = dur;
+    }
+    this.maxSustainSeconds = max;
+    this._prewarm();
+  }
+
+  // `strengths` (optional, same length): 2 marks the first beat of a bar.
+  setBeatTimes(times, strengths = null) {
+    this._beatTimes = times;
+    this._beatStrength = strengths;
+  }
+
+  // Star-power phrase ranges in seconds: [{ start, end }], start-sorted.
+  setStarPhrases(phrases) {
+    this._starPhrases = phrases || [];
+  }
+
+  // Solo phrase ranges in seconds: [{ start, end }], start-sorted.
+  setSoloPhrases(phrases) {
+    this._soloPhrases = (phrases || [])
+      .map((phrase) => ({ start: Number(phrase.start), end: Number(phrase.end) }))
+      .filter((phrase) => Number.isFinite(phrase.start) && Number.isFinite(phrase.end) && phrase.end > phrase.start)
+      .sort((a, b) => a.start - b.start);
+  }
+
+  resize() {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const rect = this.canvas.getBoundingClientRect();
+    const w = Math.max(1, Math.round(rect.width));
+    const h = Math.max(1, Math.round(rect.height));
+    if (w === this.cssWidth && h === this.cssHeight && dpr === this._dpr &&
+        this.proj.lookAhead === this.lookAhead && this._projectionZ === this.zMax) return;
+    this.cssWidth = w;
+    this.cssHeight = h;
+    this.canvas.width = Math.round(w * dpr);
+    this.canvas.height = Math.round(h * dpr);
+    this._dpr = dpr;
+    this.proj = createProjection(w, h, this.lookAhead, this.zMax, this.laneCount);
+    this._projectionZ = this.zMax;
+    this._onResize(dpr);
+  }
+
+  // ------------------------------------------------------------ star power
+
+  _starList() {
+    return this.playMode ? this._playStar || NO_PHRASES : this._starPhrases;
+  }
+
+  // Star power at the strike line, 0..1: on for the phrase, fading after.
+  _starAtStrike(songTime) {
+    let amount = 0;
+    for (const ph of this._starList()) {
+      if (ph.start > songTime) break;
+      if (songTime < ph.end) amount = 1;
+      else if (songTime < ph.end + STAR_FADE_OUT) {
+        amount = Math.max(amount, 1 - (songTime - ph.end) / STAR_FADE_OUT);
+      }
+    }
+    return amount;
+  }
+
+  _starPulse(songTime) {
+    return this.reduceMotion ? 0.2 : 0.16 + 0.07 * Math.sin(songTime * 9);
+  }
+
+  _starAngle(songTime) {
+    return this.reduceMotion ? 0 : (((songTime * Math.PI) / 8) % STAR_PERIOD + STAR_PERIOD) % STAR_PERIOD;
+  }
+
+  // ------------------------------------------------------------ stems
+
+  // A stem to lay under the notes (stemGraph.js buildStemGraph), or null.
+  // Another stem (or style) crossfades in over STEM_FADE_MS; the same look
+  // with a new waveform or offset changes in place.
+  setStemGraph(graph, offsetSeconds = 0, style = "ribbon", wave = null) {
+    const next = graph ? { graph, offset: Number(offsetSeconds) || 0, style, wave: wave || null, at: 0 } : null;
+    const current = this._stemLook;
+    if (current && next && current.graph === next.graph && current.style === next.style) {
+      current.offset = next.offset;
+      current.wave = next.wave;
+      return;
+    }
+    if (!current && !next) return;
+    const now = performance.now();
+    const fade = this.reduceMotion ? 0 : STEM_FADE_MS;
+    this._stemLeaving = current && fade ? { ...current, from: this._stemFadeIn(current, now), at: now } : null;
+    if (next) next.at = now;
+    this._stemLook = next;
+    this._stemFade = fade;
+  }
+
+  // True while a stem crossfade is still running (a paused board redraws until done).
+  stemFading(now = performance.now()) {
+    const look = this._stemLeaving || this._stemLook;
+    return !!look && !!this._stemFade && now - look.at < this._stemFade;
+  }
+
+  _stemFadeIn(look, now) {
+    if (!this._stemFade) return 1;
+    return Math.max(0, Math.min(1, (now - look.at) / this._stemFade));
+  }
+
+  _drawStemGraph(songTime) {
+    const now = performance.now();
+    const leaving = this._stemLeaving;
+    if (leaving) {
+      const alpha = leaving.from * (1 - this._stemFadeIn(leaving, now));
+      if (alpha > 0) this._drawStemLayer(leaving, alpha, songTime);
+      else this._stemLeaving = null;
+    }
+    if (this._stemLook) this._drawStemLayer(this._stemLook, this._stemFadeIn(this._stemLook, now), songTime);
+  }
+
+  _stemRowAt(seconds, songTime) {
+    const p = this.proj;
+    const d = p.depthForTime(seconds, songTime);
+    const { scale, y } = p.project(Math.min(1, d));
+    if (scale <= 0) return null;
+    return { y, half: p.halfWidthNear * scale, d };
+  }
+
+  _stemRow(g, f, songTime) {
+    return this._stemRowAt(f * g.frameSeconds - this._stemOffset, songTime);
+  }
+
+  _drawStemLayer(look, alpha, songTime) {
+    if (alpha <= 0) return;
+    const g = look.graph;
+    const p = this.proj;
+    this._stemOffset = look.offset;
+    this._stemAlpha = alpha;
+    const fs = g.frameSeconds;
+    const first = Math.max(0, Math.floor((songTime - p.lookAhead * 0.2 + look.offset) / fs));
+    const last = Math.min(g.nFrames - 1, Math.ceil((songTime + p.lookAhead + look.offset) / fs));
+    if (last < first) return;
+    this._beginStemLayer(alpha);
+    const style = look.style;
+    if (style === "bars" || style === "finebars") {
+      this._drawStemBars(g, look.wave, songTime, first, last, barSecondsFor(style));
+    } else if (style === "pulses") {
+      const rows = this._stemRows;
+      rows.length = 0;
+      for (let f = first; f <= last; f++) {
+        const row = this._stemRow(g, f, songTime);
+        if (row) rows.push(row.y, row.half * (0.008 + 0.06 * Math.pow(g.level[f], 1.2)));
+      }
+      this._paintStemShape(g.color, rows, 0.55, 0, 1.5);
+      this._drawStemHits(g, songTime, first, last, 0.12, 0.85, 1.2, true);
+    } else if (style === "wave" && look.wave) {
+      const w = look.wave;
+      const i0 = Math.max(0, Math.floor((songTime - p.lookAhead * 0.2 + w.offset) * w.rate));
+      const i1 = Math.min(w.peaks.length - 1, Math.ceil((songTime + p.lookAhead + w.offset) * w.rate));
+      const rows = this._stemRows;
+      rows.length = 0;
+      for (let i = i0; i <= i1; i++) {
+        const row = this._stemRowAt(i / w.rate - w.offset, songTime);
+        if (row) rows.push(row.y, row.half * (0.01 + 0.66 * w.peaks[i]));
+      }
+      this._paintStemShape(g.color, rows, 0.42, 0.7, 1);
+    } else {
+      const rows = this._stemRows;
+      rows.length = 0;
+      for (let f = first; f <= last; f++) {
+        const row = this._stemRow(g, f, songTime);
+        if (row) rows.push(row.y, row.half * (0.02 + 0.62 * Math.pow(g.level[f], 1.5)));
+      }
+      this._paintStemShape(g.color, rows, 0.3, 0.85, 1.5);
+      this._drawStemHits(g, songTime, first, last, 0.15, 1, 1, false);
+    }
+    this._endStemLayer();
+  }
+
+  _drawStemHits(g, songTime, first, last, min, width, height, core) {
+    const p = this.proj;
+    const hc = shadeRgb(rgb01(g.color), 0.35);
+    const coreC = core ? [Math.min(1, hc[0] + 40 / 255), Math.min(1, hc[1] + 40 / 255), Math.min(1, hc[2] + 40 / 255)] : null;
+    this._beginStemHits(hc, coreC);
+    for (let f = first; f <= last; f++) {
+      const k = g.onset[f];
+      if (k < min) continue;
+      const row = this._stemRow(g, f, songTime);
+      if (!row) continue;
+      const near = Math.max(0, Math.min(1, 1 - row.d));
+      const w = row.half * (0.3 + 0.55 * k) * width;
+      const h = Math.max(2, 7 * (row.half / p.halfWidthNear) * (0.45 + 0.55 * k) * height);
+      const a = (0.3 + 0.6 * k) * (0.3 + 0.7 * near) * this._stemAlpha;
+      const cw = core ? w * 0.42 : 0;
+      const ch = core ? Math.max(1.5, h * 0.42) : 0;
+      const ca = core ? (0.45 + 0.55 * k) * (0.35 + 0.65 * near) * this._stemAlpha : 0;
+      this._paintStemHit(p.centerX, row.y, w, h, a, hc, core, cw, ch, ca, coreC);
+    }
+    this._endStemHits();
+  }
+
+  _drawStemBars(g, wave, songTime, first, last, barSeconds) {
+    const p = this.proj;
+    const c = rgb01(g.color);
+    if (!wave) {
+      const STEP = 2;
+      const start = first - (first % STEP);
+      for (let f = start; f <= last; f += STEP) {
+        const a = this._stemRow(g, f, songTime);
+        const z = this._stemRow(g, f + STEP, songTime);
+        if (!a || !z) continue;
+        let level = 0;
+        for (let i = f; i < f + STEP && i < g.nFrames; i++) level = Math.max(level, g.level[i]);
+        if (level < 0.04) continue;
+        const span = a.y - z.y;
+        const h = span * 0.62;
+        if (h < 0.4) continue;
+        const half = (a.half + z.half) / 2;
+        const w = half * (0.04 + 0.6 * Math.pow(level, 1.4));
+        const near = Math.max(0, Math.min(1, 1 - a.d));
+        const alpha = (0.22 + 0.5 * level) * (0.35 + 0.65 * near) * this._stemAlpha;
+        this._paintStemBar(p.centerX - w, z.y + (span - h) / 2, w * 2, h, Math.min(h / 2, w), c, 0, alpha);
+      }
+      return;
+    }
+    const bars = stemBars(wave, songTime - p.lookAhead * 0.2, songTime + p.lookAhead, barSeconds);
+    for (let i = 0; i < bars.length; i++) {
+      const bar = bars[i];
+      const a = this._stemRowAt(bar.start, songTime);
+      const z = this._stemRowAt(bar.end, songTime);
+      if (!a || !z) continue;
+      const span = a.y - z.y;
+      if (span < 0.3) continue;
+      const h = span < 3 ? span : span * 0.66;
+      const half = (a.half + z.half) / 2;
+      const w = half * (0.015 + 0.64 * bar.value);
+      const f = Math.round((bar.start + this._stemOffset) / g.frameSeconds);
+      const hit = f >= 0 && f < g.nFrames ? Math.max(g.onset[f], g.onset[f - 1] || 0) : 0;
+      const near = Math.max(0, Math.min(1, 1 - a.d));
+      const lift = Math.min(1, hit * 1.2) * 0.5;
+      const alpha = (0.28 + 0.45 * bar.value + 0.2 * hit) * (0.4 + 0.6 * near) * this._stemAlpha;
+      this._paintStemBar(p.centerX - w, z.y + (span - h) / 2, w * 2, h, h >= 3 ? Math.min(h / 2, w, 3) : 0, c, lift, alpha);
+    }
+  }
+
+  // ------------------------------------------------------------ notes
+
+  // One visibility pass per frame, shared by the sustain and head draw passes.
+  // Fills the reusable scratch arrays and returns the visible count.
+  _collectVisibleNotes(songTime) {
+    const p = this.proj;
+    const visNotes = this._visNotes;
+    const visDepths = this._visDepths;
+    const sustainLanes = this._sustainLanes;
+    sustainLanes.clear();
+    let count = 0;
+    // Play mode keeps a little more past the line: a missed gem drops from the line, behind its own time.
+    const past = this.playMode ? PLAY_PAST_LINE : 0.15;
+    const first = songTime - p.lookAhead * past - this.maxSustainSeconds;
+    const last = songTime + p.lookAhead * 1.05;
+    const start = lowerBoundNoteTime(this.notes, first);
+    const end = lowerBoundNoteTime(this.notes, last);
+    for (let i = start; i < end; i++) {
+      const note = this.notes[i];
+      if (this.playMode && note.play) {
+        if (!playVisible(note, songTime, sustainLanes)) continue;
+      } else {
+        const hit = note.time < songTime - ON_LINE;
+        const sustaining = note.sustain > 0 && note.endTime > songTime;
+        if (hit && !sustaining) continue;
+        if (hit && sustaining && !note.open) {
+          const frets = note.frets;
+          for (let j = 0; j < frets.length; j++) sustainLanes.add(frets[j]);
+        }
+      }
+      const d = p.depthForTime(note.time, songTime);
+      const dTail = note.sustain > 0 ? p.depthForTime(note.endTime, songTime) : d;
+      if (d > 1.05) continue;
+      if (dTail < -past) continue;
+      visNotes[count] = note;
+      visDepths[count] = d;
+      count++;
+    }
+    visNotes.length = count;
+    visDepths.length = count;
+    return count;
+  }
+
+  _drawHead(note, d, songTime) {
+    const play = this.playMode && note.play;
+    if (!play && note.time < songTime - ON_LINE) return;
+    const fade = (1 - smoothstep(0.78, 0.98, d)) * this._ghostAlpha;
+    if (fade <= 0) return;
+    const p = this.proj;
+    if (this.instrument === "drums") {
+      // The kick first, so pads hit with it sit on top of its bar.
+      if (note.kick) {
+        const look = play ? padLook(note, "kick") : 1;
+        if (look !== GEM_HIDDEN) {
+          const dk = play ? judgedDepth(padState(note, "kick"), d, songTime, p) : d;
+          if (isDrumMarked(this._drumMarks, note, "kick")) this._markKickBar(dk, fade);
+          this._drawKickBar(dk, note, look === GEM_MISSED ? fade * MISS_ALPHA * missFade(dk) : fade);
+        }
+      }
+      const frets = note.frets;
+      for (let i = 0; i < frets.length; i++) {
+        const lane = frets[i];
+        const look = play ? padLook(note, lane) : 1;
+        if (look === GEM_HIDDEN) continue;
+        const dl = play ? judgedDepth(padState(note, lane), d, songTime, p) : d;
+        const { x, y, scale } = p.place(lane, dl);
+        if (scale <= 0) continue;
+        const r = p.gemRadiusNear * scale;
+        const py = this._archK ? y + this._archAt(x) * (1 - smoothstep(0, 0.15, dl)) : y;
+        if (isDrumMarked(this._drumMarks, note, lane)) this._markGem(x, py, r, fade);
+        const missed = look === GEM_MISSED;
+        const kind = note.cymbals && note.cymbals.includes(lane) ? "cymbal" : "tom";
+        this._drawGem(
+          x,
+          py,
+          r,
+          missed ? MISS_COLOR : this.laneColors[lane],
+          kind,
+          Boolean(note.star && !missed),
+          songTime,
+          missed ? fade * MISS_ALPHA * missFade(dl) : fade
+        );
+      }
+      return;
+    }
+    const look = play ? chordLook(note) : 1;
+    if (look === GEM_HIDDEN) return;
+    if (play) d = judgedDepth(play, d, songTime, p);
+    const missed = look === GEM_MISSED;
+    const alpha = missed ? fade * MISS_ALPHA * missFade(d) : fade;
+    if (note.open) {
+      if (isDrumMarked(this._drumMarks, note, "open")) this._markKickBar(d, alpha);
+      this._drawOpenBar(d, note, missed, alpha);
+      return;
+    }
+    const frets = note.frets;
+    const star = Boolean(note.star && !missed);
+    const kind = note.kind || "strum";
+    for (let i = 0; i < frets.length; i++) {
+      const lane = frets[i];
+      const { x, y, scale } = p.place(lane, d);
+      if (scale <= 0) continue;
+      const r = p.gemRadiusNear * scale;
+      if (isDrumMarked(this._drumMarks, note, lane)) this._markGem(x, y, r, alpha);
+      this._drawGem(x, y, r, missed ? MISS_COLOR : this.laneColors[lane], kind, star, songTime, alpha);
+    }
+  }
+
+  // ------------------------------------------------------------ effects
+
+  _spawnHitBurst(lane, songTime) {
+    const fx = this.effectProfile;
+    if (this._particles.length > fx.particleCap) return;
+    const p = this.proj;
+    const { scale, y: strikeY } = p.project(0);
+    const x = p.centerX + (p.laneCenterNear(lane) - p.centerX) * scale;
+    const y = this._hitBurstY(x, strikeY, scale);
+    const color = this._particleColor(this.laneColors[lane] || "#ffffff");
+    for (let i = 0; i < fx.particleCount; i++) {
+      const ang = -Math.PI / 2 + (Math.random() - 0.5) * Math.PI * 0.9;
+      const spd = (fx.particleSpeed + Math.random() * fx.particleSpeedJitter) * scale;
+      this._particles.push({
+        x, y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd, born: songTime,
+        life: fx.particleLife + Math.random() * fx.particleLifeJitter,
+        r: (2 + Math.random() * 2.5) * scale, color,
+      });
+    }
+  }
+
+  _drawParticles(songTime) {
+    const list = this._particles;
+    if (!list.length) return;
+    let w = 0;
+    for (let i = 0; i < list.length; i++) {
+      const pt = list[i];
+      const e = songTime - pt.born;
+      if (e < 0 || e > pt.life) continue;
+      const x = pt.x + pt.vx * e;
+      const y = pt.y + pt.vy * e + 0.5 * PARTICLE_GRAVITY * e * e;
+      const a = 1 - e / pt.life;
+      this._paintParticle(x, y, pt.r * (0.5 + a * 0.5), a, pt.color);
+      list[w++] = pt;
+    }
+    list.length = w;
+    this._endParticles();
+  }
+
+  _spawnFlame(lane, songTime) {
+    const fx = this.effectProfile;
+    if (this._flames.length >= fx.flameCap) this._flames.shift();
+    this._flames.push({
+      lane,
+      born: songTime,
+      life: fx.flameLife * this._flameLifeScale,
+      seed: Math.random() * 100,
+      lean: (Math.random() - 0.5) * 0.3,
+      sprite: (Math.random() * 4) | 0,
+    });
+  }
+}
