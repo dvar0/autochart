@@ -150,10 +150,9 @@ function selectPack(packs, catalog = {}, settings = {}, {
   const mode = packHardwareMode(platform, effectiveHardwareMode(settings, platform, arch));
   const exactStandard = mode ? `standard-${platform}-${mode}` : "";
   const byId = (id) => id ? candidates.find((pack) => pack.id === id) : null;
-  const isStandard = (pack) => /^standard-/.test(String(pack?.id || ""));
   const defaultPack = byId(catalog?.defaults?.packId);
   const exact = byId(exactStandard) || candidates.find((pack) => pack.id === `standard-${platform}`);
-  const standard = candidates.find(isStandard);
+  const standard = candidates.find((pack) => /^standard-/.test(String(pack?.id || "")));
 
   return exact || defaultPack || standard || candidates[0] || null;
 }

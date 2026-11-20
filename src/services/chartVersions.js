@@ -14,10 +14,6 @@ function removeSection(text, sectionName) {
   return [...lines.slice(0, section.header), ...lines.slice(section.close + 1)].join("\n");
 }
 
-function removeDifficultySections(chartText) {
-  const sectionNames = Object.values(TRACK_BY_DIFFICULTY);
-  return sectionNames.reduce((text, sectionName) => removeSection(text, sectionName), chartText);
-}
 
 // Library listings carry the key instead of the chart.
 export function versionTimingSignature(version = null) {
@@ -89,10 +85,6 @@ function replaceOrAppendSection(chartText, sectionName, body) {
   return `${trimmed}\n[${sectionName}]\n{\n${body.join("\n")}\n}\n`;
 }
 
-function highestPreviewDifficulty(difficulties) {
-  return ["expert", "hard", "medium", "easy"].find((d) => difficulties.includes(d)) || "expert";
-}
-
 /**
  * Compile chosen candidate versions into one Clone Hero chart with multiple
  * difficulty sections. Candidate generators may emit only ExpertSingle; the UI
@@ -127,7 +119,7 @@ export function createFinalChartVersion({
   // guard above keeps its [SyncTrack] identical to every assigned take's.
   const importedAssigned = assigned.find(([, version]) => version.source === "imported-chart");
   const baseAssigned = importedAssigned || assigned[0];
-  let chartText = removeDifficultySections(baseAssigned[1].chart.text);
+  let chartText = Object.values(TRACK_BY_DIFFICULTY).reduce((text, sectionName) => removeSection(text, sectionName), baseAssigned[1].chart.text);
   const assignedDifficulties = [];
   const slotVersionIds = {};
 
@@ -145,7 +137,7 @@ export function createFinalChartVersion({
     throw new Error(t("The assigned takes have no playable chart sections."));
   }
 
-  const difficulty = highestPreviewDifficulty(assignedDifficulties);
+  const difficulty = ["expert", "hard", "medium", "easy"].find((d) => assignedDifficulties.includes(d)) || "expert";
   const noteCount = assignedDifficulties.reduce(
     (sum, diff) => sum + playableNoteCount(chartText, diff),
     0

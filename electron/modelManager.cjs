@@ -24,10 +24,6 @@ function supportsCurrentPlatform(item) {
   return runtimeSelection.supportsPlatformAndArchitecture(item, CURRENT_PLATFORM, process.arch);
 }
 
-function supportsCurrentPlatformOnly(item) {
-  return runtimeSelection.supportsPlatform(item, CURRENT_PLATFORM);
-}
-
 function uniquePush(list, value) {
   const raw = String(value || "").trim();
   if (!raw) return;
@@ -102,16 +98,12 @@ function fileCandidates(filePath, roots) {
 // again; scans otherwise re-read ~700 MB of graphs on every page visit.
 const digestCache = new Map();
 
-function statSignature(stat) {
-  return `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.ino}`;
-}
-
 function clearDigestCache() {
   digestCache.clear();
 }
 
 async function cachedSha256(filePath, stat) {
-  const signature = statSignature(stat);
+  const signature = `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.ino}`;
   const cached = digestCache.get(filePath);
   if (cached?.signature === signature) return cached.digest;
   const digest = await sha256(filePath);
@@ -270,13 +262,6 @@ function requirementIdsForGenerator(generatorRequirements, generatorId, settings
   return requirementIdsForMode(object.default, settings);
 }
 
-function packSupportsCurrentPlatform(pack) {
-  return runtimeSelection.supportsPlatformAndArchitecture(pack, CURRENT_PLATFORM, process.arch);
-}
-
-function selectStandardPack(packs, catalog, settings = {}) {
-  return runtimeSelection.selectPack(packs, catalog, settings, { platform: CURRENT_PLATFORM });
-}
 
 // Free bytes where a folder is, or will be once it's created. Null if unknown.
 async function freeBytesAt(folder) {
@@ -822,7 +807,7 @@ async function scanModelSetup({
   const installedCatalogs = await loadInstalledCatalogs(roots);
   const components = [];
   const catalogComponents = (Array.isArray(loadedCatalog.components) ? loadedCatalog.components : [])
-    .filter(supportsCurrentPlatformOnly);
+    .filter((component) => runtimeSelection.supportsPlatform(component, CURRENT_PLATFORM));
   for (const component of catalogComponents) {
     components.push(await scanComponent(
       component,
@@ -834,7 +819,7 @@ async function scanModelSetup({
   }
   const componentsById = Object.fromEntries(components.map((component) => [component.id, component]));
   const packs = (Array.isArray(loadedCatalog.packs) ? loadedCatalog.packs : [])
-    .filter(packSupportsCurrentPlatform)
+    .filter((pack) => runtimeSelection.supportsPlatformAndArchitecture(pack, CURRENT_PLATFORM, process.arch))
     .map((pack) => {
     const packComponents = (Array.isArray(pack.components) ? pack.components : [])
       .map((id) => componentsById[id])
@@ -864,7 +849,7 @@ async function scanModelSetup({
   const readyGeneratorIds = Object.values(generatorReadiness)
     .filter((setup) => setup.ready)
     .map((setup) => setup.generatorId);
-  const standardPack = selectStandardPack(packs, loadedCatalog, settings);
+  const standardPack = runtimeSelection.selectPack(packs, loadedCatalog, settings, { platform: CURRENT_PLATFORM });
 
   const generationReady = readyGeneratorIds.length > 0;
   return {

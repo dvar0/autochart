@@ -3,6 +3,7 @@
 // moves. One set of choices for both views, kept in this browser.
 import { useEffect, useState } from "react";
 import { msg } from "../i18n/index.js";
+import { readStored, writeStored } from "../services/appSettings.js";
 import { MIX_GRAPH_COLOR, STEM_COLORS } from "../data/notePalette.js";
 
 export const STEM_STYLES = [
@@ -34,8 +35,8 @@ const listeners = new Set();
 function read() {
   let saved = {};
   try {
-    saved = JSON.parse(localStorage.getItem(KEY) || "{}") || {};
-  } catch { /* browser storage unavailable */ }
+    saved = JSON.parse(readStored(KEY) || "{}") || {};
+  } catch { /* stored value is not JSON */ }
   const styles = {};
   for (const stem of STYLED_STEMS) {
     const value = saved[stem.id];
@@ -48,7 +49,7 @@ let current = read();
 
 export function setStemStyle(stemId, style) {
   current = { ...current, [stemId]: style };
-  try { localStorage.setItem(KEY, JSON.stringify(current)); } catch { /* browser storage unavailable */ }
+  writeStored(KEY, JSON.stringify(current));
   listeners.forEach((listener) => listener(current));
 }
 

@@ -65,12 +65,8 @@ function downloadSourceHelp() {
   return "Check your connection, then try again.";
 }
 
-function packPlatformList(pack) {
-  return runtimeSelection.platformList(pack);
-}
-
 function hasPlatformScopedPack(packs) {
-  return packs.some((pack) => packPlatformList(pack).length > 0);
+  return packs.some((pack) => runtimeSelection.platformList(pack).length > 0);
 }
 
 function requestStream(url, options = {}, redirects = 0) {
@@ -671,9 +667,6 @@ async function extractFile(file, archivePath, target, options = {}) {
   return true;
 }
 
-function defaultPinnedCatalogPath() {
-  return path.resolve(__dirname, "..", "engine", "catalog.json");
-}
 
 function defaultBundledLicenseRoot() {
   return path.resolve(__dirname, "..", "engine", "licenses");
@@ -785,7 +778,7 @@ function validatePinnedCatalog(catalog, modelsRoot) {
 }
 
 async function loadPinnedCatalog(modelsRoot, options = {}) {
-  const catalogPath = path.resolve(options.pinnedCatalogPath || defaultPinnedCatalogPath());
+  const catalogPath = path.resolve(options.pinnedCatalogPath || path.resolve(__dirname, "..", "engine", "catalog.json"));
   const stat = await fs.lstat(catalogPath);
   if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`Pinned catalog is not a regular file: ${catalogPath}`);
   if (stat.size <= 0 || stat.size > PINNED_CATALOG_MAX_BYTES) {

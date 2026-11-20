@@ -25,7 +25,7 @@ import { I } from "../icons.jsx";
 import { useOwnedFullscreen } from "../hooks/useOwnedFullscreen.js";
 import { hasElectronLibrary } from "../services/runtimeBridge.js";
 import { stemStyleFor, useStemStyles } from "./stemStyle.js";
-import HighwaySettingsMenu, { highwayClassic, highwayTilt, useHighwaySettings } from "./HighwaySettingsMenu.jsx";
+import HighwaySettingsMenu, { highwayClassic, highwayTilt, loadHighwayVolume, saveHighwayVolume, useHighwaySettings } from "./HighwaySettingsMenu.jsx";
 import { createPlaySession } from "../lib/play/session.js";
 import { createPlayClock } from "../lib/play/clock.js";
 import { createInputHub } from "../lib/play/input/inputHub.js";
@@ -44,18 +44,6 @@ function firstPendingTime(notes) {
   return null;
 }
 
-const HIGHWAY_VOLUME_KEY = "highway.volume";
-
-function loadHighwayVolume() {
-  try {
-    const raw = localStorage.getItem(HIGHWAY_VOLUME_KEY);
-    if (raw === null) return 1;
-    const n = Number(raw);
-    return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 1;
-  } catch {
-    return 1;
-  }
-}
 function fmtTime(seconds) {
   let value = Number(seconds);
   if (!Number.isFinite(value) || value < 0) value = 0;
@@ -794,7 +782,7 @@ function HighwayPreview(
     const next = Math.max(0, Math.min(1, Number(event.target.value)));
     setVolume(next);
     if (next > 0) { lastVolumeRef.current = next; setLocalMuted(false); }
-    try { localStorage.setItem(HIGHWAY_VOLUME_KEY, String(next)); } catch { /* browser storage unavailable */ }
+    saveHighwayVolume(next);
     engineRef.current?.setVolume(next);
   }, [volumeProp]);
   const handleMuteToggle = useCallback(() => {
@@ -803,7 +791,7 @@ function HighwayPreview(
     if (volume > 0) lastVolumeRef.current = volume;
     setLocalMuted(nextVolume <= 0);
     setVolume(nextVolume);
-    try { localStorage.setItem(HIGHWAY_VOLUME_KEY, String(nextVolume)); } catch { /* browser storage unavailable */ }
+    saveHighwayVolume(nextVolume);
     engineRef.current?.setVolume(nextVolume);
   }, [localMuted, volume, volumeProp]);
   // Tilt is shared by every highway on screen (HighwaySettingsMenu).

@@ -13,10 +13,8 @@ export const EXPORTED_PARTS = Object.freeze(Object.keys(PART_TRACK_SUFFIX));
 const DIFFICULTIES = ["easy", "medium", "hard", "expert"];
 const FINAL_VERSION_ID = "final_chart";
 
-const capitalized = (difficulty) => difficulty[0].toUpperCase() + difficulty.slice(1);
-
 export function partSectionName(part, difficulty) {
-  return `${capitalized(difficulty)}${PART_TRACK_SUFFIX[part]}`;
+  return `${difficulty[0].toUpperCase() + difficulty.slice(1)}${PART_TRACK_SUFFIX[part]}`;
 }
 
 // The id the app gives an imported chart's track for a part and difficulty.

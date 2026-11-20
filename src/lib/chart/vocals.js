@@ -150,10 +150,6 @@ function syllable(raw) {
   };
 }
 
-function inRanges(ranges, tick) {
-  return ranges.some(([start, length]) => tick >= start && tick < start + length);
-}
-
 function buildLine(line, tempoMap, resolution, phraseSource) {
   const seconds = (tick) => tempoMap.tickToSeconds(tick);
   const sorted = [...line.notes].sort((a, b) => a[0] - b[0]);
@@ -175,7 +171,7 @@ function buildLine(line, tempoMap, resolution, phraseSource) {
       endTime: end,
       // A talky word keeps its pitch for where it's drawn; it isn't sung.
       pitch: pitch >= 0 ? pitch : null,
-      star: inRanges(line.star, tick),
+      star: line.star.some(([start, length]) => tick >= start && tick < start + length),
       ...parts,
     };
   });

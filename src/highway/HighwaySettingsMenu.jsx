@@ -9,38 +9,39 @@ import { drawStemStylePreview } from "./stemStylePreview.js";
 import { I } from "../icons.jsx";
 import { webglHighwaySupported } from "./HighwayRendererGL.js";
 import { playBindings, usePlayBindings } from "./playBindings.js";
+import { readStored, writeStored } from "../services/appSettings.js";
 
 const TILT_KEY = "highway.tilt";
 const LYRICS_KEY = "highway.lyrics";
 const CLASSIC_KEY = "highway.classic";
+const VOLUME_KEY = "highway.volume";
 const DEFAULT_TILT = 1.75;
 const MIN_TILT = 0.5;
 const MAX_TILT = 4;
 const TILT_STEP = 0.25;
 
 function readTilt() {
-  try {
-    const n = Number(localStorage.getItem(TILT_KEY));
-    return Number.isFinite(n) && n >= MIN_TILT && n <= MAX_TILT ? n : DEFAULT_TILT;
-  } catch {
-    return DEFAULT_TILT;
-  }
+  const n = Number(readStored(TILT_KEY));
+  return Number.isFinite(n) && n >= MIN_TILT && n <= MAX_TILT ? n : DEFAULT_TILT;
 }
 function readLyrics() {
-  try {
-    const value = localStorage.getItem(LYRICS_KEY);
-    return value === null ? true : value === "true";
-  } catch {
-    return true;
-  }
+  const value = readStored(LYRICS_KEY);
+  return value === null ? true : value === "true";
 }
 
 function readClassic() {
-  try {
-    return localStorage.getItem(CLASSIC_KEY) === "true";
-  } catch {
-    return false;
-  }
+  return readStored(CLASSIC_KEY) === "true";
+}
+
+// The single and compare highways share one volume, kept in this browser.
+export function loadHighwayVolume() {
+  const raw = readStored(VOLUME_KEY);
+  if (raw === null) return 1;
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 1;
+}
+export function saveHighwayVolume(value) {
+  writeStored(VOLUME_KEY, String(value));
 }
 
 let current = { tilt: readTilt(), lyrics: readLyrics(), classic: readClassic() };
@@ -55,12 +56,12 @@ export function highwayTilt() {
 }
 export function setHighwayTilt(value) {
   const tilt = Math.round(Math.max(MIN_TILT, Math.min(MAX_TILT, value)) * 100) / 100;
-  try { localStorage.setItem(TILT_KEY, String(tilt)); } catch { /* browser storage unavailable */ }
+  writeStored(TILT_KEY, String(tilt));
   update({ tilt });
 }
 export function toggleHighwayLyrics() {
   const lyrics = !current.lyrics;
-  try { localStorage.setItem(LYRICS_KEY, String(lyrics)); } catch { /* browser storage unavailable */ }
+  writeStored(LYRICS_KEY, String(lyrics));
   update({ lyrics });
 }
 
@@ -71,7 +72,7 @@ export function highwayClassic() {
 }
 export function toggleHighwayClassic() {
   const classic = !current.classic;
-  try { localStorage.setItem(CLASSIC_KEY, String(classic)); } catch { /* browser storage unavailable */ }
+  writeStored(CLASSIC_KEY, String(classic));
   update({ classic });
 }
 

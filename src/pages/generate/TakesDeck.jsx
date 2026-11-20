@@ -90,7 +90,7 @@ function settingNumber(value) {
 }
 
 function leadInTag(version) {
-  const ms = Number(version.meta?.leadInSilenceMs || version.provenance?.sourceTransform?.leadInSilenceMs || 0);
+  const ms = Number(version.meta.leadInSilenceMs);
   if (!Number.isFinite(ms) || ms <= 0) return null;
   const seconds = ms / 1000;
   const label = Number.isInteger(seconds) ? String(seconds) : seconds.toFixed(2).replace(/0+$/g, "").replace(/\.$/, "");

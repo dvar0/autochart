@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useAppTheme from "../../hooks/useAppTheme.js";
 import useSpaceToPlay from "../../hooks/useSpaceToPlay.js";
 import JoinedHighwayCompare from "../../highway/JoinedHighwayCompare.jsx";
@@ -23,24 +23,12 @@ import { useOwnedFullscreen } from "../../hooks/useOwnedFullscreen.js";
 import { msg, t } from "../../i18n/index.js";
 import { separationLeadInName } from "./separationNames.js";
 import StemMelStack from "./StemMelStack.jsx";
-import HighwaySettingsMenu, { useHighwaySettings } from "../../highway/HighwaySettingsMenu.jsx";
+import HighwaySettingsMenu, { loadHighwayVolume, saveHighwayVolume, useHighwaySettings } from "../../highway/HighwaySettingsMenu.jsx";
 import { StageStemChips, useStageStems } from "./StageStems.jsx";
 import { loadStemMelGraphs } from "./stemMelGraphs.js";
 import StemLivePlayer, { decodeSongPcm } from "./stemLivePlayer.js";
 import { MIX_GRAPH_COLOR } from "../../data/notePalette.js";
 import { stemParts, stemRowsFor } from "./stemSets.js";
-
-const HIGHWAY_VOLUME_KEY = "highway.volume";
-function loadHighwayVolume() {
-  try {
-    const raw = localStorage.getItem(HIGHWAY_VOLUME_KEY);
-    if (raw === null) return 1;
-    const n = Number(raw);
-    return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 1;
-  } catch {
-    return 1;
-  }
-}
 
 function leadInSilenceSecondsFromVersion(version = null) {
   return (Number(version?.meta?.leadInSilenceMs) || 0) / 1000;
@@ -565,11 +553,7 @@ function DemucsAuditionStage({ project }) {
     const next = Math.max(0, Math.min(1, Number(e.target.value)));
     setVolume(next);
     setMuted(next <= 0);
-    try {
-      localStorage.setItem(HIGHWAY_VOLUME_KEY, String(next));
-    } catch {
-      // Ignore storage failures; the current audition still uses the value.
-    }
+    saveHighwayVolume(next);
   };
 
   const handleMute = () => {
@@ -904,10 +888,8 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
     label: "compare",
   });
 
-  const getComparePreviews = () => [joinedCompareRef.current].filter(Boolean);
-
   const pauseCompare = () => {
-    getComparePreviews().forEach((preview) => preview.pause?.());
+    joinedCompareRef.current?.pause?.();
     setComparePlaying(false);
   };
 
@@ -916,17 +898,17 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
       pauseCompare();
       return;
     }
-    await Promise.all(getComparePreviews().map((preview) => preview.play?.()));
+    await joinedCompareRef.current?.play?.();
     setComparePlaying(true);
   };
 
   const handleCompareRestart = async () => {
-    await Promise.all(getComparePreviews().map((preview) => preview.restart?.()));
+    await joinedCompareRef.current?.restart?.();
     setCompareProgress((p) => ({ ...p, time: 0 }));
   };
 
   const handleCompareSeek = (value) => {
-    getComparePreviews().forEach((preview) => preview.seek?.(value));
+    joinedCompareRef.current?.seek?.(value);
     setCompareProgress((p) => ({ ...p, time: value }));
   };
 
@@ -937,11 +919,7 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
       lastCompareVolumeRef.current = next;
       setCompareMuted(false);
     }
-    try {
-      localStorage.setItem(HIGHWAY_VOLUME_KEY, String(next));
-    } catch {
-      // Ignore storage failures; the active preview still receives the setting.
-    }
+    saveHighwayVolume(next);
   };
 
   const handleCompareMute = () => {
@@ -949,11 +927,7 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
     if (compareVolume > 0) lastCompareVolumeRef.current = compareVolume;
     setCompareMuted(nextVolume <= 0);
     setCompareVolume(nextVolume);
-    try {
-      localStorage.setItem(HIGHWAY_VOLUME_KEY, String(nextVolume));
-    } catch {
-      // Ignore storage failures; the active preview still receives the setting.
-    }
+    saveHighwayVolume(nextVolume);
   };
 
   useEffect(() => {
@@ -1039,11 +1013,11 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
   useEffect(() => {
     if (!regenCompare) return undefined;
     const facade = {
-      play: () => Promise.all(getComparePreviews().map((preview) => preview.play?.())),
-      pause: () => getComparePreviews().forEach((preview) => preview.pause?.()),
-      seek: (time) => getComparePreviews().forEach((preview) => preview.seek?.(time)),
-      isPlaying: () => getComparePreviews().some((preview) => preview.isPlaying?.()),
-      getProgress: () => getComparePreviews()[0]?.getProgress?.(),
+      play: () => Promise.resolve(joinedCompareRef.current?.play?.()),
+      pause: () => joinedCompareRef.current?.pause?.(),
+      seek: (time) => joinedCompareRef.current?.seek?.(time),
+      isPlaying: () => Boolean(joinedCompareRef.current?.isPlaying?.()),
+      getProgress: () => joinedCompareRef.current?.getProgress?.(),
     };
     highwayRef.current = facade;
     return () => {
@@ -1064,10 +1038,12 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
   const compareOnlyVocals = compareVersions.length > 0 && compareVersions.every(isVocalVersion);
   const compareLyricVersion = selectedCompareVersions.find((version) => !isVocalVersion(version));
   const compareLyricTrack = compareLyricVersion ? compareLyricVersion.track || baseTrack : null;
-  const compareLyricPhrases =
-    previewMode === "compare" && compareLyricTrack
+  const compareLyricPhrases = useMemo(
+    () => (previewMode === "compare" && compareLyricTrack
       ? resolveLyricPhrases(compareLyricTrack.events, compareLyricTrack.tempoMap)
-      : [];
+      : []),
+    [previewMode, compareLyricTrack],
+  );
   const compareLyricTime = compareProgress.time - (compareLyricVersion ? compareOffsetForVersion(compareLyricVersion) : 0);
   const { lyrics: lyricsOn } = useHighwaySettings();
   const compareLyric = lyricsOn ? activeLyricPhrase(compareLyricPhrases, compareLyricTime) : null;
@@ -1092,7 +1068,7 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
   if (lastStageShown !== stageShown) {
     setLastStageShown(stageShown);
     const leaving = lastStageShown === "compare"
-      ? getComparePreviews()[0]
+      ? joinedCompareRef.current
       : lastStageShown === "single" ? highwayRef.current : null;
     const next = leaving && stageShown !== "other"
       ? { time: leaving.getProgress?.()?.time || 0, playing: Boolean(leaving.isPlaying?.()) }

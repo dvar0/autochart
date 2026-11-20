@@ -977,9 +977,6 @@ function cloneHeroAlbumName(file) {
   return "album.png";
 }
 
-function cloneHeroAudioName() {
-  return "song.ogg";
-}
 
 function runFfmpeg(args) {
   const bin = resolveFfmpegPath();
@@ -1017,7 +1014,7 @@ function runFfmpeg(args) {
 }
 
 async function writeCloneHeroAudio(src, destDir, sourceFileName, cacheDir, leadInSilenceMs = 0) {
-  const destName = cloneHeroAudioName();
+  const destName = "song.ogg";
   const dest = path.join(destDir, destName);
   if (isOggAudioAsset(sourceFileName) && !leadInSilenceMs) {
     await fs.copyFile(src, dest, COPYFILE_FICLONE);

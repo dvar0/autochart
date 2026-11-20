@@ -88,13 +88,6 @@ export function accentForTint(hex, theme) {
   return toHex(r, g, b);
 }
 
-// WCAG relative luminance (0..1) of a hex color, or null if unparseable.
-// Callers use it to choose readable ink over a known background color.
-export function relLuminanceHex(hex) {
-  const rgb = parseHex(hex);
-  return rgb ? relLuminance(rgb) : null;
-}
-
 // WCAG relative luminance (0..1) for an [r,g,b] in 0..255.
 function relLuminance([r, g, b]) {
   const lin = (c) => {

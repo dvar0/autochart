@@ -196,10 +196,6 @@ function scanBody(body) {
   return { info, hitMap, hitTicks, spans, solos, strayMarkers };
 }
 
-function sortedHitList(hitMap) {
-  return [...hitMap.values()].sort((a, b) => a.tick - b.tick || laneOrder(a.lane) - laneOrder(b.lane));
-}
-
 // ---------- reading ----------
 
 // The last tick of any song content in the text (sync data aside), for the
@@ -251,7 +247,7 @@ export function readDrumDoc(chartText, difficulty = "expert") {
   const chart = parseChart(text);
   const resolution = chart.song.resolution || 192;
   let counter = 0;
-  const hits = sortedHitList(scan.hitMap).map((hit) => ({
+  const hits = sortHits([...scan.hitMap.values()]).map((hit) => ({
     id: `h${counter++}`,
     tick: hit.tick,
     lane: hit.lane,

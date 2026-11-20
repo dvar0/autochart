@@ -367,10 +367,6 @@ function runSeparation(payload, sourceTransform) {
 // stays until the page is next opened (a finished take still exports from it).
 const songsInUse = new Map();
 
-async function keepOnlyStemsInUse(jobId, audioSha256) {
-  songsInUse.set(jobId, audioSha256);
-  await removeStemsExcept(new Set(songsInUse.values()));
-}
 
 // Left over from a closed tab (stems, analysis audio): nothing can point at
 // it any more. Mel tables stay. Skipped while another tab of the app is open
@@ -390,7 +386,8 @@ async function clearLeftoverStems() {
 async function baseJob(jobId, payload) {
   const generator = generatorById(payload.generatorId);
   const { audio, audioSha256, sourceTransform } = await prepareAudio(jobId, payload);
-  await keepOnlyStemsInUse(jobId, audioSha256);
+  songsInUse.set(jobId, audioSha256);
+  await removeStemsExcept(new Set(songsInUse.values()));
   const { separationId, demucsSeparation } = runSeparation(payload, sourceTransform);
   const metadata = plainObject(payload.metadata);
   const job = {

@@ -190,9 +190,6 @@ function idbGet(id) {
   return rowStore("readonly", (s) => s.get(id)).then((row) => (row ? migrateRecord(row) : null));
 }
 
-function idbDelete(id) {
-  return rowStore("readwrite", (s) => s.delete(id));
-}
 
 // --- Public API ---
 
@@ -307,7 +304,7 @@ export async function deleteProjectRecord(id, expectedPath, expectedTitle) {
   ) {
     throw new Error("The confirmed project details no longer match the project being deleted.");
   }
-  await idbDelete(id);
+  await rowStore("readwrite", (s) => s.delete(id));
   return { ok: true, path: details.path, disposition: "delete" };
 }
 
