@@ -38,10 +38,6 @@ export const VOCAL_VOCAB_KEYS = {
   NOTE_BASE, SLIDE_BASE, LEN_BASE, PITCH_LO, PITCH_HI, VOCAL_VOCAB_SIZE, TICKS_PER_BEAT,
 };
 
-export function isVocalModel(manifest) {
-  return manifest?.stages?.transcriber?.modelConfig?.instrument === VOCAL_INSTRUMENT;
-}
-
 export function vocalSourceToken(source = "official") {
   const index = VOCAL_SOURCES.indexOf(source);
   return VOCAL_DIFF_BASE + (index < 0 ? 0 : index);

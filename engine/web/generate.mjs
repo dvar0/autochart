@@ -4,7 +4,7 @@
 
 import { demucsOrchestration } from "../lib/onnx/manifest.mjs";
 import { beatOrchestration } from "../lib/onnx/beatDetect.mjs";
-import { separateStems, detectTiming, transcribe, transcriberChannels, needsStems, chartFromTokens, chartFormatOf } from "../lib/onnx/pipeline.mjs";
+import { separateStems, detectTiming, transcribe, transcriberChannels, needsStems, chartFromTokens, chartFormatOf, instrumentOf } from "../lib/onnx/pipeline.mjs";
 import { releaseSessions } from "./host.mjs";
 import { stereoAt, ffmpegMonoAt, averageMonoAt } from "./audio.mjs";
 import { MAP_RATE, beatsMapEvent, mixLevels, roundTimes } from "../lib/onnx/songMap.mjs";
@@ -101,6 +101,7 @@ export async function generateChart({ manifest, audio, settings, knobNames, devi
     },
     difficulty: settings.difficulty,
     chartFormat: chartFormatOf(manifest),
+    instrument: instrumentOf(manifest),
   });
 
   return {

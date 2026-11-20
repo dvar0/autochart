@@ -19,10 +19,6 @@ const SECTION_NAMES = { expert: "ExpertDrums", hard: "HardDrums", medium: "Mediu
 // The engine's vocab constants; a model manifest that disagrees is refused.
 export const DRUM_VOCAB_KEYS = { DIFF_BASE: DRUM_DIFF_BASE, POS_BASE, DRUM_BASE, N_COMBOS: DRUM_COMBOS, DRUM_VOCAB_SIZE, TICKS_PER_BEAT };
 
-export function isDrumModel(manifest) {
-  return manifest?.stages?.transcriber?.modelConfig?.instrument === DRUM_INSTRUMENT;
-}
-
 export function drumDifficultyToken(difficulty) {
   const index = DRUM_DIFFICULTIES.indexOf(String(difficulty || "expert").toLowerCase());
   return DRUM_DIFF_BASE + (index < 0 ? 0 : index);

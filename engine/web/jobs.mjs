@@ -7,7 +7,7 @@ import { demucsOrchestration } from "../lib/onnx/manifest.mjs";
 import { beatOrchestration } from "../lib/onnx/beatDetect.mjs";
 import {
   TRANSCRIBER_RATE, separateStems, detectTiming, sourceChartBeats, transcribe, inpaintChart, requireInpaintMode,
-  transcriberChannels, needsStems, chartFromTokens, chartFormatOf, makeMelTables, melTableSpec,
+  transcriberChannels, needsStems, chartFromTokens, chartFormatOf, instrumentOf, makeMelTables, melTableSpec,
   chartLengthWarnings, chartMetadataOf, partialChartEvent, buildDecoderSettings, buildGenerationReport,
 } from "../lib/onnx/pipeline.mjs";
 import { encodeMelTables, decodeMelTables, tablesMatch } from "../lib/onnx/melTables.mjs";
@@ -309,6 +309,7 @@ export async function runGenerate(job, emit, runtime) {
     metadata: chartMetadataOf(job),
     difficulty: settings.difficulty,
     chartFormat: chartFormatOf(manifest),
+    instrument: instrumentOf(manifest),
   });
   emit({ type: "stage", stage: "chart", status: "completed", backend: BACKEND, noteLineCount: chart.noteLineCount, eventCount: chart.events.length });
 
