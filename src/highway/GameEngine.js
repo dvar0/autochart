@@ -1,3 +1,5 @@
+import { bufferStream, stretchLead, stretchOpened } from "./timeStretch.js";
+
 // Owns the audio clock and visual highway animation. This transport is not a
 // playable instrument: it has no keyboard, guitar, HID, gamepad, score,
 // hit-window, or gameplay input support.
@@ -27,6 +29,9 @@ const STREAM_TICK_MS = 50;
 // Visible, a pump makes one chunk (a few ms of work), so a switch never costs
 // a frame; it makes more only when what's queued is about to run out.
 const STREAM_LOW_SECONDS = 0.12;
+// Slowed down (or sped up), the audio keeps its pitch (timeStretch.js).
+export const SPEED_MIN = 0.25;
+export const SPEED_MAX = 1.5;
 
 export class GameEngine {
   constructor(renderer) {
@@ -44,6 +49,8 @@ export class GameEngine {
     this.volume = 1;
     this.chartOffset = 0;
     this.chartTimeOffset = 0;
+    // Song seconds per real second.
+    this.speed = 1;
     this.notes = [];
     this._nextNote = 0;
     this.running = false;
@@ -51,6 +58,8 @@ export class GameEngine {
     this.startCtxTime = 0;
     this.playOffset = 0;
     this.pausedSongTime = 0;
+    // Seconds of silence before the audio starts (play mode's lead-in): the clock runs from below zero meanwhile.
+    this._leadIn = 0;
     this._clockOffset = null;
     this._clockUpdatedAt = 0;
     this._latency = 0;
@@ -58,6 +67,10 @@ export class GameEngine {
     this._latencyReadingSince = 0;
     this.onProgress = null;
     this.onEnded = null;
+    // Play mode: the host judges the notes itself, so nothing is flashed or
+    // consumed on its own, and `onFrame(chartTime)` runs just before each draw.
+    this.playMode = false;
+    this.onFrame = null;
     this._lastProgressEmit = -1;
     this._tick = this._tick.bind(this);
   }
@@ -112,20 +125,21 @@ export class GameEngine {
   get _reportedLatency() {
     return (Number(this.audioCtx?.baseLatency) || 0) + (Number(this.audioCtx?.outputLatency) || 0);
   }
-  get _sync() { return -this._latency - this.chartOffset; }
+  get _sync() { return -this._latency * this.speed - this.chartOffset; }
   get songTime() {
     if (!this.running || !this.audioCtx) return this.pausedSongTime;
-    if (this._clockOffset !== null) return performance.now() / 1000 + this._clockOffset;
+    if (this._clockOffset !== null) return (performance.now() / 1000) * this.speed + this._clockOffset;
     return this._rawSongTime();
   }
   _rawSongTime() {
     // The source is scheduled ahead to avoid audio underruns. Hold the visual
     // clock at the requested position until it starts; never rewind on play.
-    return Math.max(0, this.audioCtx.currentTime - this.startCtxTime) + this.playOffset + this._sync;
+    // With a lead-in the clock runs below zero, counting down to the audio's start.
+    return Math.max(-this._leadIn, this.audioCtx.currentTime - this.startCtxTime) * this.speed + this.playOffset + this._sync;
   }
   _updateClock() {
     if (!this.running || !this.audioCtx) return;
-    if (this.audioCtx.currentTime < this.startCtxTime) {
+    if (this.audioCtx.currentTime < this.startCtxTime - this._leadIn) {
       this._clockOffset = null;
       return;
     }
@@ -133,13 +147,13 @@ export class GameEngine {
     const elapsed = Math.max(0, now - this._clockUpdatedAt);
     this._clockUpdatedAt = now;
     this._followLatency(now, elapsed);
-    const offset = this._rawSongTime() - now;
-    if (this._clockOffset === null || Math.abs(offset - this._clockOffset) > CLOCK_SNAP_SECONDS) {
+    const offset = this._rawSongTime() - now * this.speed;
+    if (this._clockOffset === null || Math.abs(offset - this._clockOffset) > CLOCK_SNAP_SECONDS * this.speed) {
       this._clockOffset = offset;
       return;
     }
     const error = offset - this._clockOffset;
-    const lean = CLOCK_MAX_LEAN * elapsed;
+    const lean = CLOCK_MAX_LEAN * elapsed * this.speed;
     this._clockOffset += Math.max(-lean, Math.min(lean, error * (1 - Math.exp(-elapsed / CLOCK_SMOOTHING_SECONDS))));
   }
   _holdLatency() {
@@ -166,23 +180,55 @@ export class GameEngine {
   }
   get chartTime() { return this.songTime - this.chartTimeOffset; }
 
+  // Chart time at another instant, for judging input timestamps (see lib/play/clock.js).
+  // Note times from YARG's loader are tempo-map times with no song offset, i.e. the same timeline as chartTime
+  // (the .chart `Offset` is applied here, through chartOffset, to the audio side only).
+  // The audio being heard at context time `heardCtx` (seconds): an AudioContext.getOutputTimestamp().contextTime,
+  // which is already past the output latency, so no latency is subtracted here (chartTime does that through _sync).
+  chartTimeAtOutputTime(heardCtx) {
+    return Math.max(-this._leadIn, heardCtx - this.startCtxTime) * this.speed + this.playOffset - this.chartOffset - this.chartTimeOffset;
+  }
+  // The same at a performance.now() timestamp in ms, on the smoothed line the highway itself is drawn from.
+  chartTimeAtPerformanceTime(perfMs) {
+    if (!this.running || !this.audioCtx) return this.chartTime;
+    if (this._clockOffset !== null) return (perfMs / 1000) * this.speed + this._clockOffset - this.chartTimeOffset;
+    return this.chartTime;
+  }
+
+  // `offset` below zero (only from a lead-in, see seekLeadIn) starts the audio that much later, from its start.
   _startSource(offset) {
     if (!this.buffer || !this.audioCtx) return;
-    const startAt = this.audioCtx.currentTime + 0.1;
+    this._leadIn = Math.max(0, -offset) / this.speed;
+    const startAt = this.audioCtx.currentTime + 0.1 + this._leadIn;
     this._startVoice(startAt, Math.max(0, offset));
     this.startCtxTime = startAt;
     this.playOffset = Math.max(0, offset);
     this._clockOffset = null;
   }
   // What's heard from `offset` (seconds of the loaded audio's timeline) at
-  // context time `at`: the buffer, or the live stem stream in its place.
+  // context time `at`: the buffer, or the live stem stream in its place. At
+  // another speed either one is made a chunk at a time, stretched.
   _startVoice(at, offset) {
     const ctx = this.audioCtx;
     this.sourceFade = ctx.createGain();
     this.sourceFade.connect(this.gainNode || ctx.destination);
-    if (this.stream) {
-      const start = Math.round(offset * this.stream.rate);
-      this.voice = { fade: this.sourceFade, nodes: [], at, start, next: start, stream: this.stream.open(start), rate: this.stream.rate };
+    const stream = this.stream || (this.speed !== 1 && this.buffer ? bufferStream(this.buffer) : null);
+    if (stream) {
+      // Stretched, the sound is opened a little early to land in time.
+      const wanted = Math.round(offset * stream.rate);
+      const start = this.speed === 1 ? wanted : Math.max(0, wanted - stretchLead(this.speed, stream.rate));
+      const opened = stream.open(start);
+      if (wanted >= opened.total) {
+        this.sourceFade.disconnect();
+        this.sourceFade = null;
+        this.voice = null;
+        return false;
+      }
+      // Counted in samples heard from `at` on.
+      const heard = this.speed === 1
+        ? { total: opened.total - start, render: (count) => opened.render(count) }
+        : stretchOpened(opened, start, this.speed, stream.rate);
+      this.voice = { fade: this.sourceFade, nodes: [], at, next: 0, stream: heard, rate: stream.rate };
       this.source = null;
       this._pumpStream();
       this._startStreamTimer();
@@ -239,10 +285,10 @@ export class GameEngine {
     const ctx = this.audioCtx;
     const ahead = typeof document !== "undefined" && document.hidden ? STREAM_AHEAD_HIDDEN_SECONDS : STREAM_AHEAD_SECONDS;
     const heard = Math.max(0, ctx.currentTime - voice.at);
-    const until = Math.min(voice.stream.total, voice.start + Math.round((heard + ahead) * voice.rate));
+    const until = Math.min(voice.stream.total, Math.round((heard + ahead) * voice.rate));
     const budget = typeof document !== "undefined" && document.hidden ? Infinity : 1;
     for (let made = 0; voice.next < until; made += 1) {
-      if (made >= budget && voice.at + (voice.next - voice.start) / voice.rate - ctx.currentTime > STREAM_LOW_SECONDS) break;
+      if (made >= budget && voice.at + voice.next / voice.rate - ctx.currentTime > STREAM_LOW_SECONDS) break;
       const count = Math.min(STREAM_CHUNK, voice.stream.total - voice.next);
       const { left, right } = voice.stream.render(count);
       const buffer = ctx.createBuffer(2, count, voice.rate);
@@ -251,7 +297,7 @@ export class GameEngine {
       const node = ctx.createBufferSource();
       node.buffer = buffer;
       node.connect(voice.fade);
-      const when = voice.at + (voice.next - voice.start) / voice.rate;
+      const when = voice.at + voice.next / voice.rate;
       // Late (a stalled timer): skip into the chunk so it stays in time.
       const late = ctx.currentTime - when;
       if (late > 0) node.start(ctx.currentTime, late);
@@ -297,19 +343,53 @@ export class GameEngine {
     if (!this.running || !this.sourceFade || !this.audioCtx) return;
     const ctx = this.audioCtx;
     const at = Math.max(ctx.currentTime + SWAP_AHEAD_SECONDS, this.startCtxTime);
-    const offset = at - this.startCtxTime + this.playOffset;
+    const offset = (at - this.startCtxTime) * this.speed + this.playOffset;
     this._endVoice(at);
     if (!this._startVoice(at, offset)) return;
     this.sourceFade.gain.setValueAtTime(0, at);
     this.sourceFade.gain.linearRampToValueAtTime(1, at + SWAP_FADE_SECONDS);
-    if (!this.stream) this._stopStreamTimer();
+    if (!this.voice) this._stopStreamTimer();
+  }
+  // Plays on at `speed` times real speed, at the same pitch. While playing
+  // the new speed comes in where the old one is, crossfaded.
+  setSpeed(speed) {
+    const next = Math.max(SPEED_MIN, Math.min(SPEED_MAX, Number(speed) || 1));
+    if (next === this.speed) return;
+    if (!this.running || !this.audioCtx || this.audioCtx.currentTime < this.startCtxTime) {
+      if (this.running) {
+        // Not heard yet: start again from the same place at the new speed.
+        const at = this.songTime;
+        this._haltLoop();
+        this.speed = next;
+        this.pausedSongTime = at;
+        this.play();
+        return;
+      }
+      this.speed = next;
+      return;
+    }
+    const ctx = this.audioCtx;
+    const at = ctx.currentTime + SWAP_AHEAD_SECONDS;
+    const offset = (at - this.startCtxTime) * this.speed + this.playOffset;
+    this._endVoice(at);
+    this.speed = next;
+    this.startCtxTime = at;
+    this.playOffset = offset;
+    this._leadIn = 0;
+    this._clockOffset = null;
+    if (!this._startVoice(at, offset)) return;
+    this.sourceFade.gain.setValueAtTime(0, at);
+    this.sourceFade.gain.linearRampToValueAtTime(1, at + SWAP_FADE_SECONDS);
+    if (!this.voice) this._stopStreamTimer();
   }
   async play() {
     if (!this.buffer || this.running) return;
     if (this.audioCtx.state === "suspended") await this.audioCtx.resume();
     if (this.pausedSongTime >= this.duration) this.seek(0);
     this._holdLatency();
-    this._startSource(Math.min(Math.max(0, this.pausedSongTime - this._sync), this.duration));
+    // A playhead below zero (a lead-in, also one paused part way) plays that much silence first.
+    const offset = this.pausedSongTime - this._sync;
+    this._startSource(Math.min(this.pausedSongTime < 0 ? offset : Math.max(0, offset), this.duration));
     this.paused = false;
     this.running = true;
     this.rafId = requestAnimationFrame(this._tick);
@@ -335,6 +415,17 @@ export class GameEngine {
     this._emitProgress(true);
   }
 
+  // Play mode: like seek, but `globalTime` may be below zero (before the song's start), so a chart whose notes
+  // come right away still scrolls in before the first one. Play then waits that long, silent, before the audio.
+  seekLeadIn(globalTime) {
+    const t = Number(globalTime) || 0;
+    if (t >= 0 || this.running) return this.seek(t);
+    this.pausedSongTime = t;
+    this._rearmNotes(t - this.chartTimeOffset);
+    this.renderer.draw(t - this.chartTimeOffset);
+    this._emitProgress(true);
+  }
+
   _rearmNotes(chartTime, clearEffects = true) {
     if (clearEffects) this.renderer.clearEffects?.();
     this._nextNote = 0;
@@ -349,6 +440,7 @@ export class GameEngine {
     }
   }
   _advanceVisualNotes(chartTime) {
+    if (this.playMode) return;
     // Tracks are time sorted. Only visit newly crossed notes each frame.
     while (this._nextNote < this.notes.length) {
       const note = this.notes[this._nextNote];
@@ -367,6 +459,7 @@ export class GameEngine {
     this.paused = false;
     this.pausedSongTime = 0;
     this.playOffset = 0;
+    this._leadIn = 0;
     this._rearmNotes(0);
   }
   _haltLoop() {
@@ -389,6 +482,7 @@ export class GameEngine {
     this._updateClock();
     const t = this.songTime;
     try {
+      this.onFrame?.(this.chartTime);
       this._advanceVisualNotes(this.chartTime);
       this.renderer.draw(this.chartTime);
       this._emitProgress(false);
