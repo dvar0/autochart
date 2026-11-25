@@ -55,8 +55,8 @@ export function useNudge() {
 // The bar above an editor's roll, the same in every part: transport, song
 // map, view controls and history. `loop`, `zoom` and `help` carry each
 // editor's own titles and handlers; `before` and `children` add controls at
-// the start and end of the view controls.
-export function EditToolbar({ playing, onPlay, playDisabled, loop, time, map, duration, before, zoom, help, history, children }) {
+// the start and end of the view controls, `afterLoop` one beside Loop.
+export function EditToolbar({ playing, onPlay, playDisabled, loop, afterLoop, time, map, duration, before, zoom, help, history, children }) {
   return (
     <div className="edit-toolbar">
       <div className="edit-transport">
@@ -72,6 +72,7 @@ export function EditToolbar({ playing, onPlay, playDisabled, loop, time, map, du
         >
           <I.loop aria-hidden="true" /> {loop.label}
         </button>
+        {afterLoop}
         <span className="transport-time">{fmtTime(time)}</span>
       </div>
       <div className="edit-map">

@@ -4,17 +4,19 @@ import { coverArtSeed } from "../../lib/coverArt/render.js";
 import useGenerateProject from "./useGenerateProject.js";
 import useParts from "./parts.jsx";
 import { PART_BY_ID } from "../../data/modelFamilies.js";
-import { PartEditRail, PartEditTimeline } from "./DrumStage.jsx";
-import { FINAL_SLOT_ORDER, getVersionDifficulty } from "../../services/finalChart.js";
+import { DIFF } from "../../data/difficultyMetadata.js";
+import { pickPartTake } from "./partTakes.js";
 import ProjectBar, { useSettledSeed } from "./ProjectBar.jsx";
 import PreviewStage from "./PreviewStage.jsx";
 import TakesDeck from "./TakesDeck.jsx";
 import Console from "./Console.jsx";
 import MoreSettings from "./MoreSettings.jsx";
 import { LyricSetSheet } from "./vocals/LyricSets.jsx";
+import { LyricsFindSheet } from "./vocals/LyricsFind.jsx";
 import EditTimeline from "./edit/EditTimeline.jsx";
 import EditInspector from "./edit/EditInspector.jsx";
 import useEditWorkspace from "./edit/useEditWorkspace.js";
+import useRollPartEditor from "./edit/useRollPartEditor.js";
 import useVocalEditor from "./vocals/useVocalEditor.js";
 import { LyricsSheet, VocalEditRail, VocalEditTimeline } from "./vocals/VocalEdit.jsx";
 import useDrumEditor from "./drums/useDrumEditor.js";
@@ -38,7 +40,15 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
   const parts = useParts(project);
   // The drums editor has its own keys, so guitar's step aside on that part.
   const { editor, guitarKeys, stageEdit } = PART_BY_ID[parts.part];
-  const ws = useEditWorkspace(project, highwayRef, { visible: active, keys: guitarKeys, stage: stageEdit });
+  // Bass is edited by the guitar editor, over its own take: its session
+  // stands in for the guitar's under the same tabs.
+  const rollEditing = active && editor === "roll" && project.workTab !== "generate";
+  const rollEd = useRollPartEditor("bass", parts.bass, parts.editDifficulty, rollEditing);
+  // A part's take plays on the song itself, with no lead-in, as on the stage.
+  const editProject = editor === "roll"
+    ? { ...project, ...rollEd, audioLeadInSeconds: 0, track: rollEd.editor.previewTrack }
+    : project;
+  const ws = useEditWorkspace(editProject, highwayRef, { visible: active, keys: guitarKeys, stage: stageEdit });
   const vocalEditing = active && editor === "vocals" && project.workTab === "edit";
   const vocalEd = useVocalEditor(project, parts, highwayRef, vocalEditing);
   const drumEditing = active && editor === "drums" && project.workTab !== "generate";
@@ -107,13 +117,13 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
   }
 
   const editing = project.workTab !== "generate";
-  // Drums or bass on Inpaint or Edit show a still piano roll of the take
-  // picked for the difficulty being edited.
-  const other = parts.other;
-  const partTake = other?.takes.find((take) => take.id === other.selectedId) || null;
-  const partDifficulty = partTake
-    ? FINAL_SLOT_ORDER.find((difficulty) => other.slots[difficulty] === partTake.id) || getVersionDifficulty(partTake)
-    : parts.editDifficulty;
+  const rollPick = pickPartTake(parts.bass, parts.editDifficulty);
+  const bassMissing = editor === "roll" && !rollPick.take && (
+    <p className="drum-edit-empty">
+      <b>{t("No {difficulty} bass take yet", { difficulty: DIFF[rollPick.difficulty]?.name || rollPick.difficulty })}</b>
+      <span>{t("Make one on the Generate tab, or pick another difficulty.")}</span>
+    </p>
+  );
   return (
     <div className="ac-body">
       <div className="main" style={{ padding: 0 }}>
@@ -131,15 +141,10 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
               <DrumEditTimeline project={project} ed={drumEd} highwayRef={highwayRef} active={drumEditing} />
               <DrumEditRail project={project} ed={drumEd} />
             </>
-          ) : editing && other ? (
-            <>
-              <PartEditTimeline take={partTake} difficulty={partDifficulty} />
-              <PartEditRail part={other.id} project={project} take={partTake} difficulty={partDifficulty} />
-            </>
           ) : editing ? (
             <>
-              <EditTimeline project={project} ws={ws} />
-              <EditInspector project={project} ws={ws} />
+              <EditTimeline project={editProject} ws={ws} empty={bassMissing} />
+              <EditInspector project={editProject} ws={ws} part={parts.part} />
             </>
           ) : (
             <>
@@ -148,6 +153,9 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
               {project.hasMedia && project.advancedSettingsOpen && <MoreSettings project={project} />}
               {project.hasMedia && editor === "vocals" && parts.lyrics.editing && (
                 <LyricSetSheet key={parts.lyrics.editingId} lyrics={parts.lyrics} />
+              )}
+              {project.hasMedia && editor === "vocals" && parts.lyrics.finding && (
+                <LyricsFindSheet lyrics={parts.lyrics} project={project} />
               )}
             </>
           )}

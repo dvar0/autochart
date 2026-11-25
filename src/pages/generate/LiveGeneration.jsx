@@ -225,7 +225,15 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
     chartOffset: Number(shownTrack?.song?.offset) || 0,
     enabled: !isLive,
   });
-  const takeAudio = partTrack ? project.songBytes || project.audioBuffer : project.audioBuffer;
+  // A writer's board covers the highway for the whole run. The highway stays
+  // mounted under it on the audio the new take plays with, so the song is
+  // decoded by the time the take arrives and the board fades straight into it.
+  const underBoard = isLive && writer && !livePlaying && !download;
+  const liveHighway = isLive && !underBoard;
+  // A part's take plays over the song itself, with no lead-in.
+  const onSong = Boolean(partTrack) || (underBoard && runPart !== "guitar");
+  const takeAudio = onSong ? project.songBytes || project.audioBuffer : project.audioBuffer;
+  const takeLead = onSong ? 0 : Number(project.audioLeadInSeconds) || 0;
 
   // Retain the transport while replacement audio loads, but stop it once the
   // cache read fails: the previous buffer may belong to a different timeline.
@@ -240,20 +248,21 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
   return (
     <div className={isLive ? "live-gen-stage" : "single-chart-shell"}>
       <div className={isLive ? "live-stage-board" : "single-chart-shell"}>
-        {!isLive || (phase === "notes" && !(writer && !livePlaying)) ? (
+        {!isLive || underBoard || phase === "notes" ? (
           <>
             <HighwayPreview
               ref={highwayRef}
-              track={shownTrack}
-              audioBuffer={isLive ? liveAudioBuffer : takeAudio}
+              track={underBoard ? null : shownTrack}
+              instrument={underBoard ? runPart : ""}
+              audioBuffer={liveHighway ? liveAudioBuffer : takeAudio}
               audioStream={isLive ? null : stems.audioStream}
-              audioLeadInSeconds={isLive ? liveAudioLead : partTrack ? 0 : project.audioLeadInSeconds}
-              videoOffset={isLive ? liveAudioLead : partTrack ? 0 : project.activeVideoOffset}
+              audioLeadInSeconds={liveHighway ? liveAudioLead : takeLead}
+              videoOffset={liveHighway ? liveAudioLead : onSong ? 0 : project.activeVideoOffset}
               background={project.background}
-              className={isLive ? "live-stage-highway" : "single-preview"}
+              className={underBoard ? "live-stage-highway is-under-board" : isLive ? "live-stage-highway" : "single-preview"}
               initialTime={resume?.time || 0}
               playOnReady={(isLive && livePlaying) || Boolean(resume?.playing)}
-              followTime={isLive && !livePlaying ? liveFollowTime(live) : null}
+              followTime={liveHighway && !livePlaying ? liveFollowTime(live) : null}
               // compareOffset only applies once the user enters interactive
               // playback; chase-cam follow stays in the chart's own padded
               // timeline (offset 0) so the streamed notes line up with the
@@ -276,7 +285,7 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
                   : stemSlot ? createPortal(<><StageSpeed speed={speed} onChange={setSpeed} /><StageStemChips inline stems={stems} highwayRef={highwayRef} /></>, stemSlot) : null
               )}
             />
-            {isLive && !livePlaying && (
+            {isLive && !livePlaying && !writer && (
               <button
                 type="button"
                 className="live-play-affordance"

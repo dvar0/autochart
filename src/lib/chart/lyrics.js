@@ -12,6 +12,7 @@
 
 import { buildTempoMap } from "./tempoMap.js";
 import { getLyricFlags, LyricSymbolFlags, stripForLyrics } from "../play/yarg/chart/tracks/lyrics/lyricSymbols.js";
+import { isJapaneseText, syllabifyRomaji } from "../../../shared/jaLyrics.js";
 
 const PITCH_MIN = 36;
 const PITCH_MAX = 84;
@@ -100,9 +101,10 @@ function countMatches(text, re) {
   return (text.match(re) || []).length;
 }
 
-// English, Spanish or Portuguese, from accents and common words. A guess; the
-// person can pick the language.
+// English, Spanish, Portuguese or Japanese, from the writing and common
+// words. Japanese is kana or kanji. A guess; the person can pick the language.
 export function guessLanguage(text) {
+  if (isJapaneseText(text)) return "ja";
   const t = String(text ?? "").toLowerCase();
   const score = { en: 0, es: 0, pt: 0 };
   score.es += 3 * countMatches(t, /[ñ¿¡]/g);
@@ -300,6 +302,7 @@ function breakPoints(cells, lang) {
 // A word in syllables, with its letters, case and punctuation kept: the pieces
 // join back into the word.
 export function syllabify(word, lang = "en") {
+  if (lang === "ja") return syllabifyRomaji(word);
   const w = String(word ?? "");
   const L = [...w.matchAll(/\p{L}\p{M}*/gu)].map(letterInfo);
   if (L.length < 2) return [w];
@@ -315,15 +318,24 @@ export function syllabify(word, lang = "en") {
   return out.length ? out : [w];
 }
 
-// A sung line as Rock Band syllables: "Esperando y" -> ["Es-","pe-","ran-","do","y"].
-// A hyphenated word keeps its hyphen ("self=", "made" shows as "self-made").
-export function lineSyllables(text, lang = guessLanguage(text)) {
+// A line's words, each as the parts its hyphens split it into:
+// "Could a self-made" -> [["Could"], ["a"], ["self", "made"]].
+function wordParts(text) {
   const out = [];
   const spaced = String(text ?? "").replace(/[‐-―]/g, (ch) => (ch === "‐" || ch === "‑" ? "-" : " "));
   for (const token of spaced.split(/\s+/)) {
     const clean = token.replace(RB_SYMBOLS, "").replace(/^-+|-+$/g, "");
     if (!/[\p{L}\p{N}]/u.test(clean)) continue;
-    const parts = clean.split(/-+/).filter(Boolean);
+    out.push(clean.split(/-+/).filter(Boolean));
+  }
+  return out;
+}
+
+// A sung line as Rock Band syllables: "Esperando y" -> ["Es-","pe-","ran-","do","y"].
+// A hyphenated word keeps its hyphen ("self=", "made" shows as "self-made").
+export function lineSyllables(text, lang = guessLanguage(text)) {
+  const out = [];
+  for (const parts of wordParts(text)) {
     parts.forEach((part, p) => {
       const syl = syllabify(part, lang);
       syl.forEach((piece, k) => {
@@ -683,12 +695,49 @@ function fitPhrase(notes, range, syllables, resolution, keepSlide = null) {
   return true;
 }
 
-function readLines(text, lang) {
+// When the line's words are still the converted morphemes, use the syllables
+// that conversion stored. A word that was edited falls through to the parser.
+function lineFromReadings(text, lang, readings, cursor) {
+  if (lang !== "ja" || !Array.isArray(readings) || cursor == null) return null;
+  let index = cursor;
+  const groups = [];
+  for (const parts of wordParts(text)) {
+    const syllables = [];
+    for (const part of parts) {
+      const reading = readings[index];
+      const letters = (value) => String(value ?? "").toLowerCase().replace(/[^a-z0-9']/g, "");
+      if (!reading || letters(reading.romaji) !== letters(part)) return null;
+      syllables.push(reading.syllables?.length ? reading.syllables : [part]);
+      index += 1;
+    }
+    groups.push(syllables);
+  }
+  return { groups, cursor: index };
+}
+
+function readLines(text, lang, readings = null) {
   const parsed = parseLyrics(text);
   const useLang = lang || guessLanguage(parsed.lines.map((l) => l.text).join(" "));
-  const lyricLines = parsed.lines
-    .map((l) => ({ ...l, syl: lineSyllables(l.text, useLang) }))
-    .filter((l) => l.syl.length);
+  let cursor = 0;
+  const lyricLines = parsed.lines.map((line) => {
+    const stored = lineFromReadings(line.text, useLang, readings, cursor);
+    if (stored) {
+      cursor = stored.cursor;
+      const syl = [];
+      stored.groups.forEach((parts) => {
+        parts.forEach((group, part) => {
+          group.forEach((piece, k) => {
+            const last = k === group.length - 1;
+            if (!last) syl.push(`${piece}-`);
+            else if (part < parts.length - 1) syl.push(`${piece}=`);
+            else syl.push(piece);
+          });
+        });
+      });
+      return { ...line, syl };
+    }
+    return { ...line, syl: lineSyllables(line.text, useLang) };
+  }).filter((line) => line.syl.length);
   return { timed: parsed.timed, lang: useLang, lyricLines };
 }
 
@@ -728,14 +777,85 @@ function fitOnto(vocals, notes, ranges, lyricLines, timed, keepSlide = null) {
 
 // Fit pasted lyrics (plain or LRC) onto the take. `flagged` lists the phrases
 // that needed a guess, or whose note count didn't match.
-export function fitLyrics(vocals, text, { lang } = {}) {
-  const { timed, lang: useLang, lyricLines } = readLines(text, lang);
+export function fitLyrics(vocals, text, { lang, readings = null } = {}) {
+  const { timed, lang: useLang, lyricLines } = readLines(text, lang, readings);
   const ctx = context(vocals);
   if (!ctx || !ctx.ranges.length || !lyricLines.length) {
     return { vocals, lang: useLang, lines: lyricLines.length, flagged: [] };
   }
   const flagged = fitOnto(vocals, ctx.notes, ctx.ranges, lyricLines, timed);
   return { vocals: finish(vocals, ctx), lang: useLang, lines: lyricLines.length, flagged };
+}
+
+// One line's words as plain text, syllables of a word joined with hyphens:
+// "Could I hit up your re-ply". Slides follow their syllable, so they don't show.
+export function lineWords(vocals, phraseIndex) {
+  const ctx = context(vocals);
+  const r = ctx?.ranges[phraseIndex];
+  if (!r) return "";
+  let out = "";
+  for (let i = r.first; i <= r.last; i += 1) {
+    const raw = lyricOf(ctx.notes[i]);
+    if (isSlide(raw)) continue;
+    for (const piece of raw.split("§")) {
+      const flags = getLyricFlags(piece);
+      if (flags & LyricSymbolFlags.HarmonyHidden) continue;
+      const text = stripForLyrics(piece).trim().replace(/-+$/, "");
+      if (!text) continue;
+      out += text + (flags & JOIN_FLAGS ? "-" : " ");
+    }
+  }
+  return out.replace(/[- ]+$/, "");
+}
+
+// Syllables for a line typed as text. A word with hyphens splits exactly
+// there; a word without is cut by the language's rules only when `split`.
+function typedSyllables(words, lang, split) {
+  const out = [];
+  for (const parts of words) {
+    const pieces = parts.length === 1 && split ? syllabify(parts[0], lang) : parts;
+    pieces.forEach((piece, k) => out.push(k < pieces.length - 1 ? `${piece}-` : piece));
+  }
+  return out;
+}
+
+// Put a line's words, typed as text, on that line's notes. Hyphens mark the
+// syllables of a word; a word without any stays whole, unless the line has
+// more notes than syllables and cutting its words gets closer to them. The
+// words are the person's, so guesses on the line are cleared; `mismatch` says
+// the counts still don't match (the notes the fitter had to guess are marked).
+export function fitLine(vocals, phraseIndex, text, { lang } = {}) {
+  const ctx = context(vocals);
+  const r = ctx?.ranges[phraseIndex];
+  const same = { vocals, mismatch: false };
+  const collapse = (value) => String(value ?? "").trim().replace(/\s+/g, " ");
+  if (!r || collapse(text) === collapse(lineWords(vocals, phraseIndex))) return same;
+  const words = wordParts(text);
+  const useLang = lang || guessLanguage(String(text));
+  const { notes } = ctx;
+  let nonSlide = 0;
+  for (let i = r.first; i <= r.last; i += 1) if (!isSlide(lyricOf(notes[i]))) nonSlide += 1;
+  const exact = typedSyllables(words, useLang, false);
+  const cut = typedSyllables(words, useLang, true);
+  let syllables = exact;
+  if (exact.length !== nonSlide && Math.abs(cut.length - nonSlide) < Math.abs(exact.length - nonSlide)) syllables = cut;
+  // Slides stay unless there are more syllables than notes to hold them.
+  if (syllables.length <= nonSlide) {
+    for (let i = r.first; i <= r.last; i += 1) if (isSlide(lyricOf(notes[i]))) put(notes[i], "+");
+  }
+  const old = ctx.original.map(lyricOf);
+  const mismatch = fitPhrase(notes, r, syllables, vocals.resolution || 192);
+  // A hyphen the take showed ("self=") or a join into the next line stays.
+  let last = -1;
+  for (let i = r.first; i <= r.last; i += 1) {
+    const now = lyricOf(notes[i]);
+    if (/=$/.test(old[i]) && /-$/.test(now) && plain(old[i]) === plain(now)) put(notes[i], old[i], notes[i][4] === 1);
+    if (!isSlide(now) && hasWord(now)) last = i;
+  }
+  if (last >= 0 && JOIN_FLAGS & getLyricFlags(old[last]) && !(JOIN_FLAGS & getLyricFlags(lyricOf(notes[last])))) {
+    put(notes[last], lyricOf(notes[last]) + (/=$/.test(old[last]) ? "=" : "-"), notes[last][4] === 1);
+  }
+  return { vocals: finish(vocals, ctx), mismatch };
 }
 
 // Letters only, for matching what's on the notes against the lyrics.
@@ -772,8 +892,8 @@ function usedSyllables(syllables, done) {
 // lines after it follow. `slideTicks` (the ticks of the slides the take was
 // made with) opens up the slides edits left behind; the picked note always
 // gets a word.
-export function fitRest(vocals, text, noteIndex, { lang, slideTicks = null } = {}) {
-  const { timed, lang: useLang, lyricLines } = readLines(text, lang);
+export function fitRest(vocals, text, noteIndex, { lang, slideTicks = null, readings = null } = {}) {
+  const { timed, lang: useLang, lyricLines } = readLines(text, lang, readings);
   const ctx = context(vocals);
   const r = ctx && rangeAt(ctx.ranges, noteIndex);
   if (!r || !lyricLines.length) return { vocals, lang: useLang, flagged: [] };
@@ -958,6 +1078,21 @@ export function setLyric(vocals, noteIndex, raw) {
   return finish(vocals, ctx);
 }
 
+// Backspace at the start of a syllable: the word gap before it goes, so the
+// note before runs into this one ("a" and "b" become "a-" and "b"). A note
+// before that already runs on, holds a slide, has no word, or is on another
+// line is left as it is.
+export function joinBack(vocals, noteIndex) {
+  const ctx = context(vocals);
+  const r = ctx && rangeAt(ctx.ranges, noteIndex);
+  if (!r || noteIndex <= r.first) return vocals;
+  const prev = lyricOf(ctx.notes[noteIndex - 1]);
+  if (isSlide(prev) || !hasWord(prev) || getLyricFlags(prev) & JOIN_FLAGS) return vocals;
+  // The join mark goes before any talky mark at the end ("hey#" -> "hey-#").
+  const mark = prev.search(/[#^*]*$/);
+  return setLyric(vocals, noteIndex - 1, `${prev.slice(0, mark)}-${prev.slice(mark)}`);
+}
+
 export function setTalky(vocals, noteIndex, on) {
   const ctx = context(vocals);
   if (!ctx || noteIndex < 0 || noteIndex >= ctx.notes.length) return vocals;
@@ -1074,28 +1209,26 @@ function joinInto(notes, r, noteIndex) {
 }
 
 // The next note slides on from this one: it holds this note's syllable
-// ("+") and starts right where this one ends. A word it had moves on with
-// the rest of the line, as in joinInto.
+// ("+"). The gap between them stays, as the glide. A word it had moves on
+// with the rest of the line, as in joinInto.
 function slideInto(notes, r, noteIndex) {
-  const a = notes[noteIndex];
   const b = notes[noteIndex + 1];
   const lb = lyricOf(b);
-  if (b[0] > a[0] + a[1]) a[1] = b[0] - a[0];
   if (!isFree(lb)) moveOn(notes, r, noteIndex);
   put(b, "+");
 }
 
 // Two notes into one. At the same pitch: one note, running on to the end of
 // the next. At another pitch: a slide, the voice gliding from this note to
-// the next on one syllable. A slide already joined to this note (no gap, not
-// a guess) is part of it, so the join goes on to the note after the slide.
+// the next on one syllable. A slide already joined to this note (not a
+// guess) is part of it, so the join goes on to the note after the slide.
 export function joinNext(vocals, noteIndex) {
   const ctx = context(vocals);
   const r = ctx && rangeAt(ctx.ranges, noteIndex);
   if (!r) return vocals;
   const { notes } = ctx;
   let k = noteIndex;
-  const joined = (x, y) => isSlide(lyricOf(y)) && !y[4] && y[2] !== x[2] && y[0] <= x[0] + x[1];
+  const joined = (x, y) => isSlide(lyricOf(y)) && !y[4] && y[2] !== x[2];
   while (k < r.last && joined(notes[k], notes[k + 1])) k += 1;
   if (k >= r.last) return vocals;
   const a = notes[k];
@@ -1153,6 +1286,93 @@ export function placeNote(vocals, tick, length, pitch) {
   }
   const phrases = marks;
   return { vocals: { ...vocals, lines: vocals.lines.map((line, i) => (i === ctx.li ? { ...line, notes, phrases } : line)) }, index };
+}
+
+// A stroke drawn on the roll, as the pitch under the pointer at each grid
+// step from `tick`, into the notes of its syllable. A pitch held for `hold`
+// ticks is a note, and so are the first, the last, and where the stroke
+// turns back (two semitones or more from the note before). Pitches only
+// passed through are left out: the gap they leave is the glide. Returns
+// [{ tick, length, pitch }] for placeStroke.
+export function strokeSegments(cells, tick, grid, hold) {
+  const runs = [];
+  cells.forEach((pitch, i) => {
+    const last = runs[runs.length - 1];
+    if (last?.pitch === pitch) last.count += 1;
+    else runs.push({ pitch, from: i, count: 1 });
+  });
+  const kept = [];
+  runs.forEach((run, i) => {
+    const before = kept[kept.length - 1];
+    const prev = runs[i - 1];
+    const next = runs[i + 1];
+    const turns = prev && next &&
+      Math.sign(run.pitch - prev.pitch) !== Math.sign(next.pitch - run.pitch) &&
+      Math.abs(run.pitch - before.pitch) >= 2;
+    if (before && next && run.count * grid < hold && !turns) return;
+    if (before?.pitch === run.pitch) before.count = run.from + run.count - before.from;
+    else kept.push({ ...run });
+  });
+  return kept.map((run) => ({ tick: tick + run.from * grid, length: run.count * grid, pitch: run.pitch }));
+}
+
+// One stroke drawn on the roll: `segments` ([{ tick, length, pitch }], in
+// order) become one syllable. The first note has no word yet and fits in as
+// placeNote has it; every later one is a slide. A gap between two segments is
+// where the voice glides from one pitch to the next. The stroke stops where
+// it runs into a note, and its slides stay in the first note's line. Returns
+// the vocals and the first note's index (-1 when nothing was added).
+export function placeStroke(vocals, segments) {
+  const total = segments.reduce((sum, seg) => sum + seg.length, 0);
+  if (!segments.length || total < minNoteTicks(vocals)) return { vocals, index: -1 };
+  const first = placeNote(vocals, segments[0].tick, segments[0].length, segments[0].pitch);
+  if (first.index < 0 || segments.length < 2) return first;
+  const ctx = context(first.vocals);
+  const { notes } = ctx;
+  const shortest = minNoteTicks(vocals);
+  let at = first.index;
+  for (const seg of segments.slice(1)) {
+    const prev = notes[at];
+    const next = notes[at + 1];
+    const start = Math.max(Math.round(seg.tick), prev[0] + prev[1]);
+    const len = Math.min(Math.max(shortest, Math.round(seg.length)), next ? next[0] - start : Infinity);
+    if (len < shortest) break;
+    notes.splice(at + 1, 0, [start, len, Math.min(PITCH_MAX, Math.max(PITCH_MIN, Math.round(seg.pitch))), "+"]);
+    at += 1;
+  }
+  const marks = marksOf(ctx.line);
+  const head = notes[first.index][0];
+  const own = marks.findIndex(([tick, length]) => head >= tick && head < tick + length);
+  if (own >= 0) {
+    const last = notes[at];
+    const limit = marks[own + 1] ? marks[own + 1][0] : Infinity;
+    marks[own][1] = Math.max(marks[own][1], Math.min(limit, last[0] + last[1]) - marks[own][0]);
+  }
+  const out = withNotes(first.vocals, ctx.li, notes);
+  if (own >= 0) out.lines[ctx.li] = { ...out.lines[ctx.li], phrases: marks };
+  return { vocals: out, index: first.index };
+}
+
+// The opposite of joining. A slide note becomes a syllable of its own (no
+// word yet, nothing moves). Any other note is cut in two at `tick` (when
+// both halves keep the shortest note length): the first half keeps the word,
+// the second is a new syllable with none. Returns the vocals and the index
+// of the new syllable (-1 when nothing was cut).
+export function cutNote(vocals, noteIndex, tick) {
+  const ctx = context(vocals);
+  const note = ctx?.notes[noteIndex];
+  if (!note) return { vocals, index: -1 };
+  if (isSlide(lyricOf(note))) {
+    put(note, "");
+    return { vocals: finish(vocals, ctx), index: noteIndex };
+  }
+  const shortest = minNoteTicks(vocals);
+  const at = Math.round(tick);
+  if (at - note[0] < shortest || note[0] + note[1] - at < shortest) return { vocals, index: -1 };
+  const end = note[0] + note[1];
+  note[1] = at - note[0];
+  ctx.notes.splice(noteIndex + 1, 0, [at, end - at, note[2], ""]);
+  return { vocals: withNotes(vocals, ctx.li, ctx.notes), index: noteIndex + 1 };
 }
 
 // A note nobody sings (a synth the model took for a voice) goes. Its word

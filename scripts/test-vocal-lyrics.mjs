@@ -7,12 +7,21 @@
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import {
   parseLyrics, guessLanguage, syllabify, lineSyllables, phraseRanges, fitLyrics, lyricsText,
   setLyric, pushWords, deleteNote, placeNote, splitWord, pullWords, mergeNext, splitNote, setHold, setTalky, setPitch, clearGuesses, lineIssues,
-  setTiming, timingBounds, joinNext, fitRest, stretchNote, stretchBounds,
+  setTiming, timingBounds, joinNext, placeStroke, strokeSegments, cutNote, fitRest, stretchNote, stretchBounds,
+  lineWords, fitLine, joinBack,
 } from "../src/lib/chart/lyrics.js";
 import { buildVocalTrack } from "../src/lib/chart/vocals.js";
+import {
+  readingSyllables, syllabifyRomaji, syllableToKana, convertLyricText, applyLyricScript, isJapaneseText,
+} from "../shared/jaLyrics.js";
+import { exportNotesFile } from "../shared/vocalsExport.js";
+import { LM_PROMPT_LANGUAGE } from "../engine/lib/onnx/vocalLm.mjs";
+
+const require = createRequire(import.meta.url);
 
 let checks = 0;
 const eq = (actual, expected, label) => {
@@ -112,6 +121,88 @@ eq(lineSyllables("self-made — ok", "en"), ["self=", "made", "ok"], "hyphenated
 eq(lineSyllables("hey# +me", "en"), ["hey", "me"], "symbols are stripped from typed words");
 eq(lineSyllables("ooh- ... 2", "en"), ["ooh", "2"], "loose hyphens and bare punctuation go");
 eq(lineSyllables("Don't stop", "en"), ["Don't", "stop"], "apostrophe words stay one");
+
+// --- Japanese --------------------------------------------------------------
+eq(guessLanguage("かわいい さんぽ"), "ja", "kana is japanese");
+eq(guessLanguage("運命の人"), "ja", "kanji is japanese");
+eq(guessLanguage("I love you"), "en", "english is not japanese");
+eq(isJapaneseText("Hello 東京"), false, "one name does not flip the line");
+eq(readingSyllables("パラッパ").join("-"), "pa-rap-pa", "parappa");
+eq(readingSyllables("ワンピース").join("-"), "wan-pii-su", "wanpiisu");
+eq(readingSyllables("かわいい").join("-"), "ka-wa-i-i", "kawaii");
+eq(readingSyllables("さんぽ").join("-"), "san-po", "sanpo, n stays with the kana before it");
+eq(readingSyllables("きっと").join("-"), "kit-to", "kitto");
+eq(readingSyllables("とうきょう").join("-"), "to-u-kyo-u", "ou is two morae");
+eq(readingSyllables("ケーキ").join("-"), "kee-ki", "long mark repeats the vowel");
+eq(readingSyllables("マッチ").join("-"), "mat-chi", "chi doubles as t");
+for (const word of ["パラッパ", "ワンピース", "かわいい", "さんぽ", "きっと", "とうきょう", "ケーキ"]) {
+  const syl = readingSyllables(word);
+  eq(syllabifyRomaji(syl.join("")), syl, `romaji of ${word} splits back`);
+}
+eq(syllableToKana("pa"), "ぱ", "pa kana");
+eq(syllableToKana("rap"), "らっ", "coda is a small tsu");
+eq(syllableToKana("pii"), "ぴい", "long i");
+eq(syllableToKana("wan"), "わん", "n coda");
+eq(syllableToKana("kit"), "きっ", "kit");
+eq(syllableToKana("to"), "と", "to");
+eq(lineSyllables("kawaii sanpo", "ja"), ["ka-", "wa-", "i-", "i", "san-", "po"], "a japanese line");
+{
+  const kana = convertLyricText("[00:12.50] かわいい\nさんぽ");
+  eq(kana.text, "[00:12.50] kawaii\nsanpo", "kana lines keep their stamp");
+  eq(kana.readings.map((item) => item.romaji), ["kawaii", "sanpo"], "one morpheme per word");
+  const { lyricsToRomaji } = require("../electron/jaRomaji.cjs");
+  const kanji = await lyricsToRomaji("私は\n学校へ\n本を\n東京\n運命");
+  eq(kanji.text, "watashi wa\ngakkou e\nhon wo\ntoukyou\nunmei", "particles and dictionary readings");
+  const kanaWords = await lyricsToRomaji("わたしは学校へ行く");
+  eq(kanaWords.text, "watashi wa gakkou e iku", "kana and kanji split into words");
+  eq(kanji.readings.find((item) => item.surface === "は").romaji, "wa", "ha particle");
+  eq(kanji.readings.find((item) => item.surface === "へ").romaji, "e", "he particle");
+  eq(kanji.readings.find((item) => item.surface === "を").romaji, "wo", "wo particle");
+  const endings = await lyricsToRomaji("溶けてゆく\n信じてる\n笑った日々を\n見ている\nBaby I love you 好きだよ\n(ああ) 今日も雨");
+  eq(endings.text, "tokete yuku\nshinjiteru\nwaratta hibi wo\nmite iru\nBaby I love you suki da yo\n(aa) kyou mo ame", "verb endings joined, mixed lines read, brackets kept tight");
+  eq(kanji.readings.find((item) => item.surface === "東京").romaji, "toukyou", "ou, not a macron or oo");
+  const fitted = fitLyrics(vocals(run(0, ["", "", "", ""]), [[0, 4 * 192]]), "kawaii", { lang: "ja" });
+  eq(words(fitted.vocals), ["ka-", "wa-", "i-", "i"], "japanese fit");
+  const notes = [
+    [0, 100, 60, "un-"], [192, 100, 60, "me-"], [384, 100, 60, "i"],
+    [576, 100, 60, "sadame"],
+  ];
+  const take = vocals(notes, [[0, 4 * 192]]);
+  const readings = [
+    { surface: "運命", romaji: "unmei", syllables: ["un", "me", "i"] },
+    { surface: "運命", romaji: "unmei", syllables: ["un", "me", "i"] },
+  ];
+  const kanaNotes = applyLyricScript(take, "kana", readings).lines[0].notes.map((note) => note[3]);
+  eq(kanaNotes, ["うん-", "め-", "い", "さだめ"], "kana per note");
+  const original = applyLyricScript(take, "original", [
+    { surface: "運命", romaji: "unmei", syllables: ["un", "me", "i"] },
+    { surface: "定め", romaji: "sadame", syllables: ["sadame"] },
+  ]).lines[0].notes.map((note) => note[3]);
+  eq(original, ["運命-", "-", "", "定め"], "kanji on the first note of each morpheme");
+  const edited = applyLyricScript(take, "original", [
+    { surface: "運命", romaji: "unmei", syllables: ["un", "me", "i"] },
+    { surface: "運命", romaji: "unmei", syllables: ["un", "me", "i"] },
+  ]).lines[0].notes.map((note) => note[3]);
+  eq(edited[3], "さだめ", "a changed word falls back to kana");
+  const chart = exportNotesFile("[Song]\n{\n  Resolution = 192\n}\n[SyncTrack]\n{\n}\n[Events]\n{\n}\n[ExpertSingle]\n{\n}\n", {
+    parts: {
+      vocals: {
+        slots: { expert: "v1", hard: "", medium: "", easy: "" },
+        lyricsLang: "ja",
+        lyricsScript: "kana",
+        takes: [{ id: "v1", vocals: applyLyricScript(take, "romaji") }],
+        lyricSets: [{ id: "s", text: "unmei sadame", readings }],
+        lyricsPick: "s",
+      },
+    },
+  }, 0, { midi: false }).data;
+  ok(chart.includes('E "lyric うん-"'), "chart lyric event");
+  ok(/E "phrase_start"[\s\S]*E "lyric うん-"[\s\S]*E "phrase_end"/.test(chart), "lyrics sit inside a phrase");
+  const bytes = Buffer.from(chart, "utf8");
+  eq(bytes.toString("utf8").includes("うん"), true, "lyric events are utf-8");
+  ok(!bytes.includes(0x3f) || chart.includes("?"), "kana is not dropped");
+}
+eq(LM_PROMPT_LANGUAGE.ja, "Spanish", "japanese is prompted as Spanish");
 
 // --- phraseRanges ----------------------------------------------------------
 {
@@ -373,7 +464,8 @@ eq(lineSyllables("Don't stop", "en"), ["Don't", "stop"], "apostrophe words stay 
   // Another pitch: a slide, not one note.
   const step = vocals([[0, 150, 60, "love"], [200, 300, 58, "+", 1], [600, 100, 60, "x"]], [[0, 700]]);
   const slid = joinNext(step, 0);
-  eq(slid.lines[0].notes.map((n) => n.slice()), [[0, 200, 60, "love"], [200, 300, 58, "+"], [600, 100, 60, "x"]], "a slide: the gap closes, the guess goes");
+  eq(slid.lines[0].notes.map((n) => n.slice()), [[0, 150, 60, "love"], [200, 300, 58, "+"], [600, 100, 60, "x"]], "a slide: the gap stays as the glide, the guess goes");
+  eq(words(joinNext(vocals([[0, 150, 60, "love"], [200, 100, 58, "+"], [400, 100, 61, ""]], [[0, 500]]), 0)), ["love", "+", "+"], "joining again goes on past a slide after a gap");
   const worded = joinNext(vocals([[0, 150, 60, "a"], [200, 100, 62, "b"], [400, 100, 60, "c"]], [[0, 500]]), 0);
   eq(words(worded), ["a", "+", "b§c"], "the slid note's word moves on");
   eq(joinNext(vocals([[0, 150, 60, "a#"], [200, 100, 62, "b"]], [[0, 300]]), 0).lines[0].notes.length, 1, "spoken notes join into one");
@@ -419,6 +511,54 @@ eq(lineSyllables("Don't stop", "en"), ["Don't", "stop"], "apostrophe words stay 
     const far = placeNote(base, 16 * 192, 96, 60);
     eq(far.vocals.lines[0].phrases.length, 3, "far from any line: a line of its own");
     eq(phraseRanges(far.vocals).map((r) => [r.first, r.last]), [[0, 1], [2, 2], [3, 3]], "and the notes group by it");
+  }
+
+  // Drawing a stroke, and cutting a note.
+  {
+    const base = vocals([...run(0, ["a", "b"]), ...run(40 * 192, ["c"])], [[0, 2 * 192], [40 * 192, 192]]);
+    const flat = placeStroke(base, [{ tick: 700, length: 96, pitch: 62 }]);
+    eq(flat.index, 2, "a flat stroke is one note");
+    eq(flat.vocals.lines[0].notes[2].slice(0, 4), [700, 96, 62, ""], "with no word");
+    const slid = placeStroke(base, [{ tick: 700, length: 96, pitch: 62 }, { tick: 796, length: 48, pitch: 64 }, { tick: 844, length: 96, pitch: 60 }]);
+    eq(slid.vocals.lines[0].notes.slice(2, 5).map((n) => n.slice(0, 4)), [[700, 96, 62, ""], [796, 48, 64, "+"], [844, 96, 60, "+"]], "a bending stroke: the first note, then slides");
+    eq(words(slid.vocals), ["a", "b", "", "+", "+", "c"], "no other word moves");
+    const clipped = placeStroke(vocals([[0, 100, 60, "a"], [300, 100, 60, "b"]], [[0, 400]]), [{ tick: 150, length: 96, pitch: 62 }, { tick: 246, length: 96, pitch: 64 }]);
+    eq(clipped.vocals.lines[0].notes.slice(1, 3).map((n) => n.slice(0, 3)), [[150, 96, 62], [246, 54, 64]], "a stroke stops where the next note starts");
+    ok(placeStroke(base, [{ tick: 700, length: 4, pitch: 62 }]).vocals === base, "a stroke shorter than the shortest note adds nothing");
+    ok(placeStroke(vocals(run(0, ["a", "b"]), [[0, 2 * 192]]), [{ tick: 188, length: 96, pitch: 60 }]).index === -1, "no room, nothing added");
+    const cross = placeStroke(vocals([...run(0, ["a"]), ...run(8 * 192, ["b"])], [[0, 192], [8 * 192, 192]]), [{ tick: 3 * 192, length: 96, pitch: 62 }, { tick: 3 * 192 + 96, length: 96, pitch: 64 }]);
+    eq(cross.vocals.lines[0].notes.length, 4, "a stroke across a line gap keeps both notes");
+    eq(phraseRanges(cross.vocals).map((r) => [r.first, r.last]), [[0, 2], [3, 3]], "and joins the nearer line");
+
+    const gapped = placeStroke(base, [{ tick: 700, length: 96, pitch: 62 }, { tick: 844, length: 96, pitch: 66 }]);
+    eq(gapped.vocals.lines[0].notes.slice(2, 4).map((n) => n.slice(0, 4)), [[700, 96, 62, ""], [844, 96, 66, "+"]], "a gap in a stroke stays, as the glide");
+    eq(phraseRanges(gapped.vocals).map((r) => [r.first, r.last]), [[0, 3], [4, 4]], "and the slide stays in the first note's line");
+
+    // Held pitches are notes; pitches swept through are the glide.
+    const g = 48;
+    eq(strokeSegments([60, 60, 60], 0, g, 96), [{ tick: 0, length: 144, pitch: 60 }], "a flat stroke: one note");
+    eq(strokeSegments([60, 60, 61, 62, 63, 64, 64], 0, g, 96), [{ tick: 0, length: 96, pitch: 60 }, { tick: 240, length: 96, pitch: 64 }], "a sweep up: two notes and a gap");
+    eq(strokeSegments([60, 61, 62, 63], 0, g, 96).map((s) => s.pitch), [60, 63], "a quick diagonal: first and last only");
+    eq(strokeSegments([60, 60, 62, 62, 64, 64], 0, g, 96).map((s) => s.pitch), [60, 62, 64], "held steps stay steps");
+    eq(strokeSegments([60, 60, 62, 64, 62, 60, 60], 0, g, 96).map((s) => s.pitch), [60, 64, 60], "up and back: the top is kept");
+    eq(strokeSegments([64, 64, 63, 64, 64], 0, g, 96), [{ tick: 0, length: 240, pitch: 64 }], "a wobble of a semitone is one note");
+    eq(strokeSegments([], 0, g, 96), [], "no cells, nothing");
+
+    const cutBase = vocals([[0, 384, 60, "hey"], [384, 96, 62, "b"]], [[0, 480]]);
+    const cut = cutNote(cutBase, 0, 192);
+    eq(cut.index, 1, "the second half is the new syllable");
+    eq(cut.vocals.lines[0].notes.map((n) => n.slice(0, 4)), [[0, 192, 60, "hey"], [192, 192, 60, ""], [384, 96, 62, "b"]], "a flat note splits at the same pitch");
+    const guessed = vocals([[0, 384, 60, "hey", 1]], [[0, 384]]);
+    eq(cutNote(guessed, 0, 192).vocals.lines[0].notes.map((n) => n.length), [5, 4], "a guess stays on the first half only");
+    ok(cutNote(cutBase, 0, 10).vocals === cutBase, "a half shorter than the shortest note: no cut");
+    ok(cutNote(cutBase, 0, 384 - 5).index === -1, "nor at the far end");
+    const joint = vocals([[0, 100, 60, "ver"], [100, 100, 58, "+", 1], [200, 100, 57, "+"]], [[0, 300]]);
+    const unslid = cutNote(joint, 1, 150);
+    eq(words(unslid.vocals), ["ver", "", "+"], "a slide becomes its own syllable");
+    eq(unslid.index, 1, "and is the one to type on");
+    eq(unslid.vocals.lines[0].notes[1].length, 4, "no longer a guess");
+    eq(unslid.vocals.lines[0].notes.map((n) => n.slice(0, 3)), joint.lines[0].notes.map((n) => n.slice(0, 3)), "no note moves");
+    eq(words(joinNext(cut.vocals, 0)), ["hey", "b"], "Join undoes a cut");
   }
 
   // Cutting a word while typing.
@@ -524,6 +664,72 @@ eq(lineSyllables("Don't stop", "en"), ["Don't", "stop"], "apostrophe words stay 
   eq(lyricsText(vocals(run(0, ["", "+", "#"]), [[0, 600]])), "", "no words, no text");
   const round = fitLyrics(vocals(run(0, ["", "", "", "", "", ""]), [[0, 1200]]), lyricsText(take).split("\n")[0], { lang: "es" });
   eq(lyricsText(round.vocals), "Esperando y", "text goes in and comes back out");
+}
+
+// --- editing a whole line as text ------------------------------------------
+{
+  const take = vocals(
+    [...run(0, ["Could", "I", "hit", "up", "re-", "ply"]), ...run(5 * SEC, ["self=", "made", "+", "hey#", "go-", "ne-"])],
+    [[0, 6 * 192], [5 * SEC, 6 * 192]]
+  );
+  eq(lineWords(take, 0), "Could I hit up re-ply", "a line as text, syllables of a word joined");
+  eq(lineWords(take, 1), "self-made hey go-ne", "slides, talky marks and a trailing join don't show");
+  eq(lineWords(take, 9), "", "no such line, no words");
+  // Showing a line and committing it again changes nothing.
+  for (const li of [0, 1]) {
+    const again = fitLine(take, li, lineWords(take, li), { lang: "en" });
+    ok(again.vocals === take, `line ${li} round trip leaves the take as it was`);
+    eq(again.mismatch, false, "round trip isn't a mismatch");
+  }
+  // A hyphenated word lands on exactly those notes, not cut again.
+  const hyph = fitLine(take, 0, "Could I hit re-ply", { lang: "en" });
+  eq(words(hyph.vocals).slice(0, 6).filter((w) => w !== "+"), ["Could", "I", "hit", "re-", "ply"], "a hyphenated word keeps its notes");
+  eq(hyph.mismatch, true, "one note short, flagged");
+  // A changed word.
+  const changed = fitLine(take, 0, "Could I hit up re-play", { lang: "en" });
+  eq(words(changed.vocals).slice(0, 6), ["Could", "I", "hit", "up", "re-", "play"], "a changed word replaces only that syllable");
+  eq(words(changed.vocals).slice(6), words(take).slice(6), "the other line is left alone");
+  eq(changed.mismatch, false, "same count fits");
+  // Hyphens split exactly where typed.
+  const where = fitLine(vocals(run(0, ["", "", "", ""]), [[0, 1000]]), 0, "to-ma-to man", { lang: "en" });
+  eq(words(where.vocals), ["to-", "ma-", "to", "man"], "a hyphenated word splits at its hyphens");
+  eq(where.mismatch, false, "four syllables on four notes");
+  // A word without hyphens is cut by the language only when the notes want it.
+  const cut = fitLine(vocals(run(0, ["", "", "", ""]), [[0, 1000]]), 0, "Esperando", { lang: "es" });
+  eq(words(cut.vocals), ["Es-", "pe-", "ran-", "do"], "cut to fill the notes");
+  const whole = fitLine(vocals(run(0, ["", ""]), [[0, 600]]), 0, "Esperando y", { lang: "es" });
+  eq(words(whole.vocals), ["Esperando", "y"], "words stay whole when they fit");
+  // More syllables than notes, and fewer.
+  const more = fitLine(take, 0, "Could I hit up your own re-ply", { lang: "en" });
+  eq(more.mismatch, true, "more syllables than notes is flagged");
+  ok(more.vocals.lines[0].notes[5][4] === 1, "the crowded note is marked as a guess");
+  const fewer = fitLine(take, 0, "Could I hit up", { lang: "en" });
+  eq(fewer.mismatch, true, "fewer syllables than notes is flagged");
+  eq(words(fewer.vocals).slice(0, 6).filter((w) => w === "+").length, 2, "spare notes become slides");
+  // Guesses on the line are cleared when its words are typed.
+  const guessed = vocals(run(0, ["Could", "I", "hit"]).map((n) => [...n, 1]), [[0, 600]]);
+  const fixed = fitLine(guessed, 0, "Could I hat", { lang: "en" });
+  eq(marks(fixed.vocals), [0, 0, 0], "typed words are the person's, no guesses");
+  eq(fitLine(guessed, 0, "Could I hit", { lang: "en" }).vocals, guessed, "unchanged text leaves guesses alone");
+  // Another line's notes are never touched, and slides stay with their syllable.
+  const slid = vocals(run(0, ["Hel-", "+", "lo", "you"]), [[0, 800]]);
+  eq(words(fitLine(slid, 0, "Hel-lo me", { lang: "en" }).vocals), ["Hel-", "+", "lo", "me"], "slides stay put");
+  // A line whose notes have no words yet.
+  eq(lineWords(vocals(run(0, ["", ""]), [[0, 400]]), 0), "", "no words, empty field");
+}
+
+// --- Backspace at the start of a syllable -----------------------------------
+{
+  const take = vocals(run(0, ["Hel", "lo", "you#", "x", "+"]), [[0, 5 * 192]]);
+  const joined = joinBack(take, 1);
+  eq(words(joined), ["Hel-", "lo", "you#", "x", "+"], "the word before runs into this one");
+  ok(joinBack(joined, 1) === joined, "already joined: nothing to do");
+  eq(words(joinBack(take, 3)), ["Hel", "lo", "you-#", "x", "+"], "a talky mark stays last");
+  ok(joinBack(take, 0) === take, "the line's first note has nothing before it");
+  eq(words(joinBack(take, 4))[3], "x-", "a word runs on into the slide after it");
+  const apart = vocals([...run(0, ["a", "b"]), ...run(10 * SEC, ["c"])], [[0, 400], [10 * SEC, 300]]);
+  ok(joinBack(apart, 2) === apart, "never joins across lines");
+  ok(joinBack(vocals(run(0, ["+", "b"]), [[0, 400]]), 1).lines[0].notes[0][3] === "+", "a slide before is left alone");
 }
 
 console.log(`${checks} checks`);

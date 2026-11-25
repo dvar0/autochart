@@ -327,6 +327,10 @@ function assert(condition, message) {
       assert(!owned, "F11-already-fullscreen must not be stolen on highway Exit");
     }
     assert(hookSource.includes("defaultTimingDetectorFor(versions, importedSong)"), "opening a project does not apply its default timing detector");
+    assert(hookSource.includes('lastPartSongIdRef.current = null'), "a new project keeps the previous song's part");
+    assert(hookSource.includes('setStemPart("guitar")'), "a new project does not open on guitar");
+    assert(hookSource.includes("openingPartFor("), "opening a song does not pick the part that has a take");
+    assert(!hookSource.includes("if (openPart !== stemPart)"), "the song effect reads back the part it sets");
     const recovery = await bundle("src/pages/generate/hardwareRecovery.js", temp);
     const failedHardwareRun = { finishedAt: 1, error: "WebGPU device lost: execution failed" };
     assert(recovery.canRetryUsingCpu(failedHardwareRun), "accelerated failure must offer CPU recovery");

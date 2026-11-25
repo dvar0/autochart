@@ -22,6 +22,7 @@ import {
   usesOlderTimingSmoother,
 } from "../../data/generationSettings.js";
 import { I } from "../../icons.jsx";
+import { isGuitarTake } from "../../../shared/finalSlots.js";
 import { FINAL_SLOT_ORDER, getVersionDifficulty } from "../../services/finalChart.js";
 import { LiveGenerationTakeCard } from "./LiveGeneration.jsx";
 import { modelName, takeCardName } from "./takeNames.js";
@@ -473,7 +474,9 @@ export default function TakesDeck({ project, parts = null }) {
   const liveCardShown = runOnThisPart && (onPart || Boolean(project.track));
   // The deck shows the picked part's takes and final slots. The compare
   // marks are shared: a guitar take and a drum take compare side by side.
-  const takesNewestFirst = onPart ? [...other.takes].reverse() : [...candidateVersions].reverse();
+  // Guitar takes are the versions that chart guitar. An imported chart with
+  // none stays the song's chart and does not appear here.
+  const takesNewestFirst = onPart ? [...other.takes].reverse() : [...candidateVersions].reverse().filter(isGuitarTake);
   const partSlots = onPart ? other.slots : cleanedFinalSlots;
   const partSlotVersions = onPart
     ? Object.fromEntries(FINAL_SLOT_ORDER.map((difficulty) => [difficulty, takesNewestFirst.find((v) => v.id === partSlots[difficulty]) || null]))
@@ -647,8 +650,11 @@ export default function TakesDeck({ project, parts = null }) {
   const [nudgedId, setNudgedId] = useState("");
   const nudgeRun = useRef(0);
   useEffect(() => () => { nudgeRun.current += 1; }, []);
-  const assignableTakes = takesNewestFirst.filter((v) => v.chart?.text);
-  const finalBlocked = busy || !songId || Boolean(finalTimingIssue) || (!finalFilledCount && !assignableTakes.length);
+  const assignableTakes = takesNewestFirst.filter((v) => (onPart ? v.chart?.text : isGuitarTake(v)));
+  // The final chart can also be all parts: a song with no guitar difficulties
+  // exports on its drums, bass or vocals slots.
+  const finalHasSomething = finalFilledCount || project.finalHasParts;
+  const finalBlocked = busy || !songId || Boolean(finalTimingIssue) || (!finalFilledCount && !project.finalHasParts && !assignableTakes.length);
   const showWhereToAssign = () => {
     const viewed = previewMode === "single" && !showingLiveStage ? selectedSingleVersion : null;
     const target = assignableTakes.find((v) => v.id === viewed?.id) || assignableTakes[0];
@@ -701,7 +707,7 @@ export default function TakesDeck({ project, parts = null }) {
 
   const renderCard = (v, { stack = null, member = false, unit = null } = {}) => {
     const removable = v.source !== "imported-chart";
-    const assignable = Boolean(v.chart?.text);
+    const assignable = onPart ? Boolean(v.chart?.text) : isGuitarTake(v);
     const inCompare = compareSelection.includes(v.id);
     // Vocals compare too, as bands over the highways.
     const comparable = true;
@@ -1001,7 +1007,7 @@ export default function TakesDeck({ project, parts = null }) {
                 (savingLibrary ? " is-saving" : "") +
                 (justSavedLibrary ? " just-saved" : "")
               }
-              onClick={finalFilledCount ? handleSaveFinalToLibrary : showWhereToAssign}
+              onClick={finalHasSomething ? handleSaveFinalToLibrary : showWhereToAssign}
               aria-label={
                 savingLibrary
                   ? t("Saving final chart to {library}", { library: GAME_LIBRARY_NAME })
@@ -1013,7 +1019,7 @@ export default function TakesDeck({ project, parts = null }) {
               title={
                 !songId
                   ? t("Import and save a song first")
-                  : !finalFilledCount
+                  : !finalHasSomething
                     ? t("Assign at least one difficulty")
                     : finalTimingIssue || t("Save an Autochart copy to your {library} songs folder", { library: GAME_LIBRARY_NAME })
               }
@@ -1035,12 +1041,12 @@ export default function TakesDeck({ project, parts = null }) {
 
             <button
               className="deck-export"
-              onClick={finalFilledCount ? handleExportFinal : showWhereToAssign}
+              onClick={finalHasSomething ? handleExportFinal : showWhereToAssign}
               disabled={finalBlocked}
               title={
                 !songId
                   ? t("Import and save a song first")
-                  : !finalFilledCount
+                  : !finalHasSomething
                     ? t("Assign at least one difficulty")
                     : finalTimingIssue || undefined
               }

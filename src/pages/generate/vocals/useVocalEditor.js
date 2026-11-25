@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { buildVocalTrack } from "../../../lib/chart/vocals.js";
+import { applyLyricScript, isJapaneseText } from "../../../../shared/jaLyrics.js";
 import {
   clearGuesses,
   fitLyrics,
+  fitLine,
   fitRest,
+  joinBack,
   joinNext,
   lineIssues,
+  lineWords,
   lyricsText,
   mergeNext,
   phraseRanges,
@@ -13,6 +17,8 @@ import {
   pushWords,
   deleteNote,
   placeNote,
+  placeStroke,
+  cutNote,
   setHold,
   setLyric,
   setPitch,
@@ -25,6 +31,8 @@ import {
 import { t } from "../../../i18n/index.js";
 import { lyricSetPatch } from "./LyricSets.jsx";
 import { pushHistory, travelHistory } from "../edit/editFrame.jsx";
+import { loopSpanAt } from "../edit/editRegions.js";
+import { loopMarkIndexAt } from "../edit/rollFrame.js";
 
 // What a lyric shows in the roll: the syllable without its symbols, and
 // what the symbols say.
@@ -67,9 +75,14 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
   const [selected, setSelected] = useState(null);
   const [typing, setTyping] = useState(null); // { index, text, fresh }
   const [loopOn, setLoopOn] = useState(false);
+  // The loop mark: a span of bars dragged on the roll's ruler, played
+  // exactly instead of the line Loop otherwise takes.
+  const [loopMarks, setLoopMarksState] = useState([]);
   const [lyricsOpen, setLyricsOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [zoom, setZoom] = useState(1.5);
+  // The roll's pointer: select (move notes), draw (pen) or cut (scissors).
+  const [mode, setMode] = useState("select");
   // The roll zooms around a point it knows; the toolbar's buttons use it.
   const zoomAtRef = useRef(null);
   const sessionRef = useRef(session);
@@ -84,17 +97,24 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     setSession({ key: take.id, doc: raw, past: [], future: [] });
     setSelected(null);
     setTyping(null);
+    setLoopOn(false);
+    setLoopMarksState([]);
   }, [take]);
 
   const doc = session.key === take?.id ? session.doc : take?.vocals || null;
+  const savedPart = project.songParts?.vocals;
+  const pickedReadings = savedPart?.lyricSets?.find?.((set) => set.id === savedPart.lyricsPick);
+  const japanese = savedPart?.lyricsLang === "ja" || isJapaneseText(pickedReadings?.original || "");
+  const lyricScript = japanese ? savedPart?.lyricsScript || "romaji" : "romaji";
+  const lyricReadings = japanese ? pickedReadings?.readings || null : null;
   const track = useMemo(() => {
     if (!doc) return null;
     try {
-      return buildVocalTrack(doc);
+      return buildVocalTrack(applyLyricScript(doc, lyricScript, lyricReadings));
     } catch {
       return null;
     }
-  }, [doc]);
+  }, [doc, lyricScript, lyricReadings]);
   // Lead notes in tick order: the same order the roll and the edits use.
   const notes = useMemo(() => [...(doc?.lines?.find((line) => line.id === "lead")?.notes || doc?.lines?.[0]?.notes || [])].sort((a, b) => a[0] - b[0]), [doc]);
   const phrases = useMemo(() => (doc ? phraseRanges(doc) : []), [doc]);
@@ -135,6 +155,27 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
 
   // ── playback ────────────────────────────────────────────────────────
   const seconds = useCallback((tick) => track?.tempoMap?.tickToSeconds(tick) ?? 0, [track]);
+
+  // The line at the playhead, followed every frame; React hears of it only
+  // when it changes. A line starts a little before its first note, so a jump
+  // to a line lands in it.
+  const [playheadLine, setPlayheadLine] = useState(-1);
+  useEffect(() => {
+    if (!active) return undefined;
+    let raf = 0;
+    const frame = () => {
+      raf = requestAnimationFrame(frame);
+      const time = highwayRef.current?.getTime?.() ?? 0;
+      let at = -1;
+      for (let i = 0; i < phrases.length; i += 1) {
+        if (seconds(phrases[i].startTick) - 0.65 > time) break;
+        at = i;
+      }
+      setPlayheadLine(at);
+    };
+    raf = requestAnimationFrame(frame);
+    return () => cancelAnimationFrame(raf);
+  }, [active, highwayRef, phrases, seconds]);
   const ticks = useCallback((time) => track?.tempoMap?.secondsToTick(time) ?? 0, [track]);
   const seek = useCallback((time) => highwayRef.current?.seek?.(Math.max(0, time)), [highwayRef]);
   const togglePlay = useCallback(() => {
@@ -143,16 +184,33 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     else h?.play?.();
   }, [highwayRef]);
 
-  // The line the playhead or the selection is in, for Loop.
+  // The line the playhead or the selection is in, for Loop; a dragged mark
+  // plays its own bars instead.
   const loopPhraseRef = useRef(null);
   const selectedPhrase = selected != null ? phraseOf(selected) : null;
   useEffect(() => {
     if (!active || !loopOn) return undefined;
     let raf = 0;
+    let before = null;
     const step = () => {
       raf = requestAnimationFrame(step);
       const h = highwayRef.current;
       const time = h?.getTime?.() ?? 0;
+      if (loopMarks.length) {
+        // The marked bars play exactly, the span the playhead is in
+        // wrapping at its end.
+        const prev = before;
+        before = time;
+        if (!h?.isPlaying?.() || prev == null) return;
+        const span = loopMarks[loopMarkIndexAt(loopMarks, ticks(prev))];
+        if (!span) return;
+        const end = seconds(span.endTick);
+        if (prev < end && time >= end && time - prev < 0.75) {
+          before = null;
+          seek(seconds(span.startTick));
+        }
+        return;
+      }
       if (!loopPhraseRef.current) {
         const at = selectedPhrase || phrases.find((phrase) => seconds(phrase.endTick) >= time) || phrases[0];
         loopPhraseRef.current = at || null;
@@ -165,25 +223,44 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     };
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);
-  }, [active, loopOn, selectedPhrase, phrases, seconds, seek, highwayRef]);
+  }, [active, loopOn, loopMarks, selectedPhrase, phrases, seconds, ticks, seek, highwayRef]);
   useEffect(() => {
     loopPhraseRef.current = null;
-  }, [selectedPhrase, loopOn]);
+  }, [selectedPhrase, loopOn, loopMarks]);
+  // Spans dragged on the ruler become the mark; Loop comes on with fresh
+  // bars, and while it loops a playhead outside them goes to the span that
+  // plays. An empty list clears the mark and turns Loop off with it.
+  const setLoopMarks = useCallback((spans, turnOn = false) => {
+    if (!spans.length) {
+      setLoopMarksState([]);
+      setLoopOn(false);
+      return;
+    }
+    setLoopMarksState(spans);
+    if (turnOn) setLoopOn(true);
+    if (!(turnOn || loopOn)) return;
+    const now = ticks(highwayRef.current?.getTime?.() ?? 0);
+    if (loopMarkIndexAt(spans, now) < 0) seek(seconds(loopSpanAt(spans, now).startTick));
+  }, [highwayRef, ticks, seconds, seek, loopOn]);
   const toggleLoop = useCallback(() => {
     setLoopOn((on) => {
-      if (!on) {
-        const h = highwayRef.current;
-        const time = h?.getTime?.() ?? 0;
-        const phrase = selectedPhrase || phrases.find((item) => seconds(item.endTick) >= time) || null;
-        if (phrase) {
-          const start = seconds(phrase.startTick);
-          const end = seconds(phrase.endTick);
-          if (time < start - 0.5 || time > end) seek(start - 0.4);
-        }
+      if (on) return false;
+      const h = highwayRef.current;
+      const time = h?.getTime?.() ?? 0;
+      if (loopMarks.length) {
+        const now = ticks(time);
+        if (loopMarkIndexAt(loopMarks, now) < 0) seek(seconds(loopSpanAt(loopMarks, now).startTick));
+        return true;
       }
-      return !on;
+      const phrase = selectedPhrase || phrases.find((item) => seconds(item.endTick) >= time) || null;
+      if (phrase) {
+        const start = seconds(phrase.startTick);
+        const end = seconds(phrase.endTick);
+        if (time < start - 0.5 || time > end) seek(start - 0.4);
+      }
+      return true;
     });
-  }, [selectedPhrase, phrases, seconds, seek, highwayRef]);
+  }, [loopMarks, selectedPhrase, phrases, seconds, ticks, seek, highwayRef]);
 
   // ── selection and typing ────────────────────────────────────────────
   // Notes a word goes on: every note but the slides.
@@ -193,16 +270,29 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
   const select = useCallback((index, { reveal = false } = {}) => {
     setSelected(index);
     if (index == null || !reveal) return;
-    const time = seconds(notes[index]?.[0] ?? 0);
-    const h = highwayRef.current;
-    if (!h?.isPlaying?.()) seek(time - 0.6);
-  }, [notes, seconds, seek, highwayRef]);
+    seek(seconds(notes[index]?.[0] ?? 0) - 0.6);
+  }, [notes, seconds, seek]);
 
-  const startTyping = useCallback((index, text = null) => {
+  // Paused, the playhead goes with the picked note, so the stage shows the
+  // note being edited and Play starts there.
+  useEffect(() => {
+    const h = highwayRef.current;
+    const note = notes[selected];
+    if (!active || !note || !h || h.isPlaying?.()) return;
+    const start = seconds(note[0]);
+    const now = h.getTime?.() ?? 0;
+    if (now < start - 1 || now > seconds(note[0] + note[1])) seek(start - 0.6);
+    // Only a new pick moves it, not an edit to the notes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected, active]);
+
+  // `caret` puts the cursor there instead of selecting the word.
+  const startTyping = useCallback((index, text = null, caret = null) => {
     if (index == null || !notes[index]) return;
     setSelected(index);
     const shown = readLyric(notes[index][3]);
-    setTyping({ index, text: text ?? (shown.slide ? "" : shown.text), fresh: text == null });
+    const value = text ?? (shown.slide ? "" : shown.text);
+    setTyping({ index, text: value, fresh: text == null && caret == null, caret: caret == null ? null : Math.min(caret, value.length) });
   }, [notes]);
 
   // The stage's notes are picked too: a click picks the note under it, a
@@ -226,7 +316,7 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     };
     const onDouble = (e) => {
       const index = indexAt(e);
-      if (index != null && !readLyric(notes[index]?.[3]).slide) startTyping(index);
+      if (index != null) startTyping(index);
     };
     canvas.addEventListener("pointerdown", onDown);
     canvas.addEventListener("dblclick", onDouble);
@@ -236,7 +326,7 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
       canvas.removeEventListener("dblclick", onDouble);
       canvas.style.cursor = "";
     };
-  }, [active, highwayRef, leadTimes, notes, startTyping]);
+  }, [active, highwayRef, leadTimes, startTyping]);
   useEffect(() => {
     const h = highwayRef.current;
     h?.markVocalNote?.(active && selected != null ? leadTimes[selected] ?? null : null);
@@ -296,7 +386,8 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
   }, [typing, notes, apply]);
 
   // Type on: Space ends the word and goes to the next note, "-" ends the
-  // syllable mid-word, Tab moves on as is.
+  // syllable mid-word, Enter and Tab move on as is (a slide moved over stays
+  // a slide), and the arrows at either end of the word go to the note beside.
   const typeKey = useCallback((e, text) => {
     if (!typing) return;
     const go = (dir, joins) => {
@@ -308,20 +399,22 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     };
     if (e.key === " " && !e.shiftKey) go(1, false);
     else if (e.key === "-" && text.trim()) go(1, true);
-    else if (e.key === "Tab") go(e.shiftKey ? -1 : 1, null);
-    else if (e.key === "Enter") {
-      e.preventDefault();
-      commitTyping(text);
-      setTyping(null);
-    } else if (e.key === "Escape") {
+    else if (e.key === "Tab" || e.key === "Enter") go(e.shiftKey ? -1 : 1, null);
+    else if (e.key === "ArrowRight" && e.currentTarget.selectionStart === text.length && e.currentTarget.selectionEnd === text.length) go(1, null);
+    else if (e.key === "ArrowLeft" && e.currentTarget.selectionEnd === 0) go(-1, null);
+    else if (e.key === "Escape") {
       e.preventDefault();
       setTyping(null);
-    } else if (e.key === "Backspace" && !text && typing.index > 0) {
-      // Back over an empty box: on to the syllable before.
+    } else if (e.key === "Backspace" && typing.index > 0 && e.currentTarget.selectionEnd === 0) {
+      // At the start of the box: the gap before this syllable goes, so the
+      // word before runs into it, and typing goes on at its end.
       e.preventDefault();
-      startTyping(step(typing.index, -1));
+      if (text) commitTyping(text);
+      const index = typing.index;
+      apply((d) => joinBack(d, index));
+      startTyping(index - 1, null, Infinity);
     }
-  }, [typing, commitTyping, step, startTyping]);
+  }, [typing, commitTyping, apply, startTyping]);
 
   const finishTyping = useCallback((text) => {
     if (!typing) return;
@@ -378,16 +471,38 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     setSelected(placed.index);
     setTyping({ index: placed.index, text: "", fresh: true });
   }, [doc, ticks, apply]);
+  // A stroke drawn on the roll: one syllable, typed on straight away.
+  const drawStroke = useCallback((segments) => {
+    let placed = null;
+    const ok = apply((d) => {
+      placed = placeStroke(d, segments);
+      return placed.vocals;
+    });
+    if (!ok || placed.index < 0) return;
+    setSelected(placed.index);
+    setTyping({ index: placed.index, text: "", fresh: true });
+  }, [apply]);
+  // Scissors: cut a note at a tick; the new syllable is typed on.
+  const cutAt = useCallback((index, tick) => {
+    let cut = null;
+    const ok = apply((d) => {
+      cut = cutNote(d, index, tick);
+      return cut.vocals;
+    });
+    if (!ok || cut.index < 0) return;
+    setSelected(cut.index);
+    setTyping({ index: cut.index, text: "", fresh: true });
+  }, [apply]);
   const looksRight = useCallback((phrase) => apply((d) => clearGuesses(d, phrase)), [apply]);
   // The pasted words are kept as a version of the song's lyrics too (the
   // vocals rail on Generate), and picked.
-  const fit = useCallback((text, lang) => {
+  const fit = useCallback((text, lang, extra = null) => {
     let fitted = null;
     const ok = apply((d) => {
-      const result = fitLyrics(d, text, { lang: lang || undefined });
+      const result = fitLyrics(d, text, { lang: lang || undefined, readings: extra?.readings || null });
       fitted = result;
       return result.vocals;
-    }, { lyrics: text, lyricsLang: lang || "", ...lyricSetPatch(project.songParts?.vocals, text, t("Fitted in the editor")) });
+    }, { lyrics: text, lyricsLang: lang || "", ...lyricSetPatch(project.songParts?.vocals, text, t("Fitted in the editor"), extra) });
     if (ok) {
       setSelected(null);
       setTyping(null);
@@ -418,8 +533,16 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
   const fitFromHere = useCallback(() => {
     if (selected == null || !lyricsSource.trim()) return false;
     const lang = project.songParts?.vocals?.lyricsLang || "";
-    return apply((d) => fitRest(d, lyricsSource, selected, { lang: lang || undefined, slideTicks }).vocals);
+    const readings = project.songParts?.vocals?.lyricSets?.find?.((set) => set.id === project.songParts?.vocals?.lyricsPick)?.readings || null;
+    return apply((d) => fitRest(d, lyricsSource, selected, { lang: lang || undefined, slideTicks, readings }).vocals);
   }, [selected, lyricsSource, project.songParts, slideTicks, apply]);
+
+  // A line's words as text, and a line typed as text.
+  const lineText = useCallback((index) => (doc ? lineWords(doc, index) : ""), [doc]);
+  const setLineText = useCallback((index, text) => {
+    const lang = japanese ? "ja" : project.songParts?.vocals?.lyricsLang || undefined;
+    return apply((d) => fitLine(d, index, text, { lang }).vocals);
+  }, [japanese, project.songParts, apply]);
 
   // The next line to check after the selection (or the playhead).
   const nextIssue = useCallback(() => {
@@ -451,6 +574,11 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
       nudge(selected, e.key === "ArrowLeft" ? -1 : 1, e.shiftKey);
       return;
     }
+    if (mod && !e.altKey && selected != null && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      e.preventDefault();
+      tool(e.key === "ArrowLeft" ? "pull" : "push");
+      return;
+    }
     if (mod || e.altKey) return;
     if (e.key === " ") {
       e.preventDefault();
@@ -459,20 +587,25 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     }
     if (e.key === "Escape") {
       if (lyricsOpen || helpOpen) return;
+      // The loop mark goes first; Esc clears the selection otherwise.
+      if (loopMarks.length) {
+        setLoopMarksState([]);
+        setLoopOn(false);
+        return;
+      }
       setSelected(null);
       return;
     }
-    if (e.key === "Tab") {
-      // Tab flips tabs on guitar; here it walks the notes.
+    // Tab (it flips tabs on guitar) and the arrows walk the notes.
+    const walk = { Tab: e.shiftKey ? -1 : 1, ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (walk) {
       e.preventDefault();
       if (selected == null) select(issues[0]?.first ?? 0, { reveal: true });
-      else select(step(selected, e.shiftKey ? -1 : 1), { reveal: true });
+      else select(step(selected, walk), { reveal: true });
       return;
     }
     if (selected == null) return;
     const keys = {
-      ArrowRight: "push",
-      ArrowLeft: "pull",
       ArrowUp: e.shiftKey ? "octaveUp" : "up",
       ArrowDown: e.shiftKey ? "octaveDown" : "down",
       Delete: e.shiftKey ? "remove" : "clear",
@@ -506,6 +639,7 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     if (active) return;
     setTyping(null);
     setLoopOn(false);
+    setLoopMarksState([]);
     setLyricsOpen(false);
     setHelpOpen(false);
   }, [active]);
@@ -519,6 +653,7 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     issues,
     wordedLines,
     phraseOf,
+    playheadLine,
     selected,
     select,
     typing,
@@ -532,8 +667,14 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     movePitch,
     moveNote,
     addNote,
+    mode,
+    setMode,
+    drawStroke,
+    cutAt,
     stretch,
     fitFromHere,
+    lineText,
+    setLineText,
     canFitRest: Boolean(lyricsSource.trim()),
     looksRight,
     nextIssue,
@@ -547,6 +688,8 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     zoom,
     setZoom,
     loopOn,
+    loopMarks,
+    setLoopMarks,
     toggleLoop,
     togglePlay,
     seek,

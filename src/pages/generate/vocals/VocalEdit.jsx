@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { readStored, writeStored } from "../../../services/appSettings.js";
 import { I } from "../../../icons.jsx";
 import { msg, t, tn } from "../../../i18n/index.js";
 import { parseLyrics } from "../../../lib/chart/lyrics.js";
@@ -6,6 +7,8 @@ import { useStageStems } from "../StageStems.jsx";
 import WorkTabs from "../WorkTabs.jsx";
 import VocalRoll, { issueLabel } from "./VocalRoll.jsx";
 import { VOCAL_LANGUAGES } from "./LyricSets.jsx";
+import { isJapaneseText } from "../../../../shared/jaLyrics.js";
+import { toRomajiLyrics } from "../../../services/jaReadings.js";
 import { readLyric } from "./useVocalEditor.js";
 import { EditToolbar, useHighwayClock, useNudge } from "../edit/editFrame.jsx";
 
@@ -19,6 +22,7 @@ import { EditToolbar, useHighwayClock, useNudge } from "../edit/editFrame.jsx";
 function LineMap({ ed, highwayRef, active }) {
   const ref = useRef(null);
   const headRef = useRef(null);
+  const [tip, setTip] = useState(null);
   const duration = Math.max(1, ed.track?.duration || 1);
   const flagged = new Set(ed.issues.map((issue) => issue.phrase));
   useEffect(() => {
@@ -36,6 +40,14 @@ function LineMap({ ed, highwayRef, active }) {
     const box = ref.current.getBoundingClientRect();
     ed.seek(((e.clientX - box.left) / box.width) * duration);
   };
+  // The line under the pointer, for the tooltip (nothing over a gap).
+  const hover = (e) => {
+    const box = ref.current.getBoundingClientRect();
+    const time = ((e.clientX - box.left) / box.width) * duration;
+    const line = ed.phrases.find((p) => time >= ed.seconds(p.startTick) && time <= ed.seconds(p.endTick));
+    if (!line) return setTip(null);
+    setTip({ x: e.clientX, y: box.top, n: line.index + 1, words: lineText(ed.notes, line.first, line.last) || t("No words") });
+  };
   return (
     <div
       className="vline-map"
@@ -44,7 +56,11 @@ function LineMap({ ed, highwayRef, active }) {
         e.currentTarget.setPointerCapture(e.pointerId);
         seekAt(e);
       }}
-      onPointerMove={(e) => e.buttons & 1 && seekAt(e)}
+      onPointerMove={(e) => {
+        if (e.buttons & 1) seekAt(e);
+        hover(e);
+      }}
+      onPointerLeave={() => setTip(null)}
     >
       {ed.phrases.map((phrase) => {
         const start = ed.seconds(phrase.startTick);
@@ -59,6 +75,11 @@ function LineMap({ ed, highwayRef, active }) {
         );
       })}
       <b ref={headRef} className="vline-head" aria-hidden="true" />
+      {tip && (
+        <span className="vline-tip" style={{ left: tip.x, top: tip.y }}>
+          <b>{tip.n}</b> {tip.words}
+        </span>
+      )}
     </div>
   );
 }
@@ -80,10 +101,11 @@ export function VocalEditTimeline({ project, ed, highwayRef, active }) {
         loop={{
           on: ed.loopOn,
           onClick: ed.toggleLoop,
-          disabled: !ed.phrases.length,
-          title: t("Loop the line you're on"),
-          label: t("Loop line"),
+          disabled: !ed.phrases.length && !ed.loopMarks.length,
+          title: ed.loopMarks.length ? t("Loop the marked bars") : t("Loop the line you're on"),
+          label: ed.loopMarks.length ? t("Loop") : t("Loop line"),
         }}
+        afterLoop={<LinesMenu ed={ed} />}
         time={clock.time}
         duration={ed.track?.duration}
         map={<LineMap ed={ed} highwayRef={highwayRef} active={active} />}
@@ -141,13 +163,19 @@ function VocalHelp({ onClose }) {
         <dt>{t("Click a note")}</dt><dd>{t("Select it")}</dd>
         <dt>{t("Double-click a note")}</dt><dd>{t("Type its syllable")}</dd>
         <dt>{t("Double-click an empty spot")}</dt><dd>{t("Add a note there")}</dd>
+        <dt>{t("Draw: drag on the roll")}</dt><dd>{t("Draw a note; change pitch to slide")}</dd>
+        <dt>{t("Cut: click a note")}</dt><dd>{t("Cut it in two")}</dd>
         <dt>{t("Drag a note up or down")}</dt><dd>{t("Change its pitch")}</dd>
         <dt>{t("Drag a note sideways")}</dt><dd>{t("Move it in time")}</dd>
         <dt>{t("Drag a note's end")}</dt><dd>{t("Make it longer or shorter")}</dd>
         <dt><Kbd>Shift</Kbd> + {t("drag")}</dt><dd>{t("Finer steps")}</dd>
         <dt>{t("Click a line")}</dt><dd>{t("Jump to it")}</dd>
         <dt>{t("Click the roll or the ruler")}</dt><dd>{t("Move the playhead")}</dd>
+        <dt>{t("Drag the ruler")}</dt><dd>{t("Mark bars to loop")}</dd>
+        <dt>{t("Right-drag the ruler")}</dt><dd>{t("Unmark bars")}</dd>
         <dt><Kbd>Ctrl</Kbd> + {t("wheel")}</dt><dd>{t("Zoom")}</dd>
+        <dt>{t("Wheel or drag on the note names")}</dt><dd>{t("Go up and down")}</dd>
+        <dt><Kbd>Shift</Kbd> + {t("wheel")}</dt><dd>{t("Go up and down")}</dd>
       </dl>
       <div className="insp-eyebrow">{t("TYPING")}</div>
       <dl className="insp-keys">
@@ -156,15 +184,15 @@ function VocalHelp({ onClose }) {
         <dt><Kbd>-</Kbd></dt><dd>{t("End the syllable, the word goes on")}</dd>
         <dt>{t("- inside a word")}</dt><dd>{t("Cut it there, the rest goes to the next note")}</dd>
         <dt><Kbd>+</Kbd></dt><dd>{t("Hold the syllable before it")}</dd>
-        <dt><Kbd>Tab</Kbd></dt><dd>{t("Next note")}</dd>
-        <dt><Kbd>Enter</Kbd> <Kbd>Esc</Kbd></dt><dd>{t("Done, or cancel")}</dd>
+        <dt><Kbd>Enter</Kbd> <Kbd>Tab</Kbd></dt><dd>{t("Next note")}</dd>
+        <dt><Kbd>Esc</Kbd></dt><dd>{t("Done")}</dd>
       </dl>
       <div className="insp-eyebrow">{t("KEYS")}</div>
       <dl className="insp-keys">
-        <dt><Kbd>←</Kbd> <Kbd>→</Kbd></dt><dd>{t("Move the words from here on, one note")}</dd>
+        <dt><Kbd>←</Kbd> <Kbd>→</Kbd> <Kbd>Tab</Kbd></dt><dd>{t("Previous or next note")}</dd>
+        <dt><Kbd>Ctrl</Kbd> <Kbd>←</Kbd> <Kbd>→</Kbd></dt><dd>{t("Move the words from here on, one note")}</dd>
         <dt><Kbd>Alt</Kbd> <Kbd>←</Kbd> <Kbd>→</Kbd></dt><dd>{t("Move the note in time (Shift: finer)")}</dd>
         <dt><Kbd>↑</Kbd> <Kbd>↓</Kbd></dt><dd>{t("Pitch up or down (Shift: an octave)")}</dd>
-        <dt><Kbd>Tab</Kbd></dt><dd>{t("Next note")}</dd>
         <dt><Kbd>{t("Del")}</Kbd></dt><dd>{t("Clear the word")}</dd>
         <dt><Kbd>Shift</Kbd> <Kbd>{t("Del")}</Kbd></dt><dd>{t("Delete the note, its word moves on")}</dd>
         <dt><Kbd>{t("Space")}</Kbd></dt><dd>{t("Play / pause")}</dd>
@@ -176,10 +204,10 @@ function VocalHelp({ onClose }) {
 }
 
 const TOOLS = [
-  { id: "pull", label: msg("Words back"), key: "←", icon: I.chevLeft },
-  { id: "push", label: msg("Words on"), key: "→", icon: I.chevRight },
+  { id: "pull", label: msg("Words back"), key: "Ctrl+←", icon: I.chevLeft },
+  { id: "push", label: msg("Words on"), key: "Ctrl+→", icon: I.chevRight },
   { id: "merge", label: msg("Two on one"), icon: Merge, tone: "merge" },
-  { id: "split", label: msg("Split"), icon: I.cut },
+  { id: "split", label: msg("Split"), icon: Split },
   { id: "hold", label: msg("Hold"), key: "+", icon: Hold, tone: "hold" },
   { id: "talky", label: msg("Spoken"), key: "#", icon: Spoken, tone: "talky" },
   { id: "join", label: msg("Join notes"), icon: Join, tone: "join" },
@@ -194,6 +222,28 @@ const TOOL_TIPS = {
   talky: msg("Spoken, not sung: the pitch isn't scored"),
   join: msg("Join this note and the next one: one note, or a slide when the pitch changes"),
 };
+
+const MODES = [
+  { id: "select", label: msg("Select"), icon: Pointer, tip: msg("Click notes to pick, move and stretch them") },
+  { id: "draw", label: msg("Draw"), icon: I.pencil, tip: msg("Drag on the roll to draw a note; change pitch while dragging to slide") },
+  { id: "cut", label: msg("Cut"), icon: I.cut, tip: msg("Click a note to cut it in two where the line shows") },
+];
+
+function Pointer() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M4 2.5l8 5.2-3.4.9 2 3.6-1.6.9-2-3.6-2.5 2.4z" fill="currentColor" stroke="currentColor" strokeWidth="1" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function Split() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M2 4.5h4.5M2 11.5h4.5M9.5 8H14M6.5 4.5L9.5 8l-3 3.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
 
 function Join() {
   return (
@@ -244,11 +294,27 @@ export function VocalEditRail({ project, ed }) {
           <div className="insp-target-row">
             <span>
               {note
-                ? lyric.slide ? t("Holds the syllable before it") : lyric.text ? `“${lyric.text}${lyric.joins && !lyric.hyphen ? "-" : ""}”` : t("No word yet")
+                ? lyric.slide ? t("Slide: type to give it its own word") : lyric.text ? `“${lyric.text}${lyric.joins && !lyric.hyphen ? "-" : ""}”` : t("No word yet")
                 : t("Nothing selected")}
             </span>
             <span className="insp-target-meta">{phrase ? t("Line {n}", { n: phrase.index + 1 }) : ""}</span>
           </div>
+        </div>
+        <div className="segmented vedit-modes" role="group" aria-label={t("Pointer")}>
+          {MODES.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                className={ed.mode === item.id ? "active" : ""}
+                aria-pressed={ed.mode === item.id}
+                onClick={() => ed.setMode(item.id)}
+                title={t(item.tip)}
+              >
+                <Icon /> {t(item.label)}
+              </button>
+            );
+          })}
         </div>
         <div className="insp-note-grid vedit-tools">
           {TOOLS.map((tool) => {
@@ -286,6 +352,8 @@ export function VocalEditRail({ project, ed }) {
         </div>
       </section>
 
+      <LineField ed={ed} line={phrase || ed.phrases[ed.playheadLine] || null} />
+
       <section className="insp-card vedit-lyrics">
         <div className="insp-eyebrow">{t("LYRICS")}</div>
         <div className="vedit-lyrics-row">
@@ -314,39 +382,199 @@ export function VocalEditRail({ project, ed }) {
         </button>
       </section>
 
-      <section className="insp-card vedit-check">
-        <div className="insp-eyebrow">
-          {t("LINES TO CHECK")}
-          <span className="vedit-check-count">{ed.issues.length}</span>
-          <button className="insp-link vedit-next" onClick={ed.nextIssue} disabled={!ed.issues.length} title={t("Next line to check (Tab with nothing selected)")}>
-            {t("Next")} <I.chevRight />
-          </button>
-        </div>
-        {ed.issues.length ? (
-          <ol className="vedit-issues">
-            {ed.issues.map((issue) => {
-              const on = phrase?.index === issue.phrase;
-              return (
-                <li key={issue.phrase} className={on ? "is-on" : ""}>
-                  <button className="vedit-issue" onClick={() => ed.select(issue.first, { reveal: true })}>
-                    <span className="vedit-issue-n">{issue.phrase + 1}</span>
-                    <span className="vedit-issue-words">{lineText(ed.notes, ed.phrases[issue.phrase]?.first ?? issue.first, ed.phrases[issue.phrase]?.last ?? issue.last) || t("No words")}</span>
-                    <span className="vedit-issue-kind">{issueLabel(issue.kind)}</span>
-                  </button>
-                  {issue.kind === "guessed" && (
-                    <button className="vedit-ok" onClick={() => ed.looksRight(issue.phrase)} title={t("Looks right")} aria-label={t("Looks right")}>
-                      <I.check />
-                    </button>
-                  )}
-                </li>
-              );
-            })}
-          </ol>
-        ) : (
-          <p className="insp-sub">{hasWords ? t("Every line has its words.") : t("Add lyrics to put words on the notes.")}</p>
-        )}
-      </section>
+      <LinesToCheck ed={ed} selectedLine={phrase?.index ?? -1} hasWords={hasWords} />
     </aside>
+  );
+}
+
+// The selected line's words as one text field: syllables of a word joined
+// with hyphens. Enter or leaving the field puts the words on the line's notes
+// (one step to undo); Escape goes back to what the line has.
+function LineField({ ed, line }) {
+  // While typing, the field keeps its line even if the playhead moves on.
+  const [held, setHeld] = useState(null);
+  const index = held ?? (line ? line.index : -1);
+  const words = index >= 0 ? ed.lineText(index) : "";
+  const [draft, setDraft] = useState(words);
+  // The typed text, when it differs from the line's words.
+  const pending = useRef(null);
+  const apply = ed.setLineText;
+  const commit = () => {
+    const edit = pending.current;
+    pending.current = null;
+    if (edit && edit.text !== edit.base) apply(edit.index, edit.text);
+  };
+  const commitRef = useRef(commit);
+  commitRef.current = commit;
+  useEffect(() => {
+    setDraft(words);
+    pending.current = null;
+  }, [index, words]);
+  // Moving to another line puts the typed words on the line left behind.
+  useEffect(() => () => commitRef.current(), [index]);
+  return (
+    <section className="insp-card vedit-line">
+      <div className="insp-eyebrow">{t("THIS LINE")}</div>
+      <textarea
+        className="vedit-sheet-text vedit-line-text"
+        value={draft}
+        disabled={index < 0}
+        spellCheck={false}
+        placeholder={t("Words of this line")}
+        title={t("Type the words of this line. Put hyphens between the syllables of a word. Enter applies, Esc goes back.")}
+        aria-label={t("Words of this line")}
+        onChange={(e) => {
+          setDraft(e.target.value);
+          pending.current = { index, text: e.target.value, base: words };
+        }}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === "Enter") {
+            e.preventDefault();
+            commit();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            pending.current = null;
+            setDraft(words);
+          }
+        }}
+        onFocus={() => setHeld(index)}
+        onBlur={() => {
+          commit();
+          setHeld(null);
+        }}
+      />
+    </section>
+  );
+}
+
+// One row of the lines card: a line's number and words, with what's wrong
+// when it is flagged (and a way to clear a guess).
+function LineRow({ ed, line, issue, on, current, onPick }) {
+  const words = lineText(ed.notes, line.first, line.last) || t("No words");
+  return (
+    <li data-line={line.index} className={(on ? "is-on " : "") + (current ? "is-current " : "") + (issue ? "is-flag" : "")}>
+      <button
+        className="vedit-issue"
+        onClick={() => {
+          ed.select(issue ? issue.first : line.first, { reveal: true });
+          onPick?.();
+        }}
+      >
+        <span className="vedit-issue-n">{line.index + 1}</span>
+        <span className="vedit-issue-words">{words}</span>
+        {issue && <span className="vedit-issue-kind">{issueLabel(issue.kind)}</span>}
+      </button>
+      {issue?.kind === "guessed" && (
+        <button className="vedit-ok" onClick={() => ed.looksRight(issue.phrase)} title={t("Looks right")} aria-label={t("Looks right")}>
+          <I.check />
+        </button>
+      )}
+    </li>
+  );
+}
+
+// The rail's short list: only the lines that may be off.
+function LinesToCheck({ ed, selectedLine, hasWords }) {
+  return (
+    <section className="insp-card vedit-check">
+      <div className="insp-eyebrow">
+        {t("LINES TO CHECK")}
+        <span className="vedit-check-count">{ed.issues.length}</span>
+        <button className="insp-link vedit-next" onClick={ed.nextIssue} disabled={!ed.issues.length} title={t("Next line to check (Tab with nothing selected)")}>
+          {t("Next")} <I.chevRight />
+        </button>
+      </div>
+      {ed.issues.length ? (
+        <ol className="vedit-issues">
+          {ed.issues.map((issue) => {
+            const line = ed.phrases[issue.phrase];
+            return line && <LineRow key={issue.phrase} ed={ed} line={line} issue={issue} on={selectedLine === issue.phrase} />;
+          })}
+        </ol>
+      ) : (
+        <p className="insp-sub">{hasWords ? t("Every line has its words.") : t("Add lyrics to put words on the notes.")}</p>
+      )}
+    </section>
+  );
+}
+
+const LINES_FILTER_KEY = "autochart.vocals.linesFilter";
+
+// The Lines button on the timeline and the tall list it opens over the
+// stage: every line of the take (or only the ones to check), the line under
+// the playhead marked, and the list keeping it in view.
+function LinesMenu({ ed }) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDown = (e) => {
+      if (!wrapRef.current?.contains(e.target)) setOpen(false);
+    };
+    const onKey = (e) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+  const empty = !ed.phrases.length;
+  return (
+    <div className="edit-menu-wrap" ref={wrapRef}>
+      <button
+        className={"transport-btn ghost" + (open && !empty ? " on" : "")}
+        onClick={() => setOpen((v) => !v)}
+        disabled={empty}
+        aria-expanded={open && !empty}
+        title={t("Every line, with its words")}
+      >
+        <I.list aria-hidden="true" /> {t("Lines")}
+      </button>
+      {open && !empty && <LineSheet ed={ed} onPick={() => setOpen(false)} />}
+    </div>
+  );
+}
+
+function LineSheet({ ed, onPick }) {
+  const [onlyCheck, setOnlyCheck] = useState(() => readStored(LINES_FILTER_KEY) === "check");
+  const current = ed.playheadLine;
+  const listRef = useRef(null);
+  const toCheck = ed.issues.length;
+  const checking = onlyCheck && toCheck > 0;
+  const selectedLine = ed.selected != null ? ed.phraseOf(ed.selected)?.index : -1;
+  const pick = (check) => {
+    setOnlyCheck(check);
+    writeStored(LINES_FILTER_KEY, check ? "check" : "all");
+  };
+  const issueOf = new Map(ed.issues.map((issue) => [issue.phrase, issue]));
+  const rows = checking ? ed.issues.map((issue) => ed.phrases[issue.phrase]).filter(Boolean) : ed.phrases;
+
+  // The list keeps the line at the playhead in view. Only a new line moves
+  // it, so a hand scroll stays where it is.
+  useEffect(() => {
+    const list = listRef.current;
+    const row = list?.querySelector(`[data-line="${current}"]`);
+    if (row && (row.offsetTop < list.scrollTop || row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight)) {
+      list.scrollTop = row.offsetTop - (list.clientHeight - row.offsetHeight) / 3;
+    }
+  }, [current]);
+
+  return (
+    <div className="edit-menu vedit-lines" role="dialog" aria-label={t("Lines")}>
+      <div className="segmented vedit-filter">
+        <button className={checking ? "" : "active"} aria-pressed={!checking} onClick={() => pick(false)}>{t("All")}</button>
+        <button className={checking ? "active" : ""} aria-pressed={checking} disabled={!toCheck} onClick={() => pick(true)}>
+          {t("To check ({n})", { n: toCheck })}
+        </button>
+      </div>
+      <ol className="vedit-issues" ref={listRef}>
+        {rows.map((line) => (
+          <LineRow key={line.index} ed={ed} line={line} issue={issueOf.get(line.index)} on={selectedLine === line.index} current={current === line.index} onPick={onPick} />
+        ))}
+      </ol>
+    </div>
   );
 }
 
@@ -367,6 +595,7 @@ export function LyricsSheet({ ed }) {
   const fileRef = useRef(null);
   const [text, setText] = useState(ed.lyricsDraft);
   const [lang, setLang] = useState(ed.lyricsLang);
+  const [fitError, setFitError] = useState("");
   const close = () => ed.setLyricsOpen(false);
   useEffect(() => {
     const onKey = (e) => {
@@ -394,9 +623,23 @@ export function LyricsSheet({ ed }) {
     parsed = { lines: [], timed: false };
   }
   const count = parsed.lines.length;
-  const fit = () => {
+  const fit = async () => {
     if (!count) return;
-    ed.fit(text, lang);
+    let body = text;
+    let useLang = lang;
+    let extra = null;
+    if (isJapaneseText(text)) {
+      try {
+        const result = await toRomajiLyrics(text);
+        body = result.text;
+        useLang = lang || "ja";
+        extra = { original: text, readings: result.readings };
+      } catch (error) {
+        setFitError(error?.code === "desktop" ? "desktop" : "fail");
+        return;
+      }
+    }
+    ed.fit(body, useLang, extra);
     close();
   };
   return (
@@ -420,6 +663,8 @@ export function LyricsSheet({ ed }) {
           spellCheck={false}
           autoFocus
         />
+        {fitError === "desktop" && <span className="lyric-sheet-caption is-warn">{t("Japanese readings need the desktop app. You can type the romaji here.")}</span>}
+        {fitError === "fail" && <span className="lyric-sheet-caption is-warn">{t("Couldn't read these lyrics. You can type the romaji here.")}</span>}
         <div className="vedit-sheet-row">
           <span className="vedit-sheet-info">
             {count

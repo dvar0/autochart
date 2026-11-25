@@ -1,8 +1,9 @@
 import { t } from "../../../i18n/index.js";
 
 // Mouse and key reference for the open tab, opened from the ? in the stage head
-// so the screen itself stays free of instructions.
-export default function EditHelp({ tab }) {
+// so the screen itself stays free of instructions. `canInpaint`: Tab has an
+// Inpaint tab to switch to.
+export default function EditHelp({ tab, canInpaint = true }) {
   const Kbd = ({ children }) => <kbd className="edit-kbd">{children}</kbd>;
   return (
     <div className="edit-menu edit-help">
@@ -26,6 +27,8 @@ export default function EditHelp({ tab }) {
         <dl className="insp-keys">
           <dt>{t("Click a section")}</dt><dd>{t("Jump to it")}</dd>
           <dt>{t("Click or drag the timeline")}</dt><dd>{t("Move the playhead")}</dd>
+          <dt>{t("Drag the ruler")}</dt><dd>{t("Mark bars to loop")}</dd>
+          <dt>{t("Right-drag the ruler")}</dt><dd>{t("Unmark bars")}</dd>
           <dt>{t("[ ] on the timeline")}</dt><dd>{t("What the roll shows")}</dd>
           <dt><Kbd>Alt</Kbd> + {t("drag the timeline")}</dt><dd>{t("Don't snap to sections")}</dd>
           <dt>{t("Click empty space")}</dt><dd>{t("Add a note")}</dd>
@@ -52,7 +55,7 @@ export default function EditHelp({ tab }) {
       </dl>
       <div className="insp-eyebrow">{t("KEYS")}</div>
       <dl className="insp-keys">
-        <dt><Kbd>Tab</Kbd></dt><dd>{t("Inpaint / Edit")}</dd>
+        {canInpaint && <><dt><Kbd>Tab</Kbd></dt><dd>{t("Inpaint / Edit")}</dd></>}
         <dt><Kbd>{t("Space")}</Kbd></dt><dd>{t("Play / pause")}</dd>
         <dt><Kbd>[</Kbd> <Kbd>]</Kbd></dt><dd>{t("Previous / next section")}</dd>
         <dt><Kbd>L</Kbd></dt><dd>{t("Loop")}</dd>

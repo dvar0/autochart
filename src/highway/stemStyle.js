@@ -14,6 +14,9 @@ export const STEM_STYLES = [
   { id: "pulses", label: msg("Hits") },
 ];
 
+// Styles drawn from the stem's waveform; the others need only its graph.
+export const WAVE_STYLES = new Set(["wave", "bars", "finebars"]);
+
 // Every stem any separation makes, in the stage's order.
 export const STYLED_STEMS = [
   { id: "mix", label: msg("Mix"), color: MIX_GRAPH_COLOR },

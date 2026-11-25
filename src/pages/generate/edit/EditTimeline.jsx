@@ -9,11 +9,12 @@ import { t } from "../../../i18n/index.js";
 
 // The bottom of the Inpaint and Edit tabs, where Generate has its takes
 // deck: transport and song map, then the full-width piano roll.
-export default function EditTimeline({ project, ws }) {
+// `empty`: what to show in place of the roll when another part has no take.
+export default function EditTimeline({ project, ws, empty = null }) {
   const { editor, undoEditorChange, redoEditorChange } = project;
   const playhead = usePlayhead(ws.playhead);
   const doc = ws.doc;
-  if (!doc) return null;
+  if (!doc) return empty ? <section className="edit-timeline"><div className="edit-roll">{empty}</div></section> : null;
   const regen = ws.tab === "regen";
   const playheadTick = doc.tempoMap.secondsToTick(playhead.time);
 
@@ -26,7 +27,9 @@ export default function EditTimeline({ project, ws }) {
           on: Boolean(ws.loopOn && ws.loops.length),
           onClick: ws.toggleLoop,
           disabled: !ws.canLoop,
-          title: ws.canLoop ? t("Loop the area the playhead is in (L)") : t("Select something to loop"),
+          title: regen
+            ? (ws.canLoop ? t("Loop the area the playhead is in (L)") : t("Select something to loop"))
+            : ws.loopMarks.length ? t("Loop the marked bars (L)") : t("Loop the area the playhead is in (L)"),
           label: t("Loop"),
         }}
         time={playhead.time}
@@ -55,24 +58,27 @@ export default function EditTimeline({ project, ws }) {
           outTitle: t("Zoom out (−)"),
           inTitle: t("Zoom in (+)"),
         }}
-        help={{ open: ws.helpOpen, toggle: () => ws.setHelpOpen((v) => !v), content: <EditHelp tab={ws.tab} /> }}
+        help={{ open: ws.helpOpen, toggle: () => ws.setHelpOpen((v) => !v), content: <EditHelp tab={ws.tab} canInpaint={ws.canInpaint} /> }}
         history={{ undo: undoEditorChange, redo: redoEditorChange, canUndo: editor.canUndo, canRedo: editor.canRedo }}
       >
-        {/* Same button, same corner as the takes deck's. */}
-        <button
-          className={"deck-compare-btn" + (ws.comparing ? " active" : "")}
-          onClick={ws.toggleCompare}
-          disabled={!ws.comparing && ws.compareMarks.length < MIN_COMPARE_CHARTS}
-          title={
-            ws.comparing
-              ? t("Back to single preview")
-              : ws.compareMarks.length < MIN_COMPARE_CHARTS
-                ? t("Check at least two takes to compare")
-                : undefined
-          }
-        >
-          {ws.comparing ? <><I.close /> {t("Comparing")}</> : t("Compare ({count})", { count: ws.compareMarks.length })}
-        </button>
+        {/* Same button, same corner as the takes deck's. A part with no
+            Inpaint has no tries to compare. */}
+        {ws.canInpaint && (
+          <button
+            className={"deck-compare-btn" + (ws.comparing ? " active" : "")}
+            onClick={ws.toggleCompare}
+            disabled={!ws.comparing && ws.compareMarks.length < MIN_COMPARE_CHARTS}
+            title={
+              ws.comparing
+                ? t("Back to single preview")
+                : ws.compareMarks.length < MIN_COMPARE_CHARTS
+                  ? t("Check at least two takes to compare")
+                  : undefined
+            }
+          >
+            {ws.comparing ? <><I.close /> {t("Comparing")}</> : t("Compare ({count})", { count: ws.compareMarks.length })}
+          </button>
+        )}
       </EditToolbar>
 
       <div className="edit-roll">
@@ -91,6 +97,8 @@ export default function EditTimeline({ project, ws }) {
           pending={ws.pending}
           loops={ws.loops}
           activeLoop={ws.activeLoop}
+          loopMarks={ws.loopMarks}
+          onSetLoopMarks={ws.setLoopMarks}
           apiRef={ws.rollApiRef}
           onViewChange={ws.setView}
           playheadStore={ws.playhead}

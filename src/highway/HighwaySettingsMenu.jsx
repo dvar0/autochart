@@ -3,7 +3,8 @@
 // highway on screen, so a change shows on all of them at once.
 import { useEffect, useRef, useState } from "react";
 import { t } from "../i18n/index.js";
-import { STEM_STYLES, STYLED_STEMS, setStemStyle, useStemStyles } from "./stemStyle.js";
+import { STEM_STYLES, STYLED_STEMS, setStemStyle, useStemStyles, WAVE_STYLES } from "./stemStyle.js";
+import { stemLookWavePending, onStemLookWavePending } from "../pages/generate/stemLook.js";
 import StemIcon from "./StemIcon.jsx";
 import { drawStemStylePreview } from "./stemStylePreview.js";
 import { I } from "../icons.jsx";
@@ -86,8 +87,9 @@ export function useHighwaySettings() {
   return settings;
 }
 
-// One style, drawn small in the stem's color.
-function StylePreview({ style, stem, on, onPick }) {
+// One style, drawn small in the stem's color. busy: the style draws the
+// waveform and it's still being made.
+function StylePreview({ style, stem, on, busy, onPick }) {
   const canvasRef = useRef(null);
   useEffect(() => {
     if (canvasRef.current) drawStemStylePreview(canvasRef.current, style.id, stem.id, stem.color);
@@ -96,8 +98,20 @@ function StylePreview({ style, stem, on, onPick }) {
     <button type="button" className={"stem-view-style" + (on ? " on" : "")} aria-pressed={on} onClick={onPick}>
       <canvas ref={canvasRef} aria-hidden="true" />
       <span>{t(style.label)}</span>
+      {busy && <span className="cta-spinner" aria-hidden="true" />}
     </button>
   );
+}
+
+// True while the stem being shown still waits for its waveform (stemLook.js).
+function useStemWavePending(stemId) {
+  const [pending, setPending] = useState(() => stemLookWavePending(stemId));
+  useEffect(() => {
+    const sync = () => setPending(stemLookWavePending(stemId));
+    sync();
+    return onStemLookWavePending(sync);
+  }, [stemId]);
+  return pending;
 }
 
 const OFFSET_STEP = 5;
@@ -150,6 +164,8 @@ export default function HighwaySettingsMenu({ open: openProp, onOpenChange, acti
   const classic = highwayClassic();
   const canSwitch = webglHighwaySupported();
   const stemStyles = useStemStyles();
+  const currentStyle = stemStyles[picked.id];
+  const wavePending = useStemWavePending(picked.id);
   return (
     <div className="highway-menu">
       <button type="button" className="transport-btn ghost highway-toggle" onClick={() => setOpen(!open)} title={t("Adjust visual highway settings")} aria-expanded={open}>
@@ -219,7 +235,14 @@ export default function HighwaySettingsMenu({ open: openProp, onOpenChange, acti
           </div>
           <div className="stem-view-styles" role="group" aria-label={t("{stem} view", { stem: t(picked.label) })}>
             {STEM_STYLES.map((style) => (
-              <StylePreview key={style.id} style={style} stem={picked} on={stemStyles[picked.id] === style.id} onPick={() => setStemStyle(picked.id, style.id)} />
+              <StylePreview
+                key={style.id}
+                style={style}
+                stem={picked}
+                on={currentStyle === style.id}
+                busy={currentStyle === style.id && wavePending && WAVE_STYLES.has(currentStyle)}
+                onPick={() => setStemStyle(picked.id, style.id)}
+              />
             ))}
           </div>
         </div>

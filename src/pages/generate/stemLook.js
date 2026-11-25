@@ -5,6 +5,8 @@
 import StemLookWorker from "./stemLook.worker.js?worker&inline";
 import { readEngineCacheFile } from "../../services/generation.js";
 import { decodeSongPcm } from "./stemLivePlayer.js";
+import { songFingerprint } from "./songFingerprint.js";
+import { stemParts } from "./stemTables.js";
 
 const SONG_RATE = 44100;
 // The song goes to the worker in parts this long, one per idle moment, so
@@ -76,11 +78,8 @@ function sendTables(path, rowIds) {
   return sentTables.get(path);
 }
 
-const songIds = new WeakMap();
-let songCount = 0;
 function songKeyFor(songBytes, leadInSeconds) {
-  if (!songIds.has(songBytes)) songIds.set(songBytes, ++songCount);
-  return `${songIds.get(songBytes)}:${leadInSeconds}`;
+  return `${songFingerprint(songBytes)}:${leadInSeconds}`;
 }
 
 const idle = () => new Promise((resolve) => {
@@ -141,8 +140,39 @@ function waveKey(path, songBytes, leadInSeconds, stem) {
   return `${path}|${songKeyFor(songBytes, leadInSeconds)}|${stem}`;
 }
 
+// Waveforms still being made, and who waits on them (the stem view's spinner
+// in the highway menu). lastWaveSong is the song the last wave was asked for,
+// shownWave the stem (or shift-clicked mix of stems) the stage draws.
+const wavePending = new Set(); // wave keys
+const waveListeners = new Set();
+let lastWaveSong = "";
+let shownWave = "";
+
+function noteWavePending(key, on) {
+  if (on === wavePending.has(key)) return;
+  if (on) wavePending.add(key);
+  else wavePending.delete(key);
+  for (const listener of waveListeners) listener();
+}
+
+// True while `stem`'s waveform for the song on screen still has to be made.
+// A mix of stems wears its first stem's style, so for that stem it's the
+// mix's waveform that counts.
+export function stemLookWavePending(stem) {
+  const drawn = stemParts(shownWave)[0] === stem ? shownWave : stem;
+  return wavePending.has(`${lastWaveSong}|${drawn}`);
+}
+
+// Fires whenever a waveform starts or stops being made.
+export function onStemLookWavePending(listener) {
+  waveListeners.add(listener);
+  return () => waveListeners.delete(listener);
+}
+
 // A finished waveform, or null while it's still being made.
 export function stemLookWaveNow({ path, songBytes, leadInSeconds, stem }) {
+  lastWaveSong = `${path}|${songKeyFor(songBytes, leadInSeconds)}`;
+  shownWave = stem;
   return doneWaves.get(waveKey(path, songBytes, leadInSeconds, stem)) || null;
 }
 
@@ -152,6 +182,7 @@ export function stemLookWaveNow({ path, songBytes, leadInSeconds, stem }) {
 export function stemLookWave({ path, rowIds, songBytes, leadInSeconds, stem, urgent = false }) {
   const songKey = songKeyFor(songBytes, leadInSeconds);
   const key = `${path}|${songKey}|${stem}`;
+  lastWaveSong = `${path}|${songKey}`;
   if (doneWaves.has(key)) return Promise.resolve(doneWaves.get(key));
   const post = () => lookWorker().postMessage({ type: "wave", key, path, songKey, stem, urgent });
   if (waves.has(key)) {
@@ -161,15 +192,23 @@ export function stemLookWave({ path, rowIds, songBytes, leadInSeconds, stem, urg
   const pending = Promise.all([sendTables(path, rowIds), sendSong(songBytes, leadInSeconds, songKey)]).then(() => new Promise((resolve, reject) => {
     waveJobs.set(key, {
       resolve: (data) => {
+        noteWavePending(key, false);
         const wave = { peaks: data.peaks, rate: data.rate };
         remember(doneWaves, key, wave, 24);
         resolve(wave);
       },
-      reject,
+      reject: (err) => {
+        noteWavePending(key, false);
+        reject(err);
+      },
     });
     post();
   }));
-  pending.catch(() => waves.delete(key));
+  noteWavePending(key, true);
+  pending.catch(() => {
+    waves.delete(key);
+    noteWavePending(key, false);
+  });
   remember(waves, key, pending, 24);
   return pending;
 }

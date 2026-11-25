@@ -36,7 +36,7 @@ function runTime(at) {
   return `${formatDate(date, { month: "short", day: "numeric" })}, ${time}`;
 }
 
-export default function EditInspector({ project, ws }) {
+export default function EditInspector({ project, ws, part = "guitar" }) {
   const { statusMsg, busyAction } = project;
   // statusMsg stays put on the Generate rail; here it clears itself.
   const [toast, setToast] = useState("");
@@ -48,7 +48,7 @@ export default function EditInspector({ project, ws }) {
   }, [statusMsg]);
   return (
     <aside className="console-rail edit-inspector">
-      <WorkTabs project={project} />
+      <WorkTabs project={project} part={part} />
       {ws.tab === "regen" ? (
         <RegenTab
           doc={ws.doc}

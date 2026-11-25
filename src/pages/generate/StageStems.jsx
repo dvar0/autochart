@@ -3,7 +3,7 @@ import { msg, t } from "../../i18n/index.js";
 import { MIX_GRAPH_COLOR } from "../../data/notePalette.js";
 import { generatorStemSetId } from "../../services/projectRun.js";
 import { STEM_FRAME_SECONDS } from "../../highway/stemGraph.js";
-import { stemStyleFor, useStemStyles } from "../../highway/stemStyle.js";
+import { stemStyleFor, useStemStyles, WAVE_STYLES } from "../../highway/stemStyle.js";
 import { decodeSongPcm } from "./stemLivePlayer.js";
 import { createStemStream, STREAM_RATE } from "./stemStream.js";
 import { loadStemMelGraphs } from "./stemMelGraphs.js";
@@ -16,9 +16,6 @@ import StemIcon from "../../highway/StemIcon.jsx";
 // it under the notes, so a note can be lined up with what it plays. Shift-
 // click adds a stem to the ones picked, as on the Separation stage. Picking
 // the lit one again goes back to the song with nothing drawn.
-
-// Styles drawn from the stem's waveform; the others need only its graph.
-const WAVE_STYLES = new Set(["wave", "bars", "finebars"]);
 
 // The stem heard live from the song (stemStream.js), on the take's timeline:
 // the take's audio has `takeLead` seconds in front where the separation has
@@ -114,6 +111,9 @@ export function useStageStems(project, { takeLead = 0, chartOffset = 0, enabled 
   // the board never shows one stem in another's style or color; a style that
   // draws the waveform waits for it, the others show the graph at once.
   const styles = useStemStyles();
+  // The drawn stem's style: switching it re-runs the effect below, so a
+  // style that draws the waveform asks for it again (first in the queue).
+  const styleKey = stemStyleFor(styles, pickedIds);
   const [shown, setShown] = useState(null); // { key, ids, graph, wave }
   const lookKey = drawn && tablesPath ? `${tablesPath}|${drawn}|${separationLead}` : "";
   useEffect(() => {
@@ -149,7 +149,7 @@ export function useStageStems(project, { takeLead = 0, chartOffset = 0, enabled 
       }).catch(() => {});
     }
     return () => { cancelled = true; };
-  }, [lookKey, project.songBytes]);
+  }, [lookKey, project.songBytes, styleKey]);
 
   // What's heard plays live from the song through the stem's mask, so a pick
   // starts at once; the song's decode is the only wait, and it starts with

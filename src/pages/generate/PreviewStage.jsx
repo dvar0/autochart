@@ -974,7 +974,7 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
     if (folderBusy) return;
     readDrop(e.dataTransfer).then(({ folders, songs, directories, archives, file }) => {
       if (folders.length || songs.length > 1) openSongFolders(songs);
-      else if (directories || archives) setFolderError(t("No Clone Hero song in there. It needs a notes.chart and the song's audio."));
+      else if (directories || archives) setFolderError(t("No Clone Hero song in there. It needs a notes.chart or notes.mid and the song's audio."));
       else if (file) {
         setFolderError("");
         handleMediaFile(file);
@@ -1051,6 +1051,8 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
   const showingDemucsStage = deckTab === "demucs";
   const other = parts && !parts.isGuitar ? parts.other : null;
   const onPart = Boolean(other);
+  // A part the guitar editor edits (bass) plays its edit session's track.
+  const rollEdit = onPart && editing && PART_BY_ID[other.id].editor === "roll" && ws?.previewTrack;
   const partTake = onPart ? other.takes.find((take) => take.id === other.selectedId) || null : null;
   // Drums or bass with no take yet show a message in place of the highway.
   const showingSinglePreview =
@@ -1233,13 +1235,14 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
             <div className="stage-label" title={partTake.name}>
               <span className="compare-badge">{partTake.badge}</span>
               <span className="stage-label-name">{takeTitle(partTake, project.generators || [])}</span>
+              {rollEdit && <EditStageActions editor={ws.editor} />}
             </div>
           ) : <span />
         ) : track && !inCompare && !showingLiveStage && selectedSingleVersion ? (
           <div className="stage-label" title={selectedSingleVersion.name}>
             <span className="compare-badge">{selectedSingleVersion.badge}</span>
             <span className="stage-label-name">{takeTitle(selectedSingleVersion, project.generators || [])}</span>
-            {editing && <EditStageActions project={project} />}
+            {editing && <EditStageActions editor={project.editor} />}
           </div>
         ) : <span />}
         <div className="stage-overlay-actions">
@@ -1272,10 +1275,10 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
           editTrack={editing && !onPart ? ws.previewTrack : null}
           onEditorPlaying={ws?.setPlaying}
           // A run in flight takes the stage on any part.
-          partTrack={onPart && !showingLiveStage ? partTake.track : null}
+          partTrack={onPart && !showingLiveStage ? (rollEdit || partTake.track) : null}
           editing={onPart ? editing : undefined}
           resume={handoff}
-          onProgress={editing && !onPart ? ws.onProgress : undefined}
+          onProgress={editing && (!onPart || rollEdit) ? ws.onProgress : undefined}
           stemSlot={stemSlot}
           lyricTrack={parts?.lyricTrack || null}
         />
@@ -1399,8 +1402,7 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
   );
 }
 
-function EditStageActions({ project }) {
-  const { editor } = project;
+function EditStageActions({ editor }) {
   const saveLabel = editor.dirty ? t("Saving…") : editor.savedAt ? t("Saved") : "";
   if (!saveLabel) return null;
   return <span className={"stage-edit-meta" + (editor.dirty ? " busy" : "")}>{saveLabel}</span>;

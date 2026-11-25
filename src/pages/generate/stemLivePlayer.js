@@ -7,6 +7,7 @@
 // pause(), currentTime, duration, paused, volume, muted, and "play", "pause",
 // "ended" and "timeupdate" events.
 import { createStemStream, STREAM_RATE } from "./stemStream.js";
+import { songFingerprint } from "./songFingerprint.js";
 
 const CHUNK = 8192; // samples per scheduled buffer (~0.19 s)
 const AHEAD = 0.6; // seconds of audio kept scheduled
@@ -16,22 +17,31 @@ const START_DELAY = 0.04; // seconds between a request and its first sample
 const FADE = 0.025; // crossfade between streams
 const TICK_MS = 50;
 
-const songs = new WeakMap();
+// The song's bytes decoded once at 44.1 kHz, the rate the tables line up
+// with. Keyed by the bytes' fingerprint, so the same song loaded again skips
+// the decode; the last two songs are kept and older ones dropped.
+const songs = new Map(); // fingerprint -> Promise<{ left, right }>
+const SONGS_KEPT = 2;
 
-// The song's bytes decoded once at 44.1 kHz, the rate the tables line up with.
 export function decodeSongPcm(bytes) {
-  if (!songs.has(bytes)) {
-    const pending = (async () => {
-      const ctx = new OfflineAudioContext(2, 1, STREAM_RATE);
-      const decoded = await ctx.decodeAudioData(bytes.slice(0));
-      const left = decoded.getChannelData(0);
-      const right = decoded.numberOfChannels > 1 ? decoded.getChannelData(1) : left;
-      return { left, right };
-    })();
-    pending.catch(() => songs.delete(bytes));
-    songs.set(bytes, pending);
+  const key = songFingerprint(bytes);
+  const found = songs.get(key);
+  if (found) {
+    songs.delete(key);
+    songs.set(key, found); // the song asked for last stays longest
+    return found;
   }
-  return songs.get(bytes);
+  const pending = (async () => {
+    const ctx = new OfflineAudioContext(2, 1, STREAM_RATE);
+    const decoded = await ctx.decodeAudioData(bytes.slice(0));
+    const left = decoded.getChannelData(0);
+    const right = decoded.numberOfChannels > 1 ? decoded.getChannelData(1) : left;
+    return { left, right };
+  })();
+  pending.catch(() => { if (songs.get(key) === pending) songs.delete(key); });
+  songs.set(key, pending);
+  while (songs.size > SONGS_KEPT) songs.delete(songs.keys().next().value);
+  return pending;
 }
 
 export default class StemLivePlayer extends EventTarget {

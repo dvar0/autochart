@@ -119,6 +119,12 @@ export function extendToEnd(bars, regions, songEndTick, index) {
   return normalizeRegions(regions.map((r, i) => (i === index ? { startTick: r.startTick, endTick } : r)));
 }
 
+// The span a loop plays: the one the playhead is in, else the next one after
+// it, else the first. Null with no spans (they are sorted).
+export function loopSpanAt(spans, tick) {
+  return spans.find((s) => tick >= s.startTick && tick < s.endTick) || spans.find((s) => s.startTick > tick) || spans[0] || null;
+}
+
 export function regionBarCount(bars, region) {
   return barIndexAt(bars, region.endTick - 1) - barIndexAt(bars, region.startTick) + 1;
 }
