@@ -7,6 +7,9 @@ import {
 // media path-backed until the main process copies it into project storage.
 
 import { parseChart } from "../lib/chart/parseChart.js";
+import { midiToChart } from "../lib/chart/midiChart.js";
+import { VOCALS_TRACK, bytesToBase64 } from "../../shared/chartMidi.js";
+import { chartTiming } from "../../shared/partTracks.js";
 import { readMidiVocals } from "../lib/chart/vocals.js";
 import { buildPlayableTrack } from "../lib/chart/tempoMap.js";
 import { DIFF } from "../data/difficultyMetadata.js";
@@ -70,8 +73,55 @@ function songAudioFile(files) {
     || null;
 }
 
+// A text file as its byte order mark says: UTF-16 (little or big endian) or
+// UTF-8, which is also what a file without one is read as.
+async function fileText(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes.subarray(2));
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be").decode(bytes.subarray(2));
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return new TextDecoder("utf-8").decode(bytes.subarray(3));
+  return new TextDecoder("utf-8").decode(bytes);
+}
+
+// A notes.chart's [Song] Offset set to the song.ini's delay (ms), as the
+// games read it: a delay that isn't zero wins over the chart's own Offset.
+function withIniDelay(chartText, ini) {
+  const delay = Number(ini.delay);
+  if (!Number.isFinite(delay) || !Math.trunc(delay)) return chartText;
+  const offset = `  Offset = ${Math.trunc(delay) / 1000}`;
+  const lines = chartText.split(/\r?\n/);
+  const start = lines.findIndex((line) => line.trim() === "[Song]");
+  if (start < 0) return chartText;
+  let open = start + 1;
+  while (open < lines.length && lines[open].trim() !== "{") open += 1;
+  let close = open + 1;
+  while (close < lines.length && lines[close].trim() !== "}") close += 1;
+  if (close >= lines.length) return chartText;
+  const body = lines.slice(open + 1, close).filter((line) => !/^\s*Offset\s*=/i.test(line));
+  return lines.slice(0, open + 1).concat(body, [offset], lines.slice(close)).join("\n");
+}
+
+// The notes.mid tracks the app doesn't open, kept with the song for its
+// export (shared/vocalsExport.js keptMidiTracks), on the tempo map of the
+// chart they were converted with.
+function otherMidiTracks(converted, vocalsRead) {
+  // Vocals the app reads are the song's own; ones it can't (lyrics with no
+  // sung notes) stay as they came.
+  const kept = (converted?.kept || []).filter((track) => !(vocalsRead && VOCALS_TRACK.test(track.name)));
+  if ((!kept.length && !converted?.beat) || !converted.chartText) return null;
+  const timing = chartTiming(converted.chartText);
+  return {
+    resolution: timing.resolution,
+    tempos: timing.segments.map(({ tick, value }) => ({ tick, value })),
+    offsetMs: timing.offsetMs,
+    leadInMs: 0,
+    beat: Boolean(converted.beat),
+    tracks: kept.map(({ name, body }) => ({ name, data: bytesToBase64(body) })),
+  };
+}
+
 // Minimal song.ini parser — just the [song] section key/values we care about.
-function parseSongIni(text) {
+export function parseSongIni(text) {
   const meta = {};
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
@@ -83,6 +133,32 @@ function parseSongIni(text) {
     meta[line.slice(0, eq).trim().toLowerCase()] = line.slice(eq + 1).replace(/<\/?(?:color|b|i|u|s|size|sub|sup|mark|alpha|lowercase|uppercase|smallcaps)(?:=[^>]*)?>/gi, "").trim();
   }
   return meta;
+}
+
+// A notes.mid that holds nothing the app plays but vocals still brings its
+// beat map: a chart with only [Song] and [SyncTrack], so the song opens like
+// any other and its vocals have a chart to land on when they export.
+function timingOnlyChart(vocals, ini) {
+  const field = (name, value) => (String(value ?? "").trim() ? `  ${name} = "${String(value).replace(/"/g, "")}"` : "");
+  const song = [
+    field("Name", ini.name), field("Artist", ini.artist), field("Charter", ini.charter),
+    field("Album", ini.album), field("Year", ini.year), field("Genre", ini.genre),
+  ].filter(Boolean);
+  const bpms = (vocals.sync?.bpms || []).filter((item) => Number(item.bpm) > 0);
+  const tempo = (item) => `  ${Math.max(0, Math.round(item.tick))} = B ${Math.round(item.bpm * 1000)}`;
+  // Readers play 120 BPM until a chart's first tempo.
+  const tempoLines = bpms.length
+    ? [...(bpms[0].tick > 0 ? [tempo({ ...bpms[0], tick: 0 })] : []), ...bpms.map(tempo)]
+    : ["  0 = B 120000"];
+  const signatures = (vocals.sync?.timeSignatures || [])
+    .filter((item) => Number(item.numerator) > 0)
+    .map((item) => `  ${Math.max(0, Math.round(item.tick))} = TS ${Math.round(item.numerator)} ${Math.round(Math.log2(item.denominator || 4))}`);
+  return [
+    "[Song]", "{", ...song, `  Offset = ${(Number(ini.delay) || 0) / 1000}`, `  Resolution = ${Number(vocals.resolution) || 192}`, "}",
+    "[SyncTrack]", "{", ...tempoLines, ...signatures, "}",
+    "[Events]", "{", "}",
+    "",
+  ].join("\n");
 }
 
 // Extracts the playable pieces from a picked folder.
@@ -105,41 +181,80 @@ export async function importSongFolder(fileList, { difficulty = "expert" } = {})
   const bgVideoFile = find((n) => namedLike(n, VIDEO_STEMS, VIDEO_EXTS));
   const bgImageFile = find((n) => namedLike(n, BACKGROUND_STEMS, IMAGE_EXTS));
 
-  if (!chartFile && !midFile) throw new Error(t("No notes.chart found in the selected folder."));
+  if (!chartFile && !midFile) throw new Error(t("No notes.chart or notes.mid found in the selected folder."));
   if (!audioFile) throw new Error(t("No audio file found in the selected folder."));
 
-  const ini = iniFile ? parseSongIni(await iniFile.text()) : {};
-  // Pitched vocals live in a notes.mid (a .chart only holds lyrics). They're
-  // kept with the song as its vocals part.
+  const ini = iniFile ? parseSongIni(await fileText(iniFile)) : {};
+  // A notes.mid holds pitched vocals (a .chart only holds lyrics), kept with
+  // the song as its vocals part, and may be the song's only chart.
+  const midBytes = midFile ? new Uint8Array(await midFile.arrayBuffer()) : null;
   let vocals = null;
-  if (midFile) {
+  if (midBytes) {
     try {
-      vocals = readMidiVocals(new Uint8Array(await midFile.arrayBuffer()), { offset: (Number(ini.delay) || 0) / 1000 });
+      vocals = readMidiVocals(midBytes, { offset: (Number(ini.delay) || 0) / 1000 });
     } catch {
       vocals = null;
     }
   }
-  // Only a notes.mid: its vocals come in, on a song with no chart yet.
-  // (Reading its other parts isn't built yet.)
-  if (!chartFile) {
-    if (!vocals) throw new Error(t("This song only has a notes.mid. For now, songs need a notes.chart."));
-    return { vocalsOnly: true, ini, vocals, audioBlob: audioFile, albumBlob: artFile || null, warnings };
+  // An Autochart export carries its project: every take comes back. One
+  // whose vocals are sung ships a notes.mid, and the project holds its chart.
+  const projectFile = find((n) => n === PROJECT_FILE);
+  const project = projectFile ? parseProjectFile(await projectFile.text()) : null;
+  if (projectFile && !project) warnings.push(`${PROJECT_FILE} couldn't be read, so only the chart was opened.`);
+  let restore = null;
+  let chartText = chartFile ? withIniDelay(await fileText(chartFile), ini) : "";
+  if (project) {
+    restore = await restoreProject(project, chartFile ? chartText : null);
+    if (!chartFile) {
+      chartText = restore.project.versions.find((v) => v.id === restore.activeVersionId)?.chart?.text || restore.project.chart?.text || "";
+    }
   }
 
-  const chartText = await chartFile.text();
-  const chart = parseChart(chartText);
+  // A notes.mid comes in as the .chart it would have been. Clone Hero and
+  // YARG read a folder's notes.mid over its notes.chart, and so does this
+  // (an Autochart export's project brings its own chart back instead). Tracks
+  // the app can't open are kept with the song for its export.
+  let otherTracks = null;
+  if (midBytes && !project) {
+    let converted = { chartText: "", skipped: [], kept: [] };
+    try {
+      converted = midiToChart(midBytes, { ini });
+    } catch {
+      /* not a notes.mid it can read: its notes.chart, else the check below refuses it */
+    }
+    // A notes.mid with nothing but its vocals still opens, on the timing its
+    // vocals carry.
+    const midText = converted.chartText || (vocals ? timingOnlyChart(vocals, ini) : "");
+    if (midText || !chartText) {
+      chartText = midText;
+      otherTracks = otherMidiTracks({ ...converted, chartText: midText }, Boolean(vocals));
+      if (converted.skipped.length) {
+        warnings.push(t("The notes.mid has {parts}, which Autochart can't open yet. They stay in the song and go back into its export.", { parts: converted.skipped.join(", ") }));
+      }
+    }
+  }
+
+  // The song opens on its guitar chart, empty when it has none: a chart of
+  // drums, bass or vocals alone is as playable as one with guitar.
+  const chart = chartText ? parseChart(chartText) : null;
+  const partCount = chart
+    ? Object.keys(chart.tracks).length + Object.keys(chart.drumTracks).length + Object.keys(chart.bassTracks).length
+    : 0;
+  if (!chart || (!partCount && !vocals)) {
+    throw new Error(midBytes && !chartFile
+      ? t("The notes.mid in this folder has no notes Autochart can open.")
+      : t("This song has no part Autochart can open."));
+  }
 
   // Pick the requested difficulty, else the hardest available. Charts often
-  // keep an empty section for a difficulty nobody charted.
+  // keep an empty section for a difficulty nobody charted. A chart with no
+  // guitar part keeps the requested one: its guitar track is empty either way.
   const charted = Object.keys(chart.tracks).filter((d) => chart.tracks[d].notes.length);
   const available = charted.length ? charted : Object.keys(chart.tracks);
   let chosen = difficulty;
-  if (!available.includes(chosen)) {
-    const order = ["expert", "hard", "medium", "easy"];
-    chosen = order.find((d) => available.includes(d)) || available[0];
-    if (chosen) {
-      warnings.push(t("No {missing} chart, so {used} is shown.", { missing: DIFF[difficulty]?.name || difficulty, used: DIFF[chosen]?.name || chosen }));
-    }
+  if (available.length && !available.includes(chosen)) {
+    chosen = ["expert", "hard", "medium", "easy"].find((d) => available.includes(d)) || available[0];
+    warnings.push(t("No {missing} chart, so {used} is shown.", { missing: DIFF[difficulty]?.name || difficulty, used: DIFF[chosen]?.name || chosen }));
   }
   const track = buildPlayableTrack(chart, chosen);
 
@@ -154,27 +269,42 @@ export async function importSongFolder(fileList, { difficulty = "expert" } = {})
     background = { type: "image" };
   }
 
-  // An Autochart export carries its project: every take comes back.
-  let restore = null;
-  const projectFile = find((n) => n === PROJECT_FILE);
-  if (projectFile) {
-    const file = parseProjectFile(await projectFile.text());
-    if (file) {
-      restore = await restoreProject(file, chartText);
-      restore.tables = files
-        .map((f) => ({ stemSet: stemSetOfTablesFile(basename(f)), file: f }))
-        .filter(({ stemSet }) => stemSet && file.tables?.[stemSet]);
-      if (restore.dropped) {
-        warnings.push(`${restore.dropped} take${restore.dropped === 1 ? " was" : "s were"} made with more lead-in than this export's audio holds and couldn't be brought back. Exports from this version keep every take.`);
-      }
-    } else {
-      warnings.push(`${PROJECT_FILE} couldn't be read, so only the chart was opened.`);
+  if (restore) {
+    restore.tables = files
+      .map((f) => ({ stemSet: stemSetOfTablesFile(basename(f)), file: f }))
+      .filter(({ stemSet }) => stemSet && project.tables?.[stemSet]);
+    if (restore.dropped) {
+      warnings.push(`${restore.dropped} take${restore.dropped === 1 ? " was" : "s were"} made with more lead-in than this export's audio holds and couldn't be brought back. Exports from this version keep every take.`);
     }
   }
 
+  // A song that opens on another part still gets a length: whatever part
+  // charts the most of it, then the vocals' last note, then the audio's own
+  // length (read with the file's tags above). A vocals-only notes.mid has
+  // neither guitar nor drums, and a zero here becomes song.ini song_length.
+  const lastPartTick = (chart) => {
+    let end = 0;
+    for (const tracks of [chart.drumTracks, chart.bassTracks]) {
+      for (const partTrack of Object.values(tracks || {})) {
+        const last = partTrack.notes[partTrack.notes.length - 1];
+        if (last) end = Math.max(end, last.tick + last.sustain);
+      }
+    }
+    return end;
+  };
+  const lastVocalTick = (vocals) => {
+    let end = 0;
+    for (const line of vocals?.lines || []) {
+      for (const note of line.notes || []) {
+        end = Math.max(end, (Number(note[0]) || 0) + Math.max(0, Number(note[1]) || 0));
+      }
+    }
+    return end;
+  };
   const durationSec = track.notes.length
     ? track.notes[track.notes.length - 1].endTime
-    : 0;
+    : track.tempoMap.tickToSeconds(Math.max(lastPartTick(chart), lastVocalTick(vocals)))
+      || (Number(mediaInfo.durationSec) > 0 ? Number(mediaInfo.durationSec) : 0);
 
   const meta = {
     title: ini.name || chart.song.name || mediaInfo.meta.title || "Unknown",
@@ -201,6 +331,7 @@ export async function importSongFolder(fileList, { difficulty = "expert" } = {})
     // (File objects are Blobs, so they store directly in IndexedDB.)
     chartText,
     vocals,
+    otherTracks,
     audioBlob: audioFile,
     albumBlob,
     backgroundBlob: bgVideoFile || bgImageFile || null,
@@ -211,7 +342,6 @@ export async function importSongFolder(fileList, { difficulty = "expert" } = {})
 // gets its separation back from the mel tables it carried; without them (or
 // when they don't fit the models here) the song separates on its next run.
 export async function saveImportedSong(result) {
-  if (result.vocalsOnly) return saveVocalsOnlySong(result);
   const saved = await saveSongRecord(recordFromImport(result));
   const tables = result.restore?.tables || [];
   if (!tables.length) return saved;
@@ -231,27 +361,6 @@ export async function saveImportedSong(result) {
     /* separates on the next run */
   }
   return saved;
-}
-
-// A song folder with only a notes.mid: the song with no guitar chart yet,
-// named from its song.ini, with the vocals the notes.mid holds.
-async function saveVocalsOnlySong({ ini, vocals, audioBlob, albumBlob }) {
-  const mediaInfo = await readMediaFileMetadata(audioBlob, { skipVideoThumbnail: true });
-  const record = buildSourceReplacementRecord({
-    file: audioBlob,
-    mediaInfo: { ...mediaInfo, albumBlob: albumBlob || mediaInfo.albumBlob || null },
-  });
-  const named = (value) => String(value || "").trim();
-  record.meta = {
-    ...record.meta,
-    title: named(ini.name) || record.meta.title,
-    artist: named(ini.artist) || record.meta.artist,
-    album: named(ini.album) || record.meta.album,
-    year: named(ini.year) || record.meta.year,
-    genre: named(ini.genre) || record.meta.genre,
-  };
-  record.parts = { vocals: { imported: vocals } };
-  return saveSongRecord(record);
 }
 
 // Saves a song's audio or video as a project with no chart yet, ready to

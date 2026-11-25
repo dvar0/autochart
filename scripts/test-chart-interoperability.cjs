@@ -48,7 +48,163 @@ const chartWriter = require("../shared/chartWriter.js");
   assert.deepEqual(parser.parseChart(solos).tracks.expert.solos, twoSolos);
   const { parseEditableChart } = await import("../src/pages/generate/edit/chartEditor.js");
   assert.deepEqual(parseEditableChart(solos).ranges.map(({ startTick, endTick }) => ({ startTick, endTick })), twoSolos);
-  console.log("chart interoperability fixtures passed (raw metadata, no C-style escapes, back-to-back solos)");
+
+  // Star power a game can read: whole ticks, lengths of 1 or more, in order,
+  // none over another.
+  const { cleanStarPower } = require("../shared/chartWriter.js");
+  const track = (body, eol = "\n") => ["[Song]", "{", "  Resolution = 192", "}", "[ExpertSingle]", "{", ...body, "}", ""].join(eol);
+  const starLines = (text) => text.split(/\r?\n/).filter((line) => /= S /.test(line)).map((line) => line.trim());
+  const notes = ["  0 = N 0 0", "  96 = N 1 0", "  600 = N 2 0"];
+  const fine = track([...notes, "  0 = S 2 100", "  600 = S 2 24", "  96 = S 64 48"]);
+  assert.equal(cleanStarPower(fine), fine, "a chart that is fine comes back unchanged");
+  assert.equal(cleanStarPower(fine, { dropEmpty: true }), fine, "...also when empty phrases are dropped");
+  assert.equal(cleanStarPower(track([...notes, "  0 = S 2 100", "  100 = S 2 24"])), track([...notes, "  0 = S 2 100", "  100 = S 2 24"]), "touching phrases stay two");
+  const messy = track([...notes, "  600 = S 2 24", "  0 = S 2 100", "  0 = S 2 100", "  50 = S 2 100", "  300 = S 2 0", "  310 = S 2 -4",
+    "  320 = S 2 abc", "  330 = S 2 Infinity", "  340 = S 2", "  NaN = S 2 10", "  400.5 = S 2 24", "  500 = S 2 10.6", "  96 = S 64 0", "  96 = S 66 10.4"]);
+  const cleaned = cleanStarPower(messy);
+  assert.deepEqual(starLines(cleaned), ["0 = S 2 150", "401 = S 2 24", "500 = S 2 11", "96 = S 66 10", "600 = S 2 24"],
+    "overlaps join, bad lines go, the rest are rounded, star power in tick order");
+  assert.equal(cleanStarPower(cleaned), cleaned, "cleaning twice changes nothing");
+  assert.deepEqual(starLines(cleanStarPower(messy, { dropEmpty: true })), ["0 = S 2 150", "96 = S 66 10", "600 = S 2 24"], "star power over no note goes with dropEmpty");
+  const ticksOf = (text) => text.split("\n").map((line) => Number(line.match(/^\s*(\d+)\s*=/)?.[1])).filter(Number.isFinite);
+  assert.deepEqual(ticksOf(cleanStarPower(track([...notes, "  600 = S 2 24", "  0 = S 2 10"]))), [0, 0, 96, 600, 600], "star power lands in tick order among the notes");
+  assert.equal(cleanStarPower(track([...notes, "  0 = S 2 1.5", "  1 = S 2 100"], "\r\n")), track([notes[0], "  0 = S 2 101", notes[1], notes[2]], "\r\n"), "CRLF text keeps its line ends");
+  const outside = "[Song]\n{\n}\n[Events]\n{\n  0 = S 2 abc\n}\n";
+  assert.equal(cleanStarPower(outside), outside, "only instrument tracks are cleaned");
+
+  // The editor writes only valid star power, and what it is asked for can't
+  // make a bad range.
+  const { writeEditableChart } = await import("../src/pages/generate/edit/chartEditor.js");
+  const { createEditorState, editorReducer } = await import("../src/pages/generate/edit/editorReducer.js");
+  assert.deepEqual(starLines(writeEditableChart(messy, parseEditableChart(messy))).filter((line) => /S 2/.test(line)), ["0 = S 2 150", "500 = S 2 11", "600 = S 2 24"],
+    "the editor writes only valid star power");
+  let state = createEditorState(parseEditableChart(fine));
+  for (const [startTick, endTick] of [[Infinity, -Infinity], [NaN, 10], [undefined, 10], [10.4, 50.6], [700, 700], [-30, 20]]) {
+    state = editorReducer(state, { type: "addRange", kind: "starPower", startTick, endTick });
+  }
+  state = editorReducer(state, { type: "updateRange", id: state.doc.ranges[0].id, endTick: NaN });
+  for (const range of state.doc.ranges) {
+    assert.ok(Number.isInteger(range.startTick) && Number.isInteger(range.endTick) && range.startTick >= 0 && range.endTick > range.startTick, `a whole, ordered range (${range.startTick}-${range.endTick})`);
+  }
+  assert.deepEqual(starLines(writeEditableChart(fine, state.doc)).filter((line) => /S 2/.test(line)), ["0 = S 2 100", "600 = S 2 24"], "ranges that aren't numbers add nothing");
+
+  // The export writes the same star power for the .chart and the .mid.
+  const { exportNotesFile } = await import("../shared/vocalsExport.js");
+  const exported = exportNotesFile(messy, {}, 0, { midi: false });
+  assert.deepEqual(starLines(exported.data).filter((line) => /S 2/.test(line)), ["0 = S 2 150", "600 = S 2 24"], "the export drops star power over no note");
+
+  // ---------- imported songs keep every part ----------
+  {
+    const { chartToMidi } = await import("../shared/chartMidi.js");
+    const { parseMidi, pairNotes } = await import("../src/lib/chart/midiFile.js");
+    const { importSongFolder } = await import("../src/services/songImport.js");
+    const { createSongFromImport, migrateRecord } = await import("../src/services/songSchema.js");
+    const { buildFinalChartVersion } = await import("../src/services/finalChart.js");
+    const chartOf = (sync, tracks, extra = {}) => [
+      "[Song]", "{", `  Name = "${extra.name || "Kept"}"`, `  Resolution = ${extra.resolution || 480}`, `  Offset = ${extra.offset || 0}`,
+      ...(extra.song || []), "}", "[SyncTrack]", "{", ...sync.map((line) => `  ${line}`), "}",
+      "[Events]", "{", ...(extra.events || []).map((line) => `  ${line}`), "}",
+      ...Object.entries(tracks).flatMap(([name, lines]) => [`[${name}]`, "{", ...lines.map((line) => `  ${line}`), "}"]), "",
+    ].join("\n");
+    const songFile = (text, name) => new File([text], name);
+    const ogg = () => new File(["OggS"], "song.ogg");
+    // A Pro Guitar track as a notes.mid holds it: its name, one note a beat in.
+    const realGuitar = new Uint8Array([0, 0xff, 0x03, 16, ...Buffer.from("PART REAL_GUITAR"), 0x83, 0x60, 0x90, 60, 100, 0x83, 0x60, 0x80, 60, 0, 0, 0xff, 0x2f, 0]);
+    const midChart = chartOf(["0 = TS 4", "0 = B 120000"], { ExpertSingle: ["480 = N 0 0", "960 = N 1 0"] }, { events: ['0 = E "section Intro"'] });
+    const mid = chartToMidi(midChart, { tracks: [{ name: "PART REAL_GUITAR", body: realGuitar }], beat: true }).bytes;
+
+    // A folder with both files opens its notes.mid, as the games do, and keeps
+    // the tracks the app can't open.
+    const both = await importSongFolder([songFile(mid, "notes.mid"),
+      songFile(chartOf(["0 = B 120000"], { HardSingle: ["0 = N 2 0"] }), "notes.chart"), songFile("[song]\nname = Kept", "song.ini"), ogg()]);
+    assert.deepEqual(Object.keys(parser.parseChart(both.chartText).tracks), ["expert"], "notes.mid wins over notes.chart");
+    assert.deepEqual(both.otherTracks.tracks.map((track) => track.name), ["PART REAL_GUITAR"]);
+    assert.ok(both.warnings.some((warning) => /Pro Guitar/.test(warning) && /export/.test(warning)), "the warning says what is kept");
+    const record = migrateRecord(createSongFromImport(both));
+    assert.deepEqual(record.otherTracks.tracks.map((track) => track.name), ["PART REAL_GUITAR"], "the song keeps them");
+    const importedText = record.versions.find((version) => version.source === "imported-chart").chart.text;
+    const same = exportNotesFile(importedText, record, 0);
+    assert.equal(same.name, "notes.mid", "a song with kept tracks exports as notes.mid");
+    const sameMidi = parseMidi(same.data);
+    const keptTrack = sameMidi.tracks.find((track) => track.name === "PART REAL_GUITAR");
+    assert.deepEqual([...keptTrack.body], [...realGuitar], "on the same beat map a kept track is the same bytes");
+    assert.ok(sameMidi.tracks.some((track) => track.name === "PART GUITAR"));
+    // On another beat map it moves by time: a beat at 120 BPM is half a beat at 60.
+    const slower = chartOf(["0 = TS 4", "0 = B 60000"], { ExpertSingle: ["96 = N 0 0", "960 = N 1 0"] }, { resolution: 192 });
+    const moved = parseMidi(exportNotesFile(slower, record, 0).data);
+    assert.deepEqual(pairNotes(moved.tracks.find((track) => track.name === "PART REAL_GUITAR").events).map((note) => [note.tick, note.length]), [[96, 96]]);
+    // BEAT is the export's own: a downbeat (12) each bar, 13 on the other beats.
+    const beat = pairNotes(moved.tracks.find((track) => track.name === "BEAT").events);
+    assert.deepEqual(beat.slice(0, 5).map((note) => [note.tick, note.key]), [[0, 12], [192, 13], [384, 13], [576, 13], [768, 12]]);
+    // Six-fret guitar goes into the notes.mid too (white 1 on Expert is key 95).
+    const ghl = parseMidi(exportNotesFile(chartOf(["0 = B 120000"], { ExpertSingle: ["0 = N 0 0"], ExpertGHLGuitar: ["480 = N 0 0", "960 = N 3 0"] }), record, 0).data);
+    const ghlTrack = ghl.tracks.find((track) => track.name === "PART GUITAR GHL");
+    assert.ok(ghlTrack, "GHL guitar is kept in a notes.mid export");
+    assert.deepEqual(pairNotes(ghlTrack.events).filter((note) => note.key >= 94 && note.key <= 100).map((note) => [note.tick, note.key]), [[480, 95], [960, 98]]);
+
+    // Vocals with words but no sung notes aren't vocals the app reads: they
+    // stay as they came.
+    const wordsOnly = new Uint8Array([0, 0xff, 0x03, 11, ...Buffer.from("PART VOCALS"), 0, 0x90, 105, 100, 0, 0xff, 0x05, 2, ...Buffer.from("la"),
+      0x83, 0x60, 0x80, 105, 0, 0, 0xff, 0x2f, 0]);
+    const lyricsOnly = await importSongFolder([songFile(chartToMidi(midChart, { tracks: [{ name: "PART VOCALS", body: wordsOnly }] }).bytes, "notes.mid"), ogg()]);
+    assert.equal(lyricsOnly.vocals, null);
+    assert.deepEqual(lyricsOnly.otherTracks.tracks.map((track) => track.name), ["PART VOCALS"], "unread vocals are kept");
+    const lyricsRecord = migrateRecord(createSongFromImport(lyricsOnly));
+    const lyricsOut = parseMidi(exportNotesFile(lyricsRecord.versions.find((version) => version.source === "imported-chart").chart.text, lyricsRecord, 0).data);
+    assert.deepEqual([...lyricsOut.tracks.find((track) => track.name === "PART VOCALS").body], [...wordsOnly]);
+
+    // A track name written after a bracketed text ([ENHANCED_OPENS]) is still the name.
+    const named = (name, body) => [0, 0xff, 0x03, 16, ...Buffer.from("[ENHANCED_OPENS]"), 0, 0xff, 0x03, name.length, ...Buffer.from(name), ...body, 0, 0xff, 0x2f, 0];
+    const notesBody = [0, 0x90, 96, 100, 0x83, 0x60, 0x80, 96, 0];
+    const tempo = [0, 0xff, 0x51, 3, 0x07, 0xa1, 0x20, 0, 0xff, 0x2f, 0];
+    const mtrk = (body) => [...Buffer.from("MTrk"), 0, 0, (body.length >> 8) & 255, body.length & 255, ...body];
+    const bracketed = new Uint8Array([...Buffer.from("MThd"), 0, 0, 0, 6, 0, 1, 0, 4, 1, 0xe0,
+      ...mtrk(tempo), ...mtrk(named("PART GUITAR", notesBody)), ...mtrk(named("PART BASS", notesBody)), ...mtrk(named("PART DRUMS", notesBody))]);
+    const bracketChart = parser.parseChart((await importSongFolder([songFile(bracketed, "notes.mid"), ogg()])).chartText);
+    assert.deepEqual([Object.keys(bracketChart.tracks), Object.keys(bracketChart.bassTracks), Object.keys(bracketChart.drumTracks)], [["expert"], ["expert"], ["expert"]]);
+
+    // UTF-16 files are read by their byte-order mark; song.ini's delay is the
+    // chart's offset, as the games read it.
+    const utf16 = (text, bigEndian) => {
+      const bytes = Buffer.from(text, "utf16le");
+      if (bigEndian) bytes.swap16();
+      return Buffer.concat([Buffer.from(bigEndian ? [0xfe, 0xff] : [0xff, 0xfe]), bytes]);
+    };
+    for (const bigEndian of [false, true]) {
+      const opened = await importSongFolder([
+        songFile(utf16(chartOf(["0 = B 120000"], { ExpertSingle: ["0 = N 0 0"] }, { name: "Canción" }), bigEndian), "notes.chart"),
+        songFile(utf16("[song]\nname = Canción\ndelay = 250\n", bigEndian), "song.ini"), ogg()]);
+      assert.equal(opened.meta.title, "Canción", `UTF-16 ${bigEndian ? "BE" : "LE"}`);
+      assert.equal(parser.parseChart(opened.chartText).song.offset, 0.25, "song.ini delay becomes the chart offset");
+    }
+    const bom = await importSongFolder([songFile(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(chartOf(["0 = B 120000"], { ExpertSingle: ["0 = N 0 0"] }))]), "notes.chart"), ogg()]);
+    assert.equal(parser.parseChart(bom.chartText).tracks.expert.notes.length, 1, "a UTF-8 BOM is skipped");
+
+    // A generated guitar take in the imported chart's place keeps what the app
+    // doesn't edit: other tracks, moved by time, the hand-made sections, and
+    // the [Song] lines.
+    const keyboardLines = Array.from({ length: 200000 }, (_, index) => `${index * 4} = N 0 0`);
+    const human = chartOf(["0 = B 120000"], { ExpertSingle: ["480 = N 0 0"], ExpertDoubleGuitar: ["480 = N 1 0"], ExpertKeyboard: keyboardLines },
+      { song: ['  Genre = "Metal"', '  Album = "Kept Album"'], events: ['0 = E "section Intro"', '480 = E "crowd_clap"'] });
+    const generatedTake = chartOf(["0 = B 60000"], { ExpertSingle: ["96 = N 2 0"] }, { resolution: 192, events: ['0 = E "section Made Up"'] });
+    const replaced = buildFinalChartVersion({
+      versions: [{ id: "original", source: "imported-chart", settings: { difficulty: "expert" }, chart: { text: human } },
+        { id: "gen", source: "generated", settings: { difficulty: "expert" }, chart: { text: generatedTake } }],
+      slots: { expert: "gen" },
+    }).finalVersion.chart.text;
+    const final = parser.parseChart(replaced);
+    assert.equal(final.tracks.expert.notes[0].tick, 96, "the generated take is the guitar");
+    assert.match(replaced, /\[ExpertDoubleGuitar\]\n\{\n {2}96 = N 1 0\n\}/, "another track moves onto the take's beat map");
+    assert.match(replaced, /\[ExpertKeyboard\]/, "a long track is carried over");
+    assert.match(replaced, /section Intro/);
+    assert.match(replaced, /96 = E "crowd_clap"/);
+    assert.doesNotMatch(replaced, /section Made Up/, "the imported chart's sections win");
+    assert.match(replaced, /Genre = "Metal"/);
+    assert.match(replaced, /Album = "Kept Album"/);
+    assert.match(replaced, /Resolution = 192/);
+  }
+
+  console.log("chart interoperability fixtures passed (raw metadata, no C-style escapes, back-to-back solos, star power, kept parts)");
 })().catch((error) => {
   console.error(error.stack || error.message || error);
   process.exitCode = 1;

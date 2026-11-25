@@ -31,8 +31,8 @@ async function persistGeneratedTake(context, projectId, result, input = {}) {
     throw new Error("Completed generation must include a valid job id.");
   }
   const { buildGeneratedVersion } = await import("../shared/generatedVersion.js");
-  const { importedFinalSlotSeed } = await import("../shared/finalSlots.js");
-  const { PART_INFO } = await import("../shared/partTracks.js");
+  const { importedFinalSlotSeed, importedGuitarSlots } = await import("../shared/finalSlots.js");
+  const { PART_INFO, partSlotIds } = await import("../shared/partTracks.js");
   let savedVersion;
   if (PART_INFO[input.part]?.ownTakes) {
     const partName = input.part;
@@ -53,7 +53,12 @@ async function persistGeneratedTake(context, projectId, result, input = {}) {
         const words = result.report?.lyrics;
         savedVersion = { ...savedVersion, vocals, ...(words ? { words: { given: Boolean(words.given), language: String(words.language || "") } } : {}) };
       }
-      const slots = { easy: "", medium: "", hard: "", expert: "", ...(part.slots || {}) };
+      // Drums and bass start from the slots the app shows: the saved ones, else
+      // every difficulty the imported chart has, so a new take doesn't push
+      // the song's other imported difficulties out.
+      const slots = PART_INFO[partName].exported
+        ? partSlotIds(record, partName)
+        : { easy: "", medium: "", hard: "", expert: "", ...(part.slots || {}) };
       for (const slot of PART_INFO[partName].allSlots ? Object.keys(slots) : [difficulty]) {
         slots[slot] = (input.replaceFinal ? "" : slots[slot]) || savedVersion.id;
       }
@@ -62,6 +67,8 @@ async function persistGeneratedTake(context, projectId, result, input = {}) {
         ...record, updatedAt: now, status: record.status === "generating" ? "charted" : record.status,
         sourceArtifacts: withSeparation(record.sourceArtifacts, result, now),
         parts: { ...(record.parts || {}), [partName]: { ...part, takes: [...takes, savedVersion], slots } },
+        // The song's own sections, from the run's sections pass.
+        ...(!record.sections && Array.isArray(result.songSections?.list) ? { sections: songSectionsOf(result.songSections) } : {}),
       } };
     });
     return { ...result, savedVersion, savedProjectId: projectId };
@@ -100,12 +107,13 @@ async function persistGeneratedTake(context, projectId, result, input = {}) {
     // the norm) so the final chart keeps them next to the generated take.
     // The renderer may have reloaded or navigated away by the time we commit.
     const slots = importedFinalSlotSeed(versions);
-    for (const [slot, versionId] of Object.entries(final.slots || {})) {
+    for (const [slot, versionId] of Object.entries(importedGuitarSlots(final.slots || {}, versions))) {
       if (versionId) slots[slot] = versionId;
     }
     // A take from the queue was asked for to be played, so it becomes the final
-    // chart's; the take it replaces stays in the project.
-    slots[difficulty] = (input.replaceFinal ? "" : final.slots?.[difficulty]) || savedVersion.id;
+    // chart's; the take it replaces stays in the project. Otherwise what the
+    // slot holds (an imported difficulty too) stays.
+    slots[difficulty] = (input.replaceFinal ? "" : slots[difficulty]) || savedVersion.id;
     const nextFinal = { ...final, slots, status: "ready", updatedAt: now, difficulties: Object.keys(slots).filter(key => slots[key]) };
     if (finalIndex < 0) arrangements.push(nextFinal);
     else arrangements[finalIndex] = nextFinal;
@@ -129,4 +137,31 @@ async function persistGeneratedTake(context, projectId, result, input = {}) {
   return { ...result, savedVersion, savedProjectId: projectId };
 }
 
-module.exports = { persistGeneratedTake };
+// record.sections as the engine reported them: { list: [{ timeSec, name }],
+// from (the section model's generator), timingKey }, times in seconds of the
+// song's audio without any lead-in.
+function songSectionsOf(sections) {
+  return {
+    list: sections.list
+      .filter((section) => Number.isFinite(Number(section?.timeSec)) && Number(section.timeSec) >= 0 && typeof section.name === "string")
+      .map((section) => ({ timeSec: Number(section.timeSec), name: section.name.slice(0, 64) })),
+    from: String(sections.from || ""),
+    timingKey: String(sections.timingKey || ""),
+  };
+}
+
+// Whether a drums, bass or vocals run should also write the song's sections:
+// the song has none of its own yet, and no imported chart names any. Guitar
+// runs never do (each guitar take keeps its own).
+async function songSectionsWanted(context, projectId, input = {}) {
+  const { PART_INFO, hasChartSections, importedSource } = await import("../shared/partTracks.js");
+  if (!PART_INFO[input.part]?.ownTakes) return false;
+  try {
+    const record = await libraryStore.getSong(context, projectId);
+    return Boolean(record) && !record.sections && !hasChartSections(importedSource(record)?.text);
+  } catch {
+    return false;
+  }
+}
+
+module.exports = { persistGeneratedTake, songSectionsWanted };

@@ -30,6 +30,7 @@ export const PART_IDS = Object.freeze(Object.keys(PART_INFO));
 export const EXPORTED_PARTS = Object.freeze(PART_IDS.filter((id) => PART_INFO[id].exported));
 const DIFFICULTIES = ["easy", "medium", "hard", "expert"];
 const FINAL_VERSION_ID = "final_chart";
+const IMPORTED_VOCALS_ID = "vocals_imported";
 
 export function partSectionName(part, difficulty) {
   return `${difficulty[0].toUpperCase() + difficulty.slice(1)}${PART_INFO[part].suffix}`;
@@ -80,7 +81,7 @@ function removeSections(text, names) {
   let lines = text.split(/\r?\n/);
   for (const name of names) {
     for (let section = findSection(lines, name); section; section = findSection(lines, name)) {
-      lines = [...lines.slice(0, section.header), ...lines.slice(section.close + 1)];
+      lines = lines.slice(0, section.header).concat(lines.slice(section.close + 1));
     }
   }
   return lines.join("\n");
@@ -88,10 +89,13 @@ function removeSections(text, names) {
 
 // ---------- timing ----------
 
-// A chart's resolution and tempos, enough to turn ticks into ms and back.
-function chartTiming(text) {
+// A chart's resolution and tempos, enough to turn ticks into ms and back, and
+// its Offset (`offsetMs`): readers play a note at its tempo-map time plus the
+// Offset, so a note's time in the audio is tickToMs + offsetMs.
+export function chartTiming(text) {
   let section = "";
   let resolution = 192;
+  let offsetMs = 0;
   const tempos = [];
   for (const line of String(text || "").split(/\r?\n/)) {
     const header = line.trim().match(/^\[(.+)\]$/);
@@ -102,12 +106,20 @@ function chartTiming(text) {
     if (section === "Song") {
       const match = line.match(/^\s*Resolution\s*=\s*"?(\d+)"?\s*$/i);
       if (match && Number(match[1]) > 0) resolution = Number(match[1]);
+      const offset = line.match(/^\s*Offset\s*=\s*"?(-?[\d.]+)"?\s*$/i);
+      if (offset && Number.isFinite(Number(offset[1]))) offsetMs = Number(offset[1]) * 1000;
     } else if (section === "SyncTrack") {
       const match = line.match(/^\s*(\d+)\s*=\s*B\s+(\d+)/);
       if (match && Number(match[2]) > 0) tempos.push({ tick: Number(match[1]), value: Number(match[2]) });
     }
   }
-  tempos.sort((a, b) => a.tick - b.tick);
+  return tempoTiming(resolution, tempos, offsetMs);
+}
+
+// The same from a resolution and tempos [{ tick, value }] (value is BPM x 1000,
+// as a .chart's B), and an offset in ms.
+export function tempoTiming(resolution, tempos, offsetMs = 0) {
+  tempos = [...tempos].sort((a, b) => a.tick - b.tick);
   // Readers play 120 BPM until a chart's first tempo.
   if (!tempos.length || tempos[0].tick > 0) tempos.unshift({ tick: 0, value: 120000 });
   const segments = [];
@@ -117,14 +129,14 @@ function chartTiming(text) {
     segments.push({ ...tempos[i], ms });
   }
   const key = `${resolution}|${tempos.map((tempo) => `${tempo.tick}:${tempo.value}`).join(",")}`;
-  return { resolution, segments, key };
+  return { resolution, segments, key, offsetMs };
 }
 
 function msPerTicks(ticks, value, resolution) {
   return (ticks * 60000000) / (value * resolution);
 }
 
-function tickToMs(timing, tick) {
+export function tickToMs(timing, tick) {
   const { segments, resolution } = timing;
   let segment = segments[0];
   for (const next of segments) {
@@ -134,7 +146,7 @@ function tickToMs(timing, tick) {
   return segment.ms + msPerTicks(tick - segment.tick, segment.value, resolution);
 }
 
-function msToTick(timing, ms) {
+export function msToTick(timing, ms) {
   const { segments, resolution } = timing;
   let segment = segments[0];
   for (const next of segments) {
@@ -145,9 +157,11 @@ function msToTick(timing, ms) {
 }
 
 // A track's lines moved from one chart's timing onto another's. `shiftMs`
-// moves them later (the exported chart's lead-in minus the take's). Events
-// that would land before the chart starts are left out.
+// moves them later (the exported chart's lead-in minus the take's); each
+// chart's Offset moves the notes in the audio, so the difference is shifted
+// too. Events that would land before the chart starts are left out.
 function retimeBody(body, from, to, shiftMs) {
+  shiftMs += from.offsetMs - to.offsetMs;
   if (from.key === to.key && !shiftMs) return body;
   const at = (tick) => msToTick(to, tickToMs(from, tick) + shiftMs);
   const out = [];
@@ -167,7 +181,8 @@ function retimeBody(body, from, to, shiftMs) {
     const lengthed = (type === "N" || type === "S") && rest.match(/^(\s+\d+\s+)(\d+)(.*)$/);
     if (lengthed && Number(lengthed[2]) > 0) {
       const end = Math.round(at(tick + Number(lengthed[2])));
-      value = `${lengthed[1]}${Math.max(0, end - next)}${lengthed[3]}`;
+      // A phrase keeps at least a tick; a note's sustain may shrink to none.
+      value = `${lengthed[1]}${Math.max(type === "S" ? 1 : 0, end - next)}${lengthed[3]}`;
     }
     out.push(`${indent}${next}${eq}${type}${value}`);
   }
@@ -177,7 +192,7 @@ function retimeBody(body, from, to, shiftMs) {
 // ---------- takes ----------
 
 // The imported chart a part's imported takes come from (as parts.jsx picks it).
-function importedSource(record) {
+export function importedSource(record) {
   const versions = Array.isArray(record?.versions) ? record.versions : [];
   const version = versions.find((v) => v && v.id !== FINAL_VERSION_ID && v.source === "imported-chart" && v.chart?.text);
   if (version) return { text: version.chart.text, leadInMs: versionLeadInMs(version) };
@@ -209,7 +224,9 @@ function partSlots(record, part, imported) {
   const removed = new Set(Array.isArray(saved?.removed) ? saved.removed : []);
   const importedIds = new Set(
     imported
-      ? DIFFICULTIES.filter((difficulty) => sectionBody(imported.text, partSectionName(part, difficulty)))
+      // A difficulty whose section holds no notes (charting templates keep
+      // them) isn't there.
+      ? DIFFICULTIES.filter((difficulty) => hasNotes(sectionBody(imported.text, partSectionName(part, difficulty))))
         .map((difficulty) => importedPartTakeId(part, difficulty))
         .filter((id) => !removed.has(id))
       : []
@@ -225,13 +242,26 @@ function partSlots(record, part, imported) {
   }));
 }
 
+/**
+ * A drums or bass part's final slots as the app shows them: the saved ones
+ * whose take is still there, else every difficulty the imported chart has
+ * notes for (its imported take ids).
+ *
+ * @param {object} record the song record
+ * @param {"drums"|"bass"} part
+ * @returns {Record<string, string>}
+ */
+export function partSlotIds(record, part) {
+  return partSlots(record, part, importedSource(record));
+}
+
 // What a slot's take puts in the chart: its text, the difficulty it was
 // made for, its lead-in and where it came from.
 function slotSource(record, part, id, imported) {
   const prefix = `${part}_imported_`;
   if (id.startsWith(prefix)) {
     if (!imported) return null;
-    return { text: imported.text, difficulty: id.slice(prefix.length), leadInMs: imported.leadInMs, generated: false, generator: "" };
+    return { text: imported.text, difficulty: id.slice(prefix.length), leadInMs: imported.leadInMs, generated: false, generator: "", own: true };
   }
   const takes = Array.isArray(record?.parts?.[part]?.takes) ? record.parts[part].takes : [];
   const take = takes.find((item) => item.id === id);
@@ -244,16 +274,274 @@ function slotSource(record, part, id, imported) {
   };
 }
 
-// The track a take fills a slot with: its own track for the slot's
-// difficulty, else the one it was made for, else its hardest.
+// The track a take fills a slot with: the one it was made for (an edit of
+// an imported track keeps the whole chart, edited at that difficulty), else
+// its own track for the slot's difficulty, else its hardest. An imported
+// track is only its own difficulty.
 function slotBody(source, part, difficulty) {
-  const order = [difficulty, source.difficulty, "expert", "hard", "medium", "easy"];
+  const order = source.own ? [source.difficulty] : [source.difficulty, difficulty, "expert", "hard", "medium", "easy"];
   for (const name of [...new Set(order)]) {
     if (!DIFFICULTIES.includes(name)) continue;
     const body = sectionBody(source.text, partSectionName(part, name));
     if (hasNotes(body)) return body;
   }
   return null;
+}
+
+// The vocals an export writes, gated the way slottedVocals (vocalsExport.js)
+// picks them: a take in a slot with its words, or the imported ones while
+// they weren't removed.
+function hasSlottedVocals(vocals) {
+  if (!vocals) return false;
+  const takes = Array.isArray(vocals.takes) ? vocals.takes : [];
+  const slots = vocals.slots && typeof vocals.slots === "object" ? vocals.slots : {};
+  if (DIFFICULTIES.some((difficulty) => takes.some((take) => take.id === slots[difficulty] && take.vocals?.lines))) return true;
+  return Boolean(vocals.imported?.lines && !(Array.isArray(vocals.removed) ? vocals.removed : []).includes("vocals_imported"));
+}
+
+/**
+ * Which final slots each part (drums, bass, vocals) fills, as the export
+ * reads them: { drums: { easy: true, ... }, ... }. A slot counts when its take
+ * is in hand; imported tracks fill slots too, and imported vocals fill every
+ * slot until the song saves its own.
+ *
+ * @param {object} record the song record (versions, parts, chart)
+ * @returns {Record<string, Record<string, boolean>>}
+ */
+export function partFinalSlots(record) {
+  const imported = importedSource(record);
+  const result = {};
+  for (const part of EXPORTED_PARTS) {
+    const slots = partSlots(record, part, imported);
+    result[part] = Object.fromEntries(DIFFICULTIES.map((difficulty) => [difficulty, Boolean(slots[difficulty] && slotSource(record, part, slots[difficulty], imported))]));
+  }
+  const vocals = record?.parts?.vocals;
+  const takes = Array.isArray(vocals?.takes) ? vocals.takes : [];
+  const importedVocals = Boolean(vocals?.imported?.lines && !(Array.isArray(vocals.removed) ? vocals.removed : []).includes(IMPORTED_VOCALS_ID));
+  const slots = vocals?.slots && typeof vocals.slots === "object" ? vocals.slots : null;
+  result.vocals = Object.fromEntries(DIFFICULTIES.map((difficulty) => {
+    const id = slots ? slots[difficulty] : IMPORTED_VOCALS_ID;
+    return [difficulty, Boolean(id) && (id === IMPORTED_VOCALS_ID ? importedVocals : takes.some((take) => take.id === id && take.vocals?.lines))];
+  }));
+  return result;
+}
+
+/**
+ * Whether a song whose guitar difficulties hold nothing can still export: a
+ * drums, bass or vocals take sits in its final slots. With no chart to land
+ * them on, the final chart is built on one of those takes (partBaseTake).
+ * Gates the export paths and the final-chart build the same way.
+ *
+ * @param {object} record the song record (versions, parts, chart)
+ * @returns {boolean}
+ */
+export function exportsWithoutGuitar(record) {
+  if (!record) return false;
+  const imported = importedSource(record);
+  for (const part of EXPORTED_PARTS) {
+    const slots = partSlots(record, part, imported);
+    if (DIFFICULTIES.some((difficulty) => slots[difficulty] && slotSource(record, part, slots[difficulty], imported))) return true;
+  }
+  return hasSlottedVocals(record.parts?.vocals);
+}
+
+// ---------- a final chart with no guitar ----------
+
+const PART_TRACK_HEADER = /^[ \t]*\[((?:Easy|Medium|Hard|Expert)(?:Single|Drums|DoubleBass|Vocals))\][ \t]*$/gm;
+const SECTION_EVENT = /^\s*\d+\s*=\s*E\s+"?\s*section\s/i;
+
+/**
+ * A chart's [Song], [SyncTrack] and [Events] alone: every part's tracks and
+ * the vocals' phrase and lyric events taken out, so a part take can be the
+ * base the final chart's tracks go on without counting as a track itself.
+ *
+ * @param {string} text a .chart
+ * @returns {string}
+ */
+export function bareChart(text) {
+  const names = [...new Set([...String(text || "").matchAll(PART_TRACK_HEADER)].map((match) => match[1]))];
+  const lines = removeSections(String(text || ""), names).split(/\r?\n/);
+  const events = findSection(lines, "Events");
+  if (!events) return lines.join("\n");
+  const body = lines.slice(events.bodyStart, events.bodyEnd).filter((line) => !/^\s*\d+\s*=\s*E\s+"?(?:lyric\s|phrase_start|phrase_end)/i.test(line));
+  return [...lines.slice(0, events.bodyStart), ...body, ...lines.slice(events.bodyEnd)].join("\n");
+}
+
+// A vocals take's tempo map as a chart with no tracks: its resolution,
+// Offset and [SyncTrack]. The stage plays a tempo map that starts late at its
+// first tempo, so that tempo starts at tick 0 here.
+function vocalsChart(vocals) {
+  const sync = vocals.sync || {};
+  const tempos = (sync.bpms || []).filter((item) => Number(item.bpm) > 0);
+  const lines = [
+    ...(sync.timeSignatures || []).map((ts) => {
+      const exponent = Math.log2(Number(ts.denominator) || 4);
+      return { tick: Number(ts.tick) || 0, order: 0, text: `TS ${Number(ts.numerator) || 4}${exponent !== 2 ? ` ${exponent}` : ""}` };
+    }),
+    ...tempos.map((item, i) => ({ tick: i === 0 ? 0 : Number(item.tick) || 0, order: 1, text: `B ${Math.round(Number(item.bpm) * 1000)}` })),
+  ].sort((a, b) => a.tick - b.tick || a.order - b.order);
+  return [
+    "[Song]", "{", `  Offset = ${Number(vocals.offset) || 0}`, `  Resolution = ${Number(vocals.resolution) || 192}`, "}",
+    "[SyncTrack]", "{", ...lines.map((line) => `  ${line.tick} = ${line.text}`), "}",
+    "[Events]", "{", "}", "",
+  ].join("\n");
+}
+
+/**
+ * The take a final chart with no guitar and no imported chart is built on:
+ * the drums take in a final slot, else the bass one, else the vocals one
+ * (hardest slot first). Its chart comes back bare (bareChart); a vocals take
+ * without chart text gets one from its own tempo map.
+ *
+ * @param {object} record the song record (parts)
+ * @returns {{ id: string, chart: { text: string }, meta: object, settings: object } | null}
+ */
+export function partBaseTake(record) {
+  for (const part of ["drums", "bass", "vocals"]) {
+    const saved = record?.parts?.[part];
+    const takes = Array.isArray(saved?.takes) ? saved.takes : [];
+    const slots = saved?.slots && typeof saved.slots === "object" ? saved.slots : {};
+    for (const difficulty of [...DIFFICULTIES].reverse()) {
+      const take = takes.find((item) => item.id && item.id === slots[difficulty]);
+      if (!take) continue;
+      const text = take.chart?.text ? bareChart(take.chart.text) : part === "vocals" && take.vocals?.lines ? vocalsChart(take.vocals) : "";
+      if (text) return { id: take.id, chart: { text }, meta: take.meta || {}, settings: take.settings || {} };
+    }
+  }
+  return null;
+}
+
+/**
+ * Whether a chart's [Events] name any sections.
+ *
+ * @param {string} text a .chart
+ */
+export function hasChartSections(text) {
+  const lines = String(text || "").split(/\r?\n/);
+  const events = findSection(lines, "Events");
+  return Boolean(events && lines.slice(events.bodyStart, events.bodyEnd).some((line) => SECTION_EVENT.test(line)));
+}
+
+/**
+ * The song's own sections (record.sections, from a sections-only run: times
+ * in seconds of the song's audio) written into a chart's [Events] on its
+ * beat map. A chart that names sections already keeps its own.
+ *
+ * @param {string} text a .chart
+ * @param {{ list: { timeSec: number, name: string }[] } | null} sections
+ * @param {number} leadInMs the lead-in `text` was charted with
+ * @returns {string}
+ */
+export function withSongSections(text, sections, leadInMs = 0) {
+  const list = Array.isArray(sections?.list) ? sections.list : [];
+  if (!list.length || hasChartSections(text)) return text;
+  const timing = chartTiming(text);
+  const added = list
+    .map((section) => ({ tick: Math.round(msToTick(timing, Number(section.timeSec) * 1000 + leadInMs - timing.offsetMs)), name: String(section.name || "").replace(/["\r\n]/g, "").trim() }))
+    .filter((section) => section.tick >= 0 && section.name)
+    .map((section) => `  ${section.tick} = E "section ${section.name}"`);
+  if (!added.length) return text;
+  let lines = String(text).split(/\r?\n/);
+  if (!findSection(lines, "Events")) {
+    const sync = findSection(lines, "SyncTrack");
+    const at = sync ? sync.close + 1 : lines.length;
+    lines = [...lines.slice(0, at), "[Events]", "{", "}", ...lines.slice(at)];
+  }
+  const events = findSection(lines, "Events");
+  const tickOf = (line) => Number(line.match(/^\s*(\d+)\s*=/)?.[1] ?? Infinity);
+  // Sections go before a tick's other events; the rest keep their order.
+  const body = [...added, ...lines.slice(events.bodyStart, events.bodyEnd)]
+    .map((line, i) => ({ line, i }))
+    .sort((a, b) => tickOf(a.line) - tickOf(b.line) || a.i - b.i)
+    .map(({ line }) => line);
+  return [...lines.slice(0, events.bodyStart), ...body, ...lines.slice(events.bodyEnd)].join("\n");
+}
+
+// Section headers of a chart, in order.
+function sectionNames(text) {
+  return [...String(text || "").matchAll(/^[ \t]*\[([^\]\r\n]+)\][ \t]*$/gm)].map((match) => match[1]);
+}
+
+// The tracks the final chart's guitar slots and parts write, and the ones
+// every chart has; any other track a chart holds (co-op, rhythm, keys, Guitar
+// Hero Live...) is the song's, kept as it came.
+const SLOTTED_TRACK = /^(?:Easy|Medium|Hard|Expert)(?:Single|Drums|DoubleBass)$/;
+const SONG_SECTIONS = new Set(["Song", "SyncTrack", "Events"]);
+
+// [Song] lines as key -> line.
+function songLines(lines) {
+  const song = findSection(lines, "Song");
+  const out = new Map();
+  if (!song) return out;
+  for (const line of lines.slice(song.bodyStart, song.bodyEnd)) {
+    const key = line.match(/^\s*(\w+)\s*=/)?.[1];
+    if (key) out.set(key.toLowerCase(), line);
+  }
+  return out;
+}
+
+/**
+ * A final chart built on a take carrying what the song's imported chart
+ * holds that no take replaces: its other tracks (co-op, rhythm, keys, Guitar
+ * Hero Live and any other), its [Events] (hand-made sections win over the
+ * take's; lyrics, phrases, crowd and the rest come along) and its [Song]
+ * details, each moved onto the take's beat map by time. Guitar, drums and
+ * bass tracks are left to the final slots.
+ *
+ * @param {string} text the final chart's base (a take)
+ * @param {string} importedText the song's imported chart
+ * @param {number} leadInMs the lead-in `text` was charted with
+ * @param {number} importedLeadInMs the lead-in `importedText` was charted with
+ * @returns {string}
+ */
+export function withImportedChart(text, importedText, leadInMs = 0, importedLeadInMs = 0) {
+  if (!importedText) return text;
+  const from = chartTiming(importedText);
+  const to = chartTiming(text);
+  const shiftMs = leadInMs - importedLeadInMs;
+  const importedLines = String(importedText).split(/\r?\n/);
+  let lines = String(text).split(/\r?\n/);
+  // [Song]: the imported chart's details; the take's resolution and offset,
+  // and what only the take says.
+  const song = findSection(lines, "Song");
+  const own = songLines(lines);
+  const theirs = songLines(importedLines);
+  if (song && theirs.size) {
+    const kept = [...theirs].filter(([key]) => key !== "resolution" && key !== "offset").map(([, line]) => line);
+    const added = [...own].filter(([key]) => key === "resolution" || key === "offset" || !theirs.has(key)).map(([, line]) => line);
+    lines = lines.slice(0, song.bodyStart).concat(kept, added, lines.slice(song.bodyEnd));
+  }
+  // [Events]: the imported chart's, with the take's sections only when it
+  // names none.
+  const importedEvents = findSection(importedLines, "Events");
+  if (importedEvents) {
+    const moved = retimeBody(importedLines.slice(importedEvents.bodyStart, importedEvents.bodyEnd), from, to, shiftMs);
+    let events = findSection(lines, "Events");
+    if (!events) {
+      const sync = findSection(lines, "SyncTrack");
+      const at = sync ? sync.close + 1 : lines.length;
+      lines = lines.slice(0, at).concat(["[Events]", "{", "}"], lines.slice(at));
+      events = findSection(lines, "Events");
+    }
+    const ownEvents = hasChartSections(importedText) ? [] : lines.slice(events.bodyStart, events.bodyEnd).filter((line) => SECTION_EVENT.test(line));
+    const tickOf = (line) => Number(line.match(/^\s*(\d+)\s*=/)?.[1] ?? Infinity);
+    const body = ownEvents.concat(moved)
+      .map((line, i) => ({ line, i }))
+      .sort((a, b) => tickOf(a.line) - tickOf(b.line) || a.i - b.i)
+      .map(({ line }) => line);
+    lines = lines.slice(0, events.bodyStart).concat(body, lines.slice(events.bodyEnd));
+  }
+  // The other tracks, after the take's.
+  const present = new Set(sectionNames(lines.join("\n")));
+  const tracks = [];
+  for (const name of new Set(sectionNames(importedText))) {
+    if (SONG_SECTIONS.has(name) || SLOTTED_TRACK.test(name) || present.has(name)) continue;
+    const body = sectionBody(importedText, name);
+    if (!body) continue;
+    tracks.push(`[${name}]\n{\n${retimeBody(body, from, to, shiftMs).join("\n")}\n}`);
+  }
+  const out = lines.join("\n");
+  return tracks.length ? `${out.replace(/\s*$/, "")}\n${tracks.join("\n")}\n` : out;
 }
 
 /**
@@ -283,7 +571,8 @@ export function withPartTracks(chartText, record, leadInMs = 0) {
       if (!body) continue;
       const moved = retimeBody(body, chartTiming(source.text), target, leadInMs - source.leadInMs);
       if (!hasNotes(moved)) continue;
-      sections.push(`[${partSectionName(part, difficulty)}]`, "{", ...moved, "}");
+      // Tracks can be very long: joined as text, never spread into a call.
+      sections.push(`[${partSectionName(part, difficulty)}]\n{\n${moved.join("\n")}\n}`);
       info.difficulties.unshift(difficulty);
       if (source.generated) {
         info.generatedDifficulties.unshift(difficulty);

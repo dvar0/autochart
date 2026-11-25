@@ -50,6 +50,11 @@ function portable(value) {
     const out = {};
     for (const [key, item] of Object.entries(value)) {
       if (key === "cache" || key === "identity") continue;
+      // Kept notes.mid tracks hold only their own bytes (base64), no paths.
+      if (key === "otherTracks") {
+        out[key] = item;
+        continue;
+      }
       const next = portable(item);
       if (next !== undefined) out[key] = next;
     }
@@ -84,7 +89,8 @@ export function versionLeadInMs(version = null) {
 // audioLeadInMs - versionLeadInMs(version).
 export function audioLeadInMs(record, version = null) {
   const versions = Array.isArray(record?.versions) ? record.versions.filter(Boolean) : [];
-  return Math.max(versionLeadInMs(version), ...versions.map((v) => versionLeadInMs(v)));
+  const partTakes = Object.values(record?.parts || {}).flatMap((part) => (Array.isArray(part?.takes) ? part.takes.filter(Boolean) : []));
+  return Math.max(versionLeadInMs(version), ...[...versions, ...partTakes].map((v) => versionLeadInMs(v)));
 }
 
 // The separation a take was charted from: its record item, else the
@@ -118,9 +124,9 @@ export function exportableTables(record, version) {
     .map(([stemSet, set]) => ({ stemSet, path: String(set.melTables.path) }));
 }
 
-// The parts a project file carries besides guitar: their takes, final slots
-// and imported takes removed or renamed.
-const PROJECT_PARTS = ["drums", "bass"];
+// The parts a project file carries besides guitar: their takes, final slots,
+// imported takes removed or renamed, and the vocals' lyrics.
+const PROJECT_PARTS = ["drums", "bass", "vocals"];
 
 function exportedParts(parts) {
   const out = {};
@@ -144,6 +150,8 @@ export async function buildProjectFile(record, { version = null, chartText, stem
     arrangements: record.arrangements || [],
     provenance: record.provenance || null,
     parts: exportedParts(record.parts),
+    sections: record.sections || null,
+    otherTracks: record.otherTracks || null,
   });
   return JSON.stringify({
     format: FORMAT,
@@ -192,6 +200,8 @@ function onExportedAudio(version, delayMs) {
     },
     ...(delayed.ticks ? { chart: { ...version.chart, text: delayed.chartText } } : {}),
     ...(delayed.ticks && version.editHistory ? { editHistory: delayEditHistory(version.editHistory, delayed.ticks) } : {}),
+    // A vocals take's notes move by its Offset.
+    ...(delayMs > 0 && version.vocals ? { vocals: { ...version.vocals, offset: (Number(version.vocals.offset) || 0) + delayMs / 1000 } } : {}),
   };
   if (!versionLeadInMs(version)) return next;
   if (version.provenance) {
@@ -238,14 +248,15 @@ function delayEditHistory(history, ticks) {
 // take comes back on the exported audio, moved later by any lead-in it lacks;
 // only takes charted with more lead-in than the audio holds (from exports
 // made before every take fit the audio) stay out. A notes.chart changed since
-// the export comes back as a new take.
+// the export comes back as a new take; chartText null is a folder whose chart
+// is a notes.mid, which is read as the export wrote it.
 // Returns { project, activeVersionId, editedChart, dropped }.
 export async function restoreProject(file, chartText) {
   const exportedLeadIn = leadInMs(file.leadInSilenceMs);
   const all = Array.isArray(file.project.versions) ? file.project.versions.filter((v) => v && v.id) : [];
   const kept = all.filter((version) => versionLeadInMs(version) <= exportedLeadIn);
   const versions = kept.map((version) => onExportedAudio(version, exportedLeadIn - versionLeadInMs(version)));
-  const editedChart = (await sha256Text(chartText)) !== file.chartSha256;
+  const editedChart = chartText != null && (await sha256Text(chartText)) !== file.chartSha256;
   const exportedId = versions.some((v) => v.id === file.exportedVersionId) ? file.exportedVersionId : null;
   // The project's own chart: the one it was imported with (no lead-in), or a
   // generated project's first take.
@@ -262,12 +273,22 @@ export async function restoreProject(file, chartText) {
       .map((take) => onExportedAudio(take, exportedLeadIn - versionLeadInMs(take)));
     parts[part] = { ...saved, takes };
   }
+  // The song's sections are in seconds of its audio, which now starts with
+  // the lead-in.
+  const sections = file.project.sections;
   return {
     project: {
       ...file.project,
       chart: chart?.text && chartDelay > 0 ? { ...chart, text: delayChart(chart.text, chartDelay).chartText } : chart,
       versions,
       parts,
+      sections: Array.isArray(sections?.list)
+        ? { ...sections, list: sections.list.map((section) => ({ ...section, timeSec: Number(section.timeSec) + exportedLeadIn / 1000 })) }
+        : null,
+      // So are the notes.mid tracks kept as they came.
+      otherTracks: file.project.otherTracks?.tracks
+        ? { ...file.project.otherTracks, leadInMs: (Number(file.project.otherTracks.leadInMs) || 0) + exportedLeadIn }
+        : null,
     },
     activeVersionId: exportedId,
     editedChart,

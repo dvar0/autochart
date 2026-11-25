@@ -1,0 +1,187 @@
+// The takes a part shows. The deck, the part a song opens on, and the final
+// slots all read this list, so a removed import or a generated take is the
+// same take everywhere.
+
+import { PART_INFO } from "../../../shared/partTracks.js";
+import { isGuitarTake, withImportedGuitarTakes } from "../../../shared/finalSlots.js";
+import { parseChart } from "../../lib/chart/parseChart.js";
+import { buildPlayablePartTrack } from "../../lib/chart/tempoMap.js";
+import { buildVocalTrack, readChartVocals, vocalNoteCount, VOCALS_FORMAT } from "../../lib/chart/vocals.js";
+import { FINAL_SLOT_ORDER, getVersionDifficulty } from "../../services/finalChart.js";
+
+// A part's takes: each difficulty an imported chart has for it (Easy first,
+// so the deck, newest first, leads with Expert), already in its final slot,
+// so a song from Clone Hero opens with its drums and bass ready to look at;
+// then the takes the part's model made, saved in the song's part.
+function partTakeName(chart, part, difficulty) {
+  const key = `${difficulty[0].toUpperCase()}${difficulty.slice(1)}${PART_INFO[part].suffix}Name`;
+  return String(chart.song?.raw?.[key] || "").trim();
+}
+
+export function importedPartTakes(text, part, durationSec) {
+  if (!text.includes(`${PART_INFO[part].suffix}]`)) return [];
+  let chart;
+  try {
+    chart = parseChart(text);
+  } catch {
+    return [];
+  }
+  const tracks = chart[PART_INFO[part].tracksKey] || {};
+  const charted = FINAL_SLOT_ORDER.filter((difficulty) => tracks[difficulty]);
+  return charted
+    .map((difficulty, index) => {
+      const track = buildPlayablePartTrack(chart, part, difficulty);
+      const last = track.notes[track.notes.length - 1];
+      return {
+        id: `${part}_imported_${difficulty}`,
+        part,
+        // Lettered as the deck shows them, the hardest first.
+        badge: String.fromCharCode(65 + charted.length - 1 - index),
+        // A chart can name each part in [Song] (e.g. ExpertDrumsName = "..."),
+        // so two charts packed in one file read apart in the deck.
+        name: partTakeName(chart, part, difficulty) || "Imported Clone Hero",
+        source: "imported-chart",
+        status: "charted",
+        difficulty,
+        createdAt: index,
+        noteCount: track.notes.length,
+        settings: { difficulty },
+        meta: { durationSec: Math.max(durationSec || 0, last?.time || 0), noteCount: track.notes.length },
+        track,
+        // The chart the part came from (the export reads its track from it:
+        // shared/partTracks.js).
+        chart: { text },
+      };
+    });
+}
+
+// The song's vocals as a take: the ones its notes.mid brought (saved with the
+// song at import), else the lyrics in its notes.chart. One vocals chart
+// serves every difficulty, so it fills all four slots.
+export function importedVocalTakes(saved, chartText) {
+  const source = saved?.format === VOCALS_FORMAT ? saved : readChartVocals(chartText);
+  if (!source) return [];
+  let track = null;
+  try {
+    track = buildVocalTrack(source);
+  } catch {
+    track = null;
+  }
+  if (!track) return [];
+  const count = vocalNoteCount(track);
+  return [{
+    id: "vocals_imported",
+    part: "vocals",
+    badge: "A",
+    name: "Imported Clone Hero",
+    source: "imported-chart",
+    status: "charted",
+    difficulty: "expert",
+    allSlots: true,
+    createdAt: 0,
+    noteCount: count,
+    settings: { difficulty: "expert" },
+    meta: { durationSec: track.duration, noteCount: count },
+    track,
+    // The saved form, for the editor.
+    vocals: source,
+  }];
+}
+
+// A take a part's model made, playable: its chart parsed for its difficulty.
+// A vocals take carries its vocals in the saved tick form instead of a chart.
+export function generatedPartTake(version, part, badge) {
+  const difficulty = getVersionDifficulty(version);
+  if (part === "vocals") {
+    let track = null;
+    try {
+      track = version.vocals?.format === VOCALS_FORMAT ? buildVocalTrack(version.vocals) : null;
+    } catch {
+      track = null;
+    }
+    const count = track ? vocalNoteCount(track) : version.meta?.noteCount ?? 0;
+    return {
+      ...version,
+      part,
+      badge,
+      difficulty,
+      noteCount: count,
+      meta: { ...version.meta, noteCount: count, durationSec: Math.max(version.meta?.durationSec || 0, track?.duration || 0) },
+      track,
+    };
+  }
+  let track = null;
+  try {
+    track = buildPlayablePartTrack(parseChart(version.chart?.text || ""), part, difficulty);
+  } catch {
+    track = null;
+  }
+  const last = track?.notes[track.notes.length - 1];
+  return {
+    ...version,
+    part,
+    badge,
+    difficulty,
+    noteCount: track?.notes.length ?? version.meta?.noteCount ?? 0,
+    meta: { ...version.meta, durationSec: Math.max(version.meta?.durationSec || 0, last?.time || 0) },
+    track,
+  };
+}
+
+export function patchMeta(meta = {}, patch = {}) {
+  const next = { ...meta };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value == null) delete next[key];
+    else next[key] = value;
+  }
+  return next;
+}
+
+// The takes the deck shows: imported ones the user hasn't removed, then the
+// model's. Letters follow the imported list, so removing one doesn't rename
+// the rest.
+export function listedPartTakes(imported, saved, part) {
+  const removed = new Set(Array.isArray(saved?.removed) ? saved.removed : []);
+  const meta = saved?.meta;
+  const generated = Array.isArray(saved?.takes) ? saved.takes : [];
+  const shown = (imported || [])
+    .filter((take) => !removed.has(take.id))
+    .map((take) => (meta?.[take.id] ? { ...take, meta: patchMeta(take.meta, meta[take.id]) } : take));
+  return [
+    ...shown,
+    ...generated.map((version, index) => generatedPartTake(version, part, String.fromCharCode(65 + (imported || []).length + index))),
+  ];
+}
+
+// One part's visible takes, imported and generated, the list the deck shows.
+export function partTakesFor(part, chartText, saved, durationSec = 0) {
+  const imported = part === "vocals"
+    ? importedVocalTakes(saved?.imported, chartText)
+    : importedPartTakes(chartText || "", part, durationSec);
+  return listedPartTakes(imported, saved, part);
+}
+
+// The part a song opens on: guitar when a guitar take is on the deck, else
+// the first other part that has a take the user can see.
+export function openingPartFor(versions = [], parts = null) {
+  const list = Array.isArray(versions) ? versions : [];
+  if (withImportedGuitarTakes(list).some((version) => isGuitarTake(version))) return "guitar";
+  const imported = list.find((version) => version?.source === "imported-chart" && version.chart?.text);
+  const chartText = imported?.chart?.text || "";
+  const durationSec = Number(imported?.meta?.durationSec) || 0;
+  for (const part of ["drums", "bass", "vocals"]) {
+    if (partTakesFor(part, chartText, parts?.[part], durationSec).length) return part;
+  }
+  return "guitar";
+}
+
+// The take on a part's Edit tab and the difficulty it's edited at: the take
+// picked in the deck, at the slot it fills (else the difficulty it was made
+// for), or `fallbackDifficulty` when there is none.
+export function pickPartTake(part, fallbackDifficulty) {
+  const take = part.takes.find((item) => item.id === part.selectedId) || null;
+  const difficulty = take
+    ? FINAL_SLOT_ORDER.find((name) => part.slots[name] === take.id) || getVersionDifficulty(take)
+    : fallbackDifficulty;
+  return { take, difficulty };
+}

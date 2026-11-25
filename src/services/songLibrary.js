@@ -2,6 +2,7 @@
 
 import { parseChart } from "../lib/chart/parseChart.js";
 import { buildPlayableTrack } from "../lib/chart/tempoMap.js";
+import { importedGuitarTakeId, withImportedGuitarTakes } from "../../shared/finalSlots.js";
 import { coverArtSeed } from "../lib/coverArt/render.js";
 import {
   createSongFromImport,
@@ -473,18 +474,22 @@ async function resolveBackground(rec) {
 }
 
 // Refreshing takes after a chart-only save does not need to reload song media.
+// An imported chart comes with a guitar take for each difficulty it charts
+// (shared/finalSlots.js withImportedGuitarTakes).
 export function playableVersionsFromRecord(rec) {
   const r = migrateRecord(rec);
   const versions = [];
-  for (const version of r.versions || []) {
+  for (const version of withImportedGuitarTakes(r.versions || [])) {
     const chartText = version.chart?.text;
     if (!chartText) continue;
     try {
       const chart = parseChart(chartText);
       let chosen = version.settings?.difficulty || r.settings?.difficulty || "expert";
-      if (!chart.tracks[chosen]) {
+      if (!chart.tracks[chosen]?.notes.length) {
         const order = ["expert", "hard", "medium", "easy"];
-        chosen = order.find((d) => chart.tracks[d]) || Object.keys(chart.tracks)[0];
+        // A chart with no guitar part keeps the asked difficulty: its track
+        // comes back empty.
+        chosen = order.find((d) => chart.tracks[d]?.notes.length) || order.find((d) => chart.tracks[d]) || chosen;
       }
       const track = buildPlayableTrack(chart, chosen);
       versions.push({
@@ -504,7 +509,13 @@ export function playableVersionsFromRecord(rec) {
 export async function recordToImported(rec, { audioBuffer: providedAudioBuffer = null } = {}) {
   const r = migrateRecord(rec);
   const versions = playableVersionsFromRecord(r);
-  const activeId = r.settings?.activeVersionId || versions[0]?.id;
+  // The imported chart opens on its guitar take for the song's difficulty.
+  let activeId = r.settings?.activeVersionId || versions[0]?.id;
+  const activeImported = versions.find((v) => v.id === activeId && v.source === "imported-chart" && !v.importedFrom);
+  if (activeImported) {
+    const takes = versions.filter((v) => v.importedFrom === activeImported.id);
+    activeId = (takes.find((v) => v.id === importedGuitarTakeId(r.meta?.difficulty || activeImported.settings?.difficulty)) || takes[takes.length - 1] || activeImported).id;
+  }
   const activeVersion = versions.find((v) => v.id === activeId) || versions[0];
   const chartText = activeVersion?.chart?.text || r.chart?.text || "";
 
@@ -514,9 +525,9 @@ export async function recordToImported(rec, { audioBuffer: providedAudioBuffer =
   let track = activeVersion?.track;
   if (!track && chartText) {
     const chart = parseChart(chartText);
-    if (!chart.tracks[chosen]) {
+    if (!chart.tracks[chosen]?.notes.length) {
       const order = ["expert", "hard", "medium", "easy"];
-      chosen = order.find((d) => chart.tracks[d]) || Object.keys(chart.tracks)[0];
+      chosen = order.find((d) => chart.tracks[d]?.notes.length) || order.find((d) => chart.tracks[d]) || chosen;
     }
     track = buildPlayableTrack(chart, chosen);
   }

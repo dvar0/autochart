@@ -5,7 +5,9 @@ import { newVersionId } from "./songSchema.js";
 import { t } from "../i18n/index.js";
 import { buildGeneratedVersion } from "../../shared/generatedVersion.js";
 import { chartTimingKey } from "../../shared/timingSignature.js";
-import { TRACK_BY_DIFFICULTY, findSection, sectionNameForDifficulty } from "../../shared/partTracks.js";
+import { TRACK_BY_DIFFICULTY, findSection, partBaseTake, sectionNameForDifficulty, withImportedChart, withSongSections } from "../../shared/partTracks.js";
+import { isImportedGuitarTake } from "../../shared/finalSlots.js";
+import { versionLeadInMs } from "../../shared/projectFile.js";
 
 function removeSection(text, sectionName) {
   const lines = text.split(/\r?\n/);
@@ -31,7 +33,7 @@ function playableNoteCount(chartText, difficulty = "expert") {
     let chosen = difficulty;
     if (!chart.tracks[chosen]) {
       const order = ["expert", "hard", "medium", "easy"];
-      chosen = order.find((d) => chart.tracks[d]) || Object.keys(chart.tracks)[0];
+      chosen = order.find((d) => chart.tracks[d]) || Object.keys(chart.tracks)[0] || difficulty;
     }
     return chart.tracks[chosen]?.notes?.length || 0;
   } catch {
@@ -97,11 +99,32 @@ export function createFinalChartVersion({
   slotVersions = {},
   versions = Object.values(slotVersions),
   previousVersion = null,
+  // A song whose guitar holds nothing can still have a final chart: its
+  // drums, bass or vocals fill it instead.
+  partSlotsFilled = false,
+  // The song (its parts and its own sections, record.sections).
+  song = null,
 } = {}) {
   const assigned = Object.entries(slotVersions).filter(([, version]) => version?.chart?.text);
-  if (!assigned.length) throw new Error(t("Assign at least one difficulty before building the final chart."));
+  if (!assigned.length && !partSlotsFilled) throw new Error(t("Assign at least one difficulty before building the final chart."));
 
-  const firstVersion = assigned[0][1];
+  // Prefer an assigned imported chart as the base text: its [Song] metadata,
+  // [Events] (practice sections) and any non-lead tracks are the authoritative
+  // song scaffolding. Otherwise the base, and the song's sections with it, is
+  // the hardest slot's take (Expert first), whose sections shaped its notes.
+  // The timing guard below keeps its [SyncTrack] identical to every assigned
+  // take's. With no guitar difficulty assigned, the song's imported chart is
+  // the base its other parts export on, else a slotted part take.
+  const importedAssigned = assigned.find(([, version]) => version.source === "imported-chart");
+  const hardestAssigned = ["expert", "hard", "medium", "easy"]
+    .map((difficulty) => assigned.find(([slot]) => slot === difficulty))
+    .find(Boolean);
+  const baseAssigned = importedAssigned || hardestAssigned
+    || [null, versions.find((version) => version?.source === "imported-chart" && version.chart?.text)
+      || partBaseTake(song)
+      || versions.find((version) => version?.chart?.text)];
+  const firstVersion = baseAssigned[1] || baseVersion;
+  if (!firstVersion?.chart?.text) throw new Error(t("Assign at least one difficulty before building the final chart."));
   const firstSourceVariantKey = versionSourceVariantKey(firstVersion);
   const sourceMismatch = assigned.find(([, version]) => versionSourceVariantKey(version) !== firstSourceVariantKey);
   if (sourceMismatch) {
@@ -113,27 +136,31 @@ export function createFinalChartVersion({
     throw new Error(t("Final chart needs one shared beatmap. Assign takes with the same timing grid before exporting."));
   }
 
-  // Prefer an assigned imported chart as the base text: its [Song] metadata,
-  // [Events] (practice sections) and any non-lead tracks are the authoritative
-  // song scaffolding, and generated takes only carry a bare header. The timing
-  // guard above keeps its [SyncTrack] identical to every assigned take's.
-  const importedAssigned = assigned.find(([, version]) => version.source === "imported-chart");
-  const baseAssigned = importedAssigned || assigned[0];
-  let chartText = Object.values(TRACK_BY_DIFFICULTY).reduce((text, sectionName) => removeSection(text, sectionName), baseAssigned[1].chart.text);
+  let chartText = Object.values(TRACK_BY_DIFFICULTY).reduce((text, sectionName) => removeSection(text, sectionName), firstVersion.chart.text);
+  // A base that isn't the song's imported chart still ships what that chart
+  // holds and no take replaces (its other tracks, events and details).
+  const importedChart = versions.find((version) => version?.source === "imported-chart" && version.chart?.text);
+  if (importedChart && firstVersion.source !== "imported-chart") {
+    chartText = withImportedChart(chartText, importedChart.chart.text, versionLeadInMs(firstVersion), versionLeadInMs(importedChart));
+  }
+  // With no guitar take in the final chart, the song's own sections go in.
+  if (!assigned.length) chartText = withSongSections(chartText, song?.sections, versionLeadInMs(firstVersion));
   const assignedDifficulties = [];
   const slotVersionIds = {};
 
   for (const [difficulty, version] of assigned) {
-    // The slot's own section first: an imported multi-difficulty chart must
-    // contribute the body matching the slot, never its hardest section.
-    const body = firstPlayableSectionBody(version.chart.text, difficulty);
+    // An imported guitar take, or an edit (which keeps its source's whole
+    // chart), is the difficulty it holds; any other take its section for the
+    // slot first, never its hardest.
+    const own = isImportedGuitarTake(version) || version.meta?.edited;
+    const body = firstPlayableSectionBody(version.chart.text, own ? version.settings?.difficulty || difficulty : difficulty);
     if (!body) continue;
     chartText = replaceOrAppendSection(chartText, sectionNameForDifficulty(difficulty), body);
     assignedDifficulties.push(difficulty);
     slotVersionIds[difficulty] = version.id;
   }
 
-  if (!assignedDifficulties.length) {
+  if (assigned.length && !assignedDifficulties.length) {
     throw new Error(t("The assigned takes have no playable chart sections."));
   }
 

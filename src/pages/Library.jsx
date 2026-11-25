@@ -10,8 +10,12 @@ import {
   GAME_LIBRARY_SAVING_LABEL,
 } from "../data/gameLibrary.js";
 import { I } from "../icons.jsx";
+import { PartIcon, PartSlotDots, partSlotTitle } from "./generate/parts.jsx";
 import { takeTitle } from "./generate/takeNames.js";
+import { PARTS } from "../data/modelFamilies.js";
 import { plainText } from "../lib/richText.js";
+import { isGuitarTake, withImportedGuitarTakes } from "../../shared/finalSlots.js";
+import { exportsWithoutGuitar, partFinalSlots } from "../../shared/partTracks.js";
 import useCoverAccent from "../hooks/useCoverAccent.js";
 import useLibraryFolderGate, { isMissingLibraryFolderError } from "../hooks/useLibraryFolderGate.js";
 import {
@@ -103,11 +107,15 @@ function versionValidationState(version) {
 
 function buildProjectSummary(record) {
   const versions = Array.isArray(record?.versions) ? record.versions : [];
-  const sourceVersions = versions.filter((version) => version.id !== FINAL_VERSION_ID);
+  // An imported chart counts as a guitar take per difficulty it charts.
+  const sourceVersions = withImportedGuitarTakes(versions.filter((version) => version.id !== FINAL_VERSION_ID));
   const generatedVersions = sourceVersions.filter((version) => version.source === "generated");
   const finalSlots = finalSlotsFromRecord(record, sourceVersions);
   const finalSlotVersions = buildFinalSlotVersions(finalSlots, sourceVersions, FINAL_SLOT_DISPLAY_ORDER);
-  const finalAssignedCount = Object.values(finalSlotVersions).filter(Boolean).length;
+  // Drums, bass and vocals fill the final slots too; guitar's rows stay as they are.
+  const partSlots = { guitar: Object.fromEntries(FINAL_SLOT_DISPLAY_ORDER.map((difficulty) => [difficulty, Boolean(finalSlotVersions[difficulty])])), ...partFinalSlots(record) };
+  const finalAssignedCount = FINAL_SLOT_DISPLAY_ORDER.filter((difficulty) => PARTS.some((part) => partSlots[part.id]?.[difficulty])).length;
+  const guitarTakes = sourceVersions.filter(isGuitarTake).length;
   const finalIssue = finalValidationMessage(finalSlotVersions, FINAL_SLOT_DISPLAY_ORDER);
   const latestGenerated = latestVersion(generatedVersions);
 
@@ -115,10 +123,14 @@ function buildProjectSummary(record) {
     updated: fmtProjectDate(record?.updatedAt || record?.createdAt),
     finalSlots,
     finalSlotVersions,
+    partSlots,
     finalAssignedCount,
-    totalTakes: sourceVersions.length,
+    // An imported chart with no guitar difficulties is the song's chart, not a take.
+    totalTakes: PARTS.reduce((sum, part) => sum + (part.ownTakes ? record?.parts?.[part.id]?.takes?.length || 0 : 0), guitarTakes),
     latestTakeDate: latestGenerated ? fmtProjectDate(versionDate(latestGenerated)) : "",
-    canExportFinal: finalAssignedCount > 0 && !finalIssue,
+    // A song whose guitar difficulties hold nothing still exports when a part
+    // (drums, bass, vocals) fills its slots.
+    canExportFinal: (finalAssignedCount > 0 || exportsWithoutGuitar(record)) && !finalIssue,
     finalBlocker: finalIssue || t("Assign a difficulty first"),
   };
 }
@@ -280,6 +292,14 @@ function DetailPanel({
               <span>{t("Final chart")}</span>
               <b>{t("{count} of {total}", { count: summary.finalAssignedCount, total: FINAL_SLOT_DISPLAY_ORDER.length })}</b>
             </div>
+          </div>
+          <div className="part-switch compact snapshot-parts">
+            {PARTS.map((part) => (
+              <span key={part.id} className="part-pill static" title={partSlotTitle(t(part.label), summary.partSlots[part.id])}>
+                <PartIcon part={part.id} />
+                <PartSlotDots filled={summary.partSlots[part.id]} />
+              </span>
+            ))}
           </div>
           <div className="snapshot-diff-list">
             {FINAL_SLOT_DISPLAY_ORDER.map((difficulty) => {
@@ -575,7 +595,7 @@ export default function Library({
             .catch((err) => setImportError(err.message || String(err)));
         }
       } else if (directories || archives) {
-        setImportError(t("No Clone Hero songs in there. Each song needs a notes.chart and its audio."));
+        setImportError(t("No Clone Hero songs in there. Each song needs a notes.chart or notes.mid and its audio."));
       } else if (file) {
         onCreate?.(file);
       }

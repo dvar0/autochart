@@ -9,7 +9,7 @@ import {
   usesOlderTimingSmoother,
 } from "../data/generationSettings.js";
 import { createFinalChartVersion, versionTimingSignature } from "./chartVersions.js";
-import { importedFinalSlotSeed } from "../../shared/finalSlots.js";
+import { importedFinalSlotSeed, importedGuitarSlots, isGuitarTake, isImportedGuitarTake, withImportedGuitarTakes } from "../../shared/finalSlots.js";
 
 export const FINAL_ARRANGEMENT_ID = "arr_final";
 export const FINAL_VERSION_ID = "final_chart";
@@ -20,10 +20,14 @@ export function emptyFinalSlots(order = FINAL_SLOT_ORDER) {
   return order.reduce((slots, difficulty) => ({ ...slots, [difficulty]: "" }), {});
 }
 
+// A slot holding a take that's gone is empty. An imported chart's guitar
+// takes count wherever the chart is listed, and a slot holding the chart
+// itself (older projects) holds its take for that difficulty.
 export function cleanFinalSlots(slots = {}, versions = [], order = FINAL_SLOT_ORDER) {
-  const versionIds = new Set(versions.map((version) => version.id));
+  const versionIds = new Set(withImportedGuitarTakes(versions).map((version) => version.id));
+  const mapped = importedGuitarSlots(slots, versions);
   return order.reduce((next, difficulty) => {
-    const versionId = slots?.[difficulty] || "";
+    const versionId = mapped?.[difficulty] || "";
     next[difficulty] = versionId && versionIds.has(versionId) ? versionId : "";
     return next;
   }, {});
@@ -105,6 +109,7 @@ export function finalValidationMessage(slotVersions = {}, order = FINAL_SLOT_ORD
 }
 
 export function inferFinalSlots(versions = [], order = FINAL_SLOT_ORDER) {
+  versions = withImportedGuitarTakes(versions);
   const slots = emptyFinalSlots(order);
   // Generated takes claim their own difficulty first…
   for (const version of versions) {
@@ -113,12 +118,13 @@ export function inferFinalSlots(versions = [], order = FINAL_SLOT_ORDER) {
     if (difficulty in slots && !slots[difficulty]) slots[difficulty] = version.id;
   }
   // …then edited takes, so a project whose only take of a difficulty is an
-  // edit can still export it. An edit of an imported chart is left out: it
-  // doesn't say which of the chart's difficulties it changed.
+  // edit can still export it. An edit of a whole imported chart (older
+  // projects) is left out: it doesn't say which difficulty it changed; an
+  // edit of one of its guitar takes does.
   for (const version of versions) {
     if (version.id === FINAL_VERSION_ID || version.source !== "generated" || version.status !== "draft") continue;
     const parent = versions.find((item) => item.id === version.parentId);
-    if (parent?.source === "imported-chart") continue;
+    if (parent?.source === "imported-chart" && !isImportedGuitarTake(parent)) continue;
     const difficulty = getVersionDifficulty(version);
     if (difficulty in slots && !slots[difficulty]) slots[difficulty] = version.id;
   }
@@ -155,6 +161,7 @@ export function slotsAfterEdit(slots = {}, source = null, edit = null, difficult
 // quietly leave nothing to export. A generated take still holds one
 // difficulty at most.
 export function slotsAfterRemoval(slots = {}, removed = null, versions = [], order = FINAL_SLOT_ORDER) {
+  versions = withImportedGuitarTakes(versions);
   const next = cleanFinalSlots(slots, versions, order);
   if (!removed) return next;
   const used = () => new Set(order.map((slot) => next[slot]).filter(Boolean));
@@ -165,8 +172,9 @@ export function slotsAfterRemoval(slots = {}, removed = null, versions = [], ord
   const parentId = removed.meta?.editedFromId || removed.parentId;
   const parent = parentId ? versions.find((version) => version.id === parentId) : null;
   const inferred = inferFinalSlots(versions, order);
+  // An imported guitar take fills its own difficulty, as a generated take does.
   const fits = (version, slot, taken) =>
-    version && (version.source === "imported-chart" || (!taken.has(version.id) && getVersionDifficulty(version) === slot));
+    version && !taken.has(version.id) && getVersionDifficulty(version) === slot;
   for (const slot of order) {
     if (slots?.[slot] !== removed.id) continue;
     const taken = used();
@@ -174,12 +182,13 @@ export function slotsAfterRemoval(slots = {}, removed = null, versions = [], ord
     const pick = versions.find((version) => version.id === inferred[slot]);
     if (heir) next[slot] = heir.id;
     else if (fits(parent, slot, taken)) next[slot] = parent.id;
-    else if (pick && (pick.source === "imported-chart" || !taken.has(pick.id))) next[slot] = pick.id;
+    else if (pick && !taken.has(pick.id)) next[slot] = pick.id;
   }
   return next;
 }
 
 export function finalSlotsFromRecord(record, versions = [], { infer = true, order = FINAL_SLOT_ORDER } = {}) {
+  versions = withImportedGuitarTakes(versions);
   const arrangements = Array.isArray(record?.arrangements) ? record.arrangements : [];
   const arrangement = arrangements.find((item) => item.id === FINAL_ARRANGEMENT_ID);
   const finalVersion = record?.versions?.find((version) => version.id === FINAL_VERSION_ID);
@@ -188,7 +197,7 @@ export function finalSlotsFromRecord(record, versions = [], { infer = true, orde
 }
 
 export function buildFinalSlotVersions(slots = {}, versions = [], order = FINAL_SLOT_ORDER) {
-  const sourceVersions = versions.filter((version) => version.id !== FINAL_VERSION_ID);
+  const sourceVersions = withImportedGuitarTakes(versions).filter((version) => version.id !== FINAL_VERSION_ID);
   return order.reduce((map, difficulty) => {
     map[difficulty] = sourceVersions.find((version) => version.id === slots[difficulty]) || null;
     return map;
@@ -223,12 +232,22 @@ export function buildFinalChartVersion({
   slots = {},
   baseVersion = null,
   previousVersion = null,
+  // True when a part (drums, bass, vocals) has a take in its final slots: a
+  // song whose guitar holds nothing can still build a final chart.
+  partSlotsFilled = false,
+  // The song: its parts give the base when no guitar take or imported chart
+  // can, and its own sections go in when no guitar take is slotted.
+  song = null,
 } = {}) {
-  const sourceVersions = versions.filter((version) => version.id !== FINAL_VERSION_ID && version.chart?.text);
-  const cleanSlots = cleanFinalSlots(slots, sourceVersions);
-  const slotVersions = buildFinalSlotVersions(cleanSlots, sourceVersions);
+  // The imported chart's guitar takes come from it and aren't saved.
+  const sourceVersions = versions.filter((version) => version.id !== FINAL_VERSION_ID && version.chart?.text && !isImportedGuitarTake(version));
+  // The imported chart stays the base even when it charts no guitar: it is
+  // not a guitar take, so it cannot fill a guitar slot.
+  const guitarTakes = withImportedGuitarTakes(versions.filter((version) => version.id !== FINAL_VERSION_ID && version.chart?.text)).filter(isGuitarTake);
+  const cleanSlots = cleanFinalSlots(slots, guitarTakes);
+  const slotVersions = buildFinalSlotVersions(cleanSlots, guitarTakes);
   const assignedCount = Object.values(slotVersions).filter(Boolean).length;
-  if (!assignedCount) throw new Error(t("Assign at least one difficulty before building the final chart."));
+  if (!assignedCount && !partSlotsFilled) throw new Error(t("Assign at least one difficulty before building the final chart."));
   const validationMessage = finalValidationMessage(slotVersions);
   if (validationMessage) throw new Error(validationMessage);
   const resolvedBaseVersion = baseVersion || sourceVersions.find((version) => version.source === "imported-chart") || sourceVersions[0] || null;
@@ -239,6 +258,8 @@ export function buildFinalChartVersion({
     slotVersions,
     versions: sourceVersions,
     previousVersion,
+    partSlotsFilled,
+    song,
   });
   return {
     sourceVersions,

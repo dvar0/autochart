@@ -213,6 +213,8 @@ export function createSongFromImport(result) {
   };
   // Vocals from the folder's notes.mid.
   if (result.vocals) record.parts = { vocals: { imported: result.vocals } };
+  // The notes.mid's tracks the app doesn't open, for the export.
+  if (result.otherTracks) record.otherTracks = result.otherTracks;
   if (result.restore) return restoredRecord(record, result.restore);
   return { ...record, versions: normalizeVersions(record) };
 }
@@ -252,8 +254,11 @@ function restoredRecord(record, { project, activeVersionId, editedChart, dropped
     chart: dropped ? { text: "" } : project.chart?.text ? project.chart : record.chart,
     arrangements: Array.isArray(project.arrangements) ? project.arrangements : [],
     provenance: project.provenance || null,
-    // Drums and bass takes; the folder's own vocals stay.
+    // Drums, bass and vocals takes; the folder's own vocals stay when the
+    // project kept none.
     parts: { ...(record.parts || {}), ...(project.parts && typeof project.parts === "object" ? project.parts : {}) },
+    ...(project.sections ? { sections: project.sections } : {}),
+    ...(project.otherTracks ? { otherTracks: project.otherTracks } : {}),
     versions,
   };
   return { ...restored, versions: normalizeVersions(restored) };
@@ -301,8 +306,13 @@ export function migrateRecord(raw) {
         : null,
     },
     provenance: raw.provenance || null,
-    // The song's other parts (drums, bass): { [part]: { takes, slots } }.
+    // The song's other parts (drums, bass, vocals): { [part]: { takes, slots } }.
     parts: raw.parts && typeof raw.parts === "object" ? raw.parts : {},
+    // The song's own sections, from a sections-only run (electron/generatedTake.cjs).
+    ...(raw.sections ? { sections: raw.sections } : {}),
+    // The tracks of the song's notes.mid the app doesn't open, kept as they
+    // came for the export (shared/vocalsExport.js keptMidiTracks).
+    ...(raw.otherTracks ? { otherTracks: raw.otherTracks } : {}),
   };
 
   if (raw.audio || raw.albumArt || raw.background) {

@@ -24,8 +24,8 @@ import {
   beginMediaRequest,
   buildSourceReplacementRecord,
 } from "./sourceReplacement.js";
-import { createEditorState, editorReducer } from "./edit/editorReducer.js";
-import { DEFAULT_INPAINT_GENERATOR_ID, PART_BY_ID, MODEL_FAMILIES, defaultGeneratorIdFrom, generatorPart, partCanInpaint, partGeneratorFrom, savedGeneratorChoice, selectableGeneratorsFrom } from "../../data/modelFamilies.js";
+import { createEditorState, editorChangeMutates, editorReducer } from "./edit/editorReducer.js";
+import { DEFAULT_INPAINT_GENERATOR_ID, PART_BY_ID, MODEL_FAMILIES, defaultGeneratorIdFrom, generatorPart, partCanInpaint, partGeneratorChoices, partGeneratorFrom, savedGeneratorChoice, selectableGeneratorsFrom } from "../../data/modelFamilies.js";
 import {
   LITE_FAMILY, LITE_GENERATOR_ID, nextSeparationClock, separationIsSlow, separationSecondsLeft,
 } from "./liteOffer.js";
@@ -103,6 +103,9 @@ import {
   sourceChartPayloadFromVersions,
 } from "../../services/projectRun.js";
 import { msg, t, tn } from "../../i18n/index.js";
+import { isGuitarTake, isImportedGuitarTake } from "../../../shared/finalSlots.js";
+import { exportsWithoutGuitar } from "../../../shared/partTracks.js";
+import { openingPartFor } from "./partTakes.js";
 import { separationLeadInName } from "./separationNames.js";
 import { renderStemWav } from "./stemRender.js";
 import { stemParts, stemRowsFor } from "./stemSets.js";
@@ -608,8 +611,9 @@ function stemsDisplayName(stem, stemSetId = "htdemucs") {
   return parts.map((id) => t(rows.find((row) => row.id === id)?.label || id)).join(" + ");
 }
 
+// An imported chart's guitar takes come from the chart and aren't saved.
 function versionForSave(version) {
-  if (!version) return null;
+  if (!version || isImportedGuitarTake(version)) return null;
   const { track, difficulty, noteCount, ...rest } = version;
   return rest;
 }
@@ -654,6 +658,15 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   // True once the model comes from the project or the user. Until then the
   // workspace follows the default model from Settings as the manifest loads.
   const generatorChosenRef = useRef(Boolean(savedGeneratorChoice(importedSong?.settings?.generation)));
+  // The model picked for each other part (drums, bass, vocals); empty follows
+  // the first that can run. Remembered per person, not per project.
+  const [partPicks, setPartPicks] = useState(() => {
+    const picks = {};
+    for (const part of ["drums", "bass", "vocals"]) {
+      try { picks[part] = localStorage.getItem(`autochart.partModel.${part}`) || ""; } catch { picks[part] = ""; }
+    }
+    return picks;
+  });
   const [setupStatus, setSetupStatus] = useState(cachedGeneratorState.setupStatus);
   const [engineError, setEngineError] = useState(cachedGeneratorState.engineError);
   const [busyAction, setBusyAction] = useState("");
@@ -746,6 +759,9 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   // The part on screen (parts.jsx): its model's stems are the ones the
   // Separation tab and the stage's stem picker show.
   const [stemPart, setStemPart] = useState("guitar");
+  // The song whose opening part was picked, so a refresh of the same song
+  // keeps the part that's on.
+  const lastPartSongIdRef = useRef(null);
   // The song's other parts as saved: { drums: { takes, slots, removed, meta }, bass: ... }.
   const [songParts, setSongParts] = useState({});
   const [sourceArtifacts, setSourceArtifacts] = useState(() => emptySourceArtifacts());
@@ -989,6 +1005,9 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       setDemucsAudition(null);
       setDemucsAuditionLoadingKey("");
       setDemucsAuditionMode("single");
+      // A blank project opens on guitar, even after a song that opened on drums.
+      lastPartSongIdRef.current = null;
+      setStemPart("guitar");
       return;
     }
     revokeObjectUrlRef(pendingAlbumUrlRef);
@@ -1024,7 +1043,12 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     setReusedFrom(null);
     setPendingBgFile(null);
     setStatusMsg("");
-    const importedVersion = versions.find((v) => v.source === "imported-chart") || versions[0];
+    // The imported chart shows as its guitar takes: the one for the song's
+    // difficulty, else its hardest.
+    const importedTakes = versions.filter(isImportedGuitarTake);
+    const importedVersion = importedTakes.find((v) => v.settings?.difficulty === m.difficulty)
+      || importedTakes[importedTakes.length - 1]
+      || versions.find((v) => v.source === "imported-chart") || versions[0];
     const activeVersion = versions.find((v) => v.id === importedSong.activeVersionId);
     const generatedVersion =
       activeVersion?.source === "generated" && activeVersion.status !== "draft"
@@ -1040,6 +1064,14 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     setDeckTab("takes");
     resetEditorSession();
     setWorkTab("generate");
+    // Each song opens on guitar. A song whose guitar holds nothing — its
+    // drums, bass or vocals brought it in — opens on the first part that has
+    // a take. A same-song refresh keeps the part that's on. The part is set
+    // from the song, not read back, so this effect doesn't depend on it.
+    if (lastPartSongIdRef.current !== importedSong.id) {
+      lastPartSongIdRef.current = importedSong.id;
+      setStemPart(openingPartFor(versions, importedSong.parts));
+    }
     revokeObjectUrlRef(demucsAuditionUrlRef);
     setDemucsAudition(null);
     setDemucsAuditionLoadingKey("");
@@ -1353,9 +1385,15 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const activeDemucsId = activeDemucsArtifact.id;
   // The other parts' models (drums, bass) and their separation for this lead-in.
   const partGenerators = {
-    drums: partGeneratorFrom(generators, "drums"),
-    bass: partGeneratorFrom(generators, "bass"),
-    vocals: partGeneratorFrom(generators, "vocals"),
+    drums: partGeneratorFrom(generators, "drums", partPicks.drums),
+    bass: partGeneratorFrom(generators, "bass", partPicks.bass),
+    vocals: partGeneratorFrom(generators, "vocals", partPicks.vocals),
+  };
+  const partGeneratorChoicesFor = (part) => partGeneratorChoices(generators, part);
+  const selectPartGenerator = (part, id) => {
+    if (!partGeneratorChoices(generators, part).some((generator) => generator.id === id)) return;
+    setPartPicks((current) => ({ ...current, [part]: id }));
+    try { localStorage.setItem(`autochart.partModel.${part}`, id); } catch { /* the pick just isn't remembered */ }
   };
   const partDemucsArtifactFor = (part) => separationForLeadIn(
     compatibleDemucsArtifacts,
@@ -1413,7 +1451,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       }
     }
     draft[difficulty] = versionId;
-    const nextSlots = cleanFinalSlots(draft, versionOptions);
+    const nextSlots = cleanFinalSlots(draft, versionOptions.filter(isGuitarTake));
     setFinalSlots(nextSlots);
     if (persist) void persistFinalSlots(nextSlots);
   };
@@ -2037,13 +2075,13 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
           generatedCount
         );
         const versionsWithGenerated = [...versionOptions, generated];
-        const currentFinalSlots = cleanFinalSlots(finalSlots, versionOptions);
+        const currentFinalSlots = cleanFinalSlots(finalSlots, versionOptions.filter(isGuitarTake));
         const nextFinalSlots = cleanFinalSlots(
           {
             ...currentFinalSlots,
             [runSettings.difficulty]: currentFinalSlots[runSettings.difficulty] || generated.id,
           },
-          versionsWithGenerated
+          versionsWithGenerated.filter(isGuitarTake)
         );
         const nextVersions = [...versionOptions.map(versionForSave), generated].filter(Boolean);
         const patch = {
@@ -2158,6 +2196,9 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       versions: versionOptions,
       slots: finalSlots,
       previousVersion: previousFinalVersion,
+      // A song whose guitar holds nothing exports on its parts' slots.
+      partSlotsFilled: finalHasParts,
+      song: finalSong,
     });
     const nextVersions = versionsWithFinal.map(versionForSave).filter(Boolean);
     await updateSongRecord(songId, {
@@ -2242,7 +2283,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     ...v,
     badge:
       v.source === "imported-chart"
-        ? "A"
+        ? v.badge || "A"
         : v.id === FINAL_VERSION_ID
           ? "F"
         : v.meta?.edited
@@ -2253,10 +2294,17 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     noteCount: v.noteCount ?? v.meta?.noteCount ?? v.track?.notes?.length ?? 0,
   }));
   const candidateVersions = decoratedVersions.filter((v) => v.id !== FINAL_VERSION_ID);
-  const assignableVersions = candidateVersions.filter((v) => v.chart?.text);
+  const assignableVersions = candidateVersions.filter(isGuitarTake);
   const cleanedFinalSlots = cleanFinalSlots(finalSlots, assignableVersions);
   const finalSlotVersions = buildFinalSlotVersions(cleanedFinalSlots, assignableVersions);
   const finalFilledCount = FINAL_SLOT_ORDER.filter((difficulty) => finalSlotVersions[difficulty]).length;
+  // A song whose guitar difficulties hold nothing can still export: its
+  // drums, bass or vocals fill their slots instead. Slots change in
+  // songParts before the opened record refreshes, so the gate follows the
+  // slots on screen once this song's parts have been loaded.
+  const liveParts = lastPartSongIdRef.current === importedSong?.id ? songParts : importedSong?.parts;
+  const finalSong = importedSong ? { ...importedSong, parts: liveParts || {} } : null;
+  const finalHasParts = exportsWithoutGuitar(finalSong);
   const finalReadyLabel = `${finalFilledCount}/${FINAL_SLOT_ORDER.length}`;
   const finalTimingIssue = finalValidationMessage(finalSlotVersions);
   const selectedSingleVersion =
@@ -2665,34 +2713,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
 
   // ----- editor (non-destructive take editing) -----
 
-  // Action types that mutate the chart and therefore need a draft + dirty flag.
-  const EDITOR_MUTATING = new Set([
-    "moveNotes", "deleteNotes", "addNote", "removeLane", "toggleTap", "toggleForce", "paintNoteFlag", "setSustain",
-    "quantizeSelection", "splitChords", "eraseGesture", "addRange", "updateRange", "deleteRanges", "deleteSelection",
-    "applyRedo", "pickRedoTakes", "undo", "redo",
-  ]);
-
-  const editorChangeCanMutate = (change) => {
-    // Undoing a pick alone leaves the chart as it is: nothing to save.
-    if (change.type === "undo") return editorState.past.at(-1)?.doc !== undefined && editorState.past.at(-1).doc !== editorState.doc;
-    if (change.type === "redo") return editorState.future[0]?.doc !== undefined && editorState.future[0].doc !== editorState.doc;
-    if (change.type === "deleteSelection") {
-      return editorState.selectedNoteIds.length > 0 || editorState.selectedRangeIds.length > 0;
-    }
-    if (change.type === "deleteNotes" || change.type === "toggleTap" || change.type === "toggleForce" || change.type === "paintNoteFlag") {
-      return Boolean(change.ids?.length);
-    }
-    if (change.type === "eraseGesture") return Boolean(change.ids?.length || change.rangeIds?.length || change.sustainCuts?.length || change.rangeCuts?.length);
-    if (change.type === "splitChords") {
-      const ids = new Set(change.ids || []);
-      return Boolean(editorState.doc?.notes.some((note) => ids.has(note.id) && !note.open && note.lanes.length > 1));
-    }
-    if (change.type === "deleteRanges") return Boolean(change.ids?.length);
-    if (change.type === "moveNotes") return Boolean(change.ids?.length && (change.deltaTick || change.deltaLane));
-    if (change.type === "setSustain") return Boolean(change.id);
-    return true;
-  };
-
   function resetEditorSession() {
     dispatchEditor({ type: "replaceDoc", doc: null });
     setEditorSourceVersionId("");
@@ -2734,7 +2754,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     const source = editorVersionOptions.find((v) => v.id === editorSourceVersionId);
     if (!source) return "";
     const doc = editorState.doc;
-    const chartText = doc ? writeEditableChart(doc.chartText, doc.difficulty, doc) : source.chart.text;
+    const chartText = doc ? writeEditableChart(doc.chartText, doc) : source.chart.text;
     const draft = makeEditedVersion(source, chartText, nextEditName(source, editorVersionOptions.map((v) => v.name)), doc, editorVersionOptions);
     setLocalVersions((prev) => [...(prev.length ? prev : versionOptions), draft]);
     // The edit takes over its source's place in the final chart; the first
@@ -2748,7 +2768,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   };
 
   const applyEditorChange = (change) => {
-    const mutating = EDITOR_MUTATING.has(change.type) && editorChangeCanMutate(change);
+    const mutating = editorChangeMutates(editorState, change);
     if (mutating) ensureEditorDraft();
     dispatchEditor(change);
     if (mutating) setEditorDirty(true);
@@ -2763,7 +2783,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     const doc = editorState.doc;
     if (!doc || editorSavingRef.current) return false;
     const source = editorVersionOptions.find((v) => v.id === editorSourceVersionId) || null;
-    const chartText = writeEditableChart(doc.chartText, doc.difficulty, doc);
+    const chartText = writeEditableChart(doc.chartText, doc);
     const savedRevision = editorState.revision;
     editorSavingRef.current = true;
     if (!quiet) {
@@ -2965,7 +2985,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         demucsSeparation: source?.provenance?.sourceSeparation || null,
         metadata: { title: details.title, artist: details.artist },
         inpaint: {
-          chartText: writeEditableChart(doc.chartText, doc.difficulty, doc),
+          chartText: writeEditableChart(doc.chartText, doc),
           difficulty: doc.difficulty,
           regions: regions.map(({ startTick, endTick }) => ({ startTick, endTick })),
           knobs,
@@ -3167,6 +3187,8 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     songParts,
     saveSongPart,
     partGenerators,
+    partGeneratorChoicesFor,
+    selectPartGenerator,
     partInpaints: (part) => partCanInpaint(generators, part),
     toggleCompareMode,
     exitCompare,
@@ -3174,6 +3196,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     cleanedFinalSlots,
     finalSlotVersions,
     finalFilledCount,
+    finalHasParts,
     finalReadyLabel,
     finalTimingIssue,
     updateFinalSlot,
