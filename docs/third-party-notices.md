@@ -241,6 +241,36 @@ The npm package itself declares `OFL-1.1`; it does not declare MIT. The
 applicable license text is reproduced by the SIL Open Font License section
 below.
 
+## WanaKana
+
+- Upstream: https://github.com/WaniKani/WanaKana
+- Package: wanakana 5.3.1
+- License: MIT
+- Use: Spells kana as romaji, and a vocal note's romaji back as hiragana, for Japanese lyrics.
+
+The applicable license text is reproduced by the MIT License section below.
+
+## kuromoji, doublearray and async
+
+- kuromoji 0.1.2: https://github.com/takuyaa/kuromoji.js
+  License: Apache-2.0; full text in `docs/apache-2.0.txt`.
+- doublearray 0.0.2: https://github.com/takuyaa/node-doublearray
+  License: MIT. Loaded by kuromoji.
+- async 3.2.6: https://github.com/caolan/async
+  License: MIT. Loaded by kuromoji while it reads its dictionary.
+- Use: Reads kanji in Japanese lyrics into dictionary readings, the first time
+  a Japanese lyric is converted. The dictionary stays loaded after that.
+
+The MIT license text is reproduced by the MIT License section below.
+
+## IPADIC
+
+- Data: mecab-ipadic-2.7.0-20070801, shipped as the kuromoji dictionary
+- Copyright: 2000-2003 Nara Institute of Science and Technology, with entries
+  from ICOT Free Software
+- License: The IPADIC notice, in `docs/ipadic.txt`
+- Use: The readings kuromoji uses for kanji. About 17 MB of dictionary files.
+
 ## MIT License
 
 Permission is hereby granted, free of charge, to any person obtaining a copy

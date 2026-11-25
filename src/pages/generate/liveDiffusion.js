@@ -21,7 +21,8 @@
 //   lm-phase    load, hear (the vocal and its beats), language (a guess),
 //               align (re-placing the syllables)
 //   lm-plan     the song's segments ([first beat, end beat]), whether lyrics
-//               were given, and the language
+//               were given, and the language; sent again when a segment
+//               ends early and the rest are cut anew
 //   lm-segment  one segment's stage: listen, lines, retry-lines, notes,
 //               retry-notes, align (the aligner hearing it)
 //   lm-lines    the segment's words so far, as the model writes them
@@ -283,7 +284,8 @@ function mergeLmEvent(score, next, event, at) {
     next.lm = {
       ...lm,
       segments,
-      lines: lm.lines.length === segments.length ? lm.lines : segments.map(() => ""),
+      // re-sent as segments restart: the ones written keep their lines
+      lines: segments.map((_, i) => lm.lines[i] || ""),
       lyrics: Boolean(event.lyrics),
       language: String(event.language || ""),
       guessed: Boolean(event.guessed),
@@ -462,7 +464,7 @@ export function scoreStatus(score) {
   }
 }
 
-const LANGUAGE_NAMES = { en: "English", es: "Español", pt: "Português" };
+const LANGUAGE_NAMES = { en: "English", es: "Español", pt: "Português", ja: "日本語" };
 
 // The status row for the vocal language model's run.
 function lmStatus(score, counts) {

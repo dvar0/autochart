@@ -127,6 +127,11 @@ contextBridge.exposeInMainWorld("autochart", {
       return () => ipcRenderer.removeListener("modelSetup:installEvent", listener);
     },
   },
+  lyrics: {
+    isAvailable: () => true,
+    request: (name, params) => invoke("lyrics:request", name, params),
+    toRomaji: (text) => invoke("lyrics:toRomaji", text),
+  },
   hardware: {
     isAvailable: () => true,
     probe: () => invoke("hardware:probe"),

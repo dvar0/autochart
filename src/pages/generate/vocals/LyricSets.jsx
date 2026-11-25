@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { I } from "../../../icons.jsx";
 import { msg, t, tn } from "../../../i18n/index.js";
 import { guessLanguage, lyricsText, parseLyrics } from "../../../lib/chart/lyrics.js";
+import { isJapaneseText } from "../../../../shared/jaLyrics.js";
+import { toRomajiLyrics } from "../../../services/jaReadings.js";
+import { lookupSong } from "../../../services/lyricsLookup.js";
 
 // The languages a song's words can be in: what the vocals model listens for,
 // and how the editor splits words into syllables. "" guesses.
@@ -10,6 +13,14 @@ export const VOCAL_LANGUAGES = [
   { id: "en", label: "English" },
   { id: "es", label: "Español" },
   { id: "pt", label: "Português" },
+  { id: "ja", label: "日本語" },
+];
+
+// How a Japanese take's words are written on the stage and in the chart.
+export const LYRIC_SCRIPTS = [
+  { id: "romaji", label: msg("Romaji") },
+  { id: "kana", label: msg("Kana") },
+  { id: "original", label: msg("Original") },
 ];
 
 function languageName(id) {
@@ -37,13 +48,18 @@ function newSetId() {
 // The part patch that saves `text` as a new version of the song's lyrics and
 // picks it, or picks the version that already has those words. For the
 // editor's Fit, and for the words a vocals take came back with.
-export function lyricSetPatch(savedVocals, text, name) {
+export function lyricSetPatch(savedVocals, text, name, extra = null) {
   const sets = Array.isArray(savedVocals?.lyricSets) ? savedVocals.lyricSets : [];
   if (!String(text || "").trim()) return {};
   const same = sets.find((set) => sameWords(set.text, text));
   if (same) return { lyricsPick: same.id };
   const id = newSetId();
-  return { lyricSets: [...sets, { id, name, text, updatedAt: Date.now() }], lyricsPick: id };
+  const set = { id, name, text, updatedAt: Date.now() };
+  if (extra?.original) {
+    set.original = extra.original;
+    set.readings = extra.readings || null;
+  }
+  return { lyricSets: [...sets, set], lyricsPick: id };
 }
 
 // A take's words as lyrics: the imported chart's, or a take the model wrote
@@ -75,6 +91,7 @@ export function useLyricSets(project, part, vocals) {
   const saved = project.songParts?.vocals || null;
   const savedSets = useMemo(() => (Array.isArray(saved?.lyricSets) ? saved.lyricSets : []), [saved?.lyricSets]);
   const language = saved?.lyricsLang || "";
+  const script = saved?.lyricsScript || "romaji";
   // The set open in the sheet: its id, "new" for one not saved yet, or "".
   const [editingId, setEditingId] = useState("");
 
@@ -116,7 +133,7 @@ export function useLyricSets(project, part, vocals) {
   const picked = sets.find((set) => set.id === pickedId) || null;
   // The language the model would listen for: the picked one, or a guess from
   // the picked lyrics ("" with none: the model listens for it).
-  const guessedLanguage = language || (picked ? guessLanguage(picked.text) : "");
+  const guessedLanguage = language || (picked ? guessLanguage(picked.original || picked.text) : "");
   const open = (id) => {
     project.setAdvancedSettingsOpen?.(false);
     setEditingId(id);
@@ -124,6 +141,13 @@ export function useLyricSets(project, part, vocals) {
   const editing = editingId === "new"
     ? { id: "new", name: "", text: "" }
     : sets.find((set) => set.id === editingId) || null;
+  // What a lyrics search starts from: the song's details, or its file name.
+  const details = project.details || {};
+  const song = lookupSong({
+    title: details.title,
+    artist: details.artist,
+    fileName: String(project.sourceAudioName || "").replace(/\.[^/.]+$/, ""),
+  });
   return {
     sets,
     sources,
@@ -131,30 +155,65 @@ export function useLyricSets(project, part, vocals) {
     picked,
     language,
     guessedLanguage,
-    // What Generate sends.
+    script,
+    japanese: guessedLanguage === "ja",
+    // What Generate sends: romaji when the version was converted.
     forModel: { text: picked?.text || "", language: guessedLanguage },
     pick: (id) => save({ lyricsPick: id }),
     setLanguage: (id) => save({ lyricsLang: id }),
+    setScript: (id) => save({ lyricsScript: id }),
     editingId,
     editing,
+    song,
+    // The lyrics search sheet (LyricsFind.jsx).
+    finding: editingId === "find",
+    find: () => open("find"),
+    // Lyrics found online, kept as a version and picked.
+    addFound: async (text, name) => {
+      let stored = text;
+      let extra = null;
+      if (isJapaneseText(text)) {
+        try {
+          const result = await toRomajiLyrics(text);
+          stored = result.text;
+          extra = { original: text, readings: result.readings };
+        } catch {
+          extra = { original: text };
+        }
+      }
+      const patch = lyricSetPatch(saved, stored, name, extra);
+      if (patch.lyricSets || patch.lyricsPick) save(patch);
+      setEditingId("");
+    },
     edit: open,
     add: () => open("new"),
     close: () => setEditingId(""),
     // A new version is saved once it has words, and picked. Editing the
     // chart's words saves them as a version of their own.
-    commit: (id, { name, text }) => {
+    commit: (id, { name, text, original = "", readings = null }) => {
+      const fields = { text, updatedAt: Date.now() };
+      if (original) {
+        fields.original = original;
+        fields.readings = readings || null;
+      }
       const current = sets.find((set) => set.id === id);
       if (id === "new" || current?.fromChart) {
-        if (!text.trim() || (current && sameWords(current.text, text) && !name.trim())) return;
+        if (!text.trim() || (current && sameWords(current.text, text) && !name.trim() && !original)) return;
         const fallback = current?.name || t("Lyrics {n}", { n: savedSets.length + 1 });
         const newId = newSetId();
-        save({ lyricSets: [...savedSets, { id: newId, name: name.trim() || fallback, text, updatedAt: Date.now() }], lyricsPick: newId });
+        save({ lyricSets: [...savedSets, { id: newId, name: name.trim() || fallback, ...fields }], lyricsPick: newId });
         return;
       }
       save({
-        lyricSets: savedSets.map((set) => (set.id === id
-          ? { ...set, name: name.trim() || set.name, text, updatedAt: Date.now() }
-          : set)),
+        lyricSets: savedSets.map((set) => {
+          if (set.id !== id) return set;
+          const next = { ...set, name: name.trim() || set.name, ...fields };
+          if (!original) {
+            delete next.original;
+            delete next.readings;
+          }
+          return next;
+        }),
       });
     },
     remove: (id) => {
@@ -186,6 +245,20 @@ export function LyricsField({ lyrics, disabled }) {
                 {item.id ? t(item.label) : guess ? t("{language} (guess)", { language: guess }) : t("Guess language")}
               </option>
             ))}
+          </select>
+          <I.chev />
+        </span>
+      </div>
+      <div className="field-line">
+        <label>{t("Lyrics written in")}</label>
+        <span className="lyric-lang" title={t("Lyrics written in")}>
+          <select
+            value={lyrics.script}
+            onChange={(e) => lyrics.setScript(e.target.value)}
+            disabled={disabled || !lyrics.japanese}
+            aria-label={t("Lyrics written in")}
+          >
+            {LYRIC_SCRIPTS.map((item) => <option key={item.id} value={item.id}>{t(item.label)}</option>)}
           </select>
           <I.chev />
         </span>
@@ -237,13 +310,23 @@ export function LyricsField({ lyrics, disabled }) {
           </div>
         </div>
       )}
-      <button type="button" className={"lyric-add" + (sets.length ? "" : " is-empty")} onClick={lyrics.add} disabled={disabled}>
-        <I.plus />
-        <span>
-          <b>{t("Add lyrics")}</b>
-          {!sets.length && <small>{t("Optional. Without them the model writes what it hears.")}</small>}
-        </span>
-      </button>
+      <div className={"lyric-actions" + (sets.length ? "" : " is-empty")}>
+        <button type="button" className={"lyric-add" + (editingId === "new" ? " active" : "")} onClick={lyrics.add} disabled={disabled}>
+          <I.plus />
+          <span>
+            <b>{t("Add lyrics")}</b>
+            {!sets.length && <small>{t("Paste or open a file")}</small>}
+          </span>
+        </button>
+        <button type="button" className={"lyric-add" + (lyrics.finding ? " active" : "")} onClick={lyrics.find} disabled={disabled}>
+          <I.search />
+          <span>
+            <b>{t("Find lyrics")}</b>
+            {!sets.length && <small>{t("Look them up online")}</small>}
+          </span>
+        </button>
+      </div>
+      {!sets.length && <small className="lyric-optional">{t("Optional. Without them the model writes what it hears.")}</small>}
     </div>
   );
 }
@@ -255,16 +338,52 @@ export function LyricSetSheet({ lyrics }) {
   const set = lyrics.editing;
   const panelRef = useRef(null);
   const fileRef = useRef(null);
+  const initialSource = set?.original || set?.text || "";
   const [name, setName] = useState(set?.fromChart ? "" : set?.name || "");
-  const [text, setText] = useState(set?.text || "");
-  const draft = useRef({ name, text });
-  draft.current = { name, text };
+  const [text, setText] = useState(initialSource);
+  const [romaji, setRomaji] = useState(set?.original ? set.text || "" : "");
+  const [readings, setReadings] = useState(set?.readings || null);
+  const [romajiError, setRomajiError] = useState("");
+  const skipConvert = useRef(Boolean(set?.original && set?.text));
+  const showRomaji = isJapaneseText(text);
+  const draft = useRef({ name, text, romaji, readings, showRomaji });
+  draft.current = { name, text, romaji, readings, showRomaji };
+
+  useEffect(() => {
+    if (!showRomaji) return undefined;
+    if (skipConvert.current) {
+      skipConvert.current = false;
+      return undefined;
+    }
+    let cancel = false;
+    const timer = setTimeout(() => {
+      toRomajiLyrics(text).then((result) => {
+        if (cancel) return;
+        setRomaji(result.text);
+        setReadings(result.readings);
+        setRomajiError("");
+      }).catch((error) => {
+        if (cancel) return;
+        setRomajiError(error?.code === "desktop" ? "desktop" : "fail");
+      });
+    }, 250);
+    return () => {
+      cancel = true;
+      clearTimeout(timer);
+    };
+  }, [text, showRomaji]);
   const isNew = set?.id === "new";
   const fromChart = Boolean(set?.fromChart);
 
   const finish = useRef(null);
   finish.current = () => {
-    if (set) lyrics.commit(set.id, draft.current);
+    if (set) {
+      const draftNow = draft.current;
+      const romajiText = draftNow.showRomaji ? draftNow.romaji.trim() : "";
+      lyrics.commit(set.id, romajiText
+        ? { name: draftNow.name, text: romajiText, original: draftNow.text, readings: draftNow.readings }
+        : { name: draftNow.name, text: draftNow.text });
+    }
     lyrics.close();
   };
 
@@ -290,7 +409,7 @@ export function LyricSetSheet({ lyrics }) {
   }, []);
 
   if (!set) return null;
-  const parsed = readLyrics(text);
+  const parsed = readLyrics(showRomaji && romaji.trim() ? romaji : text);
   const count = parsed.lines.length;
   return (
     <div className="more-settings vedit-sheet lyric-sheet" ref={panelRef} role="dialog" aria-label={t("Lyrics")}>
@@ -319,7 +438,10 @@ export function LyricSetSheet({ lyrics }) {
                 defaultValue=""
                 onChange={(e) => {
                   const source = lyrics.sources.find((item) => item.id === e.target.value);
-                  setText(source?.text || "");
+                  setText(source?.original || source?.text || "");
+                  setRomaji(source?.original ? source.text || "" : "");
+                  setReadings(source?.readings || null);
+                  skipConvert.current = Boolean(source?.original && source?.text);
                   if (source && !name.trim()) setName(source.name);
                 }}
                 aria-label={t("Start from")}
@@ -331,8 +453,9 @@ export function LyricSetSheet({ lyrics }) {
             </span>
           </div>
         )}
+        {showRomaji && <span className="lyric-sheet-caption">{t("Original lyrics")}</span>}
         <textarea
-          className="vedit-sheet-text"
+          className={"vedit-sheet-text" + (showRomaji ? " is-half" : "")}
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
@@ -345,6 +468,24 @@ export function LyricSetSheet({ lyrics }) {
           spellCheck={false}
           autoFocus
         />
+        {showRomaji && (
+          <>
+            <span className="lyric-sheet-caption">{t("Romaji")}</span>
+            <textarea
+              className="vedit-sheet-text is-half"
+              value={romaji}
+              onChange={(e) => {
+                setRomaji(e.target.value);
+                setRomajiError("");
+              }}
+              placeholder={t("Edit the romaji if a word is sung another way.")}
+              spellCheck={false}
+              aria-label={t("Romaji")}
+            />
+            {romajiError === "desktop" && <span className="lyric-sheet-caption is-warn">{t("Japanese readings need the desktop app. You can type the romaji here.")}</span>}
+            {romajiError === "fail" && <span className="lyric-sheet-caption is-warn">{t("Couldn't read these lyrics. You can type the romaji here.")}</span>}
+          </>
+        )}
         <div className="vedit-sheet-row">
           <span className="vedit-sheet-info">
             {count
@@ -363,14 +504,18 @@ export function LyricSetSheet({ lyrics }) {
               const file = e.target.files?.[0];
               e.target.value = "";
               if (!file) return;
-              setText(await file.text());
+              const opened = await file.text();
+              setText(opened);
+              setRomaji("");
+              setReadings(null);
+              skipConvert.current = false;
               if (!name.trim()) setName(file.name.replace(/\.[^.]+$/, ""));
             }}
           />
         </div>
       </div>
       <div className="vedit-sheet-foot">
-        <button className="btn-primary vedit-sheet-fit" onClick={() => finish.current()} disabled={isNew && !count} title={t("Ctrl+Enter")}>
+        <button className="btn-primary vedit-sheet-fit" onClick={() => finish.current()} disabled={(isNew && !count) || (showRomaji && !romaji.trim())} title={t("Ctrl+Enter")}>
           {isNew ? t("Add") : t("Done")}
         </button>
         <span>{fromChart ? t("Changes are kept as a new version.") : t("Kept with this song.")}</span>

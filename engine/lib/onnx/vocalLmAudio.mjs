@@ -94,10 +94,10 @@ export function vocalEnergy(vocalDb, nMels, nFrames) {
   return out;
 }
 
-// [b0, b1) beat ranges: each ends at the beat with the least vocal energy
-// (over +-0.5 s) 18..26 s after its start; the rest of the song is one
-// segment once it is 28 s or less.
-export function cutSegments(beatTimes, nBeats, energy, { lo = 18, hi = 26, last = 28 } = {}) {
+// Where a segment starting at beat b0 ends: the beat with the least vocal
+// energy (over +-0.5 s) 18..26 s after its start, or the song's end once
+// that is 28 s or less away.
+export function nextCut(beatTimes, nBeats, energy, b0, { lo = 18, hi = 26, last = 28 } = {}) {
   const fps = SR22 / HOP22;
   const cs = new Float64Array(energy.length + 1);
   for (let i = 0; i < energy.length; i += 1) cs[i + 1] = Math.fround(cs[i] + energy[i]);
@@ -106,35 +106,29 @@ export function cutSegments(beatTimes, nBeats, energy, { lo = 18, hi = 26, last 
     const b = Math.trunc(Math.min(energy.length, (t + 0.5) * fps));
     return (cs[b] - cs[a]) / Math.max(b - a, 1);
   };
+  const t0 = beatTimes[b0];
+  if (beatTimes[nBeats] - t0 <= last) return nBeats;
+  let b1 = -1;
+  let best = Infinity;
+  for (let b = b0 + 1; b < nBeats; b += 1) {
+    if (beatTimes[b] < t0 + lo || beatTimes[b] > t0 + hi) continue;
+    const e = eAt(beatTimes[b]);
+    if (e < best) {
+      best = e;
+      b1 = b;
+    }
+  }
+  if (b1 >= 0) return b1;
+  // Very slow beats: the first beat past lo.
+  for (let b = b0 + 1; b < nBeats; b += 1) if (beatTimes[b] >= t0 + lo) return b;
+  return nBeats;
+}
+
+// [b0, b1) beat ranges from beat `from` on, cut one after the other with nextCut.
+export function cutSegments(beatTimes, nBeats, energy, from = 0) {
   const out = [];
-  let b0 = 0;
-  while (b0 < nBeats) {
-    const t0 = beatTimes[b0];
-    if (beatTimes[nBeats] - t0 <= last) {
-      out.push([b0, nBeats]);
-      break;
-    }
-    let b1 = -1;
-    let best = Infinity;
-    for (let b = b0 + 1; b < nBeats; b += 1) {
-      if (beatTimes[b] < t0 + lo || beatTimes[b] > t0 + hi) continue;
-      const e = eAt(beatTimes[b]);
-      if (e < best) {
-        best = e;
-        b1 = b;
-      }
-    }
-    if (b1 < 0) {
-      // Very slow beats: the first beat past lo (at least one beat).
-      b1 = nBeats;
-      for (let b = b0 + 1; b < nBeats; b += 1) {
-        if (beatTimes[b] >= t0 + lo) {
-          b1 = b;
-          break;
-        }
-      }
-      b1 = Math.max(b0 + 1, b1);
-    }
+  for (let b0 = from; b0 < nBeats;) {
+    const b1 = nextCut(beatTimes, nBeats, energy, b0);
     out.push([b0, b1]);
     b0 = b1;
   }

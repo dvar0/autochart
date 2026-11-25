@@ -5,8 +5,10 @@
 // then the segment's notes beat by beat, each sung note followed by its
 // syllable. It decodes greedily; lines that run on (a loop) are written again
 // at rising temperature, and so is a chart with no notes under lines with
-// words. The aligner then re-places the syllables at the times they are sung
-// (vocalAlign.mjs).
+// words. The aligner then re-places the segment's syllables at the times its
+// lines are sung (vocalAlign.mjs). When the notes stop short of the lines,
+// the segment ends at the first word they didn't finish and the next segment
+// starts there, so the model hears that word again.
 //
 // Graphs (models manifest roles): lm-speech-encoder (log-mel -> frames that
 // stand in for the prompt's audio pads), lm-ears (the 7-channel beat mels ->
@@ -19,12 +21,11 @@
 
 import { createGraphSession, hardwareThreads, readModelBytes, runSession, sessionDevice, tensor } from "./runtime.mjs";
 import { createTokenizer } from "./qwenTokenizer.mjs";
-import { asrFrames, cutSegments, logMel128, segmentClip, vocalEnergy, vocalWave16 } from "./vocalLmAudio.mjs";
-import { alignTake, droppedTail, loadAligner, slotSeconds } from "./vocalAlign.mjs";
+import { asrFrames, cutSegments, logMel128, nextCut, segmentClip, vocalEnergy, vocalWave16 } from "./vocalLmAudio.mjs";
+import { beatIndex, endSegment, letters, loadAligner, oneVoice, segmentAligner, similarity, slotSeconds } from "./vocalAlign.mjs";
 import { makeRng } from "./transcribe.mjs";
 
 export const VOCAL_LM_FORMAT = "vocal_lm_v1";
-const HIDDEN = 1024;
 const LAYERS = 28;
 const KV_HEADS = 8;
 const HEAD_DIM = 128;
@@ -41,6 +42,10 @@ const PITCH_LO = 36;
 const TICKS_PER_BEAT = 48;
 const LEN_TICKS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 240, 288, 384];
 const SOURCES = ["official", "custom", "timing"];
+// What the prompt calls each language. Japanese lyrics are romaji, and those
+// songs were labelled Spanish; "Japanese" would let the model write kana,
+// which the aligner can't read. Change the ja value to try another name.
+export const LM_PROMPT_LANGUAGE = { en: "English", es: "Spanish", pt: "Portuguese", ja: "Spanish" };
 export const LM_LANGUAGES = { en: "English", es: "Spanish", pt: "Portuguese" };
 const FALLBACK_TEMPERATURES = [0.2, 0.4, 0.6, 0.8, 1.0];
 
@@ -55,6 +60,7 @@ function lmStage(manifest) {
     maxLines: Number(stage.maxLines || 250),
     maxStall: Number(stage.maxStall || 300),
     maxTokens: Number(stage.maxTokens || 6000),
+    hidden: Number(stage.hidden || 1024),
     tokenizer: stage.tokenizer,
     embed: stage.embed,
   };
@@ -177,7 +183,7 @@ class LmDecoder {
   async run(prev, embeds, count) {
     const pastLength = prev ? prev.length : 0;
     const feeds = {
-      inputs_embeds: tensor("float32", embeds, [1, count, HIDDEN]),
+      inputs_embeds: tensor("float32", embeds, [1, count, this.lm.stage.hidden]),
       attention_mask: tensor("int64", new BigInt64Array(pastLength + count).fill(1n), [1, pastLength + count]),
       position_ids: tensor("int64", BigInt64Array.from({ length: count }, (_, i) => BigInt(pastLength + i)), [1, count]),
     };
@@ -207,16 +213,16 @@ class LmDecoder {
     const [row] = await this.lm.embedRows([id]);
     let x = row;
     if (audio && id >= FIRST_VOCAL && beat >= 0) {
+      const { hidden } = this.lm.stage;
       x = Float32Array.from(row);
-      const base = beat * HIDDEN;
-      for (let j = 0; j < HIDDEN; j += 1) x[j] += audio[base + j];
+      for (let j = 0; j < hidden; j += 1) x[j] += audio[beat * hidden + j];
     }
     return this.run(prev, x, 1);
   }
 
   async textLogits(state) {
     if (!state.text) {
-      const out = await runSession(this.lm.sessions.textHead, { hidden: tensor("float32", state.hidden, [1, 1, HIDDEN]) });
+      const out = await runSession(this.lm.sessions.textHead, { hidden: tensor("float32", state.hidden, [1, 1, this.lm.stage.hidden]) });
       state.text = await out.logits.getData();
     }
     return state.text;
@@ -282,15 +288,16 @@ function systemText(tokenizer, lyrics, previous, maxTokens) {
 
 async function promptEmbeds(lm, ids, frames) {
   const rows = await lm.embedRows(ids.filter((id) => id !== AUDIO_PAD));
-  const x = new Float32Array(ids.length * HIDDEN);
+  const { hidden } = lm.stage;
+  const x = new Float32Array(ids.length * hidden);
   let r = 0;
   let f = 0;
   ids.forEach((id, i) => {
     if (id === AUDIO_PAD) {
-      x.set(frames.subarray(f * HIDDEN, (f + 1) * HIDDEN), i * HIDDEN);
+      x.set(frames.subarray(f * hidden, (f + 1) * hidden), i * hidden);
       f += 1;
     } else {
-      x.set(rows[r], i * HIDDEN);
+      x.set(rows[r], i * hidden);
       r += 1;
     }
   });
@@ -429,13 +436,13 @@ async function guessLanguage(lm, decoder, { y16, beatTimes, segments, energyAt, 
 
 // A whole take. Inputs: the mix (22.05 kHz mono), the vocal and mix mels
 // (dB, [nMels * nFrames]), the beat grid and the beat mels for the ears.
-// settings: { lyrics (text), language ("en" | "es" | "pt" | "" to guess), seed }.
+// settings: { lyrics (text), language ("en" | "es" | "pt" | "ja" | "" to guess), seed }.
 // live: the board's events (lmEvents); onProgress({ fraction, phase }).
 // y16, audioStates: the vocal at 16 kHz and the ears' beat states, when the
 // caller already has them.
 // trace (tests): each segment's { index, system, prompt, lineIds, chartIds }.
 export async function writeVocalTake({
-  manifest, device, mono, vocalDb, fullDb, nMels, nFrames, beatTimes, nBeats, beatMel, beatMelShape,
+  manifest, device, mono, vocalDb, fullDb, nMels, nFrames, beatTimes: allBeatTimes, nBeats, beatMel, beatMelShape,
   settings = {}, log = null, onDevice = null, live = null, onProgress = null, trace = null, y16: givenY16 = null, audioStates = null,
 }) {
   const say = (m) => { if (log) log(m); };
@@ -443,13 +450,13 @@ export async function writeVocalTake({
   live?.phase("load");
   const lm = await loadVocalLm(manifest, device, log);
   if (onDevice) onDevice(lm.device);
-  const aligner = await loadAligner(manifest, device, log);
+  const aligner = segmentAligner(await loadAligner(manifest, device, log));
   say(`vocal LM: decoder on ${lm.device}, loaded in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
 
   live?.phase("hear");
+  const beatTimes = allBeatTimes.subarray(0, nBeats + 1);
   const y16 = givenY16 || vocalWave16({ mono, vocalDb, fullDb, nMels, nFrames });
   const energy = vocalEnergy(vocalDb, nMels, nFrames);
-  const segments = cutSegments(beatTimes, nBeats, energy);
   const fps = 22050 / 512;
   const energyAt = (a, b) => {
     const i0 = Math.max(0, Math.floor(a * fps));
@@ -464,38 +471,62 @@ export async function writeVocalTake({
   const lyrics = settings.lyrics ? lyricLines(settings.lyrics) : null;
   const hasLyrics = Boolean(lyrics && lyrics.length);
   const decoder = new LmDecoder(lm);
-  let language = LM_LANGUAGES[settings.language] ? settings.language : "";
-  live?.plan(segments, { lyrics: hasLyrics, language });
+  let language = LM_PROMPT_LANGUAGE[settings.language] ? settings.language : "";
+  const planInfo = () => ({ lyrics: hasLyrics, language, guessed: !settings.language || !LM_PROMPT_LANGUAGE[settings.language] });
+  // the segments as cut with no restarts (each restart re-cuts the rest)
+  const firstPlan = cutSegments(beatTimes, nBeats, energy);
+  live?.plan(firstPlan, { lyrics: hasLyrics, language });
   if (!language) {
     live?.phase("language");
-    language = await guessLanguage(lm, decoder, { y16, beatTimes, segments, energyAt, lyrics: hasLyrics ? lyrics : null });
+    language = await guessLanguage(lm, decoder, { y16, beatTimes, segments: firstPlan, energyAt, lyrics: hasLyrics ? lyrics : null });
     say(`vocal LM: the vocal sounds ${LM_LANGUAGES[language]}`);
-    live?.plan(segments, { lyrics: hasLyrics, language, guessed: true });
+    live?.plan(firstPlan, planInfo());
   }
-  const languageName = LM_LANGUAGES[language];
+  const languageName = LM_PROMPT_LANGUAGE[language];
   const { tokenizer, stage } = lm;
   const lineTexts = (ids) => tokenizer.decode(ids).split("\n").map((s) => s.trim()).filter(Boolean);
-  const written = [];
-  const chart = [];
-  const perSegment = [];
-  const segmentWords = [];
   const rng = makeRng(Number(settings.seed) || 0);
   const tDecode = Date.now();
   let tokenCount = 0;
-  const progress = (si, beat, phase) => {
+  let reached = 0;
+  const progress = (b0, b1, beat, phase) => {
     if (!onProgress) return;
-    const [b0, b1] = segments[si];
     const within = phase === "lines" ? 0.1 : 0.1 + 0.9 * Math.min(1, (beat - b0) / Math.max(1, b1 - b0));
-    onProgress({ fraction: Math.min(1, (b0 + within * (b1 - b0)) / nBeats) * 0.92, phase, beat: phase === "lines" ? b0 : beat });
+    // a restart hears some beats again: the bar doesn't go back
+    reached = Math.max(reached, Math.min(1, (b0 + within * (b1 - b0)) / nBeats));
+    onProgress({ fraction: reached, phase, beat: phase === "lines" ? b0 : beat });
   };
 
-  for (let si = 0; si < segments.length; si += 1) {
-    const [b0, b1] = segments[si];
-    const tSeg = Date.now();
-    live?.segment(si, "listen");
-    progress(si, b0, "lines");
+  // The pasted lyrics as the prompt sees them: all of them when they fit
+  // maxLyricsTokens, else a window from a few lines before the line the
+  // take has reached (cursor).
+  const lineTokens = hasLyrics ? lyrics.map((line) => tokenizer.encode(line).length + 1) : [];
+  const fitsWhole = lineTokens.reduce((n, x) => n + x, 0) <= stage.maxLyricsTokens;
+  const lyricWindow = (cursor) => {
+    if (!hasLyrics || fitsWhole) return hasLyrics ? lyrics : null;
+    const from = Math.max(0, cursor - 4);
+    let n = 0;
+    let to = from;
+    while (to < lyrics.length && n + lineTokens[to] <= stage.maxLyricsTokens) n += lineTokens[to++];
+    return lyrics.slice(from, to);
+  };
+  // The cursor past each newly written line that matches one of the next 8 pasted lines.
+  const advance = (cursor, newLines) => {
+    for (const line of newLines) {
+      let best = 0;
+      let at = -1;
+      for (let i = cursor; i < Math.min(lyrics.length, cursor + 8); i += 1) {
+        const r = similarity(letters(line), letters(lyrics[i]));
+        if (r > best) { best = r; at = i; }
+      }
+      if (at >= 0 && best >= 0.6) cursor = at + 1;
+    }
+    return cursor;
+  };
+
+  // One segment's lines and notes.
+  const writeSegment = async (si, b0, b1, system) => {
     const speech = await encodeSpeech(lm, segmentClip(y16, beatTimes[b0], beatTimes[b1]));
-    const system = systemText(tokenizer, lyrics && lyrics.length ? lyrics : null, written.slice(-2), stage.maxLyricsTokens);
     const ids = promptIds(tokenizer, system, speech.count, languageName);
     const x = await promptEmbeds(lm, ids, speech.frames);
     const seconds = beatTimes[b1] - beatTimes[b0] + 0.5;
@@ -556,7 +587,7 @@ export async function writeVocalTake({
       const beatDone = () => {
         const { grid, pieces } = parseLmChart([FIRST_VOCAL + V.beat, ...out.slice(beatFrom), FIRST_VOCAL + V.end], (t) => tokenizer.decode(t));
         live?.beat(beat, grid, pieces);
-        progress(si, beat + 1, "notes");
+        progress(b0, b1, beat + 1, "notes");
       };
       const forced = [FIRST_VOCAL + V.beat];
       const finish = () => {
@@ -612,8 +643,9 @@ export async function writeVocalTake({
     });
     let chartIds = await writeChart(0, null);
     let chartFallback = 0;
-    const words = tokenizer.decode(lineIds).split(/\s+/).filter(Boolean).length;
-    if (words >= 2 && !hasHead(chartIds)) {
+    // one word is enough to write the notes again
+    const hasWords = tokenizer.decode(lineIds).split(/\s+/).some((w) => /\p{L}/u.test(w));
+    if (hasWords && !hasHead(chartIds)) {
       for (const temperature of FALLBACK_TEMPERATURES) {
         live?.segment(si, "retry-notes");
         const again = await writeChart(temperature, rng);
@@ -626,47 +658,80 @@ export async function writeVocalTake({
     }
     disposePast(start.past);
     tokenCount += lineIds.length;
-    const lines = lineTexts(lineIds);
-    perSegment.push({ from: beatTimes[b0], to: beatTimes[b1], lines, linesFallback, chartFallback });
-    segmentWords.push({ lines, chart: parseLmChart(chartIds, (t) => tokenizer.decode(t)).pieces.filter(Boolean) });
     trace?.({ index: si, system, prompt: ids, lineIds, chartIds, frames: speech.count });
-    say(`vocal LM: segment ${si + 1}/${segments.length} (${seconds.toFixed(0)}s): ${lineIds.length}+${chartIds.length} tokens in ${((Date.now() - tSeg) / 1000).toFixed(1)}s${linesFallback ? `, lines again at T=${linesFallback}` : ""}${chartFallback ? `, notes again at T=${chartFallback}` : ""}`);
-    written.push(...lines);
-    chart.push(...chartIds.slice(0, -1));
-  }
-  chart.push(FIRST_VOCAL + V.end);
-  const decodeSeconds = (Date.now() - tDecode) / 1000;
-  const raw = parseLmChart(chart, (t) => tokenizer.decode(t));
-  say(`vocal LM: ${raw.grid.length} notes, ${tokenCount} tokens in ${decodeSeconds.toFixed(1)}s (${decoder.calls} decoder calls)`);
+    return { lineIds, chartIds, linesFallback, chartFallback, seconds };
+  };
 
-  // The syllables re-placed at the times the aligner hears them.
-  live?.phase("align");
-  live?.segment(0, "align");
-  const tAlign = Date.now();
-  const segSeconds = segments.map(([b0, b1]) => [beatTimes[b0], beatTimes[b1]]);
-  // the words each segment's lines end with that its notes left out
-  const extras = segmentWords.map((s, si) => droppedTail(s.lines, s.chart, segmentWords[si + 1]?.chart));
-  let take = raw;
-  try {
-    const placed = await alignTake({
-      session: aligner, y16, grid: raw.grid, pieces: raw.pieces, beatTimes, segments: segSeconds, extras,
-      // each segment's syllables move on the board as soon as it's placed
-      onSegment: (si, sofar) => {
-        const [b0, b1] = segments[si];
-        live?.aligned(boardBeats(sofar.grid, sofar.pieces, b0, b1), [b0, b1]);
-        onProgress?.({ fraction: 0.92 + 0.08 * ((si + 1) / segments.length), phase: "align", beat: b1 });
-        if (si + 1 < segments.length) live?.segment(si + 1, "align");
-      },
+  // The segments one after another; each ends where endSegment says
+  // (vocalAlign.mjs), the next one starting there.
+  const segments = [];
+  const perSegment = [];
+  const written = [];
+  const grid = [];
+  const pieces = [];
+  let alignFailed = false;
+  let restarts = 0;
+  let cursor = 0;
+  let ownFrom = 0;
+  let midline = false;
+  for (let b0 = 0; b0 < nBeats;) {
+    const b1 = nextCut(beatTimes, nBeats, energy, b0);
+    const si = segments.length;
+    segments.push([b0, b1]);
+    live?.plan([...segments, ...cutSegments(beatTimes, nBeats, energy, b1)], planInfo());
+    const tSeg = Date.now();
+    live?.segment(si, "listen");
+    progress(b0, b1, b0, "lines");
+    const system = systemText(tokenizer, lyricWindow(cursor), written.slice(-2), stage.maxLyricsTokens);
+    const seg = await writeSegment(si, b0, b1, system);
+    const lines = lineTexts(seg.lineIds);
+    const raw = parseLmChart(seg.chartIds, (t) => tokenizer.decode(t));
+    live?.segment(si, "align");
+    const end = await endSegment({
+      aligner, y16, beatTimes, nBeats, b0, b1, lines, ownFrom, midline,
+      grid: raw.grid.map((x) => [x[0] + b0 * TICKS_PER_BEAT, ...x.slice(1)]), pieces: raw.pieces,
     });
-    take = placed;
-    const tails = extras.reduce((n, x) => n + x.length, 0);
-    say(`vocal LM: syllables re-placed (${placed.calls} aligner clips in ${((Date.now() - tAlign) / 1000).toFixed(1)}s), ${placed.recovered} of ${tails} dropped words put back`);
-  } catch (err) {
-    say(`vocal LM: aligner failed (${String(err?.message || err).split("\n")[0]}); keeping the model's placement`);
-    // back to the model's placement for the segments already shown re-placed
-    live?.aligned(boardBeats(take.grid, take.pieces, 0, nBeats), [0, nBeats]);
+    if (end.alignError && !alignFailed) say(`vocal LM: aligner failed (${String(end.alignError?.message || end.alignError).split("\n")[0]}); keeping the model's placement`);
+    alignFailed ||= Boolean(end.alignError);
+    const fromBeat = beatIndex(beatTimes, ownFrom + 1e-6);
+    grid.push(...end.grid);
+    pieces.push(...end.pieces);
+    ownFrom = end.cutAt;
+    midline = end.midline;
+    if (end.next < b1) restarts += 1;
+    written.push(...end.lines);
+    if (hasLyrics) cursor = advance(cursor, end.lines);
+    perSegment.push({ from: beatTimes[b0], to: beatTimes[b1], next: beatTimes[end.next], why: end.why, lines, linesFallback: seg.linesFallback, chartFallback: seg.chartFallback });
+    // the board: what this segment keeps, placed
+    live?.aligned(boardBeats(grid, pieces, fromBeat, b1), [fromBeat, b1]);
+    say(`vocal LM: segment ${si + 1} (${beatTimes[b0].toFixed(1)}-${beatTimes[b1].toFixed(1)} s): ${seg.lineIds.length}+${seg.chartIds.length} tokens in ${((Date.now() - tSeg) / 1000).toFixed(1)}s${seg.linesFallback ? `, lines again at T=${seg.linesFallback}` : ""}${seg.chartFallback ? `, notes again at T=${seg.chartFallback}` : ""}; ${end.why}`);
+    b0 = end.next;
   }
-  const kinds = take.grid.map((g) => g[3]);
+  const decodeSeconds = (Date.now() - tDecode) / 1000;
+
+  // In time order, one voice. A restart can land inside a held syllable: the
+  // notes before the new segment's first syllable come out without text; they
+  // carry on the syllable before them (slides), or go when nothing is sung just before.
+  const order = grid.map((_, i) => i).sort((a, b) => grid[a][0] - grid[b][0]);
+  const sorted = oneVoice(order.map((i) => [...grid[i]]));
+  const sortedPieces = order.map((i) => pieces[i]);
+  const times = sorted.map((x) => slotSeconds(x[0], beatTimes));
+  const kept = [];
+  sorted.forEach((x, i) => {
+    if (x[3] !== "slide" && !(sortedPieces[i] || "").trim()) {
+      const last = kept[kept.length - 1];
+      if (last == null || times[i] - times[last] >= 1.5 || sorted[last][3] === "talky") return;
+      x[3] = "slide";
+      x[4] = false;
+    }
+    kept.push(i);
+  });
+  const take = { grid: kept.map((i) => sorted[i]), pieces: kept.map((i) => sortedPieces[i]) };
+  // the last word on the board
+  live?.aligned(boardBeats(take.grid, take.pieces, 0, nBeats), [0, nBeats]);
+  onProgress?.({ fraction: 1, phase: "align", beat: nBeats });
+  say(`vocal LM: ${take.grid.length} notes, ${segments.length} segments (${restarts} restarts), ${tokenCount} tokens in ${decodeSeconds.toFixed(1)}s (${decoder.calls} decoder calls, ${aligner.calls} aligner clips)`);
+  const kinds = take.grid.map((x) => x[3]);
   return {
     grid: take.grid,
     lyrics: piecesToLyrics(take.pieces, kinds),
