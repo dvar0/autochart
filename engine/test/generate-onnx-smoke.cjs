@@ -22,7 +22,8 @@
 //                                            [--generator <id>]
 //                                            [--timing-detector <id>]
 //                                            [--hardware cpu|webgpu]
-//                                            [--lyrics <text file>] [--language en|es|pt]
+//                                            [--lyrics <text file>] [--language en|es|pt|ja]
+//                                            [--drum-flags off,on,auto,...]   (drum models: dyn,fill,roll prompt flags)
 //                                            [--keep-output]
 //
 // Defaults pick the shortest `song.ogg` from the model repo's customs folder
@@ -81,6 +82,7 @@ function parseArgs(argv) {
     else if (arg === "--hardware") args.hardware = String(next());
     else if (arg === "--lyrics") args.lyrics = path.resolve(next());
     else if (arg === "--language") args.language = String(next());
+    else if (arg === "--drum-flags") args.drumFlags = String(next());
     else if (arg === "--keep-output") args.keepOutput = true;
     else if (arg === "--help" || arg === "-h") args.help = true;
     else throw new Error(`Unknown option: ${arg}`);
@@ -173,6 +175,7 @@ function buildJob({
   hardware = "",
   lyrics = "",
   language = "",
+  drumFlags = "",
 }) {
   // A representative non-auto knob (chords=3) so CFG + descriptor tokens are
   // actually exercised. Guidance > 1 with knobsActive triggers CFG.
@@ -234,6 +237,8 @@ function buildJob({
         // vocals models that read lyrics
         ...(lyrics ? { lyrics } : {}),
         ...(language ? { lyricsLanguage: language } : {}),
+        // drum models that read prompt flags (dyn, fill, roll)
+        ...(drumFlags ? { drumFlags: Object.fromEntries(["dyn", "fill", "roll"].map((n, i) => [n, drumFlags.split(",")[i] || "auto"])) } : {}),
       },
     },
     ...(hardware ? { hardwareMode: hardware } : {}),
@@ -411,6 +416,7 @@ async function main() {
     hardware: args.hardware,
     lyrics: args.lyrics ? await fs.readFile(args.lyrics, "utf8") : "",
     language: args.language,
+    drumFlags: args.drumFlags || "",
   });
   await fs.writeFile(jobPath, `${JSON.stringify(job, null, 2)}\n`, "utf8");
   log("job", jobPath);

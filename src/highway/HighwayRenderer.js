@@ -3,18 +3,29 @@
 // React so the per-frame work never touches the reconciler.
 
 import { KICK_COLOR, OPEN_NOTE_COLOR } from "../data/notePalette.js";
-import { DRUM_MARK_CSS, GHOST_ALPHA } from "./drumPick.js";
+import { DRUM_MARK_CSS, GHOST_ALPHA, FILL_CSS } from "./drumPick.js";
 import { MISS_COLOR, MISS_ALPHA, TAIL_NONE, TAIL_BURN, TAIL_DIM, tailLook } from "./playLook.js";
 import {
   HighwayCore,
   OVERSTRUM_LIFE,
   HIT_FLASH_LIFE,
+  NOTE_FADE_FROM,
+  NOTE_FADE_TO,
+  ROLL_ALPHA,
   smoothstep,
   lowerBoundNumber,
   colorToRgb255 as colorToRgb,
   shadeCss as shade,
+  shadeRgb,
+  rgb01,
   rgbaCss as rgba,
 } from "./highwayCore.js";
+
+// "#rrggbb" blended toward white, as "#rrggbb" (the gem painters shade their
+// body color again, so it has to stay a hex).
+function lighten(hex, amt) {
+  return `#${shadeRgb(rgb01(hex), amt).map((v) => Math.round(v * 255).toString(16).padStart(2, "0")).join("")}`;
+}
 
 // One symmetric silhouette shared by every layer of a star-power gem.
 const STAR_POINTS = Array.from({ length: 10 }, (_, i) => {
@@ -63,6 +74,7 @@ export class HighwayRenderer extends HighwayCore {
     this._drawSoloBands(songTime);
     this._drawStemGraph(songTime);
     this._drawBeatLines(songTime);
+    this._drawDrumRolls(songTime);
     ctx.drawImage(this._strikeLayer, 0, 0, p.width, p.height);
     const visibleCount = this._collectVisibleNotes(songTime);
     for (let i = visibleCount - 1; i >= 0; i--) {
@@ -583,7 +595,7 @@ export class HighwayRenderer extends HighwayCore {
     const head = p.project(look === TAIL_BURN ? 0 : Math.max(0, dHead));
     const tail = p.project(Math.min(1, p.depthForTime(note.endTime, songTime)));
     if (tail.y >= head.y) return;
-    const fade = (1 - smoothstep(0.78, 0.98, Math.max(0, dHead))) * (dim ? MISS_ALPHA * 0.7 : 1);
+    const fade = (1 - smoothstep(NOTE_FADE_FROM, NOTE_FADE_TO, Math.max(0, dHead))) * (dim ? MISS_ALPHA * 0.7 : 1);
     const ribbon = (xHead, xTail, wHead, wTail) => {
       ctx.beginPath();
       ctx.moveTo(xHead - wHead, head.y);
@@ -675,9 +687,10 @@ export class HighwayRenderer extends HighwayCore {
 
   // Regular gems stay cached. Rotating stars reuse one canvas per style,
   // repainted once per song-time frame, regardless of how many notes use it.
-  _drawGem(x, y, r, color, kind = "strum", star = false, songTime = 0, alpha = 1) {
+  // A drum accent is its own sprite, with the light painted in.
+  _drawGem(x, y, r, color, kind = "strum", star = false, songTime = 0, alpha = 1, dynamic = null) {
     if (!(r > 0)) return;
-    const key = `${color}|${kind}|${star}`;
+    const key = `${color}|${kind}|${star}|${dynamic || ""}`;
     let sprite = this._gemSprites.get(key);
     const radius = star ? 64 : 96;
     const half = radius * 2;
@@ -694,7 +707,7 @@ export class HighwayRenderer extends HighwayCore {
       this.ctx = sprite.getContext("2d");
       try {
         this.ctx.clearRect(0, 0, sprite.width, sprite.height);
-        if (drum) this._paintDrumGem(half, half, radius, color, kind, star);
+        if (drum) this._paintDrumGem(half, half, radius, color, kind, star, dynamic);
         else if (star) this._drawStarGem(half, half, radius, color, kind, angle);
         else this._paintGem(half, half, radius, color, kind);
         sprite.starAngle = angle;
@@ -816,13 +829,46 @@ export class HighwayRenderer extends HighwayCore {
   // silver end blocks; a cymbal is a round brushed-metal disc in its pad's
   // color with a domed silver bell. Brick against disc reads at a glance,
   // even far up the highway. In star power the color goes silver-white and
-  // the end blocks or rim keep the pad's color.
-  _paintDrumGem(x, y, r, color, kind, star) {
-    if (kind === "cymbal") this._paintCymbalGem(x, y, r, color, star);
-    else this._paintTomGem(x, y, r, color, star);
+  // the end blocks or rim keep the pad's color. An accent is lit: its color
+  // lifted toward white, its outline traced with light and a chevron on its
+  // face. A ghost is hushed: a plain dull pad in a darker shade of its color,
+  // with no silver and no gloss.
+  _paintDrumGem(x, y, r, color, kind, star, dynamic = null) {
+    const accent = dynamic === "accent";
+    const ghost = dynamic === "ghost";
+    const body = accent ? lighten(color, 0.05) : ghost ? lighten(color, -0.26) : color;
+    if (kind === "cymbal") this._paintCymbalGem(x, y, r, body, star, accent, ghost);
+    else this._paintTomGem(x, y, r, body, star, accent, ghost);
   }
 
-  _paintTomGem(x, y, r, color, star) {
+  // The accent's chevron, pointing away up the board, over a gem's face: a
+  // clean white V (dark on a star-power pad) with a faint darker copy a
+  // hair below it, so it shows on a light pad too. Its stroke scales with the
+  // gem.
+  _accentChevron(x, y, w, h, thick, color, star) {
+    const ctx = this.ctx;
+    const trace = (dy) => {
+      ctx.beginPath();
+      ctx.moveTo(x - w, y + h + dy);
+      ctx.lineTo(x, y - h + dy);
+      ctx.lineTo(x + w, y + h + dy);
+    };
+    ctx.save();
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.lineWidth = Math.max(1.1, thick);
+    if (!star) {
+      trace(Math.max(0.6, thick * 0.4));
+      ctx.strokeStyle = rgba(shade(color, -0.55), 0.55);
+      ctx.stroke();
+    }
+    trace(0);
+    ctx.strokeStyle = star ? shade(color, -0.5) : "#ffffff";
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  _paintTomGem(x, y, r, color, star, accent = false, ghost = false) {
     const ctx = this.ctx;
     const body = star ? "#e6eef9" : color;
     // Front corners are wider than the back ones: the brick is seen from
@@ -903,8 +949,8 @@ export class HighwayRenderer extends HighwayCore {
     // half, so the top reads as a pad and not a flat plate.
     const insetX = capFront + r * 0.1;
     const inset = ctx.createLinearGradient(0, yTop + r * 0.08, 0, yMid - r * 0.06);
-    inset.addColorStop(0, shade(body, 0.55));
-    inset.addColorStop(0.45, shade(body, 0.12));
+    inset.addColorStop(0, shade(body, ghost ? 0.2 : 0.55));
+    inset.addColorStop(0.45, shade(body, ghost ? 0.02 : 0.12));
     inset.addColorStop(1, shade(body, -0.08));
     this._roundedBar(x - hw + insetX, yTop + r * 0.09, (hw - insetX) * 2, yMid - yTop - r * 0.16, r * 0.1);
     ctx.fillStyle = inset;
@@ -919,11 +965,11 @@ export class HighwayRenderer extends HighwayCore {
     gloss.addColorStop(0, "rgba(255,255,255,0.42)");
     gloss.addColorStop(1, "rgba(255,255,255,0)");
     ctx.fillStyle = gloss;
-    ctx.fillRect(x - hw, yTop, hw * 2, r * 0.36);
+    if (!ghost) ctx.fillRect(x - hw, yTop, hw * 2, r * 0.36);
     ctx.restore();
 
-    // Silver end blocks (in the pad's color in star power).
-    const metal = star ? color : "#c5ced7";
+    // Silver end blocks (in the pad's color in star power and on a ghost).
+    const metal = star ? color : ghost ? shade(body, 0.08) : "#c5ced7";
     ctx.save();
     traceTop();
     ctx.clip();
@@ -960,7 +1006,7 @@ export class HighwayRenderer extends HighwayCore {
     ctx.moveTo(x - hw + r * 0.04, yMid);
     ctx.lineTo(x + hw - r * 0.04, yMid);
     ctx.lineWidth = Math.max(1, r * 0.045);
-    ctx.strokeStyle = "rgba(255,255,255,0.45)";
+    ctx.strokeStyle = ghost ? "rgba(255,255,255,0.14)" : "rgba(255,255,255,0.45)";
     ctx.stroke();
     // Outline.
     traceTop();
@@ -969,9 +1015,13 @@ export class HighwayRenderer extends HighwayCore {
     ctx.stroke();
     traceFront();
     ctx.stroke();
+    if (accent) {
+      this._litRim(r, traceTop, traceFront);
+      this._accentChevron(x, yTop + (yMid - yTop) * 0.5, r * 0.36, r * 0.15, r * 0.13, body, star);
+    }
   }
 
-  _paintCymbalGem(x, y, r, color, star) {
+  _paintCymbalGem(x, y, r, color, star, accent = false, ghost = false) {
     const ctx = this.ctx;
     const body = star ? "#e6eef9" : color;
     const rx = r * 1.24;
@@ -999,7 +1049,7 @@ export class HighwayRenderer extends HighwayCore {
     ctx.restore();
 
     // The silver ring: its edge, then its top, lit like a guitar note's base.
-    const rim = star ? color : null;
+    const rim = star || ghost ? color : null;
     ctx.beginPath();
     ctx.ellipse(x, cy + thick, rx, ry, 0, 0, Math.PI * 2);
     ctx.fillStyle = rim ? shade(rim, -0.35) : "#5d6873";
@@ -1066,9 +1116,9 @@ export class HighwayRenderer extends HighwayCore {
     ctx.ellipse(bx, by, bw, bRise, 0, Math.PI, Math.PI * 2);
     ctx.closePath();
     const bell = ctx.createRadialGradient(bx - bw * 0.35, by - bRise * 0.6, r * 0.02, bx, by - bRise * 0.2, bw * 1.1);
-    bell.addColorStop(0, "#ffffff");
-    bell.addColorStop(0.35, star ? "#ffffff" : "#e3e9ef");
-    bell.addColorStop(1, star ? shade(color, -0.2) : "#6d7a87");
+    bell.addColorStop(0, ghost ? shade(color, 0.4) : "#ffffff");
+    bell.addColorStop(0.35, star ? "#ffffff" : ghost ? shade(color, 0.2) : "#e3e9ef");
+    bell.addColorStop(1, star ? shade(color, -0.2) : ghost ? shade(color, -0.2) : "#6d7a87");
     ctx.fillStyle = bell;
     ctx.fill();
     ctx.beginPath();
@@ -1078,8 +1128,101 @@ export class HighwayRenderer extends HighwayCore {
     ctx.stroke();
     ctx.beginPath();
     ctx.ellipse(bx - bw * 0.25, by - bRise * 0.62, bw * 0.22, bRise * 0.14, -0.3, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(255,255,255,0.85)";
+    ctx.fillStyle = ghost ? "rgba(255,255,255,0.3)" : "rgba(255,255,255,0.85)";
     ctx.fill();
+    // The rim of the disc and of its ring.
+    if (accent) {
+      this._litRim(r, () => {
+        ctx.beginPath();
+        ctx.ellipse(x, cy, rx, ry, 0, Math.PI, Math.PI * 2);
+        ctx.ellipse(x, cy + thick, rx, ry, 0, 0, Math.PI);
+        ctx.closePath();
+      });
+      this._accentChevron(x, cy + ry * 0.42, r * 0.5, r * 0.13, r * 0.13, body, star);
+    }
+  }
+
+  // An accent's light: the gem's outline traced with a thin white line. Each
+  // `trace` makes one path of the outline.
+  _litRim(r, ...traces) {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = "rgba(255,255,255,0.78)";
+    ctx.lineWidth = Math.max(0.8, r * 0.03);
+    for (const trace of traces) {
+      trace();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // The note a drum fill ends on, which activates star power: a crisp pink
+  // outline just around its pad, drawn under the gem.
+  _markFillEnd(x, y, r, kind, fade) {
+    const ctx = this.ctx;
+    const g = r * 0.15;
+    ctx.save();
+    ctx.globalAlpha = fade;
+    ctx.beginPath();
+    if (kind === "cymbal") ctx.ellipse(x, y - r * 0.02, r * 1.24 + g, r * 0.5 + g, 0, 0, Math.PI * 2);
+    else ctx.roundRect(x - r * 1.42 - g, y - r * 0.56 - g, r * 2.84 + g * 2, r * 0.9 + g * 2, r * 0.3);
+    ctx.lineWidth = Math.max(1.4, r * 0.085);
+    ctx.strokeStyle = FILL_CSS(0.95);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Fills, rolls and swells, under the notes. A roll's soft band is in the
+  // lanes' colors, from its first note to its last: the lanes narrow toward
+  // the horizon, so it is painted in rows along the board, each with its own
+  // soft sides, and it thins out through the depth where the notes fade. The
+  // rest (rails, slashes, a swell's hairpin, a fill's chevrons) are the
+  // shapes both renderers share.
+  _drawDrumRolls(songTime) {
+    const ctx = this.ctx;
+    // The sides' softness, as the WebGL band's shader draws it: how far in
+    // from each edge the band reaches full strength.
+    const SIDE = [[0, 0], [0.0375, 0.156], [0.075, 0.5], [0.1125, 0.844], [0.15, 1]];
+    this._eachDrumRoll(songTime, (near, far, lanes) => {
+      const left = colorToRgb(this.laneColors[lanes[0]]);
+      const right = colorToRgb(this.laneColors[lanes[1]]);
+      const edges = [near];
+      const full = Math.min(far, NOTE_FADE_FROM);
+      if (full > near) edges.push(full);
+      if (far > NOTE_FADE_FROM) {
+        for (let i = 1; i < 8; i++) edges.push(full + ((far - full) * i) / 8);
+      }
+      edges.push(far);
+      const ends = edges.map((d) => ({ ...this._bandEnd(d, lanes), fade: 1 - smoothstep(NOTE_FADE_FROM, 0.98, d) }));
+      const mix = (at) => left.map((channel, c) => Math.round(channel + (right[c] - channel) * at)).join(",");
+      for (let i = 1; i < ends.length; i++) {
+        const below = ends[i - 1];
+        const above = ends[i];
+        const alpha = ROLL_ALPHA * (below.fade + above.fade) * 0.5;
+        const grad = ctx.createLinearGradient((below.x0 + above.x0) / 2, 0, (below.x1 + above.x1) / 2, 0);
+        for (const [at, side] of SIDE) {
+          grad.addColorStop(at, `rgba(${mix(at)},${alpha * side})`);
+          grad.addColorStop(1 - at, `rgba(${mix(1 - at)},${alpha * side})`);
+        }
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(below.x0, below.y);
+        ctx.lineTo(below.x1, below.y);
+        ctx.lineTo(above.x1, above.y);
+        ctx.lineTo(above.x0, above.y);
+        ctx.closePath();
+        ctx.fill();
+      }
+    });
+    this._drumMarkShapes(songTime, (points, rgb, alpha) => {
+      ctx.fillStyle = `rgba(${Math.round(rgb[0] * 255)},${Math.round(rgb[1] * 255)},${Math.round(rgb[2] * 255)},${alpha})`;
+      ctx.beginPath();
+      ctx.moveTo(points[0], points[1]);
+      for (let k = 2; k < points.length; k += 2) ctx.lineTo(points[k], points[k + 1]);
+      ctx.closePath();
+      ctx.fill();
+    });
   }
 
   // Strokes the path in hand as the picked-hit ring: a lavender line with a

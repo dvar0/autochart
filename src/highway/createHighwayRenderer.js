@@ -37,6 +37,8 @@ export function replaceHighwayRenderer(old, canvas, options) {
   next.setBeatTimes(old._beatTimes || [], old._beatStrength || null);
   next.setStarPhrases(old._starPhrases);
   next.setSoloPhrases(old._soloPhrases);
+  next.setDrumRolls(old._drumRolls);
+  next.setDrumFills(old._drumFills);
   const stem = old._stemLook;
   if (stem) next.setStemGraph(stem.graph, stem.offset, stem.style, stem.wave);
   next.resize();

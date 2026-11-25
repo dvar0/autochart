@@ -242,17 +242,22 @@ function parseNoteTrack(body) {
 // `N` values: 0 kick, 1 red, 2 yellow, 3 blue, 4 green (5, a 5-lane chart's
 // orange, folds into green), 32 the second kick (Expert+), 66/67/68 mark the
 // yellow/blue/green hit at that tick as a cymbal; unmarked, they're toms.
-// Pads come out as lanes 0-3 (red, yellow, blue, green). `S 2` is star
-// power and `S 64` a drum fill; accents, ghosts and rolls are skipped.
+// 34-37 accent the red/yellow/blue/green hit at that tick and 40-43 make it
+// a ghost note (where a pad gets both, the last one wins; a kick has
+// neither). Pads come out as lanes 0-3 (red, yellow, blue, green). `S 2` is
+// star power, `S 64` a drum fill, `S 65` a roll and `S 66` a swell (a roll
+// over two lanes). Each note's `dynamics` maps a lane to its "ghost" or
+// "accent"; a lane not in it is a normal hit.
 function parseDrumTrack(body) {
   const byTick = new Map();
   const starPower = [];
   const fills = [];
+  const rolls = [];
   const soloMarkers = [];
   const ensure = (tick) => {
     let entry = byTick.get(tick);
     if (!entry) {
-      entry = { tick, pads: new Set(), cymbalFlags: new Set(), kick: false, doubleKick: false };
+      entry = { tick, pads: new Set(), cymbalFlags: new Set(), dynamics: new Map(), kick: false, doubleKick: false };
       byTick.set(tick, entry);
     }
     return entry;
@@ -272,11 +277,14 @@ function parseDrumTrack(body) {
         entry.doubleKick = true;
       } else if (value >= 1 && value <= 5) ensure(tick).pads.add(Math.min(value, 4) - 1);
       else if (value >= 66 && value <= 68) ensure(tick).cymbalFlags.add(value - 65);
+      else if (value >= 34 && value <= 37) ensure(tick).dynamics.set(value - 34, "accent");
+      else if (value >= 40 && value <= 43) ensure(tick).dynamics.set(value - 40, "ghost");
     } else if (type === "S") {
       const kind = Number(parts[1]);
       const length = Number(parts[2]) || 0;
       if (kind === 2) starPower.push({ tick, kind, length });
       else if (kind === 64) fills.push({ tick, length });
+      else if (kind === 65 || kind === 66) rolls.push({ tick, length, kind: kind === 65 ? "roll" : "swell" });
     } else if (type === "E") {
       const value = parts.slice(1).join(" ").replace(/^"(.*)"$/, "$1").trim().toLowerCase();
       if (value === "solo") soloMarkers.push({ tick, kind: "start" });
@@ -302,10 +310,16 @@ function parseDrumTrack(body) {
     // A cymbal flag with no pad hit at its tick marks nothing.
     if (!entry.pads.size && !entry.kick) continue;
     const frets = [...entry.pads].sort((a, b) => a - b);
+    const dynamics = {};
+    for (const lane of frets) {
+      const dynamic = entry.dynamics.get(lane);
+      if (dynamic) dynamics[lane] = dynamic;
+    }
     notes.push({
       tick: entry.tick,
       frets,
       cymbals: frets.filter((lane) => entry.cymbalFlags.has(lane)),
+      dynamics,
       kick: entry.kick,
       doubleKick: entry.doubleKick,
       open: false,
@@ -317,7 +331,8 @@ function parseDrumTrack(body) {
   notes.sort((a, b) => a.tick - b.tick);
   starPower.sort((a, b) => a.tick - b.tick);
   fills.sort((a, b) => a.tick - b.tick);
-  return { notes, starPower, fills, solos };
+  rolls.sort((a, b) => a.tick - b.tick);
+  return { notes, starPower, fills, rolls, solos };
 }
 
 // Parses a full `.chart` file into structured data. Note ticks are NOT yet

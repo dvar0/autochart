@@ -4,7 +4,7 @@
 import { LANE_COUNT, LANE_COLORS, createProjection } from "./projection.js";
 import { DRUM_COLORS } from "../data/notePalette.js";
 import { barSecondsFor, stemBars } from "./stemGraph.js";
-import { ON_LINE, drumMarks, isDrumMarked, pickDrumGem } from "./drumPick.js";
+import { ON_LINE, drumMarks, drumDynamic, isDrumMarked, pickDrumGem, GHOST_NOTE, ACCENT_NOTE, FILL_RGB } from "./drumPick.js";
 import {
   MISS_COLOR,
   MISS_ALPHA,
@@ -31,6 +31,12 @@ export const STAR_PERIOD = (Math.PI * 2) / 5;
 const PLAY_STAR_ON = [{ start: -1e6, end: 1e9 }];
 const NO_PHRASES = [];
 const PARTICLE_GRAVITY = 700;
+// Notes fade out through this depth, from 0 at the strike line toward 1 at
+// the horizon; their sustain tails and lane bands fade with them.
+export const NOTE_FADE_FROM = 0.78;
+export const NOTE_FADE_TO = 0.98;
+// How strongly a roll's or a swell's band shows, in its lanes' colors.
+export const ROLL_ALPHA = 0.18;
 
 export const EFFECT_PROFILES = {
   lite: {
@@ -151,6 +157,8 @@ export class HighwayCore {
     this._flames = [];
     this._starPhrases = [];
     this._soloPhrases = [];
+    this._drumRolls = NO_PHRASES;
+    this._drumFills = NO_PHRASES;
     this._beatTimes = null;
     this._beatStrength = null;
     this._drumMarks = null;
@@ -327,6 +335,18 @@ export class HighwayCore {
       .map((phrase) => ({ start: Number(phrase.start), end: Number(phrase.end) }))
       .filter((phrase) => Number.isFinite(phrase.start) && Number.isFinite(phrase.end) && phrase.end > phrase.start)
       .sort((a, b) => a.start - b.start);
+  }
+
+  // A drum track's rolls and swells (buildPlayableDrumTrack): [{ start, end,
+  // kind, lanes: [from, to] }] in seconds, over the lanes their hits are on.
+  setDrumRolls(rolls) {
+    this._drumRolls = (rolls || []).map((roll) => ({ ...roll, start: Number(roll.start), end: Number(roll.end) })).sort((a, b) => a.start - b.start);
+  }
+
+  // A drum track's fills (markFillNotes names each one's lane): [{ start,
+  // end, lane }] in seconds.
+  setDrumFills(fills) {
+    this._drumFills = (fills || []).map((fill) => ({ ...fill, start: Number(fill.start), end: Number(fill.end) })).sort((a, b) => a.start - b.start);
   }
 
   resize() {
@@ -588,7 +608,7 @@ export class HighwayCore {
   _drawHead(note, d, songTime) {
     const play = this.playMode && note.play;
     if (!play && note.time < songTime - ON_LINE) return;
-    const fade = (1 - smoothstep(0.78, 0.98, d)) * this._ghostAlpha;
+    const fade = (1 - smoothstep(NOTE_FADE_FROM, NOTE_FADE_TO, d)) * this._ghostAlpha;
     if (fade <= 0) return;
     const p = this.proj;
     if (this.instrument === "drums") {
@@ -614,15 +634,20 @@ export class HighwayCore {
         if (isDrumMarked(this._drumMarks, note, lane)) this._markGem(x, py, r, fade);
         const missed = look === GEM_MISSED;
         const kind = note.cymbals && note.cymbals.includes(lane) ? "cymbal" : "tom";
+        // A ghost is smaller and hushed, an accent larger and lit; the sprite carries the rest.
+        const dynamic = missed ? null : drumDynamic(note, lane);
+        const sized = dynamic === "ghost" ? GHOST_NOTE.scale : dynamic === "accent" ? ACCENT_NOTE.scale : 1;
+        if (note.fillEnd && !missed && lane === note.fillLane) this._markFillEnd(x, py, r * sized, kind, fade);
         this._drawGem(
           x,
           py,
-          r,
+          r * sized,
           missed ? MISS_COLOR : this.laneColors[lane],
           kind,
           Boolean(note.star && !missed),
           songTime,
-          missed ? fade * MISS_ALPHA * missFade(dl) : fade
+          missed ? fade * MISS_ALPHA * missFade(dl) : dynamic === "ghost" ? fade * GHOST_NOTE.alpha : fade,
+          dynamic
         );
       }
       return;
@@ -647,6 +672,218 @@ export class HighwayCore {
       const r = p.gemRadiusNear * scale;
       if (isDrumMarked(this._drumMarks, note, lane)) this._markGem(x, y, r, alpha);
       this._drawGem(x, y, r, missed ? MISS_COLOR : this.laneColors[lane], kind, star, songTime, alpha);
+    }
+  }
+
+  // ------------------------------------------------------------ drum marks
+
+  // The rolls on the board this frame, far to near: `band` gets each one's
+  // near and far depths (0..1) and the lanes it runs over (a swell draws
+  // itself whole in _drumMarkShapes). Like a sustain, a band stays whole
+  // behind its last note until that has passed.
+  _eachDrumRoll(songTime, band) {
+    const p = this.proj;
+    for (const roll of this._drumRolls) {
+      if (!roll.lanes || roll.kind === "swell") continue;
+      const far = p.depthForTime(roll.end, songTime);
+      if (far < -0.15) continue;
+      const near = Math.max(0, p.depthForTime(roll.start, songTime));
+      if (near > 1.05) break;
+      if (far <= near) continue;
+      band(Math.min(near, 1), Math.min(far, 1), roll.lanes);
+    }
+  }
+
+  // A band's ends at a depth: its left and right x, its y and the
+  // perspective scale there, over lanes `from` to `to` and a little in from
+  // their edges.
+  _bandEnd(d, [from, to], insetLanes = 0.07) {
+    const p = this.proj;
+    const { scale, y } = p.project(d);
+    const edge = this.laneCount / 2;
+    const inset = p.laneSpacingNear * insetLanes;
+    return {
+      x0: p.centerX + ((from - edge) * p.laneSpacingNear + inset) * scale,
+      x1: p.centerX + ((to + 1 - edge) * p.laneSpacingNear - inset) * scale,
+      y,
+      scale,
+    };
+  }
+
+  // What a fill, a roll and a swell draw besides a roll's soft band, as flat
+  // polygons both renderers fill the same way: emit(points, rgb, alpha) takes
+  // four corners, near-left, near-right, far-right, far-left, as
+  // [x, y, x, y, ...], and a color in 0..1. A fill is a faint pink wash with
+  // a rail down each side, a few small chevrons running into the pad its
+  // last note is on and a hard line where it ends; a roll is a band slashed
+  // like a tremolo, a swell a thin hairpin that opens toward its end. All of
+  // it is quiet: the notes are what shows.
+  _drumMarkShapes(songTime, emit) {
+    const p = this.proj;
+    const look = p.lookAhead;
+    const fadeAt = (d) => 1 - smoothstep(NOTE_FADE_FROM, 0.98, d);
+    const lerp = (a, b, k) => a + (b - a) * k;
+    const mixRgb = (a, b, k) => [lerp(a[0], b[0], k), lerp(a[1], b[1], k), lerp(a[2], b[2], k)];
+    const all = [0, this.laneCount - 1];
+
+    // A line across lanes at depth d, `w` px thick at the near plane.
+    const bar = (d, lanes, inset, w, rgb, alpha) => {
+      const f = fadeAt(d);
+      if (!(d > -0.03 && d < 1 && f > 0)) return;
+      const e = this._bandEnd(d, lanes, inset);
+      const t = Math.max(0.5, (w * e.scale) / 2);
+      emit([e.x0, e.y + t, e.x1, e.y + t, e.x1, e.y - t, e.x0, e.y - t], rgb, alpha * f);
+    };
+    // A line along the board down one side of a band, from depth d0 to d1.
+    const rail = (lanes, inset, right, d0, d1, w, rgb, alpha) => {
+      const n = Math.max(1, Math.ceil((d1 - d0) / 0.07));
+      for (let i = 0; i < n; i++) {
+        const da = lerp(d0, d1, i / n);
+        const db = lerp(d0, d1, (i + 1) / n);
+        const f = fadeAt((da + db) / 2);
+        if (f <= 0) continue;
+        const a = this._bandEnd(da, lanes, inset);
+        const b = this._bandEnd(db, lanes, inset);
+        const xa = right ? a.x1 : a.x0;
+        const xb = right ? b.x1 : b.x0;
+        const ta = Math.max(0.5, (w * a.scale) / 2);
+        const tb = Math.max(0.5, (w * b.scale) / 2);
+        emit([xa - ta, a.y, xa + ta, a.y, xb + tb, b.y, xb - tb, b.y], rgb, alpha * f);
+      }
+    };
+
+    for (const fill of this._drumFills) {
+      const farRaw = p.depthForTime(fill.end, songTime);
+      const nearRaw = p.depthForTime(fill.start, songTime);
+      if (farRaw < -0.05) continue;
+      if (nearRaw > 1.05) break;
+      const near = Math.max(0, nearRaw);
+      const far = Math.min(1, farRaw);
+      const span = Math.max(1e-6, fill.end - fill.start);
+      if (far > near) {
+        const n = Math.max(1, Math.ceil((far - near) / 0.06));
+        for (let i = 0; i < n; i++) {
+          const da = lerp(near, far, i / n);
+          const db = lerp(near, far, (i + 1) / n);
+          const f = fadeAt((da + db) / 2);
+          if (f <= 0) continue;
+          const a = this._bandEnd(da, all, 0.04);
+          const b = this._bandEnd(db, all, 0.04);
+          const u = Math.min(1, Math.max(0, (songTime + ((da + db) / 2) * look - fill.start) / span));
+          emit([a.x0, a.y, a.x1, a.y, b.x1, b.y, b.x0, b.y], FILL_RGB, (0.05 + 0.08 * u) * f);
+        }
+        for (const right of [false, true]) rail(all, 0.04, right, near, far, 1.4, FILL_RGB, 0.5);
+        // A few small chevrons run into the pad the fill ends on (the middle
+        // of the board when it ends on a kick alone), fainter far from it.
+        const lane = fill.lane == null ? [1, this.laneCount - 2] : [fill.lane, fill.lane];
+        const inset = fill.lane == null ? 0.5 : 0.3;
+        const unit = 0.2 / look;
+        const step = 0.4;
+        const count = Math.min(4, Math.floor(span / step));
+        for (let k = 0; k < count; k++) {
+          const t = fill.end - (k + 0.7) * step;
+          const d = p.depthForTime(t, songTime);
+          if (d < -0.02) break;
+          if (d > 0.97) continue;
+          const f = fadeAt(d);
+          if (f <= 0) continue;
+          const rise = unit * 0.28;
+          const thick = unit * 0.1;
+          const at = (depth) => {
+            const e = this._bandEnd(depth, lane, inset);
+            return { x0: e.x0, x1: e.x1, cx: (e.x0 + e.x1) / 2, y: e.y };
+          };
+          const apex = at(d);
+          const apexIn = at(d + thick);
+          const top = at(d + rise);
+          const topIn = at(d + rise + thick);
+          const alpha = (0.1 + 0.2 * (1 - k / Math.max(1, count))) * f;
+          emit([top.x0, top.y, apex.cx, apex.y, apexIn.cx, apexIn.y, topIn.x0, topIn.y], FILL_RGB, alpha);
+          emit([apex.cx, apex.y, top.x1, top.y, topIn.x1, topIn.y, apexIn.cx, apexIn.y], FILL_RGB, alpha);
+        }
+      }
+      if (nearRaw >= 0) bar(nearRaw, all, 0.04, 1.4, FILL_RGB, 0.4);
+      if (farRaw <= 1) {
+        bar(farRaw, all, 0.04, 2.2, FILL_RGB, 0.9);
+      }
+    }
+
+    for (const roll of this._drumRolls) {
+      if (!roll.lanes) continue;
+      const farRaw = p.depthForTime(roll.end, songTime);
+      const nearRaw = p.depthForTime(roll.start, songTime);
+      if (farRaw < -0.05) continue;
+      if (nearRaw > 1.05) break;
+      const near = Math.max(0, nearRaw);
+      const far = Math.min(1, farRaw);
+      if (far <= near) continue;
+      const left = rgb01(this.laneColors[roll.lanes[0]] || "#ffffff");
+      const right = rgb01(this.laneColors[roll.lanes[1]] || "#ffffff");
+      const light = shadeRgb(mixRgb(left, right, 0.5), 0.55);
+      const length = Math.max(1e-6, roll.end - roll.start);
+
+      if (roll.kind === "swell") {
+        // A hairpin: it opens from a narrow start to the full width at its
+        // end, brighter as it opens.
+        const open = (u) => lerp(0.32, 1, u);
+        const n = Math.max(1, Math.ceil((far - near) / 0.05));
+        const edges = [];
+        for (let i = 0; i <= n; i++) {
+          const d = lerp(near, far, i / n);
+          const e = this._bandEnd(d, roll.lanes, 0.1);
+          const u = Math.min(1, Math.max(0, (songTime + d * look - roll.start) / length));
+          const half = ((e.x1 - e.x0) / 2) * open(u);
+          const cx = (e.x0 + e.x1) / 2;
+          edges.push({ d, u, y: e.y, scale: e.scale, x0: cx - half, x1: cx + half });
+        }
+        for (let i = 0; i < n; i++) {
+          const a = edges[i];
+          const b = edges[i + 1];
+          const f = fadeAt((a.d + b.d) / 2);
+          if (f <= 0) continue;
+          const u = (a.u + b.u) / 2;
+          // A span of two pads takes each one's color on its half.
+          const ma = (a.x0 + a.x1) / 2;
+          const mb = (b.x0 + b.x1) / 2;
+          const alpha = (0.025 + 0.05 * u) * f;
+          emit([a.x0, a.y, ma, a.y, mb, b.y, b.x0, b.y], left, alpha);
+          emit([ma, a.y, a.x1, a.y, b.x1, b.y, mb, b.y], right, alpha);
+          for (const side of [0, 1]) {
+            const xa = side ? a.x1 : a.x0;
+            const xb = side ? b.x1 : b.x0;
+            const ta = Math.max(0.5, (1.3 * a.scale) / 2);
+            const tb = Math.max(0.5, (1.3 * b.scale) / 2);
+            emit([xa - ta, a.y, xa + ta, a.y, xb + tb, b.y, xb - tb, b.y], light, (0.4 + 0.3 * u) * f);
+          }
+        }
+        if (farRaw <= 1) bar(farRaw, roll.lanes, 0.1, 1.4, light, 0.6);
+        if (nearRaw >= 0) bar(nearRaw, roll.lanes, 0.1, 1.2, light, 0.3);
+        continue;
+      }
+
+      // A roll: a rail down each side and slashes across, the way a
+      // repeated note is written, drawn to the song's time so they run
+      // down the board with the notes.
+      for (const [side, c] of [[false, left], [true, right]]) {
+        const tint = shadeRgb(c, 0.4);
+        rail(roll.lanes, 0.07, side, near, far, 1.4, tint, 0.5);
+      }
+      const step = 0.12;
+      const dd = step / look;
+      for (let t = roll.start + step * 0.5 + Math.max(0, Math.floor((songTime - roll.start) / step)) * step; t < roll.end; t += step) {
+        const d = p.depthForTime(t, songTime);
+        if (d < -0.02) continue;
+        if (d > 0.97) break;
+        const f = fadeAt(d);
+        if (f <= 0) continue;
+        const a = this._bandEnd(d, roll.lanes);
+        const b = this._bandEnd(d + dd * 0.55, roll.lanes);
+        const c = this._bandEnd(d + dd * 0.55 + dd * 0.3, roll.lanes);
+        const e = this._bandEnd(d + dd * 0.3, roll.lanes);
+        emit([a.x0, a.y, b.x1, b.y, c.x1, c.y, e.x0, e.y], light, 0.3 * f);
+      }
+      if (nearRaw >= 0) bar(nearRaw, roll.lanes, 0.07, 1.4, light, 0.45);
+      if (farRaw <= 1) bar(farRaw, roll.lanes, 0.07, 1.4, light, 0.45);
     }
   }
 

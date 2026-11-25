@@ -14,6 +14,7 @@ import { GameEngine } from "./GameEngine.js";
 import {
   activeLyricPhrase,
   annotateNotes,
+  markFillNotes,
   resolveLyricPhrases,
   resolveStarPhrases,
   markStarNotes,
@@ -98,6 +99,9 @@ function HighwayPreview(
     canPlay = true,
     // Song seconds per real second: below 1 plays slower, at the same pitch.
     speed = 1,
+    // The part to draw before a track arrives (a stage kept ready for a
+    // take still being made), so its first take doesn't swap the canvas.
+    instrument = "",
   },
   ref
 ) {
@@ -130,7 +134,7 @@ function HighwayPreview(
   // A canvas keeps the kind of drawing it started with, so a look change
   // gets a fresh one (keyed below) and the renderer moves onto it.
   // Vocals get their own stage in place of the fret board.
-  const look = track?.instrument === "vocals" ? "vocals" : highwayClassic() ? "classic" : "webgl";
+  const look = (track?.instrument || instrument) === "vocals" ? "vocals" : highwayClassic() ? "classic" : "webgl";
   const lookRef = useRef(look);
   lookRef.current = look;
   const [volume, setVolume] = useState(() => volumeProp !== undefined ? volumeProp : loadHighwayVolume());
@@ -376,6 +380,7 @@ function HighwayPreview(
     renderer.setVocals?.(vocals ? nextTrack.vocals : null);
     if (!drums && !vocals && !nextTrack.playNotes) annotateNotes(nextTrack.notes, nextTrack.song.resolution);
     if (!vocals && !nextTrack.playNotes) markStarNotes(nextTrack.notes, phrases);
+    if (drums) markFillNotes(nextTrack.notes, nextTrack.fills || []);
     const wasRunning = engine.running;
     const previousTime = preserveTime ? engine.songTime || engine.pausedSongTime || 0 : 0;
     engine.setTrack(vocals ? { ...nextTrack, notes: [] } : nextTrack);
@@ -385,6 +390,8 @@ function HighwayPreview(
     renderer.setBeatTimes(grid.times, grid.strengths);
     renderer.setStarPhrases(phrases);
     renderer.setSoloPhrases(nextTrack.solos || []);
+    renderer.setDrumRolls(drums ? nextTrack.rolls : null);
+    renderer.setDrumFills(drums ? nextTrack.fills : null);
     renderer.resize();
     const startAt = preserveTime ? Math.max(0, Math.min(previousTime, engine.duration || 0)) : Math.max(0, Math.min(Number(time) || 0, engine.duration || 0));
     if (!preserveTime || startAt !== previousTime) {

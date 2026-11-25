@@ -268,7 +268,7 @@
       "label": "Fretformer 3 Drums",
       "titleTag": "Drums",
       "badge": "Beta",
-      "description": "First pro drums model: kick, snare, toms and cymbals with 2x kick, drafted every beat together and the weakest bars redrawn. Uses Fretformer 3's stem model and beat finder.",
+      "description": "Pro drums model: kick, snare, toms and cymbals with 2x kick, plus ghost notes and accents, fills, and rolls and swells where the audio calls for them, drafted every beat together and the weakest bars redrawn. Uses Fretformer 3's stem model and beat finder.",
       "status": "experimental",
       "availability": "installed",
       "platforms": [
@@ -286,7 +286,8 @@
         ],
         "usesStemCache": true,
         "mdTiming": true,
-        "liveScore": true
+        "liveScore": true,
+        "drumFlags": ["dyn", "fill", "roll"]
       },
       "separation": {
         "model": "mel-student",
@@ -307,7 +308,7 @@
       "label": "Fretformer 3 Bass",
       "titleTag": "Bass",
       "badge": "Beta",
-      "description": "First bass model: the bass part with Fretformer 3's notes, style knobs and notes-per-second, drafted every beat together and the weakest bars redrawn. Uses Fretformer 3's stem model and beat finder.",
+      "description": "The bass part with Fretformer 3's notes, style knobs and notes-per-second, drafted every beat together and the weakest bars redrawn. Uses Fretformer 3's stem model and beat finder.",
       "status": "experimental",
       "availability": "installed",
       "platforms": [
@@ -348,10 +349,10 @@
     },
     {
       "id": "autochart.fretformer.v3-vocals-large-onnx",
-      "label": "Vocals",
+      "label": "Vocals (large)",
       "titleTag": "Vocals",
       "badge": "Beta",
-      "description": "Rock Band style vocals with words: it hears the singer, reads the lyrics you paste, writes each line, then the notes with their syllables, and places every syllable where it is sung. Slides, talky parts and phrases. Uses Fretformer 3's stem model and beat finder.",
+      "description": "Rock Band style vocals with words: it hears the singer, reads the lyrics you paste, writes each line, then the notes with their syllables, and places every syllable where it is sung. Slides, talky parts and phrases. The most accurate words, with a larger download and slower decoding than the small model. Uses Fretformer 3's stem model and beat finder.",
       "status": "experimental",
       "availability": "installed",
       "platforms": [
@@ -379,6 +380,45 @@
       },
       "models": {
         "onnxFolder": "vocals-large"
+      },
+      "runtime": {
+        "backend": "onnxruntime-node",
+        "executionProvider": "cpu"
+      }
+    },
+    {
+      "id": "autochart.fretformer.v3-vocals-small-onnx",
+      "label": "Vocals (small, faster)",
+      "titleTag": "Vocals",
+      "badge": "Beta",
+      "description": "A smaller vocals model that writes the same parts with words, about half the download, and decodes roughly two to three times faster, most of all on the CPU. Its words are a little less accurate, more so when you don't paste the lyrics. Uses Fretformer 3's stem model and beat finder.",
+      "status": "experimental",
+      "availability": "installed",
+      "platforms": [
+        "linux",
+        "darwin",
+        "win32"
+      ],
+      "capabilities": {
+        "instrument": "vocals",
+        "difficulties": [
+          "expert"
+        ],
+        "usesStemCache": true,
+        "mdTiming": true,
+        "liveScore": true,
+        "sampling": false,
+        "lyrics": true,
+        "lyricsLanguages": ["en", "es", "pt"]
+      },
+      "separation": {
+        "model": "mel-student",
+        "stemSet": "mel_student",
+        "cacheSubdir": "stems_mel_student",
+        "stems": ["drums", "bass", "vocals", "guitar", "other", "piano"]
+      },
+      "models": {
+        "onnxFolder": "vocals-small"
       },
       "runtime": {
         "backend": "onnxruntime-node",

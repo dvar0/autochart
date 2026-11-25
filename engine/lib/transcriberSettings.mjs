@@ -35,6 +35,26 @@ export const NPS_MAX = 12;
 export const NPS_STEP = 0.5;
 export const NPS_BIN_COUNT = Math.round((NPS_MAX - NPS_MIN) / NPS_STEP) + 1; // 23; bin 23 is auto
 
+// The drum models' prompt flags (token format v3): whether the part marks
+// dynamics (ghost notes and accents), fills, and roll/swell lanes. Each is
+// off / on / auto ("auto" lets the model decide from the audio); the UI's
+// default is auto for all three. Generators that read them list the names in
+// capabilities.drumFlags.
+export const DRUM_FLAG_NAMES = ["dyn", "fill", "roll"];
+export const DRUM_FLAG_STATES = ["off", "on", "auto"];
+
+export function resolveDrumFlag(value) {
+  const text = String(value ?? "").trim().toLowerCase();
+  return DRUM_FLAG_STATES.includes(text) ? text : "auto";
+}
+
+export function resolveDrumFlags(value) {
+  const flags = plainObject(value);
+  const out = {};
+  for (const name of DRUM_FLAG_NAMES) out[name] = resolveDrumFlag(flags[name]);
+  return out;
+}
+
 // null/"auto" or a number of notes per second, kept to the model's range.
 export function resolveNps(value) {
   if (value == null) return null;
@@ -250,10 +270,14 @@ export function normalizeTranscriberSettings(job, generator) {
     // from the singing) and its language ("" lets the model guess).
     lyrics: lyricsText(resolved.lyrics ?? controls.lyrics ?? job.lyrics),
     lyricsLanguage: lyricsLanguage(resolved.lyricsLanguage ?? controls.lyricsLanguage ?? job.lyricsLanguage),
+    // Drum models that read prompt flags (capabilities.drumFlags): the three
+    // flags as the FLAG prefix tokens, each off / on / auto.
+    drumFlags: resolveDrumFlags(resolved.drumFlags ?? controls.drumFlags ?? job.drumFlags),
   };
 }
 
-const LYRICS_LANGUAGES = ["en", "es", "pt"];
+// "ja" is kept: the vocal model maps it to the Spanish prompt (vocalLm.mjs).
+const LYRICS_LANGUAGES = ["en", "es", "pt", "ja"];
 const MAX_LYRICS_CHARS = 20000;
 function lyricsText(value) {
   return typeof value === "string" ? value.slice(0, MAX_LYRICS_CHARS) : "";
@@ -282,6 +306,7 @@ export function effectiveTranscriberGeneration(job, settings) {
       knobs: settings.knobs,
       nps: settings.nps,
       guidanceScale: settings.guidanceScale,
+      drumFlags: settings.drumFlags,
     },
     resolved: {
       ...(plainObject(generation.resolved)),
@@ -296,6 +321,7 @@ export function effectiveTranscriberGeneration(job, settings) {
       knobs: settings.knobs,
       nps: settings.nps,
       guidanceScale: settings.guidanceScale,
+      drumFlags: settings.drumFlags,
     },
   };
 }

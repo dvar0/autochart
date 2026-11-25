@@ -178,6 +178,8 @@ export class VocalsRenderer {
   }
   setStarPhrases() {}
   setSoloPhrases() {}
+  setDrumRolls() {}
+  setDrumFills() {}
   // The stem picked on the stage (stemGraph.js), drawn flat along the lane.
   setStemGraph(graph, offsetSeconds = 0, style = "ribbon", wave = null) {
     this._stem = graph ? { graph, offset: Number(offsetSeconds) || 0, wave: wave || null } : null;

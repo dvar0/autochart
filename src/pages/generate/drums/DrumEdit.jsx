@@ -4,6 +4,7 @@ import { I } from "../../../icons.jsx";
 import { msg, t, tn } from "../../../i18n/index.js";
 import { barNumberLabel } from "../edit/editRegions.js";
 import EditOverview from "../edit/EditOverview.jsx";
+import { loopMarkIndexAt } from "../edit/rollFrame.js";
 import { SNAP_OPTIONS } from "../edit/EditInspector.jsx";
 import WorkTabs from "../WorkTabs.jsx";
 import DrumRoll from "./DrumRoll.jsx";
@@ -11,7 +12,8 @@ import { EditToolbar, useHighwayClock, useNudge } from "../edit/editFrame.jsx";
 
 // The drums Edit tab: the guitar editor's layout (toolbar and roll under the
 // stage, tools in the rail) with a row for each pad and the kick, and tools
-// for what drums have: cymbals, the 2x kick, star power, fills and solos.
+// for what drums have: cymbals, the 2x kick, ghost notes and accents, star
+// power, fills, rolls, swells and solos.
 // Drums have no Inpaint, so its tab is off.
 
 // The roll's hits in the song map's shape: each hit a note on its pad, the
@@ -32,7 +34,6 @@ export function DrumEditTimeline({ project, ed, highwayRef, active }) {
   const clock = useHighwayClock(highwayRef, active);
 
   const doc = useMemo(() => overviewDoc(ed), [ed.doc, ed.hits, ed.take]); // eslint-disable-line react-hooks/exhaustive-deps
-  const loops = useMemo(() => (ed.loop ? [ed.loop] : []), [ed.loop]);
   const playheadTick = ed.doc ? ed.doc.tempoMap.secondsToTick(clock.time) : 0;
   const mapColors = useMemo(() => [...DRUM_COLORS, KICK_COLOR], []);
 
@@ -46,7 +47,7 @@ export function DrumEditTimeline({ project, ed, highwayRef, active }) {
           on: ed.loopOn,
           onClick: ed.toggleLoop,
           disabled: !ed.canLoop,
-          title: ed.selectedHits.length ? t("Loop the bars you picked (L)") : t("Loop the section the playhead is in (L)"),
+          title: ed.loopMarks.length ? t("Loop the marked bars (L)") : ed.selectedHits.length ? t("Loop the bars you picked (L)") : t("Loop the section the playhead is in (L)"),
           label: t("Loop"),
         }}
         time={clock.time}
@@ -58,8 +59,8 @@ export function DrumEditTimeline({ project, ed, highwayRef, active }) {
             sections={ed.sections}
             regions={[]}
             pending={null}
-            loops={loops}
-            activeLoop={0}
+            loops={ed.loops}
+            activeLoop={loopMarkIndexAt(ed.loops, playheadTick)}
             view={ed.view}
             playheadTick={playheadTick}
             endTick={ed.songEndTick}
@@ -97,13 +98,15 @@ function DrumHelp() {
       <dl className="insp-keys">
         <dt>{t("Click a section")}</dt><dd>{t("Jump to it")}</dd>
         <dt>{t("Click or drag the timeline")}</dt><dd>{t("Move the playhead")}</dd>
+        <dt>{t("Drag the ruler")}</dt><dd>{t("Mark bars to loop")}</dd>
+        <dt>{t("Right-drag the ruler")}</dt><dd>{t("Unmark bars")}</dd>
         <dt>{t("Click empty space")}</dt><dd>{t("Add a hit")}</dd>
         <dt><Kbd>Alt</Kbd> + {t("click")}</dt><dd>{t("Add the other kind")}</dd>
         <dt>{t("Drag")}</dt><dd>{t("Select hits")}</dd>
         <dt><Kbd>Shift</Kbd> + {t("click")}</dt><dd>{t("Add to the selection")}</dd>
         <dt>{t("Drag a hit")}</dt><dd>{t("Move it")}</dd>
         <dt>{t("Double-click a hit")}</dt><dd>{t("Tom or cymbal, 1x or 2x kick")}</dd>
-        <dt>{t("Drag a strip")}</dt><dd>{t("Star power, fill or solo")}</dd>
+        <dt>{t("Drag a strip")}</dt><dd>{t("Star power, fill, roll, swell or solo")}</dd>
         <dt>{t("Right-click")}</dt><dd>{t("Delete")}</dd>
         <dt>{t("Wheel")}</dt><dd>{t("Scroll the roll")}</dd>
         <dt><Kbd>Ctrl</Kbd> + {t("wheel")}</dt><dd>{t("Zoom")}</dd>
@@ -122,7 +125,10 @@ function DrumHelp() {
         <dt><Kbd>{t("Space")}</Kbd></dt><dd>{t("Play / pause")}</dd>
         <dt><Kbd>[</Kbd> <Kbd>]</Kbd></dt><dd>{t("Previous / next section")}</dd>
         <dt><Kbd>L</Kbd></dt><dd>{t("Loop")}</dd>
-        <dt><Kbd>C</Kbd> <Kbd>K</Kbd> <Kbd>S</Kbd> <Kbd>F</Kbd> <Kbd>Q</Kbd></dt><dd>{t("Cymbal, 2x kick, star power, fill, snap")}</dd>
+        <dt><Kbd>C</Kbd> <Kbd>K</Kbd></dt><dd>{t("Cymbal, 2x kick")}</dd>
+        <dt><Kbd>N</Kbd> <Kbd>G</Kbd> <Kbd>A</Kbd></dt><dd>{t("Normal, ghost note, accent")}</dd>
+        <dt><Kbd>S</Kbd> <Kbd>F</Kbd> <Kbd>R</Kbd> <Kbd>W</Kbd></dt><dd>{t("Star power, fill, roll, swell")}</dd>
+        <dt><Kbd>Q</Kbd></dt><dd>{t("Snap to the grid")}</dd>
         <dt><Kbd>{t("Del")}</Kbd></dt><dd>{t("Delete hits")}</dd>
         <dt><Kbd>Ctrl</Kbd> <Kbd>Z</Kbd></dt><dd>{t("Undo")}</dd>
         <dt><Kbd>Esc</Kbd></dt><dd>{t("Clear the selection")}</dd>
@@ -148,11 +154,28 @@ function KickMark() {
   );
 }
 
+function RollMark() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M3 4.5v7M6.5 3.5v9M10 3.5v9M13 4.5v7" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+    </svg>
+  );
+}
+function SwellMark() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M1.5 7.2 14.5 3.5v9L1.5 8.8Z" fill="currentColor" />
+    </svg>
+  );
+}
+
 const TOOLS = [
   { id: "cymbal", label: msg("Cymbal"), key: "C", icon: CymbalMark, tone: "cymbal" },
   { id: "double", label: msg("2x kick"), key: "K", icon: KickMark, tone: "kick" },
   { id: "starPower", label: msg("Star power"), key: "S", icon: I.starOutline, tone: "sp" },
   { id: "fills", label: msg("Drum fill"), key: "F", icon: I.bolt, tone: "fill" },
+  { id: "rolls", label: msg("Roll"), key: "R", icon: RollMark, tone: "roll" },
+  { id: "swells", label: msg("Swell"), key: "W", icon: SwellMark, tone: "swell" },
   { id: "solo", label: msg("Solo"), icon: I.spark, tone: "solo" },
   { id: "quantize", label: msg("Snap to grid"), key: "Q", icon: I.grid },
 ];
@@ -162,8 +185,22 @@ const TOOL_TIPS = {
   double: msg("Make the kicks 2x kicks, or single again"),
   starPower: msg("Star power over these hits"),
   fills: msg("A drum fill over these hits"),
+  rolls: msg("A roll over these hits, on one pad"),
+  swells: msg("A swell over these hits, across two pads"),
   solo: msg("A solo over these hits"),
   quantize: msg("Move these hits onto the grid"),
+};
+
+// A pad hit's volume, one of three: the segments of the rail's Volume control.
+const DYNAMIC_SEGMENTS = [
+  { id: "normal", label: msg("Normal"), key: "N" },
+  { id: "ghost", label: msg("Ghost"), key: "G" },
+  { id: "accent", label: msg("Accent"), key: "A" },
+];
+const DYNAMIC_TIPS = {
+  normal: msg("Make the pad hits normal"),
+  ghost: msg("Make the pad hits ghost notes, played softly"),
+  accent: msg("Make the pad hits accents, played hard"),
 };
 
 export function DrumEditRail({ project, ed }) {
@@ -216,6 +253,26 @@ export function DrumEditRail({ project, ed }) {
           >
             <I.trash /> {t("Delete")}
           </button>
+        </div>
+        <div className="insp-knob">
+          <span>{t("Volume")}</span>
+          <div className="segmented drum-volume" role="radiogroup" aria-label={t("Volume")}>
+            {DYNAMIC_SEGMENTS.map((segment) => {
+              const state = ed.toolState(segment.id);
+              return (
+                <button
+                  key={segment.id}
+                  role="radio"
+                  className={state.on ? "active" : ""}
+                  aria-checked={state.on}
+                  onClick={needsSelection(state.ok, () => ed.tool(segment.id))}
+                  title={`${t(DYNAMIC_TIPS[segment.id])} (${segment.key})`}
+                >
+                  {t(segment.label)}
+                </button>
+              );
+            })}
+          </div>
         </div>
         <div className="insp-knob">
           <span>{t("Grid")}</span>

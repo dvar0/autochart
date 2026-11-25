@@ -12,7 +12,7 @@ import { createHighwayRenderer, replaceHighwayRenderer } from "./createHighwayRe
 import { computeBeatGrid } from "./beatGrid.js";
 import { t } from "../i18n/index.js";
 import HighwayBackground from "./HighwayBackground.jsx";
-import { annotateNotes, markStarNotes, resolveStarPhrases } from "./noteFlags.js";
+import { annotateNotes, markFillNotes, markStarNotes, resolveStarPhrases } from "./noteFlags.js";
 import { hasElectronLibrary } from "../services/runtimeBridge.js";
 import { stemStyleFor, useStemStyles } from "./stemStyle.js";
 import { highwayClassic, highwayTilt, useHighwaySettings } from "./HighwaySettingsMenu.jsx";
@@ -32,6 +32,7 @@ function cloneRenderableNotes(track, starPhrases) {
   }));
   // HOPOs and taps are guitar's; drums keep their notes as charted.
   if (track?.instrument !== "drums") annotateNotes(notes, track?.song?.resolution || 192);
+  else markFillNotes(notes, track?.fills || []);
   markStarNotes(notes, starPhrases || []);
   return notes;
 }
@@ -83,6 +84,8 @@ function prepareRenderState(chart, canvas, index) {
   renderer.setBeatTimes(beatTimes, grid.strengths);
   renderer.setStarPhrases(starPhrases);
   renderer.setSoloPhrases(chart.track.solos || []);
+  renderer.setDrumRolls(chart.track.instrument === "drums" ? chart.track.rolls : null);
+  renderer.setDrumFills(chart.track.instrument === "drums" ? chart.track.fills : null);
   renderer.resize();
   return {
     ...chart,

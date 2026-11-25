@@ -73,9 +73,14 @@ export function resolveNoteTimes(notes, tempoMap) {
 
 // Convenience: parse + resolve in one step for a given difficulty.
 // Returns notes with absolute `time`/`endTime` plus the tempo map and song meta.
+// A chart with no guitar part at all (its drums or bass brought the song in)
+// plays as an empty guitar track, so the stage keeps the song's tempo map and
+// sections and Generate can make a guitar chart for it.
 export function buildPlayableTrack(chart, difficulty = "expert") {
   const tempoMap = buildTempoMap(chart.sync, chart.song.resolution);
-  const track = chart.tracks[difficulty];
+  const track = Object.keys(chart.tracks).length
+    ? chart.tracks[difficulty] || null
+    : { notes: [], starPower: [], solos: [] };
   if (!track) {
     const available = Object.keys(chart.tracks);
     throw new Error(
@@ -123,9 +128,34 @@ function fretTrack(chart, track, tempoMap) {
   };
 }
 
+// The lanes a roll or a swell runs over: its outer lanes, the outermost pads
+// hit from its first tick to its last (a lane phrase holds its end tick).
+// null when it holds no hit, so there is nothing to show it under.
+function rollLanes(notes, roll) {
+  const end = roll.tick + roll.length;
+  let lo = 0;
+  let hi = notes.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (notes[mid].tick < roll.tick) lo = mid + 1;
+    else hi = mid;
+  }
+  let from = Infinity;
+  let to = -Infinity;
+  for (let i = lo; i < notes.length && notes[i].tick <= end; i++) {
+    for (const lane of notes[i].frets) {
+      if (lane < from) from = lane;
+      if (lane > to) to = lane;
+    }
+  }
+  return to < 0 ? null : [from, to];
+}
+
 // The same for a drum difficulty: notes carry pads (`frets`, lanes 0-3 red to
-// green), `cymbals` and `kick`, and the track says it's drums so the highway
-// draws four lanes and a kick bar.
+// green), `cymbals`, `kick` and `dynamics` (a lane's "ghost" or "accent"),
+// and the track says it's drums so the highway draws four lanes and a kick
+// bar. `fills` and `rolls` are in seconds; a roll or swell also names the
+// lanes it runs over.
 export function buildPlayableDrumTrack(chart, difficulty = "expert") {
   const tempoMap = buildTempoMap(chart.sync, chart.song.resolution);
   const track = chart.drumTracks?.[difficulty];
@@ -143,6 +173,12 @@ export function buildPlayableDrumTrack(chart, difficulty = "expert") {
     fills: (track.fills || []).map((fill) => ({
       start: tempoMap.tickToSeconds(fill.tick),
       end: tempoMap.tickToSeconds(fill.tick + fill.length),
+    })),
+    rolls: (track.rolls || []).map((roll) => ({
+      start: tempoMap.tickToSeconds(roll.tick),
+      end: tempoMap.tickToSeconds(roll.tick + roll.length),
+      kind: roll.kind,
+      lanes: rollLanes(track.notes, roll),
     })),
     events: chart.events,
     solos: (track.solos || []).map((solo) => ({

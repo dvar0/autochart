@@ -15,7 +15,7 @@ import { createGraphSession, createRawSession, tensor, runSession, loadTables, s
 import { kvCacheGatherGraph } from "./kvCacheGatherGraph.mjs";
 import { PAD_TOKEN, BOS_TOKEN, EOS_TOKEN, POS_BASE, NOTE_BASE, OPEN_TOKEN } from "./chartEventStream.mjs";
 import { joinStream, mergeLanes, barSpans, noteContent, roundHalfEven, splitBeatStream } from "./beatLanes.mjs";
-import { DRUM_INSTRUMENT, isDrumNoteLevel } from "./drumTokens.mjs";
+import { DRUM_INSTRUMENT, drumNoteLevelFor } from "./drumTokens.mjs";
 import { disposeGpuTensor } from "./transcribe.mjs";
 
 export const BEAT_DIFFUSION_FORMAT = "beat_diffusion_v1";
@@ -275,9 +275,10 @@ export class BeatDiffusionDecoder {
     this.maxLaneTokens = Number(config.maxLaneTokens);
     this.vocab = Number(config.vocabSize);
     this.structureLane = config.structureLane !== false;
-    // which tokens the repeats check counts as a bar's notes
-    // (vocals: every POS and vocal token, as for drums)
-    this.isNoteLevel = config.instrument === DRUM_INSTRUMENT ? isDrumNoteLevel
+    // which tokens the repeats check counts as a bar's notes (vocals: every
+    // POS and vocal token, as for drums; the drum token format decides which
+    // of its tokens a beat holds)
+    this.isNoteLevel = config.instrument === DRUM_INSTRUMENT ? drumNoteLevelFor(config.tokenFormat)
       : config.instrument === "vocals" ? (t) => t >= POS_BASE && t < this.vocab : undefined;
     // the drum model's head graph has no lane input
     const headInputs = this.s.head.inputNames;

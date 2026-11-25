@@ -18,6 +18,7 @@ import {
   DEFAULT_GUIDANCE_SCALE,
   DEFAULT_TRANSCRIBER_SETTINGS,
   DESCRIPTOR_KNOB_MAX,
+  DRUM_FLAG_NAMES,
   MD_TIMING_DETECTOR,
   NPS_MAX,
   NPS_MIN,
@@ -27,6 +28,7 @@ import {
   numberValue,
   plainObject,
   resolveDescriptorKnob,
+  resolveDrumFlag,
   resolveNps,
 } from "../../engine/lib/transcriberSettings.mjs";
 
@@ -50,6 +52,14 @@ export const DESCRIPTOR_KNOBS = [
   { id: "technique", key: "knobTechnique", name: msg("Technique"), short: msg("Tech"), hint: msg("hopos and taps"), compact: "Tq", ends: [msg("plain"), msg("taps")] },
   { id: "movement", key: "knobMovement", name: msg("Movement"), short: msg("Move"), hint: msg("fret travel"), compact: "Mv", ends: [msg("narrow"), msg("wide")] },
   { id: "repetition", key: "knobRepetition", name: msg("Repetition"), short: msg("Repeat"), hint: msg("riff reuse"), compact: "Rp", ends: [msg("varied"), msg("repeats")] },
+];
+
+// The drum model's prompt flags, in the order the rail shows them: the
+// control's key, its label, and how a take's name says each fixed state.
+export const DRUM_FLAG_FIELDS = [
+  { name: "dyn", key: "flagDyn", label: msg("Ghost notes & accents"), on: msg("Ghost notes on"), off: msg("No ghost notes"), compact: { on: "Dyn", off: "NoDyn" } },
+  { name: "fill", key: "flagFill", label: msg("Fills"), on: msg("Fills on"), off: msg("No fills"), compact: { on: "Fill", off: "NoFill" } },
+  { name: "roll", key: "flagRoll", label: msg("Rolls & swells"), on: msg("Rolls on"), off: msg("No rolls"), compact: { on: "Roll", off: "NoRoll" } },
 ];
 
 // Knobs the six-stem models have: v1's Technique split into HOPOs and taps.
@@ -78,6 +88,21 @@ export function descriptorKnobsForGenerator(generator = null) {
 
 export function generatorHasNps(generator = null) {
   return Boolean(generator?.capabilities?.npsKnob);
+}
+
+// A drum model that reads its prompt flags (capabilities.drumFlags lists
+// dyn, fill and roll): the console then shows the three Off/On/Auto settings.
+export function generatorHasDrumFlags(generator = null) {
+  const flags = generator?.capabilities?.drumFlags;
+  return Array.isArray(flags) && DRUM_FLAG_NAMES.every((name) => flags.includes(name));
+}
+
+// The drum prompt flags as the controls hold them: one string per flag, each
+// off / on / auto.
+export function drumFlagControls(controls = {}) {
+  const out = {};
+  for (const name of DRUM_FLAG_NAMES) out[name] = resolveDrumFlag(controls[`flag${name[0].toUpperCase()}${name.slice(1)}`]);
+  return out;
 }
 
 // A chart's average NPS as chart sites count it: note groups (a chord is one)
@@ -229,6 +254,9 @@ export const DEFAULT_GENERATION_CONTROLS = {
   knobHopos: "auto",
   knobTaps: "auto",
   nps: "auto",
+  flagDyn: "auto",
+  flagFill: "auto",
+  flagRoll: "auto",
   beatFinder: "auto",
   guidanceScale: "2",
   solos: true,
@@ -374,6 +402,9 @@ export function controlsFromSavedGeneration(
     ),
     seedMode: controls.seedMode === "fixed" || seed != null ? "fixed" : "random",
     seed: seed == null ? "" : String(seed),
+    flagDyn: drumFlagControlFromSaved(controls, resolved, "dyn"),
+    flagFill: drumFlagControlFromSaved(controls, resolved, "fill"),
+    flagRoll: drumFlagControlFromSaved(controls, resolved, "roll"),
     knobSpeed: savedKnobControl(savedKnobs.speed, controls.knobSpeed),
     knobChords: savedKnobControl(savedKnobs.chords, controls.knobChords),
     knobTechnique: savedKnobControl(savedKnobs.technique, controls.knobTechnique),
@@ -437,9 +468,19 @@ export function resolveGenerationSettings(controls = DEFAULT_GENERATION_CONTROLS
     knobsActive,
     nps,
     guidanceScale,
+    // Only drum models that read prompt flags (capabilities.drumFlags) get these.
+    ...(generatorHasDrumFlags(generator) ? { drumFlags: drumFlagControls(controls) } : {}),
     // Only models that mark solos (capabilities.structureMarkers) get these.
     ...resolveSoloSettings(controls, generator),
   };
+}
+
+// A saved run's drum flag control ("auto" unless it stored one), from its
+// resolved drumFlags map or the flat control keys.
+function drumFlagControlFromSaved(controls, resolved, name) {
+  const key = `flag${name[0].toUpperCase()}${name.slice(1)}`;
+  const fromMap = plainObject(resolved.drumFlags)[name] ?? plainObject(controls.drumFlags)[name];
+  return resolveDrumFlag(fromMap ?? controls[key]);
 }
 
 function resolveSoloSettings(controls, generator) {
@@ -481,6 +522,7 @@ export function isGenerationModified(
     seed !== defaultSeed ||
     resolved.knobsActive ||
     resolved.nps != null ||
+    resolved.drumFlags && DRUM_FLAG_NAMES.some((name) => resolved.drumFlags[name] !== "auto") ||
     resolved.solos === false ||
     resolved.forceSolo === true
   );
@@ -512,6 +554,7 @@ export function buildGenerationSettings({
         seed: resolved.seed,
         knobs: resolved.knobs,
         ...(generatorHasNps(generator) ? { nps: resolved.nps } : {}),
+        ...(resolved.drumFlags ? { drumFlags: resolved.drumFlags } : {}),
         guidanceScale: resolved.guidanceScale,
         ...(resolved.solos != null ? { solos: resolved.solos, forceSolo: resolved.forceSolo } : {}),
       },
@@ -575,6 +618,11 @@ function generationDisplayParts(generation, { compact = false } = {}) {
   const npsTarget = resolveNps(controls.nps ?? resolved.nps);
   if (npsTarget != null) {
     parts.push(compact ? `NPS${formatNps(npsTarget)}` : t("{value} notes per second", { value: formatNps(npsTarget) }));
+  }
+  const drumFlags = plainObject(resolved.drumFlags ?? controls.drumFlags);
+  for (const field of DRUM_FLAG_FIELDS) {
+    const state = drumFlags[field.name];
+    if (state === "on" || state === "off") parts.push(compact ? field.compact[state] : t(field[state]));
   }
   const knobsActiveHere = ALL_DESCRIPTOR_KNOBS.some((knob) => knobValues[knob.id] != null) || npsTarget != null;
   const knobGuidance =

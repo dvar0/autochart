@@ -1,6 +1,8 @@
 import {
   descriptorKnobsForGenerator,
+  DRUM_FLAG_FIELDS,
   formatNps,
+  generatorHasDrumFlags,
   generatorHasNps,
   generatorMarksSolos,
   GENERATION_DIFFICULTIES,
@@ -85,6 +87,44 @@ function NpsField({ generator, value, difficulty, disabled, onChange }) {
   );
 }
 
+// The drum model's prompt flags: whether the generated part marks ghost notes
+// and accents, fills, and rolls and swells. Each is Off / On / Auto (the model
+// decides), like the notes-per-second target. Only a drums model that reads
+// them (capabilities.drumFlags) shows these.
+function DrumFlagField({ values, disabled, onChange }) {
+  return (
+    <div className="variant-field generation-field flag-field" role="group" aria-label={t("Drum marks")}>
+      <div className="field-line">
+        <label>{t("Drum marks")}</label>
+      </div>
+      {DRUM_FLAG_FIELDS.map((field) => {
+        const value = values[field.key] ?? "auto";
+        const label = t(field.label);
+        return (
+          <div className="flag-row" key={field.key}>
+            <span>{label}</span>
+            <div className="segmented" role="radiogroup" aria-label={label}>
+              {["off", "on", "auto"].map((state) => (
+                <button
+                  key={state}
+                  type="button"
+                  role="radio"
+                  className={value === state ? "active" : ""}
+                  aria-checked={value === state}
+                  onClick={() => onChange(field.key, state)}
+                  disabled={disabled}
+                >
+                  {t(state === "off" ? "Off" : state === "on" ? "On" : "Auto")}
+                </button>
+              ))}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 // The right rail: what to make (model, difficulty), how loose (sampling, style,
 // seed), lead-in, then a one-line summary of everything else, which lives in
 // the More settings sheet. Generations and final assembly live in the takes
@@ -92,9 +132,10 @@ function NpsField({ generator, value, difficulty, disabled, onChange }) {
 // model and shows only what that model reads: lead-in always, sampling and
 // seed unless the model writes its one best guess (capabilities.sampling
 // false), difficulty when it has a choice, style and NPS where it has them
-// (bass does, drums and vocals don't). Vocals add the song's lyrics and their
-// language. Guitar keeps one fixed layout, since
-// its models switch in place: a setting one lacks is disabled there.
+// (bass does, drums and vocals don't), and the drum prompt flags where the
+// model reads them. Vocals add the song's lyrics and their language. Guitar
+// keeps one fixed layout, since its models switch in place: a setting one
+// lacks is disabled there.
 export default function Console({ project, parts = null }) {
   const onPart = Boolean(parts && !parts.isGuitar);
   const part = onPart ? parts.part : "guitar";
@@ -154,8 +195,10 @@ export default function Console({ project, parts = null }) {
   const showDifficulty = !onPart || visibleDifficulties.length > 1;
   const showStyle = !onPart || hasKnobs;
   const showNps = !onPart || generatorHasNps(selectedGenerator);
+  const showDrumFlags = onPart && part === "drums" && generatorHasDrumFlags(selectedGenerator);
   const showSampling = !onPart || selectedGenerator?.capabilities?.sampling !== false;
   const generatorChoices = selectableGenerators || [];
+  const partChoices = onPart ? project.partGeneratorChoicesFor?.(part) || [] : [];
   const changed = changedSettingsSummary(project);
   // The browser version downloads a model the first time it runs; Generate
   // says so, with the size, until it's in the browser.
@@ -219,7 +262,24 @@ export default function Console({ project, parts = null }) {
             <div className="model-plate">
               <div className="model-plate-top">
                 {onPart ? (
-                  <div className="model-plate-name">{partGenerator?.label || noPartModel}</div>
+                  partChoices.length > 1 ? (
+                    <label className="model-plate-picker">
+                      <select
+                        className="model-plate-name"
+                        value={partGenerator?.id || ""}
+                        onChange={(e) => project.selectPartGenerator(part, e.target.value)}
+                        disabled={busy}
+                        aria-label={t("{part} model", { part: t(partText.label) })}
+                      >
+                        {partChoices.map((generator) => (
+                          <option key={generator.id} value={generator.id}>{generator.label}</option>
+                        ))}
+                      </select>
+                      <I.chev />
+                    </label>
+                  ) : (
+                    <div className="model-plate-name">{partGenerator?.label || noPartModel}</div>
+                  )
                 ) : generatorChoices.length > 1 ? (
                   <label className="model-plate-picker">
                     <select
@@ -341,6 +401,14 @@ export default function Console({ project, parts = null }) {
                 difficulty={generationControls.difficulty}
                 disabled={busy}
                 onChange={(value) => updateGenerationControl("nps", value)}
+              />
+            )}
+
+            {showDrumFlags && (
+              <DrumFlagField
+                values={generationControls}
+                disabled={busy}
+                onChange={(key, value) => updateGenerationControl(key, value)}
               />
             )}
 

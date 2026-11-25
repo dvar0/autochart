@@ -14,6 +14,31 @@ export const ON_LINE = 0.0005;
 // How strongly a note to be added (the pointer's preview) shows.
 export const GHOST_ALPHA = 0.38;
 
+// How a ghost and an accent draw, the same on both renderers and in the Edit
+// roll. A ghost is smaller and hushed (no silver, no gloss: a plain dull
+// pad); an accent is larger and lit, with a bright chevron on its face, the
+// mark a score puts over a stressed note.
+export const GHOST_NOTE = Object.freeze({ scale: 0.74, alpha: 0.94 });
+export const ACCENT_NOTE = Object.freeze({ scale: 1.12 });
+
+// A drum fill's color, the same as its strip in the Edit tab: a hot pink,
+// apart from the pads' colors, star power's white and cyan, the solo violet
+// and the lavender ring of a picked hit.
+export const FILL_RGB = Object.freeze([1, 0.373, 0.635]);
+export const FILL_CSS = (alpha) => `rgba(255, 95, 162, ${alpha})`;
+
+// A pad hit's dynamic, "ghost" or "accent", or null for a normal hit. A
+// track's notes keep each lane's in `dynamics` (parseChart); a play session's
+// notes keep it on each pad (lib/play/session.js), where a normal hit is
+// "neutral".
+export function drumDynamic(note, lane) {
+  if (note.dynamics) return note.dynamics[lane] ?? null;
+  for (const pad of note.pads || []) {
+    if (pad.lane === lane) return pad.dynamic === "ghost" || pad.dynamic === "accent" ? pad.dynamic : null;
+  }
+  return null;
+}
+
 const keyOf = (time, lane) => `${Math.round(time * 1000)}:${lane}`;
 
 // [{ time, lane }] (a lane number, "kick" or "open") into a lookup, or null for none.

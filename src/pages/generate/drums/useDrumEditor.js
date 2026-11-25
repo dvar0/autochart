@@ -10,14 +10,16 @@ import {
   removeHits,
   setCymbal,
   setDouble,
+  setDynamic,
   toggleRange,
   writeDrumDoc,
 } from "../../../lib/chart/drumEdit.js";
-import { FINAL_SLOT_ORDER, getVersionDifficulty } from "../../../services/finalChart.js";
+import { pickPartTake } from "../partTakes.js";
 import { parseChart } from "../../../lib/chart/parseChart.js";
 import { snapTicks } from "../edit/chartEditor.js";
 import useStagePlacing from "../useStagePlacing.js";
-import { barEndTick, barIndexAt, buildBarGrid, sectionsFromDoc } from "../edit/editRegions.js";
+import { barEndTick, barIndexAt, buildBarGrid, loopSpanAt, sectionsFromDoc } from "../edit/editRegions.js";
+import { loopMarkIndexAt } from "../edit/rollFrame.js";
 import { pushHistory, travelHistory } from "../edit/editFrame.jsx";
 
 const SECTION_EVENT = /^section\s/i;
@@ -40,28 +42,21 @@ export const laneOfRow = (row) => DRUM_ROWS[Math.max(0, Math.min(4, row))];
 // Only yellow, blue and green pads have a cymbal.
 export const canCymbal = (lane) => typeof lane === "number" && lane >= 1;
 
-// A strip's blocks in one shape: star power and fills are stored with a
-// length, solos with an end.
+// A strip's blocks in one shape: star power, fills, rolls and swells are
+// stored with a length, solos with an end.
 export function rangesOf(doc) {
   const out = [];
-  for (const range of doc?.starPower || []) out.push({ id: range.id, kind: "starPower", start: range.tick, end: range.tick + range.length });
-  for (const range of doc?.fills || []) out.push({ id: range.id, kind: "fills", start: range.tick, end: range.tick + range.length });
+  for (const kind of ["starPower", "fills", "rolls", "swells"]) {
+    for (const range of doc?.[kind] || []) out.push({ id: range.id, kind, start: range.tick, end: range.tick + range.length });
+  }
   for (const range of doc?.solos || []) out.push({ id: range.id, kind: "solos", start: range.tick, end: range.endTick });
   return out;
 }
 
 // The kinds toggleRange (and the rail) know ranges by.
-export const RANGE_KINDS = Object.freeze({ starPower: "starPower", fills: "fills", solo: "solos" });
-
-// The drum take on the Edit tab for the difficulty being edited: the same
-// pick the page makes for the stage.
-function pickTake(drums, fallbackDifficulty) {
-  const take = drums.takes.find((item) => item.id === drums.selectedId) || null;
-  const difficulty = take
-    ? FINAL_SLOT_ORDER.find((name) => drums.slots[name] === take.id) || getVersionDifficulty(take)
-    : fallbackDifficulty;
-  return { take, difficulty };
-}
+export const RANGE_KINDS = Object.freeze({ starPower: "starPower", fills: "fills", rolls: "rolls", swells: "swells", solo: "solos" });
+// What a hit can be besides normal: a ghost note or an accent. Pads only.
+export const DYNAMICS = Object.freeze(["normal", "ghost", "accent"]);
 
 // The drums Edit tab: the take's hits, edited a step at a time with undo.
 // Every change is written back into the take's chart and saved at once (the
@@ -69,7 +64,7 @@ function pickTake(drums, fallbackDifficulty) {
 // shows what's here.
 export default function useDrumEditor(project, parts, highwayRef, active) {
   const drums = parts.drums;
-  const { take, difficulty } = pickTake(drums, parts.editDifficulty);
+  const { take, difficulty } = pickPartTake(drums, parts.editDifficulty);
   // Drums have no Inpaint; the tab is only "regen" for the frame before the
   // part switch moves it to Edit.
   const editable = project.workTab !== "regen";
@@ -79,6 +74,8 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
   const [selected, setSelected] = useState([]);
   const [loopOn, setLoopOn] = useState(false);
   const [loopAnchor, setLoopAnchor] = useState(null);
+  // The loop mark: a span of bars dragged on the roll's ruler.
+  const [loopMarks, setLoopMarksState] = useState([]);
   const [helpOpen, setHelpOpen] = useState(false);
   const [view, setView] = useState(null);
   const rollApiRef = useRef(null);
@@ -105,6 +102,7 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     setSession(fresh);
     setSelected([]);
     setLoopOn(false);
+    setLoopMarksState([]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionKey]);
 
@@ -162,7 +160,7 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
   }, [doc, ownEvents, guitarEvents, importedEvents, songEndTick, bars]);
 
   // ── editing ─────────────────────────────────────────────────────────
-  const saveDrums = drums.saveDrums;
+  const saveChart = drums.saveChart;
   // One step: run `op` on the doc; a change goes in the history and is saved.
   const apply = useCallback((op) => {
     const state = sessionRef.current;
@@ -180,7 +178,7 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     }
     if (!next || next === state.doc) return false;
     const text = writeDrumDoc(state.text, difficulty, next);
-    const id = saveDrums(source, text);
+    const id = saveChart(source, text, difficulty);
     const updated = pushHistory(state, next, `${id || source.id}:${difficulty}`);
     sessionRef.current = updated;
     setSession(updated);
@@ -188,7 +186,7 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     const alive = new Set(next.hits.map((hit) => hit.id));
     setSelected((ids) => (ids.every((hitId) => alive.has(hitId)) ? ids : ids.filter((hitId) => alive.has(hitId))));
     return true;
-  }, [difficulty, editable, saveDrums]);
+  }, [difficulty, editable, saveChart]);
 
   const travel = useCallback((back) => {
     const state = sessionRef.current;
@@ -196,13 +194,13 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     const from = back ? state.past : state.future;
     if (!from.length || !source || state.key !== `${source.id}:${difficulty}`) return;
     const target = from[from.length - 1];
-    const id = saveDrums(source, writeDrumDoc(state.text, difficulty, target));
+    const id = saveChart(source, writeDrumDoc(state.text, difficulty, target), difficulty);
     const updated = travelHistory(state, back, `${id || source.id}:${difficulty}`);
     sessionRef.current = updated;
     setSession(updated);
     const alive = new Set(target.hits.map((hit) => hit.id));
     setSelected((ids) => ids.filter((hitId) => alive.has(hitId)));
-  }, [difficulty, saveDrums]);
+  }, [difficulty, saveChart]);
 
   const snapStep = useCallback(() => snapTicks(resolution, snap), [resolution, snap]);
   // A tick pulled onto the grid ("Free" keeps it).
@@ -286,6 +284,10 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
       const kicks = selectedHits.filter((hit) => hit.lane === "kick");
       return { ok: kicks.length > 0, on: kicks.length > 0 && kicks.every((hit) => hit.double) };
     }
+    if (DYNAMICS.includes(id)) {
+      const pads = selectedHits.filter((hit) => hit.lane !== "kick");
+      return { ok: pads.length > 0, on: pads.length > 0 && pads.every((hit) => (hit.dynamic || "normal") === id) };
+    }
     const kind = RANGE_KINDS[id];
     if (kind) return { ok: true, on: selectedHits.every((hit) => inRange(hit, kind)) };
     return { ok: true, on: false };
@@ -302,6 +304,11 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     if (id === "double") {
       const kicks = selectedHits.filter((hit) => hit.lane === "kick").map((hit) => hit.id);
       return apply((d) => setDouble(d, kicks, !state.on));
+    }
+    if (DYNAMICS.includes(id)) {
+      const pads = selectedHits.filter((hit) => hit.lane !== "kick").map((hit) => hit.id);
+      // Off makes the hits normal, whichever mark they had.
+      return apply((d) => (id === "normal" ? setDynamic(d, pads, "ghost", false) : setDynamic(d, pads, id)));
     }
     if (id === "quantize") return apply((d) => quantize(d, ids, snapStep() || Math.round(resolution / 4)));
     if (id === "delete") return remove(ids);
@@ -363,22 +370,25 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     focusTick(target);
   }, [doc, sections, tickAtTime, highwayRef, resolution, focusTick]);
 
-  // The loop: the picked hits' bars (a bar of run-in and run-out), else the
-  // section or the four bars the playhead was in when Loop was pressed.
-  const loop = useMemo(() => {
-    if (!loopOn || !bars.length) return null;
+  // The loops: each marked span played exactly, else the picked hits' bars (a
+  // bar of run-in and run-out), else the section or the four bars the
+  // playhead was in when Loop was pressed. The one that plays is the span
+  // the playhead is in.
+  const loops = useMemo(() => {
+    if (!loopOn || !bars.length) return [];
+    if (loopMarks.length) return loopMarks;
     if (selectedHits.length) {
       const first = barIndexAt(bars, selectedHits[0].tick);
       const last = barIndexAt(bars, selectedHits[selectedHits.length - 1].tick);
-      return {
+      return [{
         startTick: bars[Math.max(0, first - 1)],
         endTick: barEndTick(bars, Math.min(bars.length - 1, last + 1)),
-      };
+      }];
     }
-    return loopAnchor;
-  }, [loopOn, bars, selectedHits, loopAnchor]);
-  const loopRef = useRef(null);
-  loopRef.current = loop;
+    return loopAnchor ? [loopAnchor] : [];
+  }, [loopOn, bars, loopMarks, selectedHits, loopAnchor]);
+  const loopsRef = useRef([]);
+  loopsRef.current = loops;
   useEffect(() => {
     if (!active || !loopOn || !doc) return undefined;
     let raf = 0;
@@ -387,10 +397,11 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
       raf = requestAnimationFrame(step);
       const h = highwayRef.current;
       const time = h?.getTime?.() ?? 0;
-      const span = loopRef.current;
       const prev = before;
       before = time;
-      if (!span || !h?.isPlaying?.() || prev == null) return;
+      if (!loopsRef.current.length || !h?.isPlaying?.() || prev == null) return;
+      const span = loopsRef.current[loopMarkIndexAt(loopsRef.current, doc.tempoMap.secondsToTick(prev))];
+      if (!span) return;
       const end = doc.tempoMap.tickToSeconds(span.endTick);
       if (prev < end && time >= end && time - prev < 0.75) {
         before = null;
@@ -401,12 +412,33 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     return () => cancelAnimationFrame(raf);
   }, [active, loopOn, doc, highwayRef]);
   const canLoop = Boolean(doc && bars.length);
+  // Spans dragged on the ruler become the mark; Loop comes on with fresh
+  // bars, and while it loops a playhead outside them goes to the span that
+  // plays. An empty list clears the mark and turns Loop off with it.
+  const setLoopMarks = useCallback((spans, turnOn = false) => {
+    if (!spans.length) {
+      setLoopMarksState([]);
+      setLoopOn(false);
+      return;
+    }
+    setLoopMarksState(spans);
+    if (turnOn) setLoopOn(true);
+    if (!(turnOn || loopOn)) return;
+    const now = tickAtTime(highwayRef.current?.getTime?.() ?? 0);
+    if (loopMarkIndexAt(spans, now) < 0) seek(seconds(loopSpanAt(spans, now).startTick));
+  }, [highwayRef, tickAtTime, seconds, seek, loopOn]);
   const toggleLoop = useCallback(() => {
     if (loopOn) {
       setLoopOn(false);
       return;
     }
     if (!canLoop) return;
+    if (loopMarks.length) {
+      setLoopOn(true);
+      const now = tickAtTime(highwayRef.current?.getTime?.() ?? 0);
+      if (loopMarkIndexAt(loopMarks, now) < 0) seek(seconds(loopSpanAt(loopMarks, now).startTick));
+      return;
+    }
     const tick = tickAtTime(highwayRef.current?.getTime?.() ?? 0);
     const section = sections.find((item) => tick >= item.startTick && tick < item.endTick);
     const index = barIndexAt(bars, tick);
@@ -420,7 +452,7 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
       const now = highwayRef.current?.getTime?.() ?? 0;
       if (now < seconds(anchor.startTick) || now > seconds(anchor.endTick)) seek(seconds(anchor.startTick));
     }
-  }, [loopOn, canLoop, tickAtTime, highwayRef, sections, bars, selectedHits.length, seconds, seek]);
+  }, [loopOn, canLoop, loopMarks, tickAtTime, highwayRef, sections, bars, selectedHits.length, seconds, seek]);
 
   // ── the stage edits too ─────────────────────────────────────────────
   // On the highway, as on the roll: the pointer shows the hit a click adds,
@@ -510,7 +542,9 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
       e.preventDefault();
       togglePlay();
     } else if (e.key === "Escape") {
-      clearSelection();
+      // The loop mark goes first; Esc clears the rest.
+      if (loopMarks.length) setLoopMarks([]);
+      else clearSelection();
       setHelpOpen(false);
     } else if (e.key === "[" || e.key === "]") {
       e.preventDefault();
@@ -529,6 +563,11 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
       else if (key === "k") tool("double");
       else if (key === "s") tool("starPower");
       else if (key === "f") tool("fills");
+      else if (key === "r") tool("rolls");
+      else if (key === "w") tool("swells");
+      else if (key === "n") tool("normal");
+      else if (key === "g") tool("ghost");
+      else if (key === "a") tool("accent");
       else if (key === "q") tool("quantize");
     }
   };
@@ -553,6 +592,7 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
   useEffect(() => {
     if (active) return;
     setLoopOn(false);
+    setLoopMarksState([]);
     setHelpOpen(false);
   }, [active]);
 
@@ -593,7 +633,9 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     focusTick,
     togglePlay,
     loopOn,
-    loop,
+    loops,
+    loopMarks,
+    setLoopMarks,
     canLoop,
     toggleLoop,
     rollApiRef,

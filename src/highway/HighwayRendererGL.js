@@ -9,13 +9,16 @@
 // glows are shaded quads. A frame is a handful of draw calls.
 
 import { KICK_COLOR, OPEN_NOTE_COLOR } from "../data/notePalette.js";
-import { DRUM_MARK_RGBA, GHOST_ALPHA } from "./drumPick.js";
+import { DRUM_MARK_RGBA, GHOST_ALPHA, FILL_RGB, drumDynamic } from "./drumPick.js";
 import { HighwayRenderer } from "./HighwayRenderer.js";
 import { MISS_COLOR, MISS_ALPHA, TAIL_NONE, TAIL_BURN, TAIL_DIM, tailLook } from "./playLook.js";
 import {
   HighwayCore,
   OVERSTRUM_LIFE,
   HIT_FLASH_LIFE,
+  NOTE_FADE_FROM,
+  NOTE_FADE_TO,
+  ROLL_ALPHA,
   STAR_FADE_OUT,
   STAR_PERIOD,
   smoothstep,
@@ -638,6 +641,8 @@ void main() {
 // Sustains. The tail is a lit tube: a soft glow around a colored body that is
 // brightest down its middle with a white core. Held, it glows harder, ripples
 // gently and carries two light strands down to the fret.
+// Mode 3 is a drum roll's band: soft at its sides, in its lanes' colors, gone
+// where the notes fade out.
 const STRIP_FS = `#version 300 es
 precision highp float;
 uniform float uZMax;
@@ -655,6 +660,13 @@ void main() {
     return;
   }
   float depth = (1.0 / max(vCoord.y, 1e-4) - 1.0) / uZMax;
+  if (mode == 3) {
+    float soft = 1.0 - smoothstep(0.7, 1.0, abs(vCoord.x));
+    float fade = 1.0 - smoothstep(${NOTE_FADE_FROM.toFixed(2)}, ${NOTE_FADE_TO.toFixed(2)}, depth);
+    float fill = vColor.a * soft * fade;
+    outColor = vec4(vColor.rgb * fill, fill);
+    return;
+  }
   float held = vParams.y;
   float phase = vParams.z;
   float tailDepth = max(vParams.w, 1e-3);
@@ -1107,10 +1119,13 @@ export class HighwayRendererGL extends HighwayCore {
 
   _onResize(dpr) {
     // Sprites are painted at the size they show at the strike line; a big
-    // enough change repaints them.
+    // enough change repaints them. A new screen scale does too, even when the
+    // window resized to match it and the pixel size came out the same: the
+    // buttons keep their size on screen in CSS pixels from the scale they
+    // were painted at.
     const strikeR = this.proj.gemRadiusNear * this.proj.project(0).scale * dpr;
     const gemR = Math.max(24, Math.min(128, Math.round(strikeR / 8) * 8));
-    const key = `${gemR}|${Math.round(strikeR)}`;
+    const key = `${gemR}|${Math.round(strikeR)}|${dpr}`;
     if (key !== this._atlasKey) {
       this._atlas.dispose();
       this._atlasKey = key;
@@ -1135,15 +1150,15 @@ export class HighwayRendererGL extends HighwayCore {
     return c;
   }
 
-  _gemSprite(color, kind, star, frame = 0) {
-    const key = `gem|${color}|${kind}|${star ? 1 : 0}|${frame}`;
+  _gemSprite(color, kind, star, frame = 0, dynamic = null) {
+    const key = `gem|${color}|${kind}|${star ? 1 : 0}|${frame}|${dynamic || ""}`;
     const found = this._atlas.get(key);
     if (found) return found;
     const R = this._gemR;
     const half = R * 2;
     const canvas = this._paint(half * 2, half * 2, (ctx, painter) => {
       const drum = kind === "tom" || kind === "cymbal";
-      if (drum) painter._paintDrumGem(half, half, R, color, kind, star);
+      if (drum) painter._paintDrumGem(half, half, R, color, kind, star, dynamic);
       else if (star) painter._drawStarGem(half, half, R, color, kind, (frame / STAR_FRAMES) * STAR_PERIOD);
       else painter._paintGem(half, half, R, color, kind);
     });
@@ -1183,11 +1198,12 @@ export class HighwayRendererGL extends HighwayCore {
         const kind = drum ? (note.cymbals?.includes(lane) ? "cymbal" : "tom") : note.kind || "strum";
         const color = this.laneColors[lane];
         if (!color) continue;
-        const key = `${color}|${kind}|${note.star ? 1 : 0}`;
+        const dynamic = drum ? drumDynamic(note, lane) : null;
+        const key = `${color}|${kind}|${note.star ? 1 : 0}|${dynamic || ""}`;
         if (seen.has(key)) continue;
         seen.add(key);
         if (note.star && !drum) for (let f = 0; f < STAR_FRAMES; f++) this._gemSprite(color, kind, true, f);
-        else this._gemSprite(color, kind, !!note.star, 0);
+        else this._gemSprite(color, kind, !!note.star, 0, dynamic);
         if (this.playMode) this._gemSprite(MISS_COLOR, kind, false, 0);
       }
     }
@@ -1279,6 +1295,7 @@ export class HighwayRendererGL extends HighwayCore {
 
     this._commands.push({ type: "board", mode: 0 });
     this._drawStemGraph(songTime);
+    this._drawDrumRolls(songTime);
     const kickAt = this.hitFlash.get("kick");
     this._kickSince = this.instrument === "drums" && kickAt !== undefined ? songTime - kickAt : -1;
     this._drawStrikePlate(songTime);
@@ -2001,7 +2018,7 @@ export class HighwayRendererGL extends HighwayCore {
     if (d1 <= d0) return;
     const head = p.project(d0);
     const tail = p.project(d1);
-    const fade = (1 - smoothstep(0.78, 0.98, d0)) * (dim ? MISS_ALPHA * 0.7 : 1);
+    const fade = (1 - smoothstep(NOTE_FADE_FROM, NOTE_FADE_TO, d0)) * (dim ? MISS_ALPHA * 0.7 : 1);
     const phase = (songTime - note.time) * 7;
     if (note.open) {
       const c = rgb(dim ? MISS_COLOR : OPEN_NOTE_COLOR);
@@ -2053,7 +2070,7 @@ export class HighwayRendererGL extends HighwayCore {
     });
   }
 
-  _drawGem(x, y, r, color, kind, star, songTime, alpha) {
+  _drawGem(x, y, r, color, kind, star, songTime, alpha, dynamic = null) {
     if (!(r > 0)) return;
     const drum = kind === "tom" || kind === "cymbal";
     if (star && !drum) {
@@ -2065,7 +2082,54 @@ export class HighwayRendererGL extends HighwayCore {
       this._spriteAt(a, x - r * 2, y - r * 2, r * 4, r * 4, alpha, "normal", b, pos - Math.floor(pos));
       return;
     }
-    this._spriteAt(this._gemSprite(color, kind, !!star, 0), x - r * 2, y - r * 2, r * 4, r * 4, alpha);
+    this._spriteAt(this._gemSprite(color, kind, !!star, 0, dynamic), x - r * 2, y - r * 2, r * 4, r * 4, alpha);
+  }
+
+  // The note a drum fill ends on, which activates star power: a crisp pink
+  // outline just around its pad, drawn under the gem.
+  _markFillEnd(x, y, r, kind, fade) {
+    const g = r * 0.15;
+    const t = Math.max(1.4, r * 0.085);
+    const color = [FILL_RGB[0], FILL_RGB[1], FILL_RGB[2], 0.95];
+    if (kind === "cymbal") {
+      const rx = r * 1.24 + g;
+      const ry = r * 0.5 + g;
+      this._shapeAt(x - rx, y - r * 0.02 - ry, rx * 2, ry * 2, { ellipse: true, ring: t, c0: color, alpha: fade });
+    } else {
+      this._shapeAt(x - r * 1.42 - g, y - r * 0.56 - g, r * 2.84 + g * 2, r * 0.9 + g * 2, { radius: r * 0.3, ring: t, c0: color, alpha: fade });
+    }
+  }
+
+  // Fills, rolls and swells, under the notes. A roll's soft band is in the
+  // lanes' colors, from its first note to its last, a span of two lanes
+  // blending from one color to the other (the strip shader softens its
+  // sides). The rest are the shapes both renderers share.
+  _drawDrumRolls(songTime) {
+    this._eachDrumRoll(songTime, (near, far, lanes) => {
+      const a = this._bandEnd(far, lanes);
+      const b = this._bandEnd(near, lanes);
+      const left = rgb(this.laneColors[lanes[0]]);
+      const right = rgb(this.laneColors[lanes[1]]);
+      // Corners near-left, near-right, far-right, far-left.
+      const corners = [
+        [b.x0, b.y, left, -1, b.scale], [b.x1, b.y, right, 1, b.scale],
+        [a.x1, a.y, right, 1, a.scale], [a.x0, a.y, left, -1, a.scale],
+      ];
+      const cmd = this._command("strip", "normal");
+      for (let j = 0; j < 6; j++) {
+        const [x, y, color, across, scale] = corners[QUAD_ORDER[j]];
+        this._vertex(x, y, color, ROLL_ALPHA, across, scale, 3, 0, 0, 0);
+      }
+      cmd.count += 6;
+    });
+    this._drumMarkShapes(songTime, (points, rgb, alpha) => {
+      const cmd = this._command("strip", "normal");
+      // The polygons are convex: a fan from the first corner.
+      for (let k = 2; k + 2 < points.length; k += 2) {
+        for (const at of [0, k, k + 2]) this._vertex(points[at], points[at + 1], rgb, alpha, 0, 1, 0, 0, 0, 0);
+        cmd.count += 3;
+      }
+    });
   }
 
   // A kick note: a long flat plank across the pads, its top lit, a bright
