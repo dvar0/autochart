@@ -10,7 +10,10 @@ import { t } from "../../../i18n/index.js";
 // The bottom of the Inpaint and Edit tabs, where Generate has its takes
 // deck: transport and song map, then the full-width piano roll.
 // `empty`: what to show in place of the roll when another part has no take.
-export default function EditTimeline({ project, ws, empty = null }) {
+// `phrasesFrom`: the difficulty whose take gives the final chart its star
+// power and solos, when it isn't the one open here ("" otherwise). `part`:
+// guitar or bass.
+export default function EditTimeline({ project, ws, empty = null, phrasesFrom = "", part = "guitar" }) {
   const { editor, undoEditorChange, redoEditorChange } = project;
   const playhead = usePlayhead(ws.playhead);
   const doc = ws.doc;
@@ -58,7 +61,7 @@ export default function EditTimeline({ project, ws, empty = null }) {
           outTitle: t("Zoom out (−)"),
           inTitle: t("Zoom in (+)"),
         }}
-        help={{ open: ws.helpOpen, toggle: () => ws.setHelpOpen((v) => !v), content: <EditHelp tab={ws.tab} canInpaint={ws.canInpaint} /> }}
+        help={{ open: ws.helpOpen, toggle: () => ws.setHelpOpen((v) => !v), content: <EditHelp tab={ws.tab} canInpaint={ws.canInpaint} part={part} /> }}
         history={{ undo: undoEditorChange, redo: redoEditorChange, canUndo: editor.canUndo, canRedo: editor.canRedo }}
       >
         {/* Same button, same corner as the takes deck's. A part with no
@@ -105,6 +108,7 @@ export default function EditTimeline({ project, ws, empty = null }) {
           snap={ws.snap}
           playing={ws.playing}
           onSeek={ws.seekTime}
+          phrasesFrom={phrasesFrom}
         />
       </div>
     </section>

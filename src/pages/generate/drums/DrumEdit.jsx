@@ -30,7 +30,8 @@ function overviewDoc(ed) {
   };
 }
 
-export function DrumEditTimeline({ project, ed, highwayRef, active }) {
+// `phrasesFrom`: see DrumRoll.
+export function DrumEditTimeline({ project, ed, highwayRef, active, phrasesFrom = "" }) {
   const clock = useHighwayClock(highwayRef, active);
 
   const doc = useMemo(() => overviewDoc(ed), [ed.doc, ed.hits, ed.take]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -84,7 +85,7 @@ export function DrumEditTimeline({ project, ed, highwayRef, active }) {
       />
 
       <div className="edit-roll drum-edit-roll">
-        <DrumRoll project={project} ed={ed} highwayRef={highwayRef} active={active} />
+        <DrumRoll project={project} ed={ed} highwayRef={highwayRef} active={active} phrasesFrom={phrasesFrom} />
       </div>
     </section>
   );
@@ -133,6 +134,7 @@ function DrumHelp() {
         <dt><Kbd>Ctrl</Kbd> <Kbd>Z</Kbd></dt><dd>{t("Undo")}</dd>
         <dt><Kbd>Esc</Kbd></dt><dd>{t("Clear the selection")}</dd>
       </dl>
+      <p className="edit-help-note">{t("The final chart takes star power, solos, fills, rolls and swells from the Expert slot's take, or the hardest filled one.")}</p>
     </div>
   );
 }

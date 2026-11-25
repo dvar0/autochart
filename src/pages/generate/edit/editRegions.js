@@ -5,6 +5,7 @@
 
 import { FRET_COLORS } from "../../../data/notePalette.js";
 import { t, tn } from "../../../i18n/index.js";
+import { sectionTicksOn } from "../../../../shared/partTracks.js";
 
 // Bar start ticks from the time-signature map, through the end of the song.
 // A `TS n d` bar is n beats of a 1/d note: resolution * 4 / d ticks per beat.
@@ -232,6 +233,16 @@ export function sectionsFromDoc(doc, endTick, bars = []) {
       endTick: next ? next.tick : Math.max(songEnd || marker.tick, marker.tick + 1),
     };
   });
+}
+
+// The events an open take's editor reads its sections from: the take's own
+// when they name any (a guitar take keeps the sections its run wrote), else
+// the song's (parts.songSections, in seconds) moved onto the take's beat map.
+// `text` is the take's chart and `leadInMs` its lead-in.
+export function sectionEventsFor(events, songList, text, leadInMs = 0) {
+  if ((events || []).some((event) => /^section\s/i.test(String(event.text || "")))) return events;
+  if (!songList?.length || !text) return [];
+  return sectionTicksOn(songList, text, leadInMs).map((section) => ({ tick: section.tick, text: `section ${section.name}` }));
 }
 
 // The Inpaint history as a timeline: one group per press of Inpaint, newest

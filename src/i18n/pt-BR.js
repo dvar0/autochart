@@ -1466,4 +1466,12 @@ export default {
   "Lyrics shared by LRCLIB's users.": "Letras compartilhadas pelos usuários do LRCLIB.",
   "{count} line with times, from LRCLIB.|{count} lines with times, from LRCLIB.": ["{count} linha com tempos, do LRCLIB.", "{count} linhas com tempos, do LRCLIB."],
   "{count} line, from LRCLIB.|{count} lines, from LRCLIB.": ["{count} linha, do LRCLIB.", "{count} linhas, do LRCLIB."],
+  "Final chart uses {difficulty}'s star power": "O chart final usa o star power de {difficulty}",
+  "Final chart uses {difficulty}'s solos": "O chart final usa os solos de {difficulty}",
+  "Final chart uses {difficulty}'s fills": "O chart final usa os fill-ins de {difficulty}",
+  "Final chart uses {difficulty}'s rolls": "O chart final usa os rufos de {difficulty}",
+  "Final chart uses {difficulty}'s swells": "O chart final usa os swells de {difficulty}",
+  "The final chart takes star power and solos from the Expert slot's take, or the hardest filled one.": "O chart final pega o star power e os solos do take da vaga Expert, ou do mais difícil que estiver preenchido.",
+  "The final chart takes star power, solos and sections from the Expert slot's take, or the hardest filled one.": "O chart final pega o star power, os solos e as seções do take da vaga Expert, ou do mais difícil que estiver preenchido.",
+  "The final chart takes star power, solos, fills, rolls and swells from the Expert slot's take, or the hardest filled one.": "O chart final pega o star power, os solos, os fill-ins, os rufos e os swells do take da vaga Expert, ou do mais difícil que estiver preenchido.",
 };

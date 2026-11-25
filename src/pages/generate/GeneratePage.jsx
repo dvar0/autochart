@@ -6,6 +6,7 @@ import useParts from "./parts.jsx";
 import { PART_BY_ID } from "../../data/modelFamilies.js";
 import { DIFF } from "../../data/difficultyMetadata.js";
 import { pickPartTake } from "./partTakes.js";
+import { otherPhraseSource } from "../../../shared/partTracks.js";
 import ProjectBar, { useSettledSeed } from "./ProjectBar.jsx";
 import PreviewStage from "./PreviewStage.jsx";
 import TakesDeck from "./TakesDeck.jsx";
@@ -48,7 +49,7 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
   const editProject = editor === "roll"
     ? { ...project, ...rollEd, audioLeadInSeconds: 0, track: rollEd.editor.previewTrack }
     : project;
-  const ws = useEditWorkspace(editProject, highwayRef, { visible: active, keys: guitarKeys, stage: stageEdit });
+  const ws = useEditWorkspace(editProject, highwayRef, { visible: active, keys: guitarKeys, stage: stageEdit, songSections: parts.songSections });
   const vocalEditing = active && editor === "vocals" && project.workTab === "edit";
   const vocalEd = useVocalEditor(project, parts, highwayRef, vocalEditing);
   const drumEditing = active && editor === "drums" && project.workTab !== "generate";
@@ -117,6 +118,13 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
   }
 
   const editing = project.workTab !== "generate";
+  // A take outside the slot that gives the final chart its star power and
+  // solos has its strips dimmed and labelled: the difficulty whose take they
+  // come from.
+  const openTakeId = parts.part === "guitar"
+    ? project.editor.draftVersion?.id || project.editor.sourceVersion?.id || ""
+    : parts.part === "drums" ? drumEd.take?.id || "" : parts.part === "bass" ? pickPartTake(parts.bass, parts.editDifficulty).take?.id || "" : "";
+  const phrasesFrom = parts.part === "vocals" ? "" : otherPhraseSource(parts.slotsByPart[parts.part], openTakeId);
   const rollPick = pickPartTake(parts.bass, parts.editDifficulty);
   const bassMissing = editor === "roll" && !rollPick.take && (
     <p className="drum-edit-empty">
@@ -138,12 +146,12 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
             </>
           ) : editing && editor === "drums" ? (
             <>
-              <DrumEditTimeline project={project} ed={drumEd} highwayRef={highwayRef} active={drumEditing} />
+              <DrumEditTimeline project={project} ed={drumEd} highwayRef={highwayRef} active={drumEditing} phrasesFrom={phrasesFrom} />
               <DrumEditRail project={project} ed={drumEd} />
             </>
           ) : editing ? (
             <>
-              <EditTimeline project={editProject} ws={ws} empty={bassMissing} />
+              <EditTimeline project={editProject} ws={ws} empty={bassMissing} phrasesFrom={phrasesFrom} part={parts.part} />
               <EditInspector project={editProject} ws={ws} part={parts.part} />
             </>
           ) : (

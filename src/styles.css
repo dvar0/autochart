@@ -5765,6 +5765,7 @@ button.take-card.placeholder:disabled { opacity: .55; cursor: not-allowed; }
   letter-spacing: .04em;
   background: color-mix(in srgb, currentColor 9%, transparent);
 }
+.pr-strip-label.is-dim { opacity: .45; }
 .piano-roll-scroll {
   flex: 1;
   min-width: 0;
@@ -5875,6 +5876,7 @@ button.take-card.placeholder:disabled { opacity: .55; cursor: not-allowed; }
 .insp-note-grid .insp-note-delete svg { color: var(--red-solid); }
 .insp-note-grid .insp-note-delete:hover { background: var(--red-bg); color: var(--red-fg); }
 .edit-help { width: 340px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; cursor: default; }
+.edit-help-note { margin: 0; font-size: var(--fs-xs); color: var(--text-dim); }
 .edit-help .insp-keys dt { font-size: var(--fs-xs); font-weight: 700; font-family: inherit; }
 .insp-link { border: none; background: none; padding: 0; color: var(--purple-bri); font-size: var(--fs-sm); font-weight: 700; cursor: pointer; }
 .insp-sub { margin: 0; font-size: var(--fs-sm); color: var(--text-faint); }

@@ -15,23 +15,12 @@ import {
   writeDrumDoc,
 } from "../../../lib/chart/drumEdit.js";
 import { pickPartTake } from "../partTakes.js";
-import { parseChart } from "../../../lib/chart/parseChart.js";
 import { snapTicks } from "../edit/chartEditor.js";
 import useStagePlacing from "../useStagePlacing.js";
-import { barEndTick, barIndexAt, buildBarGrid, loopSpanAt, sectionsFromDoc } from "../edit/editRegions.js";
+import { barEndTick, barIndexAt, buildBarGrid, loopSpanAt, sectionEventsFor, sectionsFromDoc } from "../edit/editRegions.js";
+import { versionLeadInMs } from "../../../../shared/projectFile.js";
 import { loopMarkIndexAt } from "../edit/rollFrame.js";
 import { pushHistory, travelHistory } from "../edit/editFrame.jsx";
-
-const SECTION_EVENT = /^section\s/i;
-
-// The section markers of a chart's events, with their ticks moved to another
-// resolution.
-function sectionEvents(events, fromResolution, toResolution) {
-  const scale = fromResolution && toResolution ? toResolution / fromResolution : 1;
-  return (events || [])
-    .filter((event) => SECTION_EVENT.test(String(event.text || "")))
-    .map((event) => ({ tick: Math.round(event.tick * scale), text: event.text }));
-}
 
 // The drum rows, top to bottom: the highway's pads left to right turned on
 // their side (red on top, green at the bottom), then the kick. A pad's lane is
@@ -132,32 +121,12 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     [doc, resolution, timeSignatures, songEndTick],
   );
   // A generated drum take has no section markers of its own, so the song's
-  // show: the take's own if it has any, else the guitar editor's, else the
-  // imported chart's.
-  const guitarDoc = project.editor?.doc || null;
-  const ownEvents = useMemo(
-    () => (doc?.sections || []).map((section) => ({ tick: section.tick, text: `section ${section.name}` })),
-    [doc],
-  );
-  const guitarEvents = useMemo(
-    () => sectionEvents(guitarDoc?.events, guitarDoc?.resolution, resolution),
-    [guitarDoc?.events, guitarDoc?.resolution, resolution],
-  );
-  const importedText = !ownEvents.length && !guitarEvents.length ? parts.importedChartText || "" : "";
-  const importedEvents = useMemo(() => {
-    if (!importedText) return [];
-    try {
-      const chart = parseChart(importedText);
-      return sectionEvents(chart.events, Number(chart.song?.resolution) || 192, resolution);
-    } catch {
-      return [];
-    }
-  }, [importedText, resolution]);
+  // show (parts.songSections), on this take's beat map.
   const sections = useMemo(() => {
     if (!doc) return [];
-    const events = ownEvents.length ? ownEvents : guitarEvents.length ? guitarEvents : importedEvents;
-    return sectionsFromDoc({ events }, songEndTick, bars);
-  }, [doc, ownEvents, guitarEvents, importedEvents, songEndTick, bars]);
+    const own = (doc.sections || []).map((section) => ({ tick: section.tick, text: `section ${section.name}` }));
+    return sectionsFromDoc({ events: sectionEventsFor(own, parts.songSections?.list, current?.text, versionLeadInMs(take)) }, songEndTick, bars);
+  }, [doc, parts.songSections, current?.text, take, songEndTick, bars]);
 
   // ── editing ─────────────────────────────────────────────────────────
   const saveChart = drums.saveChart;

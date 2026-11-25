@@ -2,8 +2,9 @@ import { t } from "../../../i18n/index.js";
 
 // Mouse and key reference for the open tab, opened from the ? in the stage head
 // so the screen itself stays free of instructions. `canInpaint`: Tab has an
-// Inpaint tab to switch to.
-export default function EditHelp({ tab, canInpaint = true }) {
+// Inpaint tab to switch to. `part`: guitar or bass, for the note on what the
+// final chart takes from the Expert slot's take.
+export default function EditHelp({ tab, canInpaint = true, part = "guitar" }) {
   const Kbd = ({ children }) => <kbd className="edit-kbd">{children}</kbd>;
   return (
     <div className="edit-menu edit-help">
@@ -70,6 +71,13 @@ export default function EditHelp({ tab, canInpaint = true }) {
         <dt><Kbd>Ctrl</Kbd> <Kbd>Z</Kbd></dt><dd>{t("Undo")}</dd>
         <dt><Kbd>Esc</Kbd></dt><dd>{t("Clear the selection")}</dd>
       </dl>
+      {tab !== "regen" && (
+        <p className="edit-help-note">
+          {part === "guitar"
+            ? t("The final chart takes star power, solos and sections from the Expert slot's take, or the hardest filled one.")
+            : t("The final chart takes star power and solos from the Expert slot's take, or the hardest filled one.")}
+        </p>
+      )}
     </div>
   );
 }

@@ -10,7 +10,7 @@ import { snapTicks } from "../edit/chartEditor.js";
 import {
   BAR_ROW_H, BOX_SELECT_MIN_DRAG, EDGE_GRAB, SCROLLBAR_H, SECTION_ROW_H, isLoopMarkDrag, laneHeightFor, loopMarkDragFor, loopMarkDragMove,
   loopMarkEdgeAt, loopMarkIndexAt, loopMarkPreview, markNumberColor, paintBackdrop, paintBarNumbers, paintBoxSelect, paintGrid, paintLoopBracket, paintPickBlock, paintPickGrips, sameSpan,
-  paintPlayhead, paintRulerBase, paintSections, readRollColors, sizeRollCanvas, startBarNumbers, useRollFrame,
+  paintPlayhead, paintRulerBase, paintSections, paintStripNote, readRollColors, sizeRollCanvas, startBarNumbers, useRollFrame,
 } from "../edit/rollFrame.js";
 import { useStageStems } from "../StageStems.jsx";
 import { DRUM_ROWS, canCymbal, laneOfRow, rowOfLane } from "./useDrumEditor.js";
@@ -317,7 +317,21 @@ function regionAtY(L, y) {
 
 const rowCenterY = (L, row) => L.rulerH + row * L.rowH + L.rowH / 2;
 
-export default function DrumRoll({ project, ed, highwayRef, active }) {
+// `phrasesFrom`: the difficulty whose take gives the final chart its star
+// power, fills, rolls, swells and solos, when it isn't the one open here
+// ("" otherwise). The strips stay editable, dim, with a note on each.
+export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom = "" }) {
+  const difficulty = phrasesFrom ? DIFF[phrasesFrom]?.name || phrasesFrom : "";
+  const stripNotes = difficulty ? {
+    sp: t("Final chart uses {difficulty}'s star power", { difficulty }),
+    fill: t("Final chart uses {difficulty}'s fills", { difficulty }),
+    roll: t("Final chart uses {difficulty}'s rolls", { difficulty }),
+    swell: t("Final chart uses {difficulty}'s swells", { difficulty }),
+    solo: t("Final chart uses {difficulty}'s solos", { difficulty }),
+  } : null;
+  const stripNotesKey = stripNotes ? Object.values(stripNotes).join("|") : "";
+  const stripNotesRef = useRef(stripNotes);
+  stripNotesRef.current = stripNotes;
   const doc = ed.doc;
   const {
     pxPerBeat, pxPerTick, layout, rootRef, containerRef, canvasRef, scrollLeftRef, pxPerBeatRef, layoutRef,
@@ -470,6 +484,7 @@ export default function DrumRoll({ project, ed, highwayRef, active }) {
       ctx.strokeRect(Math.round(x) + 0.5, y + 3.5, Math.round(Math.max(1, w)), STRIP_H - 7);
       stripPattern(ctx, strip, x, y, w, lifted);
     };
+    ctx.globalAlpha = stripNotesRef.current ? 0.4 : 1;
     STRIPS.forEach((strip, index) => {
       for (const range of e.ranges) {
         if (range.kind !== strip.kind) continue;
@@ -489,6 +504,8 @@ export default function DrumRoll({ project, ed, highwayRef, active }) {
       const b = Math.max(drag.startTick, drag.curTick);
       if (b > a) drawRange(null, STRIPS[index], index, a, b, true);
     }
+    ctx.globalAlpha = 1;
+    if (stripNotesRef.current) STRIPS.forEach((strip, index) => paintStripNote(ctx, c, stripNotesRef.current[strip.id], L.stripY(index), STRIP_H));
     // Strip names are in the side column; the strips get a hairline between.
     ctx.strokeStyle = alpha(borderSoft, dark ? 0.6 : 0.75);
     ctx.lineWidth = 1;
@@ -655,7 +672,7 @@ export default function DrumRoll({ project, ed, highwayRef, active }) {
   // Redraw on any state that affects the picture.
   useEffect(() => {
     scheduleDraw();
-  }, [stems.stemGraph, stemStyle, doc, ed.hits, ed.ranges, ed.selected, ed.snap, ed.loops, ed.loopMarks, ed.bars, ed.sections, pxPerBeat, layout, theme, scheduleDraw]);
+  }, [stems.stemGraph, stemStyle, doc, ed.hits, ed.ranges, ed.selected, ed.snap, ed.loops, ed.loopMarks, ed.bars, ed.sections, pxPerBeat, layout, theme, stripNotesKey, scheduleDraw]);
 
   // The playhead follows the stage every frame. The roll follows it while it
   // plays; paused, it goes to it when the time moves out of sight (song map,
@@ -1099,7 +1116,7 @@ export default function DrumRoll({ project, ed, highwayRef, active }) {
           </div>
         ))}
         {STRIPS.map((strip) => (
-          <div key={strip.id} className="pr-strip-label" style={{ height: STRIP_H, color: strip.color }}>{strip.label}</div>
+          <div key={strip.id} className={"pr-strip-label" + (stripNotes ? " is-dim" : "")} style={{ height: STRIP_H, color: strip.color }}>{strip.label}</div>
         ))}
       </div>
       <div className="piano-roll-scroll" ref={containerRef} onScroll={onScroll}>

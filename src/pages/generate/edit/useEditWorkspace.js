@@ -13,10 +13,12 @@ import {
   normalizeRegions,
   redoLabel,
   regionsCover,
+  sectionEventsFor,
   sectionsFromDoc,
   subtractSpan,
   tryName,
 } from "./editRegions.js";
+import { versionLeadInMs } from "../../../../shared/projectFile.js";
 import { MAX_COMPARE_CHARTS, MIN_COMPARE_CHARTS } from "../useGenerateProject.js";
 
 // Inpaint writes this many versions of each area (remembered per machine).
@@ -49,7 +51,9 @@ export function usePlayhead(store) {
 // edited draft take; the source take is never touched.
 // `keys` is the guitar editor's undo keys and `stage` lets the stage edit the
 // part's notes (off for drums and vocals, whose editors have their own).
-export default function useEditWorkspace(project, highwayRef, { visible = true, keys: keysOn = true, stage: stageOn = true } = {}) {
+// `songSections` is the song's sections in seconds (parts.songSections): the
+// roll shows them when the open take names none of its own.
+export default function useEditWorkspace(project, highwayRef, { visible = true, keys: keysOn = true, stage: stageOn = true, songSections = null } = {}) {
   const {
     editor,
     workTab,
@@ -127,7 +131,11 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
     return Math.ceil(doc.tempoMap.secondsToTick(seconds));
   }, [doc, duration]);
   const bars = useMemo(() => buildBarGrid(doc, songEndTick), [doc?.sync, doc?.resolution, songEndTick]); // eslint-disable-line react-hooks/exhaustive-deps
-  const sections = useMemo(() => sectionsFromDoc(doc, songEndTick, bars), [doc?.events, songEndTick, bars]); // eslint-disable-line react-hooks/exhaustive-deps
+  const sourceLeadInMs = versionLeadInMs(editor.sourceVersion);
+  const sections = useMemo(
+    () => sectionsFromDoc({ events: sectionEventsFor(doc?.events, songSections?.list, doc?.chartText, sourceLeadInMs) }, songEndTick, bars),
+    [doc?.events, doc?.chartText, songSections, sourceLeadInMs, songEndTick, bars], // eslint-disable-line react-hooks/exhaustive-deps
+  );
   const redos = doc?.redos || [];
 
   const selectedNotes = useMemo(() => {

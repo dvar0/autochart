@@ -196,12 +196,34 @@ const chartWriter = require("../shared/chartWriter.js");
     assert.equal(final.tracks.expert.notes[0].tick, 96, "the generated take is the guitar");
     assert.match(replaced, /\[ExpertDoubleGuitar\]\n\{\n {2}96 = N 1 0\n\}/, "another track moves onto the take's beat map");
     assert.match(replaced, /\[ExpertKeyboard\]/, "a long track is carried over");
-    assert.match(replaced, /section Intro/);
+    assert.match(replaced, /section Made Up/, "the generated take's sections win");
     assert.match(replaced, /96 = E "crowd_clap"/);
-    assert.doesNotMatch(replaced, /section Made Up/, "the imported chart's sections win");
+    assert.doesNotMatch(replaced, /section Intro/, "the imported chart's sections give way to the source take's");
     assert.match(replaced, /Genre = "Metal"/);
     assert.match(replaced, /Album = "Kept Album"/);
     assert.match(replaced, /Resolution = 192/);
+
+    // A generated take with no sections: the imported chart's come, moved by time.
+    const bareGenerated = chartOf(["0 = B 60000"], { ExpertSingle: ["96 = N 2 0"] }, { resolution: 192 });
+    const bareReplaced = buildFinalChartVersion({
+      versions: [{ id: "original", source: "imported-chart", settings: { difficulty: "expert" }, chart: { text: human } },
+        { id: "gen", source: "generated", settings: { difficulty: "expert" }, chart: { text: bareGenerated } }],
+      slots: { expert: "gen" },
+    }).finalVersion.chart.text;
+    assert.match(bareReplaced, /section Intro/, "no sections in the source take: the imported chart's");
+    assert.match(bareReplaced, /96 = E "crowd_clap"/);
+
+    // The Expert take gives the sections even when an imported difficulty sits in a lower slot.
+    const sameGrid = chartOf(["0 = B 120000"], { ExpertSingle: ["480 = N 2 0"] }, { events: ['0 = E "section Made Up"'] });
+    const mixedSlots = buildFinalChartVersion({
+      versions: [{ id: "original", source: "imported-chart", settings: { difficulty: "expert" }, chart: { text: human } },
+        { id: "gen", source: "generated", settings: { difficulty: "expert" }, chart: { text: sameGrid } }],
+      slots: { expert: "gen", hard: "guitar_imported_expert" },
+    }).finalVersion.chart.text;
+    assert.match(mixedSlots, /section Made Up/, "a generated Expert beside an imported lower slot: its sections");
+    assert.doesNotMatch(mixedSlots, /section Intro/);
+    assert.match(mixedSlots, /Genre = "Metal"/, "the imported chart's [Song] lines still come along");
+    assert.match(mixedSlots, /\[ExpertKeyboard\]/, "and its other tracks");
   }
 
   console.log("chart interoperability fixtures passed (raw metadata, no C-style escapes, back-to-back solos, star power, kept parts)");

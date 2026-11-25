@@ -3,6 +3,8 @@ import { parseChart } from "../../lib/chart/parseChart.js";
 import { buildPlayablePartTrack } from "../../lib/chart/tempoMap.js";
 import { buildVocalTrack, vocalNoteCount } from "../../lib/chart/vocals.js";
 import { applyLyricScript } from "../../../shared/jaLyrics.js";
+import { songSectionList } from "../../../shared/partTracks.js";
+import { versionLeadInMs } from "../../../shared/projectFile.js";
 import { DIFF } from "../../data/difficultyMetadata.js";
 import { GENERATION_DIFFICULTIES } from "../../data/generationSettings.js";
 import { t } from "../../i18n/index.js";
@@ -232,6 +234,16 @@ export default function useParts(project) {
   const bass = usePartTakes(project, "bass", importedBass);
   const vocals = usePartTakes(project, "vocals", importedVocals);
   const byPart = { drums, bass, vocals };
+  // The song's sections follow its guitar Expert slot's take (see
+  // songSectionList). Keyed on the charts' text, not the version objects
+  // (which are rebuilt on every render), so a chart isn't read again for
+  // nothing.
+  const finalTakes = FINAL_SLOT_ORDER.map((difficulty) => project.finalSlotVersions?.[difficulty] || null);
+  const songSections = useMemo(
+    () => songSectionList({ slotVersions: project.finalSlotVersions, versions: project.candidateVersions, sections: project.importedSong?.sections }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [...finalTakes.map((take) => take?.chart?.text || ""), ...finalTakes.map((take) => versionLeadInMs(take)), importedChartText, versionLeadInMs(importedSource), project.importedSong?.sections],
+  );
   const other = byPart[part] || null;
   // The song's saved lyrics for the vocals model (Generate on vocals).
   const lyrics = useLyricSets(project, part, vocals);
@@ -316,9 +328,9 @@ export default function useParts(project) {
     drums,
     bass,
     vocals,
-    // The imported song's chart, for what a part's own take doesn't carry
-    // (its sections).
-    importedChartText,
+    // The song's sections in seconds, for what a part's own take doesn't
+    // carry: shown on every part's editor.
+    songSections,
     lyricTrack,
     lyrics,
   };

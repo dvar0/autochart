@@ -337,6 +337,18 @@ export function paintBoxSelect(ctx, c, drag, rulerH, spY) {
   }
 }
 
+// A strip's note on where its contents come from ("Uses Expert's solos"),
+// at the left of what's in view, on a chip so it reads over the blocks.
+export function paintStripNote(ctx, c, text, y, h) {
+  ctx.font = "600 11px Inter, system-ui, sans-serif";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = alpha(c.surface, 0.9);
+  drawRoundRect(ctx, 6, y + 3, Math.ceil(ctx.measureText(text).width) + 12, h - 6, 5);
+  ctx.fillStyle = c.textDim;
+  ctx.fillText(text, 12, y + h / 2 + 0.5);
+  ctx.textBaseline = "alphabetic";
+}
+
 // The ruler's panel and its two hairlines.
 export function paintRulerBase(ctx, c, viewW) {
   ctx.fillStyle = c.dark ? "rgba(35,42,59,0.97)" : "rgba(247,247,255,0.97)";

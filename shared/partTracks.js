@@ -189,6 +189,76 @@ function retimeBody(body, from, to, shiftMs) {
   return out;
 }
 
+// ---------- star power and solos ----------
+
+// A part's final chart uses one take's star power and solos for every
+// difficulty (a notes.mid keeps them once for the whole part, so the
+// .chart can't hold different ones): the take in its Expert slot, else the
+// hardest filled slot's. For drums that covers fills, rolls and swells too.
+const SOLO_EVENT = /^\s*\d+\s*=\s*E\s+"?(?:solo|soloend|solo_end)"?\s*$/i;
+const PHRASE_EVENT = /^\s*\d+\s*=\s*S\s+(\d+)\b/;
+const SHARED_PHRASES = { guitar: [2], bass: [2], drums: [2, 64, 65, 66] };
+
+function isSharedLine(line, part) {
+  const phrase = line.match(PHRASE_EVENT);
+  if (phrase) return (SHARED_PHRASES[part] || SHARED_PHRASES.guitar).includes(Number(phrase[1]));
+  return SOLO_EVENT.test(line);
+}
+
+const lineTick = (line) => Number(line.match(/^\s*(\d+)\s*=/)?.[1] ?? NaN);
+
+/**
+ * The difficulty whose take gives a part's final chart its star power and
+ * solos: Expert's, else the hardest filled one. A guitar final chart's
+ * sections come from the same take. "" when no slot is filled.
+ *
+ * @param {Record<string, string>} slotIds difficulty -> take id ("" when empty)
+ * @returns {string}
+ */
+export function phraseSourceDifficulty(slotIds) {
+  return [...DIFFICULTIES].reverse().find((difficulty) => slotIds?.[difficulty]) || "";
+}
+
+/**
+ * For a take open in an editor: the difficulty whose take gives its part's
+ * final chart the star power and solos, when that isn't this take. "" when
+ * this take is the source, or isn't in the final chart at all.
+ *
+ * @param {Record<string, string>} slotIds difficulty -> take id ("" when empty)
+ * @param {string} takeId
+ * @returns {string}
+ */
+export function otherPhraseSource(slotIds, takeId) {
+  const source = phraseSourceDifficulty(slotIds);
+  if (!source || !takeId || slotIds[source] === takeId) return "";
+  return DIFFICULTIES.some((difficulty) => slotIds[difficulty] === takeId) ? source : "";
+}
+
+/**
+ * A track's lines with its star power and solos (and a drums track's fills,
+ * rolls and swells) taken out, and `source`'s put in (those lines of another
+ * track, already on this one's timing).
+ *
+ * @param {string[]} body a track's lines
+ * @param {string[]} source the track giving the phrases
+ * @param {"guitar"|"drums"|"bass"} part
+ * @returns {string[]}
+ */
+export function withPhrasesOf(body, source, part) {
+  const kept = body.filter((line) => !isSharedLine(line, part));
+  const added = source.filter((line) => isSharedLine(line, part)).map((line, i) => ({ line, i }))
+    .sort((a, b) => lineTick(a.line) - lineTick(b.line) || a.i - b.i).map(({ line }) => line);
+  const out = [];
+  let next = 0;
+  for (const line of kept) {
+    const tick = lineTick(line);
+    while (next < added.length && tick > lineTick(added[next])) out.push(added[next++]);
+    out.push(line);
+  }
+  while (next < added.length) out.push(added[next++]);
+  return out;
+}
+
 // ---------- takes ----------
 
 // The imported chart a part's imported takes come from (as parts.jsx picks it).
@@ -422,10 +492,85 @@ export function hasChartSections(text) {
   return Boolean(events && lines.slice(events.bodyStart, events.bodyEnd).some((line) => SECTION_EVENT.test(line)));
 }
 
+const SECTION_LINE = /^\s*(\d+)\s*=\s*E\s+"?\s*section\s+(.*?)\s*"?\s*$/i;
+const cleanSectionName = (name) => String(name || "").replace(/["\r\n]/g, "").trim();
+
 /**
- * The song's own sections (record.sections, from a sections-only run: times
- * in seconds of the song's audio) written into a chart's [Events] on its
- * beat map. A chart that names sections already keeps its own.
+ * A chart's sections as the song's own: each one's time in seconds of the
+ * song's audio (no lead-in), in order.
+ *
+ * @param {string} text a .chart
+ * @param {number} leadInMs the lead-in `text` was charted with
+ * @returns {{ timeSec: number, name: string }[]}
+ */
+export function chartSectionList(text, leadInMs = 0) {
+  const lines = String(text || "").split(/\r?\n/);
+  const events = findSection(lines, "Events");
+  if (!events) return [];
+  const timing = chartTiming(text);
+  return lines.slice(events.bodyStart, events.bodyEnd)
+    .map((line) => line.match(SECTION_LINE))
+    .filter(Boolean)
+    .map((match) => ({ timeSec: (tickToMs(timing, Number(match[1])) + timing.offsetMs - leadInMs) / 1000, name: cleanSectionName(match[2]) }))
+    .filter((section) => section.name)
+    .sort((a, b) => a.timeSec - b.timeSec);
+}
+
+/**
+ * The song's sections, in seconds of its audio: the guitar final chart's
+ * source take's (the Expert slot's take, else the hardest filled slot's);
+ * when it names none, the imported chart's; then the song's own
+ * (record.sections, from a sections-only run). The final chart's [Events]
+ * follow the same order (createFinalChartVersion). A guitar take keeps the
+ * sections its own run wrote; this is what every other part shows.
+ *
+ * @param {object} song
+ * @param {Record<string, object|null>} [song.slotVersions] guitar difficulty -> its final slot's take
+ * @param {object[]} [song.versions] the song's takes (the imported chart among them)
+ * @param {{ list: { timeSec: number, name: string }[] } | null} [song.sections] record.sections
+ * @returns {{ list: { timeSec: number, name: string }[], from: "guitar"|"imported"|"song"|"" }}
+ */
+export function songSectionList({ slotVersions = {}, versions = [], sections = null } = {}) {
+  const guitar = [...DIFFICULTIES].reverse().map((difficulty) => slotVersions?.[difficulty]).find((version) => version?.chart?.text);
+  const imported = (versions || []).find((version) => version?.source === "imported-chart" && version.chart?.text);
+  for (const [from, version] of [["guitar", guitar], ["imported", imported]]) {
+    const list = version ? chartSectionList(version.chart.text, versionLeadInMs(version)) : [];
+    if (list.length) return { list, from };
+  }
+  const list = (Array.isArray(sections?.list) ? sections.list : [])
+    .map((section) => ({ timeSec: Number(section.timeSec), name: cleanSectionName(section.name) }))
+    .filter((section) => Number.isFinite(section.timeSec) && section.name)
+    .sort((a, b) => a.timeSec - b.timeSec);
+  return { list, from: list.length ? "song" : "" };
+}
+
+/**
+ * Sections (seconds of the song's audio) as ticks on a chart's beat map. One
+ * that falls before the chart starts (a longer lead-in on the chart it came
+ * from) moves to its first tick when it's the last one before it, so the
+ * part that follows keeps its section.
+ *
+ * @param {{ timeSec: number, name: string }[]} list
+ * @param {string} text a .chart
+ * @param {number} leadInMs the lead-in `text` was charted with
+ * @returns {{ tick: number, name: string }[]}
+ */
+export function sectionTicksOn(list, text, leadInMs = 0) {
+  const timing = chartTiming(text);
+  const all = (Array.isArray(list) ? list : [])
+    .map((section) => ({ tick: Math.round(msToTick(timing, Number(section.timeSec) * 1000 + leadInMs - timing.offsetMs)), name: cleanSectionName(section.name) }))
+    .filter((section) => Number.isFinite(section.tick) && section.name)
+    .sort((a, b) => a.tick - b.tick);
+  const firstKept = all.findIndex((section) => section.tick >= 0);
+  const before = firstKept < 0 ? all.length : firstKept;
+  const out = all.slice(before);
+  if (before && (!out.length || out[0].tick > 0)) out.unshift({ ...all[before - 1], tick: 0 });
+  return out;
+}
+
+/**
+ * The song's own sections (see songSectionList) written into a chart's [Events]
+ * on its beat map. A chart that names sections already keeps its own.
  *
  * @param {string} text a .chart
  * @param {{ list: { timeSec: number, name: string }[] } | null} sections
@@ -433,13 +578,8 @@ export function hasChartSections(text) {
  * @returns {string}
  */
 export function withSongSections(text, sections, leadInMs = 0) {
-  const list = Array.isArray(sections?.list) ? sections.list : [];
-  if (!list.length || hasChartSections(text)) return text;
-  const timing = chartTiming(text);
-  const added = list
-    .map((section) => ({ tick: Math.round(msToTick(timing, Number(section.timeSec) * 1000 + leadInMs - timing.offsetMs)), name: String(section.name || "").replace(/["\r\n]/g, "").trim() }))
-    .filter((section) => section.tick >= 0 && section.name)
-    .map((section) => `  ${section.tick} = E "section ${section.name}"`);
+  if (hasChartSections(text)) return text;
+  const added = sectionTicksOn(sections?.list, text, leadInMs).map((section) => `  ${section.tick} = E "section ${section.name}"`);
   if (!added.length) return text;
   let lines = String(text).split(/\r?\n/);
   if (!findSection(lines, "Events")) {
@@ -483,8 +623,8 @@ function songLines(lines) {
 /**
  * A final chart built on a take carrying what the song's imported chart
  * holds that no take replaces: its other tracks (co-op, rhythm, keys, Guitar
- * Hero Live and any other), its [Events] (hand-made sections win over the
- * take's; lyrics, phrases, crowd and the rest come along) and its [Song]
+ * Hero Live and any other), its [Events] (the take's sections win when it
+ * names any; lyrics, phrases, crowd and the rest come along) and its [Song]
  * details, each moved onto the take's beat map by time. Guitar, drums and
  * bass tracks are left to the final slots.
  *
@@ -511,8 +651,8 @@ export function withImportedChart(text, importedText, leadInMs = 0, importedLead
     const added = [...own].filter(([key]) => key === "resolution" || key === "offset" || !theirs.has(key)).map(([, line]) => line);
     lines = lines.slice(0, song.bodyStart).concat(kept, added, lines.slice(song.bodyEnd));
   }
-  // [Events]: the imported chart's, with the take's sections only when it
-  // names none.
+  // [Events]: the imported chart's, with the take's sections in place of its
+  // own when the take names any.
   const importedEvents = findSection(importedLines, "Events");
   if (importedEvents) {
     const moved = retimeBody(importedLines.slice(importedEvents.bodyStart, importedEvents.bodyEnd), from, to, shiftMs);
@@ -523,9 +663,9 @@ export function withImportedChart(text, importedText, leadInMs = 0, importedLead
       lines = lines.slice(0, at).concat(["[Events]", "{", "}"], lines.slice(at));
       events = findSection(lines, "Events");
     }
-    const ownEvents = hasChartSections(importedText) ? [] : lines.slice(events.bodyStart, events.bodyEnd).filter((line) => SECTION_EVENT.test(line));
+    const ownEvents = lines.slice(events.bodyStart, events.bodyEnd).filter((line) => SECTION_EVENT.test(line));
     const tickOf = (line) => Number(line.match(/^\s*(\d+)\s*=/)?.[1] ?? Infinity);
-    const body = ownEvents.concat(moved)
+    const body = ownEvents.concat(ownEvents.length ? moved.filter((line) => !SECTION_EVENT.test(line)) : moved)
       .map((line, i) => ({ line, i }))
       .sort((a, b) => tickOf(a.line) - tickOf(b.line) || a.i - b.i)
       .map(({ line }) => line);
@@ -563,14 +703,22 @@ export function withPartTracks(chartText, record, leadInMs = 0) {
     text = removeSections(text, DIFFICULTIES.map((difficulty) => partSectionName(part, difficulty)));
     const slots = partSlots(record, part, imported);
     const info = { difficulties: [], generatedDifficulties: [], generators: [], orange: false };
-    const sections = [];
+    // Each filled slot's track, on the exported chart's timing, hardest first.
+    const tracks = [];
     for (const difficulty of [...DIFFICULTIES].reverse()) {
       const id = slots[difficulty];
       const source = id ? slotSource(record, part, id, imported) : null;
       const body = source && slotBody(source, part, difficulty);
       if (!body) continue;
       const moved = retimeBody(body, chartTiming(source.text), target, leadInMs - source.leadInMs);
-      if (!hasNotes(moved)) continue;
+      if (hasNotes(moved)) tracks.push({ difficulty, id, source, moved });
+    }
+    // One take's star power and solos serve every difficulty.
+    const sourceDifficulty = phraseSourceDifficulty(Object.fromEntries(tracks.map((track) => [track.difficulty, track.id])));
+    const phrasesFrom = tracks.find((track) => track.difficulty === sourceDifficulty);
+    const sections = [];
+    for (const { difficulty, source, moved: own } of tracks) {
+      const moved = phrasesFrom && phrasesFrom.difficulty !== difficulty ? withPhrasesOf(own, phrasesFrom.moved, part) : own;
       // Tracks can be very long: joined as text, never spread into a call.
       sections.push(`[${partSectionName(part, difficulty)}]\n{\n${moved.join("\n")}\n}`);
       info.difficulties.unshift(difficulty);

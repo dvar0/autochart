@@ -6,7 +6,7 @@ import { usePlayhead } from "./useEditWorkspace.js";
 import {
   BAR_ROW_H, BOX_SELECT_MIN_DRAG, EDGE_GRAB, SCROLLBAR_H, SECTION_ROW_H, isLoopMarkDrag, laneHeightFor, loopMarkDragFor, loopMarkDragMove, loopMarkEdgeAt,
   loopMarkIndexAt, loopMarkPreview, markNumberColor, paintBackdrop, paintBarNumbers, paintBoxSelect, paintGrid, paintLoopBracket, paintPickBlock, paintPickGrips, paintPlayhead, paintRulerBase, sameSpan,
-  paintSections, readRollColors, sizeRollCanvas, startBarNumbers, useRollFrame,
+  paintSections, paintStripNote, readRollColors, sizeRollCanvas, startBarNumbers, useRollFrame,
 } from "./rollFrame.js";
 import {
   barIndexAt,
@@ -23,6 +23,7 @@ import {
   songEndBarTick,
 } from "./editRegions.js";
 import { t } from "../../../i18n/index.js";
+import { DIFF } from "../../../data/difficultyMetadata.js";
 import { useStageStems } from "../StageStems.jsx";
 import { alpha, drawRoundRect, drawStemWave, mixWithWhite } from "../../../highway/stemDraw.js";
 import { stemStyleFor, useStemStyles } from "../../../highway/stemStyle.js";
@@ -183,8 +184,16 @@ export default function PianoRollEditor({
   snap,
   playing,
   onSeek,
+  phrasesFrom = "",
 }) {
   const { editor, applyEditorChange } = project;
+  // The star power and solo strips stay editable but dim, with a note on
+  // where they come from, when the final chart takes them from another take.
+  const phraseName = phrasesFrom ? DIFF[phrasesFrom]?.name || phrasesFrom : "";
+  const spNote = phraseName ? t("Final chart uses {difficulty}'s star power", { difficulty: phraseName }) : "";
+  const soloNote = phraseName ? t("Final chart uses {difficulty}'s solos", { difficulty: phraseName }) : "";
+  const phraseNoteRef = useRef({ spNote, soloNote });
+  phraseNoteRef.current = { spNote, soloNote };
   const playhead = usePlayhead(playheadStore);
   const doc = editor.doc;
   const {
@@ -390,6 +399,8 @@ export default function PianoRollEditor({
       ctx.lineWidth = selected ? 2 : 1;
       ctx.strokeRect(Math.round(x) + 0.5, laneY + 3.5, Math.round(visibleW), laneH - 7);
     };
+    // The final chart takes its star power and solos from another take: dim.
+    ctx.globalAlpha = phraseNoteRef.current.spNote ? 0.4 : 1;
     for (const range of activeDoc.ranges) {
       if (drag?.kind === "erase" && drag.rangeIds?.has(range.id)) continue;
       const drawData = drag?.kind === "erase" && drag.rangeCuts?.has(range.id)
@@ -399,6 +410,11 @@ export default function PianoRollEditor({
       if (drawData.endTick < startTick || drawData.startTick > endTick) continue;
       if (drawData.kind === "starPower") drawRange(drawData, SP_COLOR, L.spY, SP_H);
       else drawRange(drawData, SOLO_COLOR, L.soloY, SOLO_H);
+    }
+    ctx.globalAlpha = 1;
+    if (phraseNoteRef.current.spNote) {
+      paintStripNote(ctx, c, phraseNoteRef.current.spNote, L.spY, SP_H);
+      paintStripNote(ctx, c, phraseNoteRef.current.soloNote, L.soloY, SOLO_H);
     }
 
     // Notes (with live drag transform applied).
@@ -581,7 +597,7 @@ export default function PianoRollEditor({
   const theme = useAppTheme();
   useEffect(() => {
     scheduleDraw();
-  }, [stems.stemGraph, stemStyle, doc, editor.revision, editor.selectedNoteIds, editor.selectedRangeIds, playhead, snap, pxPerBeat, layout, mode, bars, sections, regions, pending, loops, activeLoop, loopMarks, theme, scheduleDraw]);
+  }, [stems.stemGraph, stemStyle, doc, editor.revision, editor.selectedNoteIds, editor.selectedRangeIds, playhead, snap, pxPerBeat, layout, mode, bars, sections, regions, pending, loops, activeLoop, loopMarks, theme, spNote, soloNote, scheduleDraw]);
 
   // Keep the sweep animating while a redo is in flight.
   useEffect(() => {
@@ -1139,8 +1155,8 @@ export default function PianoRollEditor({
             <span />
           </div>
         ))}
-        <div className="pr-strip-label" style={{ height: SP_H, color: SP_COLOR }}>SP</div>
-        <div className="pr-strip-label" style={{ height: SOLO_H, color: SOLO_COLOR }}>SOLO</div>
+        <div className={"pr-strip-label" + (spNote ? " is-dim" : "")} style={{ height: SP_H, color: SP_COLOR }}>SP</div>
+        <div className={"pr-strip-label" + (soloNote ? " is-dim" : "")} style={{ height: SOLO_H, color: SOLO_COLOR }}>SOLO</div>
       </div>
       <div className="piano-roll-scroll" ref={containerRef} onScroll={onScroll}>
         <div className="piano-roll-content" style={{ width: contentWidth, height: layout.totalH }}>

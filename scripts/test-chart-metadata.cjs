@@ -302,8 +302,8 @@ const library = require("../electron/libraryStore.cjs");
     // chart is built on the slotted part take, bare of its tracks, with the
     // song's own sections; guitar takes keep theirs, Expert's first.
     {
-      const { exportsWithoutGuitar, bareChart } = await import("../shared/partTracks.js");
-      const { audioLeadInMs, buildProjectFile, restoreProject } = await import("../shared/projectFile.js");
+      const { exportsWithoutGuitar, bareChart, chartSectionList, sectionTicksOn, songSectionList } = await import("../shared/partTracks.js");
+      const { audioLeadInMs, buildProjectFile, restoreProject, versionLeadInMs } = await import("../shared/projectFile.js");
       const emptySlots = { easy: "", medium: "", hard: "", expert: "" };
       const songSections = { list: [{ timeSec: 1, name: "Intro 1" }, { timeSec: 2, name: "Verse 1" }], from: "guitar-model", timingKey: "key" };
       const drumChart = writeChartText([[0, 0, 0], [192, 1, 0], [384, 2, 0]], { syncLines: ["0 = B 120000"], track: "ExpertDrums" }).text;
@@ -428,6 +428,12 @@ const library = require("../electron/libraryStore.cjs");
       const hardFirst = buildFinalChartVersion({ versions: [take1, take3], slots: { hard: take1.id, easy: take3.id } }).finalVersion;
       assert.match(hardFirst.chart.text, /Take One Intro/, "no Expert take: the hardest filled slot's sections ship");
 
+      // A guitar take with no sections of its own: the song's go in.
+      const bareTake = { ...guitarTake("take-bare", "x"), chart: { text: writeChartText([[0, 0, 0], [192, 1, 0]], { syncLines: ["0 = B 120000"] }).text } };
+      const songSectioned = buildFinalChartVersion({ versions: [bareTake], slots: { expert: bareTake.id }, song: mixedRecord }).finalVersion;
+      assert.match(songSectioned.chart.text, /384 = E "section Intro 1"/, "a source take with no sections: the song's go in");
+      assert.equal(buildFinalChartVersion({ versions: [bareTake], slots: { expert: bareTake.id } }).finalVersion.chart.text.match(/section /g), null, "no sections anywhere: none made up");
+
       // An imported chart stays the base, with its own sections.
       const importedWithSections = { ...noGuitarRecord, parts: { drums: { takes: [drumTake], slots: { ...emptySlots, expert: drumTake.id } } }, sections: songSections };
       const importedFinal = buildFinalChartVersion({
@@ -436,6 +442,69 @@ const library = require("../electron/libraryStore.cjs");
       assert.match(importedFinal.chart.text, /section Intro"/, "an imported chart's own sections win");
       assert.doesNotMatch(importedFinal.chart.text, /Verse 1/, "the song's sections stay out over an imported chart's");
       assert.match(importedFinal.chart.text, /Charter = "Human Author"/, "the imported chart is still the base");
+
+      // The song's sections in seconds, as every part's editor shows them:
+      // the same ones the final chart ships, from the same source.
+      {
+        const names = (result) => result.list.map((section) => section.name);
+        const secs = (result) => result.list.map((section) => section.timeSec);
+        const expertFirst = songSectionList({ slotVersions: { expert: take3, hard: take1 }, versions: [take1, take3], sections: songSections });
+        assert.equal(expertFirst.from, "guitar");
+        assert.deepEqual(names(expertFirst), ["Take Three Intro"], "the Expert slot's take gives the song's sections");
+        assert.deepEqual(names(songSectionList({ slotVersions: { hard: take1, easy: take3 }, versions: [take1, take3] })), ["Take One Intro"], "no Expert take: the hardest filled slot's");
+        // Changing the Expert slot changes the song's sections.
+        assert.deepEqual(names(songSectionList({ slotVersions: { expert: take1, hard: take3 }, versions: [take1, take3] })), ["Take One Intro"]);
+
+        const imported = noGuitarRecord.versions.find((version) => version.source === "imported-chart");
+        const importedFallback = songSectionList({ slotVersions: { expert: bareTake }, versions: [bareTake, imported], sections: songSections });
+        assert.equal(importedFallback.from, "imported", "a guitar take with none: the imported chart's, over the song's own");
+        assert.deepEqual(names(importedFallback), ["Intro"]);
+        const ownFallback = songSectionList({ slotVersions: { expert: bareTake }, versions: [bareTake], sections: songSections });
+        assert.equal(ownFallback.from, "song", "no imported chart either: the song's own");
+        assert.deepEqual(names(ownFallback), ["Intro 1", "Verse 1"]);
+        assert.deepEqual(secs(ownFallback), [1, 2]);
+
+        assert.equal(songSectionList({ slotVersions: {}, versions: [imported], sections: songSections }).from, "imported", "no guitar take: the imported chart's");
+        const noGuitarSong = songSectionList({ slotVersions: { expert: null }, versions: [], sections: songSections });
+        assert.equal(noGuitarSong.from, "song", "no guitar take and no imported chart: the song's own");
+        assert.deepEqual(songSectionList({ slotVersions: {}, versions: [] }), { list: [], from: "" }, "nothing anywhere: none made up");
+
+        // The chart's lead-in comes off: a section a second into a chart with
+        // a second of lead-in is at the song's start.
+        const led = { ...take3, meta: { ...take3.meta, leadInSilenceMs: 1000 }, chart: { text: take3.chart.text.replace('0 = E "section Take Three Intro"', '384 = E "section Take Three Intro"') } };
+        assert.deepEqual(secs(songSectionList({ slotVersions: { expert: led }, versions: [led] })), [0], "a take's lead-in comes off its sections' times");
+
+        // What the final chart ships is what the editors show.
+        for (const [label, finalChart, shown] of [
+          ["mixed guitar takes", mixedFinal, expertFirst],
+          ["a guitar take with none", songSectioned, ownFallback],
+          ["no guitar", drumsFinal, noGuitarSong],
+          ["imported base", importedFinal, songSectionList({ slotVersions: {}, versions: importedWithSections.versions, sections: songSections })],
+        ]) {
+          assert.deepEqual(chartSectionList(finalChart.chart.text, versionLeadInMs(finalChart)).map((section) => [section.name, section.timeSec]),
+            shown.list.map((section) => [section.name, section.timeSec]), `${label}: the final chart's sections are the ones shown`);
+        }
+
+        // Moved onto a take's own beat map by time: 60 BPM at 192, 240 BPM at
+        // 480, a tempo change, and the take's own lead-in and Offset.
+        const chartOf = (resolution, sync, extra = "") => `[Song]\n{\n  Resolution = ${resolution}\n${extra}}\n[SyncTrack]\n{\n${sync.map((line) => `  ${line}`).join("\n")}\n}\n[Events]\n{\n}\n`;
+        const list = [{ timeSec: 1, name: "Intro 1" }, { timeSec: 3, name: "Verse 1" }];
+        const ticks = (text, lead = 0) => sectionTicksOn(list, text, lead).map((section) => section.tick);
+        assert.deepEqual(ticks(chartOf(192, ["0 = B 120000"])), [384, 1152], "120 BPM at 192");
+        assert.deepEqual(ticks(chartOf(192, ["0 = B 60000"])), [192, 576], "60 BPM at 192");
+        assert.deepEqual(ticks(chartOf(480, ["0 = B 240000"])), [1920, 5760], "240 BPM at 480");
+        assert.deepEqual(ticks(chartOf(192, ["0 = B 120000", "384 = B 60000"])), [384, 768], "a tempo change after the first second");
+        assert.deepEqual(ticks(chartOf(192, ["0 = B 120000"]), 500), [576, 1344], "a take's lead-in moves them later");
+        assert.deepEqual(ticks(chartOf(192, ["0 = B 120000"], "  Offset = 0.5\n")), [192, 960], "its Offset moves them earlier");
+        // Sections before the chart starts: the last of them holds the start.
+        const early = sectionTicksOn([{ timeSec: -2, name: "A" }, { timeSec: -1, name: "B" }, { timeSec: 1, name: "C" }], chartOf(192, ["0 = B 120000"]), 0);
+        assert.deepEqual(early.map((section) => [section.name, section.tick]), [["B", 0], ["C", 384]]);
+        // And the guitar chart's own times come back out the same way.
+        const there = sectionTicksOn(list, chartOf(480, ["0 = B 100000"]), 250).map((section) => ({ ...section, text: `${section.tick} = E "section ${section.name}"` }));
+        const back = chartSectionList(chartOf(480, ["0 = B 100000"]).replace("[Events]\n{\n", `[Events]\n{\n${there.map((section) => section.text).join("\n")}\n`), 250);
+        assert.deepEqual(back.map((section) => section.name), ["Intro 1", "Verse 1"]);
+        back.forEach((section, i) => assert.ok(Math.abs(section.timeSec - list[i].timeSec) < 0.002, "a chart's sections round-trip through seconds"));
+      }
     }
 
     await assert.rejects(importSongFolder([new File([generated.chart.text], "notes.chart"), new File(["OggS"], "preview.ogg")]),
@@ -460,6 +529,129 @@ const library = require("../electron/libraryStore.cjs");
       assert.doesNotMatch(moved, /S 2 0\b/, "no star power of length 0");
       const written = exportNotesFile(moved, starRecord, 0, { midi: false }).data;
       assert.equal(written.match(/= S 2 /g).length, 1, "the same phrase twice is written once");
+    }
+    {
+      // A final chart uses one take's star power and solos for every
+      // difficulty of a part (the Expert slot's take, else the hardest
+      // filled), so its notes.chart and notes.mid agree.
+      const { withPartTracks, otherPhraseSource, phraseSourceDifficulty, importedPartTakeId } = await import("../shared/partTracks.js");
+      const { chartToMidi } = await import("../shared/chartMidi.js");
+      const { midiToChart } = await import("../src/lib/chart/midiChart.js");
+      const { importedFinalSlotSeed } = await import("../shared/finalSlots.js");
+      // A chart at a resolution and tempo with tracks given as [name, lines].
+      const chartWith = (resolution, bpm, tracks) =>
+        `[Song]\n{\n  Resolution = ${resolution}\n  Offset = 0\n}\n[SyncTrack]\n{\n  0 = TS 4\n  0 = B ${bpm * 1000}\n}\n[Events]\n{\n}\n` +
+        tracks.map(([name, lines]) => `[${name}]\n{\n${lines.map((line) => `  ${line}`).join("\n")}\n}\n`).join("");
+      // A track's star power, fills, rolls, swells and solos, as its lines.
+      const phrasesIn = (text, name) => {
+        const lines = String(text).split("\n");
+        const at = lines.findIndex((line) => line.trim() === `[${name}]`);
+        if (at < 0) return null;
+        const end = lines.indexOf("}", at);
+        return lines.slice(at + 2, end).map((line) => line.trim()).filter((line) => /= S (?:2|64|65|66) |= E solo/.test(line))
+          .sort((a, b) => parseInt(a) - parseInt(b));
+      };
+      const notesIn = (text, name) => {
+        const lines = String(text).split("\n");
+        const at = lines.findIndex((line) => line.trim() === `[${name}]`);
+        return lines.slice(at + 2, lines.indexOf("}", at)).map((line) => line.trim()).filter((line) => /= N /.test(line));
+      };
+      const gen = (id, difficulty, text) => ({ id, source: "generated", status: "charted", settings: { difficulty }, meta: { durationSec: 20 }, chart: { text } });
+
+      // Guitar: Expert from one take, Hard from another with its own phrases.
+      const guitarA = gen("guitar-a", "expert", chartWith(192, 120, [["ExpertSingle", ["0 = N 0 0", "192 = N 1 0", "384 = N 2 0", "768 = N 3 0", "192 = S 2 384", "768 = S 2 192", "384 = E solo", "576 = E soloend"]]]));
+      const guitarB = gen("guitar-b", "hard", chartWith(192, 120, [["HardSingle", ["0 = N 0 0", "96 = N 1 0", "480 = N 2 0", "0 = S 2 96", "480 = S 2 96", "96 = E solo", "288 = E soloend"]]]));
+      const mixedGuitar = buildFinalChartVersion({ versions: [guitarA, guitarB], slots: { expert: "guitar-a", hard: "guitar-b" } }).finalVersion.chart.text;
+      assert.deepEqual(phrasesIn(mixedGuitar, "ExpertSingle"), ["192 = S 2 384", "384 = E solo", "576 = E soloend", "768 = S 2 192"], "guitar: Expert keeps its own phrases");
+      assert.deepEqual(phrasesIn(mixedGuitar, "HardSingle"), phrasesIn(mixedGuitar, "ExpertSingle"), "guitar: Hard has Expert's star power and solos");
+      assert.deepEqual(notesIn(mixedGuitar, "HardSingle"), ["0 = N 0 0", "96 = N 1 0", "480 = N 2 0"], "guitar: Hard's notes stay its own");
+      // Expert empty: the hardest filled slot's take gives them.
+      const hardOnly = buildFinalChartVersion({ versions: [guitarA, guitarB], slots: { hard: "guitar-b", easy: "guitar-a" } }).finalVersion.chart.text;
+      assert.deepEqual(phrasesIn(hardOnly, "EasySingle"), phrasesIn(hardOnly, "HardSingle"), "guitar: no Expert, Hard's take gives Easy its phrases");
+      assert.deepEqual(phrasesIn(hardOnly, "HardSingle"), ["0 = S 2 96", "96 = E solo", "288 = E soloend", "480 = S 2 96"], "guitar: and Hard keeps its own");
+      // A take with no phrases in the source leaves none anywhere.
+      const bare = gen("guitar-c", "expert", chartWith(192, 120, [["ExpertSingle", ["0 = N 0 0"]]]));
+      assert.deepEqual(phrasesIn(buildFinalChartVersion({ versions: [bare, guitarB], slots: { expert: "guitar-c", hard: "guitar-b" } }).finalVersion.chart.text, "HardSingle"), [], "guitar: an Expert take without star power or solos clears Hard's");
+
+      // An imported chart has no exception: its Expert's star power and solos
+      // serve its lower difficulties too.
+      const importedText = chartWith(192, 120, [
+        ["ExpertSingle", ["0 = N 0 0", "192 = N 1 0", "0 = S 2 192"]],
+        ["HardSingle", ["0 = N 0 0", "192 = N 1 0", "192 = S 2 96", "0 = E solo", "192 = E soloend"]],
+      ]);
+      const importedChart = { id: "imported", source: "imported-chart", settings: { difficulty: "expert" }, meta: { durationSec: 20 }, chart: { text: importedText } };
+      const importedFinal = buildFinalChartVersion({ versions: [importedChart], slots: importedFinalSlotSeed([importedChart]) }).finalVersion.chart.text;
+      assert.deepEqual(phrasesIn(importedFinal, "ExpertSingle"), ["0 = S 2 192"], "imported guitar: Expert's own");
+      assert.deepEqual(phrasesIn(importedFinal, "HardSingle"), ["0 = S 2 192"], "imported guitar: Hard has Expert's, not the ones it was charted with");
+      assert.equal(phraseSourceDifficulty({ expert: "guitar_imported_expert", hard: "guitar_imported_hard" }), "expert", "an imported Expert is the source like any other");
+      assert.equal(phraseSourceDifficulty({ hard: "drums_imported_hard", easy: "drums_generated" }), "hard");
+      assert.equal(phraseSourceDifficulty({ expert: "", hard: "", medium: "", easy: "" }), "");
+      assert.equal(otherPhraseSource({ expert: "guitar-a", hard: "guitar-b" }, "guitar-b"), "expert", "the Hard take is told Expert's gives the phrases");
+      assert.equal(otherPhraseSource({ expert: "guitar-a", hard: "guitar-b" }, "guitar-a"), "", "the source take isn't");
+      assert.equal(otherPhraseSource({ expert: "guitar-a", hard: "guitar-b" }, "elsewhere"), "", "a take outside the final chart isn't");
+      // One imported difficulty with a generated one: the imported take is Expert, so its phrases rule.
+      const importedMix = buildFinalChartVersion({
+        versions: [importedChart, gen("easy-gen", "easy", chartWith(192, 120, [["EasySingle", ["0 = N 0 0", "96 = S 2 96"]]]))],
+        slots: { expert: "guitar_imported_expert", hard: "guitar_imported_hard", easy: "easy-gen" },
+      }).finalVersion.chart.text;
+      assert.deepEqual(phrasesIn(importedMix, "EasySingle"), ["0 = S 2 192"], "imported Expert with a generated Easy: Expert's phrases");
+      assert.deepEqual(phrasesIn(importedMix, "HardSingle"), ["0 = S 2 192"], "and on the imported Hard too");
+
+      // Drums and bass on other beat maps than the final chart's (192 at 120).
+      // Drum take A: 480 at 120 BPM (2.5 ticks to one); B: 192 at 90 BPM.
+      const drumA = gen("drum-a", "expert", chartWith(480, 120, [["ExpertDrums", ["0 = N 0 0", "480 = N 1 0", "960 = N 2 0", "960 = S 2 960", "0 = S 64 480", "1440 = S 65 480", "1920 = S 66 480", "480 = E solo", "1440 = E soloend"]]]));
+      const drumB = gen("drum-b", "hard", chartWith(192, 90, [["HardDrums", ["0 = N 0 0", "192 = N 1 0", "192 = S 2 192", "0 = S 64 96", "384 = E solo", "576 = E soloend"]]]));
+      const guitarBase = chartWith(192, 120, [["ExpertSingle", ["0 = N 0 0", "192 = N 1 0"]]]);
+      const drumRecord = (slots, takes = [drumA, drumB]) => ({ versions: [{ id: "guitar", chart: { text: guitarBase } }], parts: { drums: { takes, slots } } });
+      const drumsFinal = withPartTracks(guitarBase, drumRecord({ expert: "drum-a", hard: "drum-b" }), 0).chartText;
+      const drumPhrases = ["0 = S 64 192", "192 = E solo", "384 = S 2 384", "576 = S 65 192", "576 = E soloend", "768 = S 66 192"];
+      assert.deepEqual(phrasesIn(drumsFinal, "ExpertDrums"), drumPhrases, "drums: Expert's star power, fills, rolls, swells and solos moved to the final chart's grid");
+      assert.deepEqual(phrasesIn(drumsFinal, "HardDrums"), drumPhrases, "drums: Hard has Expert's");
+      // Hard's notes keep their place in time: 192 ticks at 90 BPM is 256 at 120.
+      assert.deepEqual(notesIn(drumsFinal, "HardDrums"), ["0 = N 0 0", "256 = N 1 0"], "drums: Hard's notes are moved by time");
+      const drumsHardSource = withPartTracks(guitarBase, drumRecord({ hard: "drum-b", easy: "drum-a" }), 0).chartText;
+      assert.deepEqual(phrasesIn(drumsHardSource, "EasyDrums"), phrasesIn(drumsHardSource, "HardDrums"), "drums: no Expert, the Hard take gives Easy its phrases");
+      assert.deepEqual(phrasesIn(drumsHardSource, "HardDrums"), ["0 = S 64 128", "256 = S 2 256", "512 = E solo", "768 = E soloend"], "drums: Hard's own, moved from 90 BPM");
+      // Imported drums have no exception either.
+      const drumsImportedText = chartWith(192, 120, [
+        ["ExpertDrums", ["0 = N 0 0", "192 = N 1 0", "0 = S 2 192", "0 = S 64 96"]],
+        ["HardDrums", ["0 = N 0 0", "192 = N 1 0", "96 = S 2 96"]],
+      ]);
+      const importedDrumsRecord = { versions: [{ id: "imported", source: "imported-chart", chart: { text: drumsImportedText } }] };
+      const importedDrums = withPartTracks(guitarBase, importedDrumsRecord, 0).chartText;
+      assert.deepEqual(phrasesIn(importedDrums, "ExpertDrums"), ["0 = S 2 192", "0 = S 64 96"], "imported drums: Expert's own");
+      assert.deepEqual(phrasesIn(importedDrums, "HardDrums"), ["0 = S 2 192", "0 = S 64 96"], "imported drums: Hard has Expert's");
+      // A generated Hard beside imported Expert takes Expert's.
+      const mixedDrums = withPartTracks(guitarBase, { ...importedDrumsRecord, parts: { drums: { takes: [drumB], slots: { expert: importedPartTakeId("drums", "expert"), hard: "drum-b" } } } }, 0).chartText;
+      assert.deepEqual(phrasesIn(mixedDrums, "HardDrums"), ["0 = S 2 192", "0 = S 64 96"], "drums: a generated Hard under an imported Expert takes its phrases");
+
+      // Bass: star power and solos only.
+      const bassA = gen("bass-a", "expert", chartWith(480, 120, [["ExpertDoubleBass", ["0 = N 0 0", "480 = N 1 0", "480 = S 2 960", "0 = E solo", "480 = E soloend"]]]));
+      const bassB = gen("bass-b", "hard", chartWith(192, 90, [["HardDoubleBass", ["0 = N 0 0", "192 = N 1 0", "0 = S 2 192"]]]));
+      const bassFinal = withPartTracks(guitarBase, { versions: [{ id: "guitar", chart: { text: guitarBase } }], parts: { bass: { takes: [bassA, bassB], slots: { expert: "bass-a", hard: "bass-b" } } } }, 0).chartText;
+      assert.deepEqual(phrasesIn(bassFinal, "ExpertDoubleBass"), ["0 = E solo", "192 = S 2 384", "192 = E soloend"], "bass: Expert's, moved to the final chart's grid");
+      assert.deepEqual(phrasesIn(bassFinal, "HardDoubleBass"), phrasesIn(bassFinal, "ExpertDoubleBass"), "bass: Hard has Expert's");
+
+      // The notes.mid agrees with the notes.chart: every difficulty's star
+      // power and solos in the .chart are the ones the MIDI keeps once.
+      const withEverything = withPartTracks(mixedGuitar, {
+        versions: [{ id: "guitar", chart: { text: mixedGuitar } }],
+        parts: {
+          drums: { takes: [drumA, drumB], slots: { expert: "drum-a", hard: "drum-b" } },
+          bass: { takes: [bassA, bassB], slots: { expert: "bass-a", hard: "bass-b" } },
+        },
+      }, 0).chartText;
+      const viaMidi = midiToChart(chartToMidi(withEverything).bytes).chartText;
+      for (const track of ["Single", "Drums", "DoubleBass"]) {
+        const shared = phrasesIn(withEverything, `Expert${track}`).filter((line) => /= S (?:2|64) |= E solo/.test(line));
+        assert.ok(shared.some((line) => /= S 2 /.test(line)) && shared.some((line) => /E solo$/.test(line)), `${track}: the check has star power and a solo`);
+        for (const difficulty of ["Expert", "Hard"]) {
+          const own = (phrasesIn(withEverything, `${difficulty}${track}`) || []).filter((line) => /= S (?:2|64) |= E solo/.test(line));
+          assert.deepEqual(own, shared, `${track}: the .chart's ${difficulty} phrases are one set`);
+          const read = (phrasesIn(viaMidi, `${difficulty}${track}`) || []).filter((line) => /= S (?:2|64) |= E solo/.test(line));
+          assert.deepEqual(read, shared, `${track}: the notes.mid's ${difficulty} phrases are the .chart's`);
+        }
+      }
     }
     console.log("chart metadata: genre, fixed AI credit, mixed/edited lineage, export, re-import, part-only export, song sections, song audio choice and star power passed");
   } finally {

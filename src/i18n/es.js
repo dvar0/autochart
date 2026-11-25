@@ -1466,4 +1466,12 @@ export default {
   "Lyrics shared by LRCLIB's users.": "Letras compartidas por los usuarios de LRCLIB.",
   "{count} line with times, from LRCLIB.|{count} lines with times, from LRCLIB.": ["{count} línea con tiempos, de LRCLIB.", "{count} líneas con tiempos, de LRCLIB."],
   "{count} line, from LRCLIB.|{count} lines, from LRCLIB.": ["{count} línea, de LRCLIB.", "{count} líneas, de LRCLIB."],
+  "Final chart uses {difficulty}'s star power": "El chart final usa el star power de {difficulty}",
+  "Final chart uses {difficulty}'s solos": "El chart final usa los solos de {difficulty}",
+  "Final chart uses {difficulty}'s fills": "El chart final usa los rellenos de {difficulty}",
+  "Final chart uses {difficulty}'s rolls": "El chart final usa los redobles de {difficulty}",
+  "Final chart uses {difficulty}'s swells": "El chart final usa los swells de {difficulty}",
+  "The final chart takes star power and solos from the Expert slot's take, or the hardest filled one.": "El chart final toma el star power y los solos de la toma del lugar de Experto, o del más difícil que esté ocupado.",
+  "The final chart takes star power, solos and sections from the Expert slot's take, or the hardest filled one.": "El chart final toma el star power, los solos y las secciones de la toma del lugar de Experto, o del más difícil que esté ocupado.",
+  "The final chart takes star power, solos, fills, rolls and swells from the Expert slot's take, or the hardest filled one.": "El chart final toma el star power, los solos, los rellenos, los redobles y los swells de la toma del lugar de Experto, o del más difícil que esté ocupado.",
 };
