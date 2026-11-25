@@ -4,10 +4,7 @@ import { I } from "../../icons.jsx";
 import RichText from "../../components/RichText.jsx";
 import useCoverArt from "../../hooks/useCoverArt.js";
 import { coverArtSeed } from "../../lib/coverArt/render.js";
-import { DIFF } from "../../data/difficultyMetadata.js";
-import { GENERATION_DIFFICULTIES } from "../../data/generationSettings.js";
-import { FINAL_SLOT_ORDER } from "../../services/finalChart.js";
-import { PartIcon } from "./parts.jsx";
+import { PartIcon, PartSlotDots, partSlotTitle } from "./parts.jsx";
 import { PARTS } from "../../data/modelFamilies.js";
 import { t } from "../../i18n/index.js";
 
@@ -132,10 +129,6 @@ function PartSwitch({ parts, disabled, compact }) {
     <div className={"part-switch" + (compact ? " compact" : "")} role="tablist" aria-label={t("Part")}>
       {PARTS.map((item) => {
         const slots = parts.slotsByPart[item.id] || {};
-        const filled = FINAL_SLOT_ORDER.filter((difficulty) => slots[difficulty]);
-        const summary = filled.length
-          ? filled.map((difficulty) => DIFF[difficulty]?.name || difficulty).join(", ")
-          : t("nothing in the final chart yet");
         return (
           <button
             key={item.id}
@@ -145,18 +138,11 @@ function PartSwitch({ parts, disabled, compact }) {
             className={"part-pill" + (parts.part === item.id ? " active" : "")}
             onClick={() => parts.setPart(item.id)}
             disabled={disabled}
-            title={t("{part}: {summary}", { part: t(item.label), summary })}
+            title={partSlotTitle(t(item.label), slots)}
           >
             <PartIcon part={item.id} />
             <span className="part-name">{t(item.label)}</span>
-            <span className="part-dots" aria-hidden="true">
-              {FINAL_SLOT_ORDER.map((difficulty) => (
-                <i
-                  key={difficulty}
-                  className={slots[difficulty] ? `on tone-${GENERATION_DIFFICULTIES.find((option) => option.id === difficulty)?.tone || "red"}` : ""}
-                />
-              ))}
-            </span>
+            <PartSlotDots filled={slots} />
           </button>
         );
       })}

@@ -2682,6 +2682,7 @@ video.bg-layer {
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
+  position: relative;
   transition: border-color .12s, color .12s, background .12s;
 }
 .stem-view-style canvas {
@@ -2693,6 +2694,7 @@ video.bg-layer {
 }
 .stem-view-style:not(.on):hover { background: var(--surface-2); color: var(--text); }
 .stem-view-style.on { border-color: var(--purple); color: var(--purple); }
+.stem-view-style .cta-spinner { position: absolute; top: 28px; left: calc(50% - 8px); pointer-events: none; }
 @media (prefers-reduced-motion: reduce) {
   .highway-settings-panel,
   .import-notice { animation: none; }
@@ -3180,6 +3182,7 @@ video.bg-layer {
 .stage-overlay .segmented button.active { background: rgba(245, 248, 255, 0.16); color: #fff; box-shadow: none; }
 .stage-overlay .compare-pill:hover { background: rgba(5, 8, 16, 0.92); }
 .single-chart-shell {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -3233,6 +3236,8 @@ video.bg-layer {
 .live-stage-highway .highway-empty {
   display: none;
 }
+/* Kept laid out (and its song decoded) under a writer's board, unseen. */
+.live-stage-highway.is-under-board { visibility: hidden; }
 /* The song on the live board: fades into the highway when notes start, or
    stays for a model that writes on it. */
 .live-score {
@@ -3250,6 +3255,8 @@ video.bg-layer {
   transform: scale(1.015);
 }
 .live-score canvas { display: block; }
+/* Fading out after the run, over the take's highway. */
+.single-chart-shell > .live-score { border-radius: var(--r-card); }
 /* Play affordance for the live board. Bottom-left, matching where every
    other play control in the app lives; kept low-emphasis (no big orange CTA). */
 .live-play-affordance {
@@ -4232,6 +4239,31 @@ video.bg-layer {
 .nps-control button:disabled,
 .nps-stepper input:disabled { cursor: not-allowed; opacity: .55; }
 .nps-field.is-off { opacity: .7; }
+/* The drum marks: one labelled group, a row per flag with its own Off / On / Auto. */
+.flag-field { gap: var(--sp-2); }
+.flag-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+.flag-row > span {
+  min-width: 0;
+  color: var(--text-dim);
+  font-family: var(--font-ui);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.flag-row .segmented {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+}
+.flag-row .segmented button {
+  min-height: 26px;
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-xs);
+}
 .seed-mode {
   min-width: 0;
   display: grid;
@@ -7249,6 +7281,10 @@ a.release-link svg { width: 12px; height: 12px; }
 .part-pill:hover:not(.active):not(:disabled) { color: var(--text); background: var(--surface-2); }
 .part-pill.active { background: var(--purple-bg); color: var(--purple); }
 .part-pill:disabled { opacity: .55; cursor: not-allowed; }
+/* A pill that only shows (the Library panel's parts). */
+.part-pill.static:hover:not(.active):not(:disabled) { color: var(--text-dim); background: transparent; }
+.snapshot-parts { display: flex; justify-content: space-between; width: 100%; margin-bottom: 10px; }
+.part-switch.compact.snapshot-parts .part-pill { gap: 5px; padding: 0 4px; }
 .part-dots {
   display: inline-grid;
   grid-template-columns: repeat(4, 6px);
@@ -7391,97 +7427,9 @@ html.is-dragging-take * { cursor: grabbing !important; }
 .takes-row > .take-card.drop-before:first-child::before,
 .takes-row > .take-stack.drop-before:first-child > .take-card:first-child::before { left: 3px; }
 
-/* ── Drum editing mock-up ──────────────────────────────────────────────── */
-.drum-edit-map { height: 36px; }
-.drum-roll {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  padding: 0 var(--sp-5) var(--sp-4);
-}
-.drum-roll-box {
-  min-height: 320px;
-  display: grid;
-  grid-template-columns: 72px 1fr;
-  border-radius: var(--r-card);
-  background: var(--surface);
-  overflow: hidden;
-}
-.drum-roll-labels { display: grid; grid-auto-rows: 1fr; }
-.drum-roll-labels span {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding-left: 8px;
-  color: var(--text-dim);
-  font: 700 var(--fs-xs) var(--font-mono);
-}
-.drum-roll-labels span::before {
-  content: "";
-  width: 4px;
-  height: 14px;
-  border-radius: 2px;
-  background: var(--row);
-}
-.drum-roll-svg { grid-area: 1 / 2; width: 100%; height: 100%; display: block; color: var(--text); }
-.drum-roll-labels { grid-area: 1 / 1; }
-.drum-roll-notes { grid-area: 1 / 2; position: relative; }
-.drum-roll-notes i {
-  position: absolute;
-  width: 11px;
-  height: 18px;
-  margin: -9px 0 0 1px;
-  border-radius: 4px;
-  background: var(--row);
-  box-shadow: inset 0 -3px 0 rgba(0, 0, 0, .22);
-}
-.drum-roll-notes i.cymbal {
-  width: 14px;
-  height: 14px;
-  margin: -7px 0 0 0;
-  border-radius: 3px;
-  transform: rotate(45deg) scale(.86);
-  box-shadow: 0 0 0 1.5px #fff;
-}
-.drum-roll-empty {
-  margin: 0;
-  min-height: 320px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  border-radius: var(--r-card);
-  background: var(--surface);
-  color: var(--text-dim);
-  font-size: var(--fs-sm);
-}
-.drum-roll-empty b { color: var(--text); font-size: var(--fs-md); }
-.drum-edit-rail-part {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  align-items: center;
-  column-gap: 8px;
-  row-gap: 2px;
-  font-size: var(--fs-md);
-  font-weight: 700;
-  color: var(--text);
-}
-.drum-edit-rail-part .part-icon { width: 18px; height: 18px; color: var(--purple); }
-.drum-edit-rail-take {
-  grid-column: 2;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  color: var(--text-dim);
-  font-size: var(--fs-sm);
-  font-weight: 600;
-}
 .insp-note-grid button:disabled { opacity: .5; cursor: default; background: var(--surface-2); color: var(--text); }
 .insp-note-grid button[data-tone="cymbal"] svg { color: var(--amber-solid); }
 .insp-note-grid button[data-tone="kick"] svg { color: #ff8a2a; }
-.drum-edit-note { margin: 2px 0 0; color: var(--text-faint); font-size: var(--fs-xs); }
 
 /* ---- play mode: the toggle, the HUD and the Controls sheet ---- */
 .stage-play-wrap {
@@ -7805,7 +7753,8 @@ html.is-dragging-take * { cursor: grabbing !important; }
   text-transform: uppercase;
   color: var(--text-faint);
 }
-.vroll-keys { display: flex; flex-direction: column; }
+.vroll-keys { overflow: hidden; cursor: ns-resize; touch-action: none; }
+.vroll-keys > div { display: flex; flex-direction: column; }
 .vroll-keys span {
   flex: none;
   display: flex;
@@ -7872,10 +7821,57 @@ html.is-dragging-take * { cursor: grabbing !important; }
   font: 600 10px var(--font-mono);
   color: var(--text-faint);
 }
+/* The ruler's loop mark, as Inpaint's picked bars look on the canvas rolls:
+   a filled block with white bar numbers and white grips. Loop adds the
+   orange bracket under it. */
+.vroll-ruler span.is-marked { color: #fff; }
+.vroll-loop {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  margin-left: 1px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--purple-bri) 90%, transparent);
+  pointer-events: none;
+}
+.vroll-loop-bracket {
+  position: absolute;
+  left: -1px;
+  right: -1px;
+  top: 2px;
+  bottom: -2px;
+  border-bottom: 3px solid var(--orange);
+  border-inline: 2px solid var(--orange);
+}
+.vroll-loop-grip {
+  position: absolute;
+  top: -1px;
+  width: 8px;
+  height: calc(100% + 2px);
+  border-radius: 4px;
+  background: #fff;
+  border: 1.5px solid var(--purple-bri);
+  box-sizing: border-box;
+}
+.vroll-loop-grip::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--purple-bri);
+}
+.vroll-loop-grip.is-start { left: -5px; }
+.vroll-loop-grip.is-end { right: -5px; }
 
+/* A fixed window on the pitches; the pitches move under it. */
+.vroll-view { position: relative; overflow: hidden; }
 .vroll-pitch {
   position: relative;
   cursor: crosshair;
+  will-change: transform;
 }
 .vroll-pitch > i { position: absolute; left: 0; right: 0; pointer-events: none; }
 .vroll-black { background: color-mix(in srgb, var(--text) 4%, transparent); }
@@ -7941,6 +7937,8 @@ html.is-dragging-take * { cursor: grabbing !important; }
   background: color-mix(in srgb, var(--vnote) 75%, transparent);
   box-shadow: none;
 }
+/* A slide is thin; it is easier to hit than it looks. */
+.vnote.is-slide::before { content: ""; position: absolute; inset: -7px 0; }
 .vnote.is-guess { box-shadow: inset 0 -3px 0 rgba(0, 0, 0, .18), 0 0 0 var(--bw) var(--vflag); }
 .vnote.is-sel,
 .vnote.is-sel.is-guess,
@@ -7973,21 +7971,22 @@ html.is-dragging-take * { cursor: grabbing !important; }
 .vnote-type {
   position: absolute;
   z-index: 5;
-  height: 22px;
-  padding: 0 6px;
+  height: 32px;
+  padding: 0 10px;
   border: var(--bw) solid var(--purple-bri);
-  border-radius: 7px;
+  border-radius: var(--r-box);
   background: var(--surface);
   color: var(--text);
-  font: 700 12px var(--font-ui);
+  font: 700 15px var(--font-ui);
   outline: none;
   box-shadow: var(--shadow-pop);
   box-sizing: border-box;
 }
 
+/* Starts under the lines row, at the top of the ruler, as the canvas rolls'
+   playhead starts under their sections row. */
 .vroll-playhead {
   position: absolute;
-  top: 0;
   left: 0;
   width: 2px;
   margin-left: -1px;
@@ -7999,10 +7998,10 @@ html.is-dragging-take * { cursor: grabbing !important; }
   content: "";
   position: absolute;
   top: 0;
-  left: -4px;
-  width: 10px;
-  height: 10px;
-  border-radius: 0 0 5px 5px;
+  left: -5px;
+  width: 12px;
+  height: 8px;
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
   background: var(--orange);
 }
 .vroll-empty {
@@ -8041,6 +8040,24 @@ html.is-dragging-take * { cursor: grabbing !important; }
 }
 .vline-map i.is-blank { background: color-mix(in srgb, #3a8ee6 35%, transparent); }
 .vline-map i.is-flag { background: var(--amber-solid); }
+/* Fixed so the map's own clipping doesn't cut it; it sits above the bar. */
+.vline-tip {
+  position: fixed;
+  z-index: 30;
+  transform: translate(-50%, calc(-100% - 8px));
+  max-width: min(320px, 80vw);
+  padding: 5px 9px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  border-radius: var(--r-box);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  pointer-events: none;
+}
+.vline-tip b { margin-right: 4px; color: var(--text-dim); font: 700 10px var(--font-mono); }
 .vline-head {
   position: absolute;
   top: 3px;
@@ -8056,6 +8073,25 @@ html.is-dragging-take * { cursor: grabbing !important; }
 .vedit-hear button:disabled { opacity: .5; cursor: default; }
 
 /* The rail. */
+.vedit-modes { display: flex; margin-bottom: 8px; }
+.vedit-modes button { flex: 1; justify-content: center; gap: 5px; min-height: 28px; padding: 0 8px; }
+.vedit-modes svg { width: 14px; height: 14px; flex: none; }
+.vroll-pitch.is-draw { cursor: crosshair; }
+.vroll-pitch.is-cut .vnote {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23111' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='6' cy='6' r='2.5' fill='%23fff'/%3E%3Ccircle cx='6' cy='18' r='2.5' fill='%23fff'/%3E%3Cpath d='M8.2 7.4L20 2M8.2 16.6L20 22'/%3E%3C/svg%3E") 12 12, crosshair;
+}
+.vroll-pitch.is-cut .vnote-edge { pointer-events: none; }
+/* The stroke being drawn, and where the scissors would cut. */
+.vstroke { pointer-events: none; opacity: .65; z-index: 3; }
+.vroll-cut {
+  position: absolute;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--orange);
+  pointer-events: none;
+  z-index: 5;
+}
 .vedit-tools button.is-on { background: var(--purple-bg); color: var(--purple); }
 .insp-note-grid button[data-tone="merge"] svg { color: #36c5f0; }
 .insp-note-grid button[data-tone="hold"] svg { color: #3a8ee6; }
@@ -8089,6 +8125,8 @@ html.is-dragging-take * { cursor: grabbing !important; }
   font: 700 10px var(--font-mono);
   text-align: center;
 }
+.vedit-filter { display: flex; }
+.vedit-filter button { flex: 1; }
 .vedit-next {
   margin-left: auto;
   display: inline-flex;
@@ -8107,6 +8145,7 @@ html.is-dragging-take * { cursor: grabbing !important; }
   gap: 2px;
   max-height: 300px;
   overflow-y: auto;
+  position: relative;
 }
 .vedit-issues li { display: flex; align-items: center; gap: 2px; border-radius: var(--r-box); }
 .vedit-issues li.is-on { background: var(--purple-bg); }
@@ -8134,10 +8173,15 @@ html.is-dragging-take * { cursor: grabbing !important; }
   display: grid;
   place-items: center;
   border-radius: 5px;
-  background: var(--amber-bg);
-  color: var(--amber-fg);
+  background: var(--surface-2);
+  color: var(--text-dim);
   font: 700 10px var(--font-mono);
 }
+.vedit-issues li.is-flag .vedit-issue-n { background: var(--amber-bg); color: var(--amber-fg); }
+/* The line being sung: its number goes solid, as a music app marks the
+   track that's playing. */
+.vedit-issues li.is-current .vedit-issue-n { background: var(--purple); color: #fff; }
+.vedit-issues li.is-current .vedit-issue-words { font-weight: 800; }
 .vedit-issue-words { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--fs-sm); font-weight: 600; }
 .vedit-issue-kind { font-size: var(--fs-xs); color: var(--text-faint); }
 .vedit-ok {
@@ -8170,6 +8214,11 @@ html.is-dragging-take * { cursor: grabbing !important; }
   outline: none;
 }
 .vedit-sheet-text:focus { border-color: var(--purple-bd); }
+.vedit-line-text { min-height: 84px; width: 100%; resize: vertical; box-sizing: border-box; }
+.vedit-line-text:disabled { opacity: 0.5; cursor: not-allowed; }
+.vedit-sheet-text.is-half { min-height: 120px; }
+.lyric-sheet-caption { font-size: var(--fs-xs); color: var(--text-dim); }
+.lyric-sheet-caption.is-warn { color: var(--red-solid); }
 .vedit-sheet-row { display: flex; align-items: center; gap: 8px; }
 .vedit-sheet-info { flex: 1; min-width: 0; font-size: var(--fs-xs); color: var(--text-dim); }
 .vedit-sheet-lang { position: relative; display: inline-flex; align-items: center; }
@@ -8301,8 +8350,6 @@ html.is-dragging-take * { cursor: grabbing !important; }
 .lyric-add span { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .lyric-add b { font-size: var(--fs-sm); font-weight: 700; }
 .lyric-add small { font-size: var(--fs-xs); font-weight: 500; color: var(--text-dim); line-height: 1.3; }
-.lyric-add.is-empty { justify-content: flex-start; min-height: 64px; padding: 12px 14px; text-align: left; }
-.lyric-add.is-empty > svg { width: 20px; height: 20px; }
 .lyric-sheet-start { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: var(--fs-sm); color: var(--text-dim); }
 .lyric-sheet-name {
   flex: 1;
@@ -8322,6 +8369,97 @@ html.is-dragging-take * { cursor: grabbing !important; }
 .lyric-sheet-delete { display: inline-flex; align-items: center; gap: 6px; }
 .lyric-sheet-delete svg { width: 13px; height: 13px; }
 .lyric-sheet-delete:hover:not(:disabled) { color: var(--red-solid); }
+
+/* Add lyrics and Find lyrics, side by side under the versions. */
+.lyric-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.lyric-actions .lyric-add { min-width: 0; }
+.lyric-actions .lyric-add b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lyric-add.active { border-style: solid; }
+.lyric-actions.is-empty .lyric-add { justify-content: flex-start; min-height: 64px; padding: 10px 12px; text-align: left; }
+.lyric-actions.is-empty .lyric-add > svg { width: 18px; height: 18px; }
+.lyric-optional { display: block; font-size: var(--fs-xs); color: var(--text-dim); line-height: 1.35; }
+
+/* Find lyrics: a search box, what LRCLIB has (one picked) and its words. */
+.lyric-find-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 4px 12px;
+  border: var(--bw) solid var(--border-soft);
+  border-radius: var(--r-box);
+  background: var(--surface-2);
+}
+.lyric-find-search:focus-within { border-color: var(--purple-bd); }
+.lyric-find-search > svg { flex: none; width: 14px; height: 14px; color: var(--text-dim); }
+.lyric-find-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: 500 var(--fs-md) var(--font-ui);
+  outline: none;
+}
+.lyric-find-search button { flex: none; min-height: 32px; }
+.lyric-find-note { font-size: var(--fs-sm); color: var(--text-dim); line-height: 1.4; }
+.lyric-find-note.is-error { color: var(--red-fg); }
+.lyric-find-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 228px;
+  overflow-y: auto;
+  padding: 3px;
+  border-radius: var(--r-box);
+  background: var(--surface-2);
+  transition: opacity .15s;
+}
+.lyric-find-list.is-loading { opacity: .55; }
+.lyric-find-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: calc(var(--r-box) - 3px);
+  background: transparent;
+  color: var(--text-dim);
+  text-align: left;
+  cursor: pointer;
+}
+.lyric-find-row:hover { background: color-mix(in srgb, var(--surface) 55%, transparent); }
+.lyric-find-row.active { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+.lyric-find-row.active .lyric-dot { border-color: var(--purple); background: var(--purple); box-shadow: inset 0 0 0 2px var(--surface); }
+.lyric-find-what { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.lyric-find-what b,
+.lyric-find-what small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.lyric-find-what b { font-size: var(--fs-sm); font-weight: 700; color: var(--text); }
+.lyric-find-what small { font-size: var(--fs-xs); color: var(--text-faint); }
+.lyric-find-tags { flex: none; display: flex; align-items: center; gap: 6px; font: 600 var(--fs-xs) var(--font-mono); color: var(--text-faint); }
+.lyric-find-tags em {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--purple-bg);
+  color: var(--purple);
+  font: 700 var(--fs-xs) var(--font-ui);
+  font-style: normal;
+}
+.lyric-find-tags .is-fit { color: var(--green-fg); }
+.lyric-find-preview {
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 10px 14px;
+  border: var(--bw) solid var(--border-soft);
+  border-radius: var(--r-box);
+}
+.lyric-find-preview pre {
+  margin: 0;
+  white-space: pre-wrap;
+  color: var(--text);
+  font: 500 var(--fs-sm)/1.55 var(--font-ui);
+}
+.lyric-find-empty { margin: 0; font-size: var(--fs-sm); color: var(--text-dim); }
 /* A syllable wider than its note: above the note, in the roll's ink. */
 .vnote.is-out { overflow: visible; }
 .vnote.is-out span {
@@ -8337,6 +8475,19 @@ html.is-dragging-take * { cursor: grabbing !important; }
 }
 .vnote.is-out.is-sel span { color: var(--purple); }
 /* The vocals help is long: it opens up over the stage, where there's room. */
+.edit-menu.vedit-lines {
+  top: auto;
+  right: auto;
+  left: 0;
+  bottom: calc(100% + 6px);
+  width: 340px;
+  height: min(560px, calc(100vh - 140px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+}
+.vedit-lines .vedit-issues { flex: 1; min-height: 0; max-height: none; }
 .edit-menu.vedit-help {
   top: auto;
   bottom: calc(100% + 6px);
@@ -8364,6 +8515,10 @@ html.is-dragging-take * { cursor: grabbing !important; }
 .drum-map-empty { height: 36px; flex: 1; border-radius: var(--r-box); background: var(--surface-2); }
 .drum-edit-rail .insp-note-grid button.is-on { background: var(--purple-bg); color: var(--purple); }
 .insp-note-grid button[data-tone="fill"] svg { color: #ff5fa2; }
+.insp-note-grid button[data-tone="roll"] svg { color: #f5a524; }
+.insp-note-grid button[data-tone="swell"] svg { color: #2fc9a0; }
+.drum-volume { display: grid; grid-template-columns: repeat(3, auto); }
+.drum-volume button { min-height: 26px; padding: 0 var(--sp-2); font-size: var(--fs-xs); }
 
 /* The stage's speed, left of the stems' pill and drawn like it: a dark key
    with the speed that opens into the others. Lit below full speed. */
