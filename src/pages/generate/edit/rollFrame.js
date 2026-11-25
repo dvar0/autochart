@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { alpha, drawRoundRect } from "../../../highway/stemDraw.js";
-import { regionsCover } from "./editRegions.js";
+import { barIndexAt, moveRegion, nearestBarLine, paintRegions, regionsCover, resizeRegion } from "./editRegions.js";
 
 // The frame the guitar and drums rolls share: a canvas as wide as the view,
 // laid over a scrolling strip, with a ruler (sections, bar numbers) on top,
@@ -82,11 +82,19 @@ export function useRollFrame({ doc, unitFor, layoutFor, fit, apiRef, extraApi, o
     setPxPerBeat(fit(container.clientWidth));
   });
 
+  // Scrolling the roll only moves the view; the playhead stays where it is.
   const onScroll = useCallback(() => {
     scrollLeftRef.current = containerRef.current?.scrollLeft || 0;
     scheduleDraw();
     reportView();
   }, [scheduleDraw, reportView]);
+
+  // Zeroed too: a cancelled frame left in the ref would block every later draw
+  // (the effect runs twice on mount in development).
+  useEffect(() => () => {
+    cancelAnimationFrame(rafRef.current);
+    rafRef.current = 0;
+  }, []);
 
   useImperativeHandle(apiRef, () => ({
     scrollToTick(tick, align = "center") {
@@ -150,6 +158,79 @@ export function useRollFrame({ doc, unitFor, layoutFor, fit, apiRef, extraApi, o
     onScroll,
     toLocal,
   };
+}
+
+// ---- the loop mark ----
+// The Edit tabs' loop mark: spans of whole bars pressed and dragged along the
+// ruler, handled like Inpaint's picks (right-drag removes bars, grips stretch
+// a span, its body moves it). The rolls share these gestures; each editor
+// keeps the list of spans, apart from Inpaint's regions.
+
+export const LOOP_GRAB = 6;
+
+export function sameSpan(a, b) {
+  return Boolean(a && b && a.startTick === b.startTick && a.endTick === b.endTick);
+}
+
+// True when the drag is one of the mark's gestures.
+export function isLoopMarkDrag(drag) {
+  return Boolean(drag) && (drag.kind === "loopPaint" || drag.kind === "loopMove" || drag.kind === "loopResize");
+}
+
+// Index of the span holding a tick, or -1.
+export function loopMarkIndexAt(marks, tick) {
+  return marks.findIndex((mark) => tick >= mark.startTick && tick < mark.endTick);
+}
+
+// The grip under the pointer: which span and "start" or "end", if one is.
+export function loopMarkEdgeAt(marks, x, xOfTick) {
+  for (let index = 0; index < marks.length; index++) {
+    if (Math.abs(x - xOfTick(marks[index].startTick)) <= LOOP_GRAB) return { index, edge: "start" };
+    if (Math.abs(x - xOfTick(marks[index].endTick)) <= LOOP_GRAB) return { index, edge: "end" };
+  }
+  return null;
+}
+
+// What a press on the ruler at `tick` starts: a right press removes bars; a
+// left one on a grip stretches that span, on a span moves it, and anywhere
+// else marks new bars.
+export function loopMarkDragFor(marks, tick, xOfTick, x, erase = false) {
+  const paint = { kind: "loopPaint", erase, anchorTick: tick, curTick: tick, startX: x, moved: false };
+  if (erase) return paint;
+  const grip = loopMarkEdgeAt(marks, x, xOfTick);
+  if (grip) {
+    const mark = marks[grip.index];
+    return { kind: "loopResize", ...grip, curTick: grip.edge === "start" ? mark.startTick : mark.endTick, anchorTick: tick, startX: x, moved: false };
+  }
+  const index = loopMarkIndexAt(marks, tick);
+  if (index >= 0) return { kind: "loopMove", index, anchorTick: tick, curTick: tick, startX: x, moved: false };
+  return paint;
+}
+
+// A move on a mark drag: the tick (and the bar grid) under the pointer.
+export function loopMarkDragMove(drag, tick, bars, x) {
+  if (drag.kind === "loopResize") {
+    const at = nearestBarLine(bars, tick);
+    drag.moved = drag.moved || at !== drag.curTick;
+    drag.curTick = at;
+    return;
+  }
+  drag.curTick = tick;
+  drag.moved = drag.moved || Math.abs(x - drag.startX) >= BOX_SELECT_MIN_DRAG;
+}
+
+// The spans as a drag in progress would leave them, or null when the drag
+// changes nothing (a plain left click, a right click where nothing is
+// marked). A right click removes its bar.
+export function loopMarkPreview(drag, bars, marks) {
+  if (!isLoopMarkDrag(drag) || !(drag.moved || drag.erase)) return null;
+  const next = drag.kind === "loopPaint"
+    ? paintRegions(bars, marks, drag.anchorTick, drag.curTick, drag.erase)
+    : drag.kind === "loopMove"
+      ? moveRegion(bars, marks, drag.index, barIndexAt(bars, drag.curTick) - barIndexAt(bars, drag.anchorTick))
+      : resizeRegion(bars, marks, drag.index, drag.edge, drag.curTick);
+  const same = next.length === marks.length && next.every((span, index) => sameSpan(span, marks[index]));
+  return same ? null : next;
 }
 
 // ---- painting ----
@@ -323,6 +404,34 @@ export function paintLoopBracket(ctx, loop, toX, viewW, fill) {
   ctx.fillRect(x1, SECTION_ROW_H + BAR_ROW_H - 3, x2 - x1, 3);
   ctx.fillRect(x1, SECTION_ROW_H + 4, 2, BAR_ROW_H - 4);
   ctx.fillRect(x2 - 2, SECTION_ROW_H + 4, 2, BAR_ROW_H - 4);
+}
+
+// A picked span of bars as a filled block in the bar row: Inpaint's picks and
+// the Edit tabs' loop mark.
+export function paintPickBlock(ctx, span, toX, fill) {
+  ctx.fillStyle = fill;
+  drawRoundRect(ctx, toX(span.startTick) + 1, SECTION_ROW_H + 2, Math.max(2, toX(span.endTick) - toX(span.startTick) - 2), BAR_ROW_H - 4, 6);
+}
+
+// Grips on a picked span's ends, where nothing covers them: drag one to
+// stretch the span, drag the span itself to move it.
+export function paintPickGrips(ctx, span, toX, viewW, color) {
+  for (const edgeTick of [span.startTick, span.endTick]) {
+    const ex = toX(edgeTick);
+    if (ex < -10 || ex > viewW + 10) continue;
+    ctx.fillStyle = "#fff";
+    drawRoundRect(ctx, ex - 4, SECTION_ROW_H + 1, 8, BAR_ROW_H - 2, 4);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.fillRect(ex - 1, SECTION_ROW_H + 6, 2, BAR_ROW_H - 12);
+  }
+}
+
+// Bar number color over the loop mark's blocks: white on them, dim off them.
+export function markNumberColor(c, marks) {
+  return (barTick) => (loopMarkIndexAt(marks, barTick) >= 0 ? "#fff" : c.textDim);
 }
 
 export function paintPlayhead(ctx, c, px, viewW, editorH) {

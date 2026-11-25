@@ -4,8 +4,9 @@ import { FRET_COLORS, OPEN_NOTE_COLOR } from "../../../data/notePalette.js";
 import { snapTicks } from "./chartEditor.js";
 import { usePlayhead } from "./useEditWorkspace.js";
 import {
-  BAR_ROW_H, BOX_SELECT_MIN_DRAG, EDGE_GRAB, SCROLLBAR_H, SECTION_ROW_H, laneHeightFor, paintBackdrop, paintBarNumbers, paintBoxSelect,
-  paintGrid, paintLoopBracket, paintPlayhead, paintRulerBase, paintSections, readRollColors, sizeRollCanvas, startBarNumbers, useRollFrame,
+  BAR_ROW_H, BOX_SELECT_MIN_DRAG, EDGE_GRAB, SCROLLBAR_H, SECTION_ROW_H, isLoopMarkDrag, laneHeightFor, loopMarkDragFor, loopMarkDragMove, loopMarkEdgeAt,
+  loopMarkIndexAt, loopMarkPreview, markNumberColor, paintBackdrop, paintBarNumbers, paintBoxSelect, paintGrid, paintLoopBracket, paintPickBlock, paintPickGrips, paintPlayhead, paintRulerBase, sameSpan,
+  paintSections, readRollColors, sizeRollCanvas, startBarNumbers, useRollFrame,
 } from "./rollFrame.js";
 import {
   barIndexAt,
@@ -26,6 +27,8 @@ import { useStageStems } from "../StageStems.jsx";
 import { alpha, drawRoundRect, drawStemWave, mixWithWhite } from "../../../highway/stemDraw.js";
 import { stemStyleFor, useStemStyles } from "../../../highway/stemStyle.js";
 
+const NO_MARKS = [];
+
 // Canvas-based piano roll. The editor doc (ticks) is the source of truth; this
 // component renders a virtualized horizontal timeline and translates pointer
 // gestures into committed reducer actions (one per gesture). Live drag state is
@@ -41,7 +44,9 @@ import { stemStyleFor, useStemStyles } from "../../../highway/stemStyle.js";
 // can't be touched. "edit":
 // click empty space to add a note (a ghost shows where), drag empty space to
 // select notes, drag a note to move it, drag its right end to stretch a
-// sustain, right-click or right-drag to delete; the bar row only seeks.
+// sustain, right-click or right-drag to delete; a click on the bar row seeks,
+// a drag along it marks bars to loop (purple blocks with grips, moved,
+// stretched and right-drag removed like Inpaint's picks).
 
 const SP_H = 20;
 const SOLO_H = 20;
@@ -170,6 +175,8 @@ export default function PianoRollEditor({
   pending = null,
   loops = [],
   activeLoop = -1,
+  loopMarks = NO_MARKS,
+  onSetLoopMarks,
   apiRef,
   onViewChange,
   playheadStore,
@@ -196,13 +203,13 @@ export default function PianoRollEditor({
 
   // Fresh-prop refs so the once-bound pointer handlers never read stale state.
   const editorRef = useRef(editor);
-  const viewRef = useRef({ mode, bars, sections, regions, pending, loops, activeLoop, songEnd: 0 });
+  const viewRef = useRef({ mode, bars, sections, regions, pending, loops, activeLoop, loopMarks, songEnd: 0 });
   const snapRef = useRef(snap);
   const playheadRef = useRef(playhead);
   editorRef.current = editor;
   snapRef.current = snap;
   playheadRef.current = playhead;
-  viewRef.current = { mode, bars, sections, regions, pending, loops, activeLoop, songEnd: songEndBarTick(bars, songEndTick) };
+  viewRef.current = { mode, bars, sections, regions, pending, loops, activeLoop, loopMarks, songEnd: songEndBarTick(bars, songEndTick) };
 
   // The stem picked on the stage, drawn faintly behind the lanes.
   const stems = useStageStems(project, {
@@ -358,6 +365,8 @@ export default function PianoRollEditor({
       ctx.fillRect(cx - 4, cy - 1, 8, 2);
       if (!erase) ctx.fillRect(cx - 1, cy - 4, 2, 8);
     };
+    // Only Inpaint's unpicking washes the lanes; the Edit tab's loop mark
+    // shows its erase in the ruler alone, as on the other rolls.
     if (drag?.kind === "paint" && drag.erase && drag.moved) {
       drawPaintHint(snapSpanToBars(view.bars, drag.anchorTick, drag.curTick), true);
     } else if (!drag && hoverRef.current?.paint) {
@@ -498,39 +507,29 @@ export default function PianoRollEditor({
     // Bar numbers; thin out when bars get narrow.
     const every = startBarNumbers(ctx, view.bars, activeDoc.resolution, ppt);
     drawOrigin(SECTION_ROW_H, BAR_ROW_H);
-    for (const region of shownRegions) {
-      const x = tickToX(region.startTick);
-      const w = (region.endTick - region.startTick) * ppt;
-      ctx.fillStyle = isLifted(region) ? lifted : alpha(purpleBri, 0.9);
-      drawRoundRect(ctx, x + 1, SECTION_ROW_H + 2, Math.max(2, w - 2), BAR_ROW_H - 4, 6);
-    }
-    paintBarNumbers(ctx, c, view.bars, tickToX, viewW, every, (barTick) => {
+    const marks = view.mode === "edit" ? view.loopMarks : NO_MARKS;
+    const markDrag = isLoopMarkDrag(drag) ? drag : null;
+    const shownMarks = markDrag ? (loopMarkPreview(markDrag, view.bars, marks) || marks) : marks;
+    for (const region of shownRegions) paintPickBlock(ctx, region, tickToX, isLifted(region) ? lifted : alpha(purpleBri, 0.9));
+    for (const mark of shownMarks) paintPickBlock(ctx, mark, tickToX, alpha(purpleBri, 0.9));
+    paintBarNumbers(ctx, c, view.bars, tickToX, viewW, every, shownMarks.length ? markNumberColor(c, shownMarks) : (barTick) => {
       const selected = shownRegions.some((r) => barTick >= r.startTick && barTick < r.endTick);
       const onLifted = selected && preview?.active && barTick >= preview.active.startTick && barTick < preview.active.endTick;
       return onLifted ? "#2b2f4d" : selected ? "#fff" : textDim;
     });
 
     // Loop brackets along the bottom of the bar row; the playing one is
-    // solid, the others wait faintly.
+    // solid, the others wait faintly. A mark's own loop shows under its block,
+    // and hides while the mark is dragged (the loop isn't there yet).
     view.loops.forEach((loop, index) => {
+      if (markDrag && marks.some((mark) => sameSpan(loop, mark))) return;
       paintLoopBracket(ctx, loop, tickToX, viewW, index === view.activeLoop ? orange : alpha(orange, 0.4));
     });
+    for (const mark of shownMarks) paintPickGrips(ctx, mark, tickToX, viewW, purpleBri);
 
     // Grips on the selection's ends in the bar row, where nothing covers
     // them: drag one to stretch the span, drag the span itself to move it.
-    for (const region of shownRegions) {
-      for (const edgeTick of [region.startTick, region.endTick]) {
-        const ex = tickToX(edgeTick);
-        if (ex < -10 || ex > viewW + 10) continue;
-        ctx.fillStyle = "#fff";
-        drawRoundRect(ctx, ex - 4, SECTION_ROW_H + 1, 8, BAR_ROW_H - 2, 4);
-        ctx.strokeStyle = purpleBri;
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-        ctx.fillStyle = purpleBri;
-        ctx.fillRect(ex - 1, SECTION_ROW_H + 6, 2, BAR_ROW_H - 12);
-      }
-    }
+    for (const region of shownRegions) paintPickGrips(ctx, region, tickToX, viewW, purpleBri);
 
     // "To the end" arrows. Hovering one outlines what it would add.
     if (!drag) {
@@ -582,7 +581,7 @@ export default function PianoRollEditor({
   const theme = useAppTheme();
   useEffect(() => {
     scheduleDraw();
-  }, [stems.stemGraph, stemStyle, doc, editor.revision, editor.selectedNoteIds, editor.selectedRangeIds, playhead, snap, pxPerBeat, layout, mode, bars, sections, regions, pending, loops, activeLoop, theme, scheduleDraw]);
+  }, [stems.stemGraph, stemStyle, doc, editor.revision, editor.selectedNoteIds, editor.selectedRangeIds, playhead, snap, pxPerBeat, layout, mode, bars, sections, regions, pending, loops, activeLoop, loopMarks, theme, scheduleDraw]);
 
   // Keep the sweep animating while a redo is in flight.
   useEffect(() => {
@@ -596,21 +595,29 @@ export default function PianoRollEditor({
     return () => cancelAnimationFrame(frame);
   }, [pending, draw]);
 
-  // Follow the playhead while playing (paused during an active drag gesture).
+  // Follow the playhead while playing. Paused, the view goes to it when the
+  // time moves out of sight (song map, keys, wheel), so a click in the roll
+  // never slides it, and scrolling the roll by hand leaves it where it is. Held off
+  // during an active drag gesture.
+  const followedTimeRef = useRef(NaN);
   useEffect(() => {
     const container = containerRef.current;
     if (!container || !doc || dragRef.current) return;
-    if (!playing) return;
+    const moved = playhead.time !== followedTimeRef.current;
+    followedTimeRef.current = playhead.time;
+    if (!playing && !moved) return;
     const playTick = doc.tempoMap.secondsToTick(playhead.time);
     const px = playTick * pxPerTick - container.scrollLeft;
     const viewW = container.clientWidth;
-    if (px < viewW * 0.15 || px > viewW * 0.75) {
+    const [lo, hi] = playing ? [0.15, 0.75] : [0, 1];
+    if (px < viewW * lo || px > viewW * hi) {
       container.scrollLeft = Math.max(0, playTick * pxPerTick - viewW * 0.3);
     }
   }, [playhead, playing, doc, pxPerTick]);
 
   // ---- pointer interactions ----
   const xToTick = (x) => Math.max(0, (scrollLeftRef.current + x) / pxPerTick);
+  const xOfTick = (tick) => tick * pxPerTick - scrollLeftRef.current;
   const timeAtTick = (tick) => doc.tempoMap.tickToSeconds(tick);
 
   const hitTest = (localX, localY) => {
@@ -791,7 +798,13 @@ export default function PianoRollEditor({
       next = { extend: chip.index };
       cursor = "pointer";
     } else if (region.type === "bars") {
-      cursor = regen && selectionEdgeAt(x) ? "ew-resize" : regen && selectionBodyAt(x) != null ? "grab" : "pointer";
+      if (regen) {
+        cursor = selectionEdgeAt(x) ? "ew-resize" : selectionBodyAt(x) != null ? "grab" : "pointer";
+      } else {
+        // The loop mark's grips and body, in Edit.
+        const marks = viewRef.current.loopMarks;
+        cursor = loopMarkEdgeAt(marks, x, xOfTick) ? "ew-resize" : loopMarkIndexAt(marks, xToTick(x)) >= 0 ? "grab" : "pointer";
+      }
     } else if (regen && region.type !== "sections") {
       if (selectionEdgeAt(x)) {
         cursor = "ew-resize";
@@ -859,7 +872,7 @@ export default function PianoRollEditor({
       dragRef.current = { kind: "paint", erase: true, anchorTick: tick, curTick: tick, startX: x, moved: false, clickToggles: true };
       return;
     }
-    if (erasing && (regen || region.type === "sections" || region.type === "bars")) {
+    if (erasing && (regen || region.type === "sections")) {
       dragRef.current = { kind: "noop" };
       return;
     }
@@ -875,8 +888,13 @@ export default function PianoRollEditor({
       return;
     }
 
+    // The Edit tab's bar row: a drag along it marks bars to loop; a plain
+    // click still seeks. On the mark itself, grips stretch it and its body
+    // moves it.
     if (!regen && region.type === "bars") {
-      dragRef.current = { kind: "seek", tick };
+      dragRef.current = loopMarkDragFor(loopMarks, tick, xOfTick, x, erasing);
+      if (dragRef.current.kind === "loopMove") canvasRef.current.style.cursor = "grabbing";
+      scheduleDraw();
       return;
     }
 
@@ -983,6 +1001,11 @@ export default function PianoRollEditor({
       return;
     }
     const tick = xToTick(x);
+    if (isLoopMarkDrag(drag)) {
+      loopMarkDragMove(drag, tick, bars, x);
+      scheduleDraw();
+      return;
+    }
     if (drag.kind === "emptyPress") {
       if (Math.hypot(x - drag.startX, y - drag.startY) < BOX_SELECT_MIN_DRAG) return;
       drag.kind = "boxSelect";
@@ -1041,7 +1064,15 @@ export default function PianoRollEditor({
     } catch {
       /* pointer already released */
     }
-    if (drag.kind === "selectionResize") {
+    if (isLoopMarkDrag(drag)) {
+      const spans = loopMarkPreview(drag, bars, loopMarks);
+      if (drag.kind === "loopMove") canvasRef.current.style.cursor = "grab";
+      if (spans) onSetLoopMarks?.(spans, drag.kind === "loopPaint" && !drag.erase);
+      else if (!drag.moved && !drag.erase) {
+        // A plain click: move the playhead.
+        onSeek(timeAtTick(drag.anchorTick));
+      }
+    } else if (drag.kind === "selectionResize") {
       onSetSelection?.(resizeRegion(bars, regions, drag.index, drag.edge, drag.curTick));
     } else if (drag.kind === "selectionMove") {
       canvasRef.current.style.cursor = "grab";
@@ -1053,8 +1084,6 @@ export default function PianoRollEditor({
       } else {
         onSeek(timeAtTick(drag.anchorTick));
       }
-    } else if (drag.kind === "seek") {
-      onSeek(timeAtTick(drag.tick));
     } else if (drag.kind === "move" && drag.moved && (drag.deltaTick || drag.deltaLane)) {
       applyEditorChange({ type: "moveNotes", ids: drag.ids, deltaTick: drag.deltaTick, deltaLane: drag.deltaLane });
     } else if (drag.kind === "sustain") {

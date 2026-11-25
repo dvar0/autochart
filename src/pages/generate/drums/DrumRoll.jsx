@@ -5,18 +5,20 @@ import { DIFF } from "../../../data/difficultyMetadata.js";
 import { t } from "../../../i18n/index.js";
 import { stemStyleFor, useStemStyles } from "../../../highway/stemStyle.js";
 import { alpha, drawRoundRect, drawStemWave } from "../../../highway/stemDraw.js";
+import { GHOST_NOTE, ACCENT_NOTE } from "../../../highway/drumPick.js";
 import { snapTicks } from "../edit/chartEditor.js";
 import {
-  BAR_ROW_H, BOX_SELECT_MIN_DRAG, EDGE_GRAB, SCROLLBAR_H, SECTION_ROW_H, laneHeightFor, paintBackdrop, paintBarNumbers, paintBoxSelect,
-  paintGrid, paintLoopBracket, paintPlayhead, paintRulerBase, paintSections, readRollColors, sizeRollCanvas, startBarNumbers, useRollFrame,
+  BAR_ROW_H, BOX_SELECT_MIN_DRAG, EDGE_GRAB, SCROLLBAR_H, SECTION_ROW_H, isLoopMarkDrag, laneHeightFor, loopMarkDragFor, loopMarkDragMove,
+  loopMarkEdgeAt, loopMarkIndexAt, loopMarkPreview, markNumberColor, paintBackdrop, paintBarNumbers, paintBoxSelect, paintGrid, paintLoopBracket, paintPickBlock, paintPickGrips, sameSpan,
+  paintPlayhead, paintRulerBase, paintSections, readRollColors, sizeRollCanvas, startBarNumbers, useRollFrame,
 } from "../edit/rollFrame.js";
 import { useStageStems } from "../StageStems.jsx";
 import { DRUM_ROWS, canCymbal, laneOfRow, rowOfLane } from "./useDrumEditor.js";
 
 // The drums Edit tab's roll, a sibling of the guitar piano roll: the same
 // ruler (sections, bars), grid, playhead and scrolling, with a row for each
-// pad and the kick, and strips under the rows for star power, drum fills and
-// solos. Red's row is on top, green's at the bottom. A tom is a bar and a
+// pad and the kick, and strips under the rows for star power, drum fills,
+// rolls, swells and solos. Red's row is on top, green's at the bottom. A tom is a bar and a
 // cymbal a disc, in the pad's color, as on the highway; the kick a slim bar
 // down through every row behind the pads, as guitar's open note and the
 // highway's kick bar (two side by side for a 2x kick). The kick row is where
@@ -34,13 +36,19 @@ const MOVE_MIN_DRAG = 3;
 
 const SP_COLOR = "#36c5f0";
 const FILL_COLOR = "#ff5fa2";
+const ROLL_COLOR = "#f5a524";
+const SWELL_COLOR = "#2fc9a0";
 const SOLO_COLOR = "#9a6bff";
 const STRIPS = [
   { id: "sp", kind: "starPower", label: "SP", color: SP_COLOR },
   { id: "fill", kind: "fills", label: "FILL", color: FILL_COLOR },
+  { id: "roll", kind: "rolls", label: "ROLL", color: ROLL_COLOR },
+  { id: "swell", kind: "swells", label: "SWELL", color: SWELL_COLOR },
   { id: "solo", kind: "solos", label: "SOLO", color: SOLO_COLOR },
 ];
-export const STRIP_COLORS = Object.freeze({ starPower: SP_COLOR, fills: FILL_COLOR, solos: SOLO_COLOR });
+export const STRIP_COLORS = Object.freeze({ starPower: SP_COLOR, fills: FILL_COLOR, rolls: ROLL_COLOR, swells: SWELL_COLOR, solos: SOLO_COLOR });
+// As on the highway: a ghost is smaller and hushed (a darker, plain pad, no
+// light along its top), an accent larger and lit with a chevron on its face.
 
 const rowColor = (lane) => (lane === "kick" ? KICK_COLOR : DRUM_COLORS[lane]);
 
@@ -60,11 +68,14 @@ const mixHex = (a, b, amount) => {
   const to = hexRgb(b);
   return `#${from.map((v, i) => Math.round(v + (to[i] - v) * amount).toString(16).padStart(2, "0")).join("")}`;
 };
-const baseOf = (o) => (o.hover && !o.selected ? mixHex(o.color, "#ffffff", 0.25) : o.color);
+const baseOf = (o) => {
+  const lifted = o.accent ? mixHex(o.color, "#ffffff", 0.1) : o.ghost ? mixHex(o.color, INK, 0.3) : o.color;
+  return o.hover && !o.selected ? mixHex(lifted, "#ffffff", 0.25) : lifted;
+};
 const edgeOf = (o) => mixHex(o.color, INK, o.dark ? 0.55 : 0.42);
 const shadeOf = (ctx, o, top, bottom, color = baseOf(o)) => {
   const g = ctx.createLinearGradient(0, top, 0, bottom);
-  g.addColorStop(0, mixHex(color, "#ffffff", 0.2));
+  g.addColorStop(0, mixHex(color, "#ffffff", o.ghost ? 0.06 : 0.2));
   g.addColorStop(0.55, color);
   g.addColorStop(1, mixHex(color, INK, 0.16));
   return g;
@@ -105,7 +116,7 @@ function finished(ctx, trace, o) {
   ctx.restore();
   // The rims, inside the shape: its outline again, shifted down for the light
   // one (so only its top shows) and up for the dark one.
-  if (o.h >= 8) {
+  if (o.h >= 8 && !o.ghost) {
     ctx.save();
     ctx.beginPath();
     trace(ctx);
@@ -126,6 +137,42 @@ function finished(ctx, trace, o) {
   ctx.strokeStyle = edgeOf(o);
   ctx.lineWidth = EDGE;
   ctx.stroke();
+  if (o.accent) {
+    // An accent's rim: a thin light line just inside the edge.
+    ctx.save();
+    ctx.beginPath();
+    trace(ctx);
+    ctx.clip();
+    ctx.beginPath();
+    trace(ctx);
+    ctx.strokeStyle = "rgba(255,255,255,0.5)";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+// An accent's chevron, pointing up: a clean white V with a faint darker copy
+// a hair below it, so it shows on a light pad too. Its stroke scales with the
+// pad.
+function accentChevron(ctx, x, y, w, h, o) {
+  const width = Math.max(1.3, h * 0.5);
+  const trace = (dy) => {
+    ctx.beginPath();
+    ctx.moveTo(x - w, y + h + dy);
+    ctx.lineTo(x, y - h + dy);
+    ctx.lineTo(x + w, y + h + dy);
+  };
+  ctx.save();
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  ctx.lineWidth = width;
+  trace(Math.max(0.6, width * 0.4));
+  ctx.strokeStyle = "rgba(" + hexRgb(mixHex(o.color, INK, 0.6)).join(",") + ",0.55)";
+  ctx.stroke();
+  trace(0);
+  ctx.strokeStyle = "#ffffff";
+  ctx.stroke();
+  ctx.restore();
 }
 
 const box = (rowH, w, h, min) => ({ w: Math.round(rowH * w), h: Math.round(rowH * h), min });
@@ -146,9 +193,13 @@ function cymbalDisc(ctx, o) {
     ctx.stroke();
     ctx.globalAlpha = 1;
   }
+  if (o.accent && w >= 12) {
+    accentChevron(ctx, x, y, w * 0.25, h * 0.12, o);
+    return;
+  }
   ctx.beginPath();
   ctx.arc(x, y, Math.max(1.5, Math.min(w, h) * 0.14), 0, TAU);
-  ctx.fillStyle = mixHex(o.color, "#ffffff", 0.55);
+  ctx.fillStyle = mixHex(o.color, "#ffffff", o.ghost ? 0.3 : 0.55);
   ctx.fill();
   ctx.strokeStyle = edgeOf(o);
   ctx.lineWidth = 0.8;
@@ -160,6 +211,7 @@ const PAD_SHAPES = {
   tom(ctx, o) {
     const { x, y, w, h } = o;
     finished(ctx, (c) => c.roundRect(x - w / 2, y - h / 2, w, h, Math.min(3.5, h * 0.32)), o);
+    if (o.accent && h >= 9) accentChevron(ctx, x, y - h * 0.04, Math.min(w * 0.2, h * 0.5), h * 0.17, o);
   },
   cymbal: cymbalDisc,
 };
@@ -184,6 +236,50 @@ function paintFaint(ctx, strength, x, y, w, h, paint) {
   ctx.globalAlpha = 1;
 }
 
+
+// What a fill, a roll and a swell look like on the highway, in the strip:
+// a fill's chevrons, a roll's slashes, a swell's hairpin opening to its end.
+function stripPattern(ctx, strip, x, y, w, lifted) {
+  if (w < 6) return;
+  const top = y + 5;
+  const bottom = y + STRIP_H - 5;
+  const mid = (top + bottom) / 2;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x + 1, y + 3, Math.max(0, w - 2), STRIP_H - 6);
+  ctx.clip();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = alpha(strip.color, lifted ? 0.95 : 0.85);
+  ctx.fillStyle = alpha(strip.color, lifted ? 0.45 : 0.28);
+  ctx.lineWidth = 1.6;
+  if (strip.kind === "fills") {
+    for (let cx = x + 8; cx < x + w - 3; cx += 11) {
+      ctx.beginPath();
+      ctx.moveTo(cx - 3, top);
+      ctx.lineTo(cx, bottom - 1);
+      ctx.lineTo(cx + 3, top);
+      ctx.stroke();
+    }
+  } else if (strip.kind === "rolls") {
+    for (let cx = x + 6; cx < x + w - 2; cx += 7) {
+      ctx.beginPath();
+      ctx.moveTo(cx - 2.5, bottom);
+      ctx.lineTo(cx + 2.5, top);
+      ctx.stroke();
+    }
+  } else if (strip.kind === "swells") {
+    ctx.beginPath();
+    ctx.moveTo(x + 2, mid - 1);
+    ctx.lineTo(x + w - 2, top - 1);
+    ctx.lineTo(x + w - 2, bottom + 1);
+    ctx.lineTo(x + 2, mid + 1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
 
 // Rows stay compact: height adds no information, width does. One row shorter
 // than guitar's lane, since drums add a strip under them; the notes keep the
@@ -351,7 +447,7 @@ export default function DrumRoll({ project, ed, highwayRef, active }) {
 
     paintGrid(ctx, c, toX, startTick, endTick, ppt, activeDoc.resolution, snapTicks(activeDoc.resolution, e.snap), e.bars, L.rulerH, L.editorH);
 
-    // Strips: star power, drum fills, solos. A block also washes the rows
+    // Strips: star power, drum fills, rolls, swells, solos. A block also washes the rows
     // above it, so what it covers reads at a glance.
     const erasing = drag?.kind === "erase" ? drag : null;
     const rangeDrag = drag?.kind === "rangeMove" || drag?.kind === "rangeResize" ? drag : null;
@@ -360,8 +456,8 @@ export default function DrumRoll({ project, ed, highwayRef, active }) {
       const w = (tickB - tickA) * ppt;
       if (x > viewW || x + w < 0) return;
       const y = L.stripY(index);
-      // A block washes the rows it covers; a fill, which runs long, only a little.
-      const wash = strip.kind === "fills" ? (dark ? 0.06 : 0.05) : dark ? 0.12 : 0.09;
+      // A block washes the rows it covers; a fill, roll or swell, which run long, only a little.
+      const wash = strip.kind === "fills" || strip.kind === "rolls" || strip.kind === "swells" ? (dark ? 0.06 : 0.05) : dark ? 0.12 : 0.09;
       ctx.fillStyle = alpha(strip.color, wash);
       ctx.fillRect(x, L.rulerH, w, L.noteAreaH);
       const grad = ctx.createLinearGradient(0, y, 0, y + STRIP_H);
@@ -372,6 +468,7 @@ export default function DrumRoll({ project, ed, highwayRef, active }) {
       ctx.strokeStyle = strip.color;
       ctx.lineWidth = lifted ? 2 : 1;
       ctx.strokeRect(Math.round(x) + 0.5, y + 3.5, Math.round(Math.max(1, w)), STRIP_H - 7);
+      stripPattern(ctx, strip, x, y, w, lifted);
     };
     STRIPS.forEach((strip, index) => {
       for (const range of e.ranges) {
@@ -403,13 +500,48 @@ export default function DrumRoll({ project, ed, highwayRef, active }) {
     }
     ctx.stroke();
 
+    // A fill ends on the hit that activates star power: a hard line down the
+    // rows where the fill ends and a crisp pink outline round that hit's top
+    // pad, the one pad the highway marks too.
+    for (const range of e.ranges) {
+      if (range.kind !== "fills" || range.end < startTick - 8 || range.start > endTick) continue;
+      const xEnd = toX(range.end);
+      ctx.fillStyle = alpha(STRIP_COLORS.fills, 0.8);
+      ctx.fillRect(xEnd - 0.75, L.rulerH, 1.5, L.noteAreaH);
+      let lastTick = -1;
+      for (const hit of e.hits) if (hit.tick >= range.start && hit.tick <= range.end) lastTick = Math.max(lastTick, hit.tick);
+      if (lastTick < 0) continue;
+      let top = null;
+      for (const hit of e.hits) if (hit.tick === lastTick && hit.lane !== "kick" && (!top || hit.lane > top.lane)) top = hit;
+      if (!top) continue;
+      const cymbal = top.cymbal && canCymbal(top.lane);
+      const size = sizeOf(top, cymbal);
+      const scale = top.dynamic === "ghost" ? GHOST_NOTE.scale : top.dynamic === "accent" ? ACCENT_NOTE.scale : 1;
+      const w = Math.max(4, Math.round(size.w * scale)) + 5;
+      const h = Math.max(4, Math.round(size.h * scale)) + 5;
+      const gx = toX(top.tick);
+      const gy = rowCenterY(L, rowOfLane(top.lane));
+      ctx.beginPath();
+      if (cymbal) ctx.ellipse(gx, gy, w / 2, h / 2, 0, 0, TAU);
+      else ctx.roundRect(gx - w / 2, gy - h / 2, w, h, Math.min(5, h * 0.36));
+      ctx.strokeStyle = alpha(STRIP_COLORS.fills, 0.95);
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+
     // ---- hits ----
     // A tom or cymbal is painted by the note style (above), in the pad's color.
     const paintPad = (hit, x, cy, a, selected, hovered, size) => {
       const cymbal = hit.lane !== "kick" && hit.cymbal && canCymbal(hit.lane);
       const draw = cymbal ? PAD_SHAPES.cymbal : PAD_SHAPES.tom;
-      const o = { w: size.w, h: size.h, color: rowColor(hit.lane), selected, hover: hovered, dark, purple };
-      if (a < 1) paintFaint(ctx, a, x, cy, size.w, size.h, (c, px, py) => draw(c, { ...o, x: px, y: py }));
+      const ghostNote = hit.dynamic === "ghost";
+      const accentNote = hit.dynamic === "accent";
+      const scale = ghostNote ? GHOST_NOTE.scale : accentNote ? ACCENT_NOTE.scale : 1;
+      const w = Math.max(4, Math.round(size.w * scale));
+      const h = Math.max(4, Math.round(size.h * scale));
+      if (ghostNote) a *= GHOST_NOTE.alpha;
+      const o = { w, h, color: rowColor(hit.lane), selected, hover: hovered, dark, purple, accent: accentNote, ghost: ghostNote };
+      if (a < 1) paintFaint(ctx, a, x, cy, w, h, (c, px, py) => draw(c, { ...o, x: px, y: py }));
       else draw(ctx, { ...o, x, y: cy });
     };
     // The kick: a slim bar down through every row, drawn as guitar's open
@@ -501,10 +633,17 @@ export default function DrumRoll({ project, ed, highwayRef, active }) {
     // Ruler: section row on top, bar numbers below.
     paintRulerBase(ctx, c, viewW);
     paintSections(ctx, c, e.sections, toX, viewW, null);
-    paintBarNumbers(ctx, c, e.bars, toX, viewW, startBarNumbers(ctx, e.bars, activeDoc.resolution, ppt));
+    const markDrag = isLoopMarkDrag(drag) ? drag : null;
+    const shownMarks = markDrag ? (loopMarkPreview(markDrag, e.bars, e.loopMarks) || e.loopMarks) : e.loopMarks;
+    for (const mark of shownMarks) paintPickBlock(ctx, mark, toX, alpha(c.purpleBri, 0.9));
+    paintBarNumbers(ctx, c, e.bars, toX, viewW, startBarNumbers(ctx, e.bars, activeDoc.resolution, ppt), shownMarks.length ? markNumberColor(c, shownMarks) : undefined);
 
-    // The loop's bracket along the bottom of the bar row.
-    if (e.loop) paintLoopBracket(ctx, e.loop, toX, viewW, orange);
+    // The loop's bracket along the bottom of the bar row, under the mark's
+    // block, as on Inpaint; hidden while the mark is dragged.
+    for (const loop of e.loops) {
+      if (!(markDrag && e.loopMarks.some((mark) => sameSpan(loop, mark)))) paintLoopBracket(ctx, loop, toX, viewW, orange);
+    }
+    for (const mark of shownMarks) paintPickGrips(ctx, mark, toX, viewW, c.purpleBri);
 
     // Playhead.
     const time = highwayRef.current?.getTime?.() ?? 0;
@@ -516,24 +655,33 @@ export default function DrumRoll({ project, ed, highwayRef, active }) {
   // Redraw on any state that affects the picture.
   useEffect(() => {
     scheduleDraw();
-  }, [stems.stemGraph, stemStyle, doc, ed.hits, ed.ranges, ed.selected, ed.snap, ed.loop, ed.bars, ed.sections, pxPerBeat, layout, theme, scheduleDraw]);
+  }, [stems.stemGraph, stemStyle, doc, ed.hits, ed.ranges, ed.selected, ed.snap, ed.loops, ed.loopMarks, ed.bars, ed.sections, pxPerBeat, layout, theme, scheduleDraw]);
 
-  // The playhead follows the stage every frame, and the roll follows the
-  // playhead while it plays.
+  // The playhead follows the stage every frame. The roll follows it while it
+  // plays; paused, it goes to it when the time moves out of sight (song map,
+  // keys, wheel), so a click in the roll never slides it, and scrolling by
+  // hand doesn't pull it back.
   useEffect(() => {
     if (!active || !doc) return undefined;
     let raf = 0;
+    let last = NaN;
     const frame = () => {
       raf = requestAnimationFrame(frame);
       const h = highwayRef.current;
       const time = h?.getTime?.() ?? 0;
-      if (time === drawnTimeRef.current) return;
+      // drawnTimeRef can already hold the new time (another redraw), so the
+      // follow keeps its own last time.
+      const moved = time !== last;
+      last = time;
+      if (time === drawnTimeRef.current && !moved) return;
       const container = containerRef.current;
-      if (container && h?.isPlaying?.() && !dragRef.current) {
+      const playing = h?.isPlaying?.();
+      if (container && (playing || moved) && !dragRef.current) {
         const ppt = pxPerBeatRef.current / doc.resolution;
         const px = doc.tempoMap.secondsToTick(time) * ppt - container.scrollLeft;
         const viewW = container.clientWidth;
-        if (px < viewW * 0.15 || px > viewW * 0.75) container.scrollLeft = Math.max(0, doc.tempoMap.secondsToTick(time) * ppt - viewW * 0.3);
+        const [lo, hi] = playing ? [0.15, 0.75] : [0, 1];
+        if (px < viewW * lo || px > viewW * hi) container.scrollLeft = Math.max(0, doc.tempoMap.secondsToTick(time) * ppt - viewW * 0.3);
       }
       draw();
     };
@@ -651,7 +799,11 @@ export default function DrumRoll({ project, ed, highwayRef, active }) {
     let next = null;
     let hovered = null;
     let cursor = "default";
-    if (region.type === "bars" || region.type === "sections") cursor = "pointer";
+    if (region.type === "sections") cursor = "pointer";
+    else if (region.type === "bars") {
+      // The loop mark's grips and body.
+      cursor = loopMarkEdgeAt(e.loopMarks, x, tickToX) ? "ew-resize" : loopMarkIndexAt(e.loopMarks, xToTick(x)) >= 0 ? "grab" : "pointer";
+    }
     else if (!e.editable) cursor = "default";
     else if (region.type === "note") {
       const hit = hitAtPoint(x, y);
@@ -737,7 +889,12 @@ export default function DrumRoll({ project, ed, highwayRef, active }) {
       return;
     }
     if (region.type === "bars") {
-      dragRef.current = erasing ? { kind: "noop" } : { kind: "seek", tick };
+      // A drag along the ruler marks bars to loop (right-drag removes them);
+      // a plain click still seeks. On a span, grips stretch it and its body
+      // moves it.
+      dragRef.current = loopMarkDragFor(ed.loopMarks, tick, tickToX, x, erasing);
+      if (dragRef.current.kind === "loopMove") setCursor("grabbing");
+      scheduleDraw();
       return;
     }
     // Inpaint doesn't touch notes: the roll only shows them there.
@@ -822,6 +979,11 @@ export default function DrumRoll({ project, ed, highwayRef, active }) {
     }
     const ed = edRef.current;
     const tick = xToTick(x);
+    if (isLoopMarkDrag(drag)) {
+      loopMarkDragMove(drag, tick, ed.bars, x);
+      scheduleDraw();
+      return;
+    }
     if (drag.kind === "emptyPress") {
       if (Math.hypot(x - drag.startX, y - drag.startY) < BOX_SELECT_MIN_DRAG) return;
       drag.kind = "boxSelect";
@@ -874,7 +1036,15 @@ export default function DrumRoll({ project, ed, highwayRef, active }) {
       /* pointer already released */
     }
     const { x, y } = toLocal(e);
-    if (drag.kind === "seek") {
+    if (isLoopMarkDrag(drag)) {
+      const spans = loopMarkPreview(drag, ed.bars, ed.loopMarks);
+      if (drag.kind === "loopMove") setCursor("grab");
+      if (spans) ed.setLoopMarks(spans, drag.kind === "loopPaint" && !drag.erase);
+      else if (!drag.moved && !drag.erase) {
+        // A plain click: move the playhead.
+        ed.seekTick(drag.anchorTick);
+      }
+    } else if (drag.kind === "seek") {
       ed.seekTick(drag.tick);
     } else if (drag.kind === "move") {
       if (drag.moved) {

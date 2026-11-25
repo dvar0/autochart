@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../../i18n/index.js";
-import { minNoteTicks, stretchBounds, timingBounds } from "../../../lib/chart/lyrics.js";
+import { minNoteTicks, strokeSegments, stretchBounds, timingBounds } from "../../../lib/chart/lyrics.js";
 import { drawStemWave } from "../../../highway/stemDraw.js";
 import { stemStyleFor, useStemStyles } from "../../../highway/stemStyle.js";
+import { loopMarkDragFor, loopMarkDragMove, loopMarkEdgeAt, loopMarkIndexAt, loopMarkPreview } from "../edit/rollFrame.js";
 import { readLyric } from "./useVocalEditor.js";
 
 // The vocals Edit tab's roll: the stage's melody laid flat. Time runs left to
@@ -17,6 +18,13 @@ const BASE_PPS = 180;
 const LINES_H = 28;
 const RULER_H = 20;
 const BLOB_H = 22;
+// Every pitch a note can have, at a fixed height; the roll shows VIEW_ROWS of
+// them and scrolls up and down over the rest. A note the model put outside
+// them widens the roll, so it can still be reached and dragged back.
+const LO = 36;
+const HI = 84;
+const ROW_H = 12;
+const VIEW_ROWS = 22;
 const NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 const BLACK = new Set([1, 3, 6, 8, 10]);
 
@@ -45,31 +53,39 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
   const skipBlur = useRef(false);
   // { index, mode: move|start|end, axis: x|y, x0, y0, tick0, len0, pitch0, tick, len, pitch, bounds, moved }
   const [drag, setDrag] = useState(null);
+  // A stroke being drawn: the pitch under the pointer at each grid step.
+  // { start, grid, cells: [pitch] }
+  const [stroke, setStroke] = useState(null);
+  // Where the scissors would cut: { index, tick }
+  const [cutHover, setCutHover] = useState(null);
   const [width, setWidth] = useState(800);
   const leadNotes = ed.track?.vocals?.lead?.notes || [];
   const notes = ed.notes;
   const pps = BASE_PPS * ed.zoom;
   const duration = ed.track?.duration || 0;
 
-  // The take's whole range, fixed while editing so nothing jumps.
   const range = useMemo(() => {
     const pitched = notes.map((note) => note[2]).filter((pitch) => pitch >= 0);
-    if (!pitched.length) return { lo: 52, hi: 72 };
-    let lo = Math.min(...pitched) - 2;
-    let hi = Math.max(...pitched) + 2;
-    if (hi - lo < 16) {
-      const pad = Math.ceil((16 - (hi - lo)) / 2);
-      lo -= pad;
-      hi += pad;
-    }
-    return { lo, hi };
-    // The range follows the take, not each edit.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ed.take?.id, notes.length]);
+    return { lo: Math.min(LO, ...pitched.map((p) => p - 2)), hi: Math.max(HI, ...pitched.map((p) => p + 2)) };
+  }, [notes]);
   const span = range.hi - range.lo + 1;
-  const rowH = Math.max(9, Math.min(14, Math.floor(260 / span)));
+  const rowH = ROW_H;
   const pitchH = span * rowH;
+  const viewH = VIEW_ROWS * rowH;
   const y = (pitch) => (range.hi - pitch + 0.5) * rowH;
+  // How far down the pitches the view is scrolled, in pixels.
+  const [pitchTop, setPitchTop] = useState(0);
+  const clampTop = (top) => Math.max(0, Math.min(pitchH - viewH, top));
+  const scrollPitch = (dy) => setPitchTop((top) => clampTop(top + dy));
+  // A take opens on where most of its notes are, so one stray note far off
+  // doesn't pull the view away.
+  useLayoutEffect(() => {
+    const pitched = notes.map((note) => note[2]).filter((pitch) => pitch >= LO && pitch <= HI).sort((a, b) => a - b);
+    const mid = pitched.length ? (pitched[Math.floor(pitched.length * 0.1)] + pitched[Math.floor(pitched.length * 0.9)]) / 2 : 62;
+    setPitchTop(clampTop(y(mid) - viewH / 2));
+    // The view follows the take, not each edit.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ed.take?.id]);
   const x = (time) => 24 + time * pps;
   const contentW = Math.max(width, x(duration + 2));
 
@@ -87,6 +103,15 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
     return out;
   }, [ed.track]);
 
+  // The bar lines as ticks, so the ruler's loop mark shares the bars math
+  // with the other editors.
+  const barTicks = useMemo(() => bars.map((bar) => Math.round(ed.ticks(bar.time))), [bars, ed.ticks]);
+  // The loop-mark drag in progress on the ruler: kept in state (not a ref)
+  // because this roll re-renders rather than painting itself.
+  const [markDrag, setMarkDrag] = useState(null);
+  const markSpans = markDrag ? (loopMarkPreview(markDrag, barTicks, ed.loopMarks) || ed.loopMarks) : ed.loopMarks;
+  const xOfTick = (tick) => x(ed.seconds(tick));
+
   useEffect(() => {
     const node = scrollRef.current;
     if (!node || typeof ResizeObserver === "undefined") return undefined;
@@ -102,14 +127,12 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
     const node = scrollRef.current;
     const canvas = waveRef.current;
     if (!node || !canvas) return undefined;
-    let raf = 0;
     const draw = () => {
-      raf = 0;
       const ctx = canvas.getContext("2d");
       const view = node.clientWidth;
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       const w = Math.max(1, Math.round(view * dpr));
-      const h = Math.max(1, Math.round(pitchH * dpr));
+      const h = Math.max(1, Math.round(viewH * dpr));
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
@@ -117,26 +140,22 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
       canvas.style.width = `${view}px`;
       canvas.style.transform = `translateX(${node.scrollLeft}px)`;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, view, pitchH);
+      ctx.clearRect(0, 0, view, viewH);
       if (!stem?.graph) return;
       const left = node.scrollLeft;
       const from = (left - 24) / pps;
       const to = (left + view - 24) / pps;
       const dark = canvas.closest(".ac-app")?.dataset.theme === "dark";
-      drawStemWave(ctx, stem, stemStyle, SECONDS, (s) => x(s) - left, from, to, 6, pitchH - 12, dark);
-    };
-    const later = () => {
-      if (!raf) raf = requestAnimationFrame(draw);
+      drawStemWave(ctx, stem, stemStyle, SECONDS, (s) => x(s) - left, from, to, 6, viewH - 12, dark);
     };
     draw();
-    node.addEventListener("scroll", later, { passive: true });
-    return () => {
-      node.removeEventListener("scroll", later);
-      cancelAnimationFrame(raf);
-    };
+    // Drawn in the scroll event itself, before the frame is painted, so the
+    // wave never trails the notes.
+    node.addEventListener("scroll", draw, { passive: true });
+    return () => node.removeEventListener("scroll", draw);
     // x depends on zoom only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stem, stemStyle, pps, width, pitchH]);
+  }, [stem, stemStyle, pps, width, viewH]);
 
   // The playhead, and the note being sung, follow the stage every frame
   // without re-rendering the roll.
@@ -144,6 +163,7 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
     if (!active) return undefined;
     let raf = 0;
     let lit = -1;
+    let last = NaN;
     const frame = () => {
       raf = requestAnimationFrame(frame);
       const h = highwayRef.current;
@@ -151,10 +171,17 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
       const px = x(time);
       if (playheadRef.current) playheadRef.current.style.transform = `translateX(${px}px)`;
       const node = scrollRef.current;
-      if (node && h?.isPlaying?.()) {
+      // Playing, the view keeps up with the playhead. Paused, it goes to the
+      // playhead when the time moves out of sight (a click on the song map, a
+      // key, the stage's wheel), so a click in the roll never slides it, and
+      // scrolling by hand doesn't pull it back.
+      const playing = h?.isPlaying?.();
+      if (node && (playing || time !== last)) {
         const view = node.clientWidth;
-        if (px > node.scrollLeft + view * 0.82 || px < node.scrollLeft) node.scrollLeft = px - view * 0.22;
+        const far = playing ? 0.82 : 1;
+        if (px > node.scrollLeft + view * far || px < node.scrollLeft) node.scrollLeft = px - view * 0.22;
       }
+      last = time;
       let now = -1;
       for (let i = 0; i < leadNotes.length; i += 1) {
         if (leadNotes[i].time > time) break;
@@ -182,23 +209,43 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
     if (left < node.scrollLeft + 40 || right > node.scrollLeft + node.clientWidth - 40) {
       node.scrollTo({ left: left - node.clientWidth * 0.3, behavior: "smooth" });
     }
+    const top = y(notes[ed.selected]?.[2] ?? note.pitch);
+    if (top < pitchTop + rowH * 2 || top > pitchTop + viewH - rowH * 2) setPitchTop(clampTop(top - viewH / 2));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ed.selected]);
 
-  // Keep the time under the cursor in place while zooming.
+  // Keep the time under the cursor in place while zooming. Wheel steps in
+  // one frame add up to one zoom, and the scroll is set before the roll is
+  // painted at the new size, so nothing jumps.
+  const pendingZoom = useRef(null);
+  const zoomAnchor = useRef(null);
   const zoomAt = (factor, clientX = null) => {
     const node = scrollRef.current;
-    const next = Math.max(0.35, Math.min(4, ed.zoom * factor));
-    if (!node) return ed.setZoom(next);
-    const box = node.getBoundingClientRect();
-    const at = clientX == null ? node.clientWidth / 2 : clientX - box.left;
-    const time = (node.scrollLeft + at - 24) / pps;
-    ed.setZoom(next);
+    if (!node) return ed.setZoom(Math.max(0.35, Math.min(4, ed.zoom * factor)));
+    const at = clientX == null ? node.clientWidth / 2 : clientX - node.getBoundingClientRect().left;
+    if (pendingZoom.current) {
+      pendingZoom.current.factor *= factor;
+      return undefined;
+    }
+    pendingZoom.current = { factor, at, time: (node.scrollLeft + at - 24) / pps };
     requestAnimationFrame(() => {
-      node.scrollLeft = 24 + time * BASE_PPS * next - at;
+      const { factor: total, at: where, time } = pendingZoom.current;
+      pendingZoom.current = null;
+      const next = Math.max(0.35, Math.min(4, ed.zoom * total));
+      if (next === ed.zoom) return;
+      zoomAnchor.current = { at: where, time };
+      ed.setZoom(next);
     });
+    return undefined;
   };
   ed.zoomAtRef.current = zoomAt;
+  useLayoutEffect(() => {
+    const node = scrollRef.current;
+    const anchor = zoomAnchor.current;
+    if (!node || !anchor) return;
+    zoomAnchor.current = null;
+    node.scrollLeft = 24 + anchor.time * pps - anchor.at;
+  }, [pps]);
 
   useEffect(() => {
     const node = scrollRef.current;
@@ -206,20 +253,143 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
     const onWheel = (e) => {
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
-        zoomAt(e.deltaY < 0 ? 1.15 : 1 / 1.15, e.clientX);
-      } else if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        // In proportion to the wheel, so a trackpad pinch is smooth too.
+        zoomAt(Math.exp(-Math.max(-200, Math.min(200, e.deltaY)) * 0.0015), e.clientX);
+      } else if (e.shiftKey) {
         e.preventDefault();
-        node.scrollLeft += e.deltaY;
+        scrollPitch(e.deltaY || e.deltaX);
+      } else {
+        if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+          e.preventDefault();
+          node.scrollLeft += e.deltaY;
+        }
       }
     };
     node.addEventListener("wheel", onWheel, { passive: false });
     return () => node.removeEventListener("wheel", onWheel);
   });
 
+  // The note names: the wheel or a drag there scrolls up and down.
+  const keysRef = useRef(null);
+  const viewRef = useRef(null);
+  useEffect(() => {
+    const node = keysRef.current;
+    if (!node) return undefined;
+    const onWheel = (e) => {
+      e.preventDefault();
+      scrollPitch(e.deltaY || e.deltaX);
+    };
+    node.addEventListener("wheel", onWheel, { passive: false });
+    return () => node.removeEventListener("wheel", onWheel);
+  });
+  const keysDrag = useRef(null);
+  const onKeysDown = (e) => {
+    if (e.button !== 0) return;
+    keysDrag.current = { y: e.clientY, top: pitchTop };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+  const onKeysMove = (e) => {
+    if (keysDrag.current) setPitchTop(clampTop(keysDrag.current.top - (e.clientY - keysDrag.current.y)));
+  };
+  const onKeysUp = () => {
+    keysDrag.current = null;
+  };
+
   const timeAt = (clientX) => {
     const node = scrollRef.current;
     const box = node.getBoundingClientRect();
     return Math.max(0, (clientX - box.left + node.scrollLeft - 24) / pps);
+  };
+
+  // ---- the ruler's loop mark ----
+  // A drag along the ruler marks bars to loop (snapped to bars, grips to
+  // stretch, body to move, right-drag removes bars); a plain click still
+  // moves the playhead.
+  // The pointer shows what a press does there (or what the drag is doing),
+  // as on the canvas rolls; "" leaves the ruler's own.
+  const rulerCursor = (drag, marks, time) => {
+    if (drag) return drag.kind === "loopMove" ? "grabbing" : drag.kind === "loopResize" ? "ew-resize" : "";
+    if (loopMarkEdgeAt(marks, x(time), xOfTick)) return "ew-resize";
+    return loopMarkIndexAt(marks, ed.ticks(time)) >= 0 ? "grab" : "";
+  };
+  const onRulerDown = (e) => {
+    const time = timeAt(e.clientX);
+    const tick = ed.ticks(time);
+    if (e.button !== 0 && e.button !== 2) return;
+    if (!barTicks.length) {
+      if (e.button === 2) return;
+      ed.seek(time);
+      return;
+    }
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const px = x(time);
+    const drag = loopMarkDragFor(ed.loopMarks, tick, xOfTick, px, e.button === 2);
+    e.currentTarget.style.cursor = rulerCursor(drag, ed.loopMarks, time);
+    setMarkDrag(drag);
+  };
+  const onRulerMove = (e) => {
+    const time = timeAt(e.clientX);
+    if (!markDrag) {
+      e.currentTarget.style.cursor = rulerCursor(null, ed.loopMarks, time);
+      return;
+    }
+    const next = { ...markDrag };
+    loopMarkDragMove(next, ed.ticks(time), barTicks, x(time));
+    setMarkDrag(next);
+  };
+  const onRulerUp = (e) => {
+    if (!markDrag) return;
+    const spans = loopMarkPreview(markDrag, barTicks, ed.loopMarks);
+    if (spans) ed.setLoopMarks(spans, markDrag.kind === "loopPaint" && !markDrag.erase);
+    else if (!markDrag.moved && !markDrag.erase) ed.seek(ed.seconds(markDrag.anchorTick));
+    e.currentTarget.style.cursor = rulerCursor(null, spans || ed.loopMarks, timeAt(e.clientX));
+    setMarkDrag(null);
+  };
+
+  // The grid point under the pointer: 16ths, Shift for 64ths.
+  const gridTick = (e) => {
+    const resolution = ed.doc?.resolution || 192;
+    const grid = resolution / (e.shiftKey ? 16 : 4);
+    return { grid, tick: Math.round(ed.ticks(timeAt(e.clientX)) / grid) * grid };
+  };
+  // Where a click on a note would cut it, or null when it can't be cut there.
+  // A slide is made its own syllable, so it is cut at its start.
+  const cutPoint = (e, index) => {
+    const raw = notes[index];
+    if (!raw) return null;
+    if (readLyric(raw[3]).slide) return { index, tick: raw[0] };
+    const { tick } = gridTick(e);
+    const shortest = minNoteTicks(ed.doc);
+    if (tick - raw[0] < shortest || raw[0] + raw[1] - tick < shortest) return null;
+    return { index, tick };
+  };
+
+  // Drawing: the stroke follows the pointer on the grid. Pitches held become
+  // notes, pitches swept through the glide between them (strokeSegments).
+  const pitchAt = (e) => {
+    const box = e.currentTarget.getBoundingClientRect();
+    return Math.max(LO, Math.min(HI, range.hi - Math.floor((e.clientY - box.top) / rowH)));
+  };
+  const onDrawDown = (e) => {
+    const { grid } = gridTick(e);
+    const start = Math.floor(ed.ticks(timeAt(e.clientX)) / grid) * grid;
+    setStroke({ start, grid, cells: [] });
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+  const onDrawMove = (e) => {
+    if (!stroke) return;
+    const pitch = pitchAt(e);
+    const steps = Math.max(0, Math.round((ed.ticks(timeAt(e.clientX)) - stroke.start) / stroke.grid));
+    const cells = stroke.cells.slice(0, steps);
+    while (cells.length < steps) cells.push(pitch);
+    if (steps) cells[steps - 1] = pitch;
+    if (cells.length !== stroke.cells.length || cells[steps - 1] !== stroke.cells[steps - 1]) setStroke({ ...stroke, cells });
+  };
+  const strokeNotes = stroke ? strokeSegments(stroke.cells, stroke.start, stroke.grid, (ed.doc?.resolution || 192) / 2) : [];
+  const onDrawUp = () => {
+    if (!stroke) return;
+    setStroke(null);
+    if (strokeNotes.length) ed.drawStroke(strokeNotes);
   };
 
   // A grab near either end of a blob stretches that end; anywhere else moves
@@ -231,6 +401,11 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
   const onNoteDown = (e, index) => {
     if (e.button !== 0) return;
     e.stopPropagation();
+    if (ed.mode === "cut") {
+      const hover = cutPoint(e, index);
+      if (hover) ed.cutAt(index, hover.tick);
+      return;
+    }
     if (ed.typing && ed.typing.index !== index) {
       skipBlur.current = false;
     }
@@ -247,6 +422,8 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
       tick0: raw[0],
       len0: raw[1],
       pitch0: raw[2],
+      // Where on the note it was grabbed, so it stays under the pointer.
+      grab: e.clientY - viewRef.current.getBoundingClientRect().top + pitchTop - y(raw[2]),
       tick: raw[0],
       len: raw[1],
       pitch: raw[2],
@@ -256,6 +433,11 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
     e.currentTarget.setPointerCapture?.(e.pointerId);
   };
   const onNoteMove = (e) => {
+    if (ed.mode === "cut") {
+      const hover = cutPoint(e, Number(e.currentTarget.dataset.index));
+      setCutHover((was) => (was?.tick === hover?.tick && was?.index === hover?.index ? was : hover));
+      return;
+    }
     if (!drag) return;
     const dx = e.clientX - drag.x0;
     const dy = e.clientY - drag.y0;
@@ -263,7 +445,17 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
     const axis = drag.axis || (Math.abs(dx) > Math.abs(dy) ? "x" : "y");
     let { tick0: tick, len0: len, pitch0: pitch } = drag;
     if (axis === "y") {
-      pitch = Math.max(36, Math.min(84, drag.pitch0 + Math.round(-dy / rowH)));
+      // The note follows the pointer. One the model put out of range comes
+      // into it at once, and the view goes with it, so it's never dragged
+      // off screen; near the top or bottom the view scrolls on.
+      const at = e.clientY - viewRef.current.getBoundingClientRect().top;
+      const stray = drag.pitch0 < LO || drag.pitch0 > HI;
+      let top = pitchTop;
+      if (stray && drag.axis !== "y") top = clampTop(y(Math.max(LO, Math.min(HI, drag.pitch0))) - at);
+      else if (at < rowH) top = clampTop(top - 6);
+      else if (at > viewH - rowH) top = clampTop(top + 6);
+      if (top !== pitchTop) setPitchTop(top);
+      pitch = Math.max(LO, Math.min(HI, range.hi - Math.floor((at + top - (stray ? 0 : drag.grab)) / rowH)));
     } else {
       // On the 16th-note grid; Shift for 64ths.
       const resolution = ed.doc?.resolution || 192;
@@ -327,6 +519,15 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
     );
   }
 
+  strokeNotes.forEach((seg, k) => {
+    if (!k) return;
+    const prev = strokeNotes[k - 1];
+    const x1 = x(ed.seconds(prev.tick + prev.length));
+    const x2 = x(ed.seconds(seg.tick));
+    const mid = (x1 + x2) / 2;
+    links.push(<path key={`stroke-${k}`} d={`M${x1} ${y(prev.pitch)} C${mid} ${y(prev.pitch)} ${mid} ${y(seg.pitch)} ${x2} ${y(seg.pitch)}`} className="is-slide" />);
+  });
+
   if (!ed.take) {
     return (
       <div className="vroll-empty">
@@ -338,11 +539,21 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
 
   return (
     <div className="vroll">
-      <div className="vroll-side" aria-hidden="true">
+      <div className="vroll-side">
         <div className="vroll-side-head" style={{ height: LINES_H + RULER_H }}>
           <span>{t("Lines")}</span>
         </div>
-        <div className="vroll-keys" style={{ height: pitchH }}>
+        <div
+          className="vroll-keys"
+          ref={keysRef}
+          style={{ height: viewH }}
+          title={t("Scroll or drag to go up and down")}
+          onPointerDown={onKeysDown}
+          onPointerMove={onKeysMove}
+          onPointerUp={onKeysUp}
+          onPointerCancel={onKeysUp}
+        >
+          <div style={{ transform: `translateY(${-pitchTop}px)` }} aria-hidden="true">
           {Array.from({ length: span }, (_, k) => {
             const pitch = range.hi - k;
             return (
@@ -351,6 +562,7 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
               </span>
             );
           })}
+          </div>
         </div>
       </div>
       <div className="vroll-scroll" ref={scrollRef}>
@@ -379,22 +591,48 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
           <div
             className="vroll-ruler"
             style={{ height: RULER_H }}
-            onPointerDown={(e) => ed.seek(timeAt(e.clientX))}
+            onPointerDown={onRulerDown}
+            onPointerMove={onRulerMove}
+            onPointerUp={onRulerUp}
+            onPointerCancel={onRulerUp}
+            onContextMenu={(e) => e.preventDefault()}
           >
-            {bars.map((bar) => (
-              <span key={bar.number} style={{ left: x(bar.time) }}>{bar.number}</span>
+            {markSpans.map((span) => (
+              <div
+                key={span.startTick}
+                className="vroll-loop"
+                style={{ left: xOfTick(span.startTick), width: Math.max(2, xOfTick(span.endTick) - xOfTick(span.startTick) - 2) }}
+                aria-hidden="true"
+              >
+                {ed.loopOn && !markDrag && <b className="vroll-loop-bracket" />}
+                <i className="vroll-loop-grip is-start" />
+                <i className="vroll-loop-grip is-end" />
+              </div>
             ))}
+            {bars.map((bar) => {
+              const left = x(bar.time);
+              const inMark = markSpans.some((span) => left >= xOfTick(span.startTick) - 0.5 && left < xOfTick(span.endTick) - 0.5);
+              return <span key={bar.number} className={inMark ? "is-marked" : ""} style={{ left }}>{bar.number}</span>;
+            })}
           </div>
+          <div className="vroll-view" ref={viewRef} style={{ height: viewH }}>
+          <canvas ref={waveRef} className="vroll-wave" aria-hidden="true" />
           <div
-            className="vroll-pitch"
-            style={{ height: pitchH, "--row": `${rowH}px` }}
+            className={"vroll-pitch" + (ed.mode === "draw" ? " is-draw" : "") + (ed.mode === "cut" ? " is-cut" : "")}
+            style={{ height: pitchH, "--row": `${rowH}px`, transform: `translateY(${-pitchTop}px)` }}
             onPointerDown={(e) => {
               if (e.button !== 0) return;
               ed.select(null);
-              ed.seek(timeAt(e.clientX));
+              if (ed.mode === "draw") onDrawDown(e);
+              else ed.seek(timeAt(e.clientX));
             }}
+            onPointerMove={ed.mode === "draw" ? onDrawMove : undefined}
+            onPointerUp={ed.mode === "draw" ? onDrawUp : undefined}
+            onPointerCancel={ed.mode === "draw" ? () => setStroke(null) : undefined}
+            onPointerLeave={() => setCutHover(null)}
             // Double-click an empty spot: a new note there, to type on.
             onDoubleClick={(e) => {
+              if (ed.mode === "draw") return;
               const box = e.currentTarget.getBoundingClientRect();
               const pitch = range.hi - Math.floor((e.clientY - box.top) / rowH);
               ed.addNote(timeAt(e.clientX), pitch, { fine: e.shiftKey });
@@ -405,7 +643,6 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
               if (!BLACK.has(pitch % 12) && pitch % 12 !== 0) return null;
               return <i key={pitch} className={pitch % 12 === 0 ? "vroll-c" : "vroll-black"} style={{ top: k * rowH, height: rowH }} />;
             })}
-            <canvas ref={waveRef} className="vroll-wave" aria-hidden="true" />
             {bars.map((bar) => <b key={bar.number} className="vroll-bar" style={{ left: x(bar.time) }} />)}
             <svg className="vroll-links" width={contentW} height={pitchH} aria-hidden="true">{links}</svg>
             {leadNotes.map((note, index) => {
@@ -440,13 +677,16 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
                     (drag?.index === index && drag.mode !== "move" ? " is-sizing" : "")
                   }
                   style={{ left, top: y(pitch) - height / 2, width: w, height }}
-                  title={`${lyric.slide ? t("Holds the syllable before it") : lyric.text || t("No word yet")} · ${pitchName(pitch)}`}
+                  title={`${lyric.slide ? t("Slide: type to give it its own word") : lyric.text || t("No word yet")} · ${pitchName(pitch)}`}
+                  data-index={index}
                   onPointerDown={(e) => onNoteDown(e, index)}
                   onPointerMove={onNoteMove}
                   onPointerUp={onNoteUp}
+                  onPointerLeave={() => setCutHover(null)}
+                  // A slide typed on becomes its own syllable.
                   onDoubleClick={(e) => {
                     e.stopPropagation();
-                    if (sung) ed.startTyping(index);
+                    ed.startTyping(index);
                   }}
                 >
                   {sung && !typing && <span>{lyric.text}{lyric.joins && !lyric.hyphen ? <em>-</em> : null}</span>}
@@ -455,6 +695,26 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
                 </div>
               );
             })}
+            {strokeNotes.map((seg, k) => (
+              <div
+                key={k}
+                className={"vnote vstroke" + (k ? " is-slide" : "")}
+                style={{
+                  left: x(ed.seconds(seg.tick)),
+                  top: y(seg.pitch) - (k ? 5 : BLOB_H / 2),
+                  width: Math.max(8, x(ed.seconds(seg.tick + seg.length)) - x(ed.seconds(seg.tick)) - 2),
+                  height: k ? 10 : BLOB_H,
+                }}
+                aria-hidden="true"
+              />
+            ))}
+            {ed.mode === "cut" && cutHover && notes[cutHover.index] && (
+              <i
+                className="vroll-cut"
+                style={{ left: x(ed.seconds(cutHover.tick)), top: y(notes[cutHover.index][2]) - BLOB_H / 2 - 4, height: BLOB_H + 8 }}
+                aria-hidden="true"
+              />
+            )}
             {ed.typing && leadNotes[ed.typing.index] && (
               <TypeBox
                 key={ed.typing.index}
@@ -463,10 +723,12 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
                 left={x(leadNotes[ed.typing.index].time)}
                 width={x(leadNotes[ed.typing.index].end) - x(leadNotes[ed.typing.index].time) - 2}
                 top={y(notes[ed.typing.index][2]) - BLOB_H / 2}
+                viewTop={pitchTop}
               />
             )}
           </div>
-          <div className="vroll-playhead" ref={playheadRef} style={{ height: LINES_H + RULER_H + pitchH }} aria-hidden="true" />
+          </div>
+          <div className="vroll-playhead" ref={playheadRef} style={{ top: LINES_H, height: RULER_H + viewH }} aria-hidden="true" />
         </div>
       </div>
     </div>
@@ -479,10 +741,16 @@ export function issueLabel(kind) {
   return t("No words");
 }
 
-// The box a syllable is typed in, over its note. It grows with the word.
-function TypeBox({ ed, skipBlur, left, width, top }) {
+// The box a syllable is typed in. It floats above its note (below it when the
+// roll is scrolled to the note's top edge) and grows with the word.
+const TYPE_H = 32;
+function TypeBox({ ed, skipBlur, left, width, top, viewTop }) {
   const ref = useRef(null);
   const text = ed.typing.text;
+  // What the box opened with: Ctrl+Z on it undoes the editor's last step.
+  const opened = useRef(text);
+  const above = top - TYPE_H - 6;
+  const boxTop = above < viewTop ? top + BLOB_H + 6 : above;
   useEffect(() => {
     const input = ref.current;
     if (!input) return;
@@ -499,7 +767,7 @@ function TypeBox({ ed, skipBlur, left, width, top }) {
     <input
       ref={ref}
       className="vnote-type"
-      style={{ left, top, minWidth: Math.max(64, width), width: `${Math.max(3, text.length + 1)}ch` }}
+      style={{ left, top: boxTop, minWidth: Math.max(96, width), width: `${Math.max(6, text.length + 2)}ch` }}
       value={text}
       spellCheck={false}
       aria-label={t("Syllable")}
@@ -507,6 +775,17 @@ function TypeBox({ ed, skipBlur, left, width, top }) {
       onChange={(e) => ed.setTyping({ ...ed.typing, text: e.target.value, fresh: false })}
       onKeyDown={(e) => {
         e.stopPropagation();
+        // Untouched, Ctrl+Z is the editor's undo; after typing it is the box's own.
+        const mod = e.ctrlKey || e.metaKey;
+        const key = e.key.toLowerCase();
+        if (mod && (key === "z" || key === "y") && text === opened.current) {
+          e.preventDefault();
+          skipBlur.current = true;
+          ed.setTyping(null);
+          if (key === "y" || e.shiftKey) ed.redo();
+          else ed.undo();
+          return;
+        }
         // The cursor inside the word: "-" or Space cuts it there.
         const input = e.currentTarget;
         const at = input.selectionStart;
@@ -519,7 +798,8 @@ function TypeBox({ ed, skipBlur, left, width, top }) {
           }
           skipBlur.current = false;
         }
-        if ([" ", "Tab", "Enter", "Escape"].includes(e.key) || (e.key === "-" && text.trim()) || (e.key === "Backspace" && !text)) {
+        const atStart = e.key === "Backspace" && input.selectionEnd === 0;
+        if ([" ", "Tab", "Enter", "Escape", "ArrowLeft", "ArrowRight"].includes(e.key) || (e.key === "-" && text.trim()) || atStart) {
           skipBlur.current = true;
         }
         ed.typeKey(e, text);
