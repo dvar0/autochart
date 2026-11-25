@@ -6,7 +6,7 @@ const path = require("path");
 const { fileURLToPath } = require("url");
 const libraryStore = require("./libraryStore.cjs");
 const engineManager = require("./engineManager.cjs");
-const { persistGeneratedTake } = require("./generatedTake.cjs");
+const { persistGeneratedTake, songSectionsWanted } = require("./generatedTake.cjs");
 const hardwareProbe = require("./hardwareProbe.cjs");
 const modelManager = require("./modelManager.cjs");
 const settingsStore = require("./settingsStore.cjs");
@@ -33,9 +33,11 @@ const {
 } = require("./releaseSmoke.cjs");
 const { resolveNoticePath } = require("./noticePaths.cjs");
 const appUpdatesModule = require("./appUpdates.cjs");
+const { createLyricsLookup } = require("./lyricsLookup.cjs");
 const fileCapabilities = new FileCapabilityRegistry();
 const releaseSmokePaths = resolveReleaseSmokePaths();
 const releaseSmokeSenderIds = new Set();
+let lyricsLookup = null;
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -666,6 +668,20 @@ function registerIpcHandlers() {
     return installModelPack(event, typeof packId === "string" && packId ? { packId } : {});
   });
 
+  // Answers instead of throwing, so the reason (offline, busy) reaches the page.
+  ipcMain.handle("lyrics:toRomaji", async (_event, text) => {
+    const { lyricsToRomaji } = require("./jaRomaji.cjs");
+    return lyricsToRomaji(text);
+  });
+  ipcMain.handle("lyrics:request", async (_event, name, params = {}) => {
+    lyricsLookup ||= createLyricsLookup({ version: app.getVersion() });
+    try {
+      return { ok: true, data: await lyricsLookup.request(String(name || ""), params && typeof params === "object" ? params : {}) };
+    } catch (error) {
+      return { ok: false, code: error.code || "failed", message: String(error.message || error), retryAfter: error.retryAfter || 0 };
+    }
+  });
+
   ipcMain.handle("hardware:probe", async () => {
     return hardwareProbe.probeHardware(await readAppSettings());
   });
@@ -900,7 +916,8 @@ function registerIpcHandlers() {
       async ({ enginePayload, settings }) => {
         const projectId = payload.audio?.kind === "project-asset" ? payload.audio.projectId : null;
         const projectContext = projectId ? await libraryContext() : null;
-        const result = await engineManager.generateChart(userDataPath(), event.sender, enginePayload, { settings });
+        const songSections = projectId ? await songSectionsWanted(projectContext, projectId, payload) : false;
+        const result = await engineManager.generateChart(userDataPath(), event.sender, { ...enginePayload, songSections }, { settings });
         const saved = projectId
           ? await persistGeneratedTake(projectContext, projectId, result, payload)
           : result;

@@ -1550,6 +1550,9 @@ async function generateChart(userDataPath, sender, payload, options = {}) {
           ...(sourceChart ? { sourceChart } : {}),
           ...(payload.inpaint ? { inpaint: inpaintRequest(payload.inpaint, generator, ts.plainObject) } : {}),
           difficulty: payload.difficulty || "expert",
+          // A part run on a song with no sections also writes the song's
+          // (electron/generatedTake.cjs songSectionsWanted).
+          ...(payload.songSections === true ? { songSections: true } : {}),
           generation,
           ...(demucsSeparationPayload ? { demucsSeparation: demucsSeparationPayload } : {}),
           demucsWorkspace: selectedDemucsWorkspace,

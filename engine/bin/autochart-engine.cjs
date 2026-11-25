@@ -1182,6 +1182,72 @@ async function removeStems(cacheDir, stems) {
   return {};
 }
 
+// A drums, bass or vocals run on a song with no sections yet (job.songSections,
+// set by the app) writes the song's sections with an installed guitar model's
+// section model, on this run's mel tables and beats. Kept in sections.json
+// beside the beats, by section model, so later runs on the same audio and
+// timing read them. Any problem skips the pass: the part's take still saves.
+// Returns { list: [{ timeSec, name }], from, timingKey } (times without the
+// lead-in) or null.
+async function songSectionsPass({ job, onnxLib, demucsStage, beatStage, fullMono, audioDuration, device, settings }) {
+  const log = (message) => emit({ type: "log", stage: "transcription", stream: "stdout", message });
+  try {
+    const melTables = demucsStage.melTables || null;
+    const generators = (await loadEngineManifest()).generators || [];
+    const candidates = generators.filter((generator) =>
+      generator?.id !== job.generatorId && !generator?.capabilities?.instrument && generator?.models?.onnxFolder);
+    const folders = candidates.map((generator) => generator.models.onnxFolder);
+    const manifest = melTables && await onnxLib.findModelManifest(ENGINE_ROOT, job, folders, (candidate) => {
+      const roles = onnxLib.songSectionRoles(candidate);
+      if (!roles) return false;
+      roles.forEach((role) => onnxLib.graphPath(candidate, role));
+      return onnxLib.tablesMatch(melTables, onnxLib.melTableSpec(candidate));
+    });
+    if (!manifest) {
+      log("sections: no installed guitar model with a section model reads this run's stems; no sections");
+      return null;
+    }
+    const from = candidates[folders.indexOf(path.basename(manifest.folder))]?.id || path.basename(manifest.folder);
+    const cacheDir = path.resolve(job.cacheDir);
+    const cachePath = path.join(beatStage.timingDir, "sections.json");
+    const timingKey = path.basename(beatStage.timingDir);
+    const leadInSec = (Number(job.sourceTransform?.leadInSilenceMs) || 0) / 1000;
+    const stored = (cached) => ({
+      list: cached.filter((section) => section.timeSec - leadInSec >= 0)
+        .map((section) => ({ timeSec: Math.round((section.timeSec - leadInSec) * 1000) / 1000, name: section.name })),
+      from,
+      timingKey,
+    });
+    const cache = (await readJsonIfExists(cachePath).catch(() => null)) || {};
+    if (Array.isArray(cache[from])) {
+      log(`sections: ${cache[from].length} sections from the cache (${from})`);
+      return stored(cache[from]);
+    }
+    log(`sections: writing the song's sections with ${from}`);
+    const list = await onnxLib.songSections({
+      manifest,
+      device,
+      fullMono,
+      melTables,
+      audioDuration,
+      beatTimes: Float64Array.from(beatStage.beats.beatTimes),
+      resolution: beatStage.beats.resolution || CHART_OUTPUT_RESOLUTION,
+      syncLines: beatStage.beats.syncLines,
+      seed: settings.seed,
+      log,
+    });
+    if (!list) return null;
+    await writeVerifiedAtomic(cachePath, `${JSON.stringify({ ...cache, [from]: list }, null, 2)}\n`, {
+      rootDirectory: cacheDir,
+      label: "Song sections cache",
+    });
+    return stored(list);
+  } catch (err) {
+    log(`sections: skipped (${String(err && err.message || err)})`);
+    return null;
+  }
+}
+
 async function generateOnnx(job, jobPath, { lifecycle = createGenerationLifecycle({ emit }) } = {}) {
   const generator = await resolveGeneratorConfig(job.generatorId, job);
   const onnxLib = require("../lib/onnx");
@@ -1313,6 +1379,12 @@ async function generateOnnx(job, jobPath, { lifecycle = createGenerationLifecycl
       requestedDevice: transcriberDevice,
       nTokens: tokens.length,
     });
+    const songSections = job.songSections
+      ? await songSectionsPass({
+        job, onnxLib, demucsStage, beatStage, fullMono, audioDuration, settings,
+        device: transcriberExecutionProvider === "webgpu" ? "webgpu" : "cpu",
+      })
+      : null;
 
     const result = await lifecycle.runStage("chart", async () => {
       activeGenerationStage = "chart";
@@ -1331,6 +1403,7 @@ async function generateOnnx(job, jobPath, { lifecycle = createGenerationLifecycl
       difficulty: settings.difficulty,
       chartFormat: onnxLib.chartFormatOf(manifest),
       instrument: onnxLib.instrumentOf(manifest),
+      tokenFormat: onnxLib.drumTokenFormatOf(manifest),
       vocalTake: transcription.vocalTake || null,
     });
     const { text: chartText, noteLineCount, events, issues, vocals } = chart;
@@ -1465,6 +1538,8 @@ async function generateOnnx(job, jobPath, { lifecycle = createGenerationLifecycl
       },
       sourceSeparation: job.demucsSeparation || null,
       sourceTransform: job.sourceTransform || null,
+      // The song's own sections (songSectionsPass), for the app to keep.
+      ...(songSections ? { songSections } : {}),
       createdAt: Date.now(),
     };
     emit({ type: "stage", stage: "chart", status: "completed", backend: "onnxruntime-node", chartPath, noteLineCount, eventCount: events.length });

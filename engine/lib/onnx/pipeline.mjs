@@ -4,7 +4,7 @@
 // engine in engine/bin, the browser engine in engine/web).
 
 import { demucsOrchestration } from "./manifest.mjs";
-import { loadTables, sessionDevice } from "./runtime.mjs";
+import { createGraphSession, loadTables, sessionDevice } from "./runtime.mjs";
 import { loadDemucsSessions, separate, foldStems } from "./demucsSeparate.mjs";
 import { beatOrchestration, loadBeatSessions, detectBeats, finishBeats, medianBpm } from "./beatDetect.mjs";
 import { mdStage, loadMdBeatSessions, detectMdBeats } from "./mdBeat.mjs";
@@ -15,7 +15,7 @@ import { loadEncoderSessions, loadDecoderSession, runEncoder, generate, makeRng,
 import { generateWithForcedSolo } from "./forceSolo.mjs";
 import * as stream from "./chartEventStream.mjs";
 import { BEAT_DIFFUSION_ROLES, BeatDiffusionDecoder, beatDiffusionStage, encodeAudio, encodeAudioOutputs, loadBeatDiffusion } from "./beatDiffusion.mjs";
-import { audioFeatures, eventCounts, loadSectionModel, sectionModelStage, v2Lane, writeSections } from "./sectionModel.mjs";
+import { EV_SECTION, EV_SOLO_START, SECTION_ROLES, audioFeatures, eventCounts, loadSectionModel, sectionModelStage, v2Lane, writeSections } from "./sectionModel.mjs";
 import { LANE_VOCAB_KEYS, barStartBeats, beatNotes, decodeStarPower, joinStream, laneMarks, laneStarPhrases, mergeLanes, splitBeatStream, starPowerChartLines } from "./beatLanes.mjs";
 import { readBeatDiffusionStream, readChartStream, encodeStream, spliceTrackNotes } from "./chartTokens.mjs";
 import { loadFimDecoderSession, inpaint as runFimInpaint, fillEvents } from "./inpaint.mjs";
@@ -26,8 +26,8 @@ import { partTrackSection } from "../../../shared/chartWriter.js";
 import { sourceChartBeatGrid } from "../chartTiming.mjs";
 import { NPS_BIN_COUNT, SOURCE_CHART_DETECTOR, npsBin } from "../transcriberSettings.mjs";
 import {
-  DRUM_INSTRUMENT, DRUM_VOCAB_KEYS, drumBeatHits, drumBoardNotes, drumChartText, drumDifficultyToken, drumHitCount, drumNoteLines,
-  splitDrumStream,
+  DRUM_INSTRUMENT, drumVocabKeys, drumBeatHits, drumBoardNotes, drumChartText, drumHitCount,
+  drumNoteLines, drumPrefixTokens, splitDrumStream,
 } from "./drumTokens.mjs";
 import {
   VOCAL_INSTRUMENT, VOCAL_VOCAB_KEYS, splitVocalStream, vocalBoardNotes, vocalChartText, vocalGrid, vocalNoteCount,
@@ -635,6 +635,78 @@ async function sectionLaneWriter({ manifest, settings, structure, sampler, nBeat
   };
 }
 
+// The graphs a guitar model's section model needs to write a song's sections
+// on their own (songSections), or null when the model can't: no section
+// model, or an audio encoder without the audio_encoded output it reads.
+export function songSectionRoles(manifest) {
+  if (!beatDiffusionStage(manifest) || !sectionModelStage(manifest) || instrumentOf(manifest) !== GUITAR_INSTRUMENT) return null;
+  const encoder = Object.values(manifest.graphs || {}).find((g) => g.role === BEAT_DIFFUSION_ROLES.audio);
+  if (!encoder?.outputs?.some((o) => o.name === "audio_encoded")) return null;
+  return ["transcriber-mel", BEAT_DIFFUSION_ROLES.audio, ...Object.values(SECTION_ROLES)];
+}
+
+// A song's sections from a guitar model's section model alone, for a drums,
+// bass or vocals take on a song no guitar take charts: that model's mel
+// features from the part run's mel tables and beats, its audio encoder, then
+// the section model at Expert with its own takes and temperature. Its solos
+// and star power are left out. Returns [{ timeSec, name }] in the run's audio
+// time, or null when the song is longer than the section model reads.
+export async function songSections({
+  manifest, device, fullMono, melTables, audioDuration,
+  beatTimes, resolution, syncLines = null, seed = 0, log = null,
+}) {
+  const spec = sectionModelStage(manifest);
+  const stage = transcriberStageOf(manifest);
+  const maxBeats = Number(spec.maxBeats || 1280);
+  if (beatTimes.length - 1 > maxBeats) {
+    if (log) log(`sections: ${beatTimes.length - 1} beats is over the section model's ${maxBeats}; no sections`);
+    return null;
+  }
+  const channelOrder = transcriberChannels(manifest);
+  const melSession = await loadMelSession(manifest, device);
+  const { beatMel, nBeats } = await buildBeatMel({
+    melSession,
+    fullMono22050: fullMono,
+    stemMonos22050: null,
+    melTables,
+    beatTimes,
+    maxBeats: Math.min(maxBeats, Number(stage.modelConfig?.maxBeats || 1280)),
+    audioDuration,
+    channelOrder,
+    refOnlyMixes: transcriberRefMixes(manifest),
+    log,
+  });
+  // Its outputs stay on the CPU: the section model reads audio_encoded there.
+  const audio = await createGraphSession(manifest, BEAT_DIFFUSION_ROLES.audio, { device, log });
+  const { encoded } = await encodeAudioOutputs({ audio }, beatMel, nBeats, channelOrder.length);
+  if (!encoded || (encoded.location && encoded.location !== "cpu")) throw new Error("sections: the audio encoder gave no audio_encoded on the CPU");
+  const model = await loadSectionModel(manifest, log);
+  const own = spec.sampler || {};
+  const t0 = Date.now();
+  const { feats, n, d } = audioFeatures(encoded);
+  const out = await writeSections(model, {
+    feats, n, d,
+    bars: barStartBeats(resolveSyncLines(syncLines, beatTimes, resolution), resolution, nBeats),
+    difficulty: "expert",
+    takes: Number(own.takes ?? 32),
+    temperature: Number(own.temperature ?? 0.8),
+    topP: Number(own.topP ?? 1.0),
+    rng: makeRng((Number(seed) + 0x5ec7) >>> 0),
+  });
+  const types = (stage.structure?.SECTION_TYPES || []).map(String);
+  const marks = out.events
+    .filter(([token, beat]) => token >= EV_SECTION && token < EV_SOLO_START && beat < nBeats && types[token - EV_SECTION])
+    .map(([token, beat]) => [beat, types[token - EV_SECTION]]);
+  // Named as a guitar take's chart names them ("Chorus 2").
+  const { globalEvents } = stream.structureChartLines({ sections: marks }, resolution);
+  const list = marks.map(([beat], i) => ({
+    timeSec: Math.round(beatTimes[beat] * 1000) / 1000,
+    name: globalEvents[i].text.match(/section ([^"]+)"/)[1],
+  }));
+  if (log) log(`sections: section model wrote ${list.length} sections (take ${out.picked + 1} of ${out.takes.length}, ${((Date.now() - t0) / 1000).toFixed(2)}s)`);
+  return list;
+}
+
 // The beat-diffusion models' transcription (beatDiffusion.mjs): same mel
 // features as the transcriber, then the structure writer, the note draft and
 // the revisions instead of the autoregressive decode. Same result shape as
@@ -1047,21 +1119,30 @@ export async function inpaintChart({
 
 // What differs between the drum and vocal models (transcribeSingleLane,
 // chartFromTokens): their vocab, how a decoded stream splits into beats and
-// counts, what the live board and highway show, the one prefix token, and the
+// counts, what the live board and highway show, the prefix tokens, and the
 // chart writer.
 const NO_ISSUES = { orphan_modifiers: 0, orphan_positions: 0, notes_without_position: 0, duplicate_positions: 0, details: [] };
 const SINGLE_LANE_PARTS = {
   [DRUM_INSTRUMENT]: {
-    vocabKeys: DRUM_VOCAB_KEYS,
+    // the vocab keys depend on the model's token format (v0: 217 tokens, v3:
+    // 311 with DYN/LANE in beats and FLAG tokens in the prefix)
+    vocabKeysFor: (stage) => drumVocabKeys(stage?.modelConfig?.tokenFormat),
     split: splitDrumStream,
     count: drumHitCount,
     countUnit: "hits",
     boardNotes: drumBoardNotes,
     noteLines: drumNoteLines,
-    prefixToken: (settings) => drumDifficultyToken(settings.difficulty),
-    chart({ tokens, metadata, difficulty, resolution, syncLines, offset }) {
+    prefixTokens: (settings, stage) => drumPrefixTokens(
+      settings.difficulty,
+      settings.drumFlags,
+      stage?.modelConfig?.tokenFormat,
+    ),
+    chart({ tokens, metadata, difficulty, resolution, syncLines, offset, stage, tokenFormat }) {
       const beats = splitDrumStream(tokens);
-      const { text, noteLineCount } = drumChartText(beats, { ...metadata, difficulty, resolution, syncLines, offset });
+      const { text, noteLineCount } = drumChartText(beats, {
+        ...metadata, difficulty, resolution, syncLines, offset,
+        tokenFormat: tokenFormat || stage?.modelConfig?.tokenFormat,
+      });
       return {
         text,
         noteLineCount,
@@ -1079,7 +1160,7 @@ const SINGLE_LANE_PARTS = {
     countUnit: "notes",
     boardNotes: vocalBoardNotes,
     noteLines: () => [],
-    prefixToken: () => vocalSourceToken("official"),
+    prefixTokens: () => [vocalSourceToken("official")],
     chart({ tokens, metadata, resolution, syncLines, offset, vocalTake }) {
       const grid = vocalTake ? vocalTake.grid : vocalGrid(splitVocalStream(tokens));
       const { text, noteLineCount, vocals } = vocalChartText(grid, { ...metadata, resolution, syncLines, offset, lyrics: vocalTake?.lyrics });
@@ -1103,12 +1184,14 @@ const GUITAR_LANE_PARTS = {
 };
 
 // The drum and vocal models' transcription: the same mel features and
-// diffusion loop as transcribeBeatDiffusion, notes lane only, one prefix token
-// (no knobs, no CFG): the drum difficulty, or for vocals the source imitated
-// (official charts). Same result shape; tokens hold drum hits (drumTokens.mjs)
-// or vocal notes (vocalTokens.mjs), and the result's instrument says so.
-// Both stream their steps to the live board (drum and vocal modes); only drums
-// stream notes to the live highway, which can't show pitched vocals.
+// diffusion loop as transcribeBeatDiffusion, notes lane only, no knobs and no
+// CFG: the drum model's prefix is the difficulty plus its three prompt flags
+// (dynamics, fills, roll lanes, each off/on/auto), or for vocals the source
+// imitated (official charts). Same result shape; tokens hold drum hits
+// (drumTokens.mjs) or vocal notes (vocalTokens.mjs), and the result's
+// instrument says so. Both stream their steps to the live board (drum and
+// vocal modes); only drums stream notes to the live highway, which can't show
+// pitched vocals.
 async function transcribeSingleLane({
   manifest, device, settings,
   fullMono, stemMonos = null, melTables = null, audioDuration,
@@ -1123,7 +1206,7 @@ async function transcribeSingleLane({
   validateChannels(modelConfig, channelOrder);
   const instrument = instrumentOf(manifest);
   const part = SINGLE_LANE_PARTS[instrument];
-  validateVocab(stage.vocab || {}, part.vocabKeys, instrument);
+  validateVocab(stage.vocab || {}, part.vocabKeysFor ? part.vocabKeysFor(stage) : part.vocabKeys, instrument);
   const melSession = await loadMelSession(manifest, device);
   if (onDevice) onDevice(sessionDevice(melSession, device));
   const finalSyncLines = resolveSyncLines(syncLines, beatTimes, resolution);
@@ -1136,7 +1219,7 @@ async function transcribeSingleLane({
   const barStarts = barStartBeats(finalSyncLines, resolution, nBeats);
   const live = diffusionEvents(onDiffusion, null, part.boardNotes, instrument);
   live.plan(nBeats, beatTimes, barStarts);
-  const prefixTokens = [part.prefixToken(settings)];
+  const prefixTokens = part.prefixTokens(settings, stage);
 
   const model = await loadBeatDiffusion(manifest, device, log);
   const executionProvider = beatDiffusionDevice(model, device);
@@ -1362,15 +1445,19 @@ export function chartLengthWarnings({ manifest, tokens, nBeats, beatTimes, audio
 
 // Tokens -> .chart text on the transcription's tempo map.
 // chartFormat: the guitar and bass models' (chartFormatOf); instrument: the
-// model's (instrumentOf). Bass writes its notes in the bass track (e.g.
-// ExpertDoubleBass) with their solo markers; sections belong to the song, so
-// they're left out. Vocals also return the take's pitched vocals
-// (vocalTokens.mjs vocalsFromGrid), which a .chart can't hold; events are its
-// notes. vocalTake: the vocal language model's notes and syllables (it writes
-// no tokens).
-export function chartFromTokens({ tokens, structure, nBeats, resolution, syncLines, offset = 0, metadata, difficulty, chartFormat = "v1", instrument = GUITAR_INSTRUMENT, vocalTake = null }) {
+// model's (instrumentOf); tokenFormat: the drum model's (drumTokenFormatOf).
+// Bass writes its notes in the bass track (e.g. ExpertDoubleBass) with their
+// solo markers; sections belong to the song, so they're left out. Vocals also
+// return the take's pitched vocals (vocalTokens.mjs vocalsFromGrid), which a
+// .chart can't hold; events are its notes. vocalTake: the vocal language
+// model's notes and syllables (it writes no tokens).
+export function drumTokenFormatOf(manifest) {
+  return String(transcriberStageOf(manifest).modelConfig?.tokenFormat || "drum_combo_v0");
+}
+
+export function chartFromTokens({ tokens, structure, nBeats, resolution, syncLines, offset = 0, metadata, difficulty, chartFormat = "v1", instrument = GUITAR_INSTRUMENT, vocalTake = null, tokenFormat = "drum_combo_v0" }) {
   const single = SINGLE_LANE_PARTS[instrument];
-  if (single) return single.chart({ tokens, metadata, difficulty, resolution, syncLines, offset, vocalTake });
+  if (single) return single.chart({ tokens, metadata, difficulty, resolution, syncLines, offset, vocalTake, tokenFormat });
   const lane = GUITAR_LANE_PARTS[instrument];
   const { events, issues } = stream.decodeTokens(tokens, { chartFormat });
   const rows = stream.eventsToChartNotes(events, resolution);

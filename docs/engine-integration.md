@@ -288,6 +288,22 @@ Re-running Beat This on the same audio and settings gives the same map, so
 the levers that change a beat map are the timing detector, smoothing, and
 lead-in silence (which changes the analysis audio).
 
+## Song sections
+
+Guitar takes keep their own sections, and the final chart ships the Expert
+slot's take's (else the hardest filled slot's). A song with no guitar take
+in its final chart gets its sections from a drums, bass or vocals run instead:
+when the song has none yet and no imported chart names any, Electron sets
+`job.songSections: true`, and the engine runs an installed guitar model's
+section model alone (that model's mel features from the run's mel tables and
+beats, its audio encoder, then the section model at Expert). The result
+reports `songSections: { list: [{ timeSec, name }], from, timingKey }`, times
+in seconds of the song's audio without the lead-in, and the app keeps it as
+`record.sections`. The pass needs a guitar model with a section model that
+reads the same mel tables; without one, or on any error, it is skipped and the
+take still saves. Its sections are cached in `sections.json` beside the
+beats, by section model. Guitar runs never read `record.sections`.
+
 ## Job and result contract
 
 Electron writes jobs under `<settings.cacheFolder>/jobs/<jobId>/job.json`.

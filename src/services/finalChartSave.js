@@ -5,6 +5,7 @@ import {
   buildFinalChartVersion,
   finalSlotsFromRecord,
 } from "./finalChart.js";
+import { exportsWithoutGuitar } from "../../shared/partTracks.js";
 import { updateSongRecord } from "./songLibrary.js";
 
 // Rebuilds a saved project's final chart from its slots and stores it, ready to
@@ -16,6 +17,9 @@ export async function ensureFinalVersionSaved(record) {
     versions,
     slots: finalSlotsFromRecord(record, versions.filter((version) => version.id !== FINAL_VERSION_ID && version.chart?.text)),
     previousVersion: previousFinalVersion,
+    // A song whose guitar holds nothing exports on its parts' slots.
+    partSlotsFilled: exportsWithoutGuitar(record),
+    song: record,
   });
   await updateSongRecord(record.id, {
     versions: versionsWithFinal,
