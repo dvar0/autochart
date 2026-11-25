@@ -3,11 +3,13 @@ import { alikeRegenPicks, mostAlikeRecordPicks } from "./alike.js";
 import { buildEditorPreviewTrack } from "./chartEditor.js";
 import { handEditedRegions } from "./editorReducer.js";
 import useStagePlacing from "../useStagePlacing.js";
+import { loopMarkIndexAt } from "./rollFrame.js";
 import {
   barEndTick,
   barIndexAt,
   buildBarGrid,
   historyPieces,
+  loopSpanAt,
   normalizeRegions,
   redoLabel,
   regionsCover,
@@ -58,6 +60,8 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
   } = project;
   const active = visible && workTab !== "generate";
   const tab = workTab !== "generate" ? workTab : "regen";
+  // A part whose model can't redo bars (bass) has no Inpaint tab to go to.
+  const canInpaint = project.partInpaints(project.stemPart);
   const doc = editor.doc;
   const [snap, setSnap] = useState("1/16");
   const [playing, setPlaying] = useState(false);
@@ -98,6 +102,12 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
     }
   }, []);
   const [loopOn, setLoopOn] = useState(false);
+  // The Edit tab's own loop mark: spans of bars dragged on the roll's
+  // ruler. Inpaint's picks are `regions`; the two never mix.
+  const [loopMarks, setLoopMarksState] = useState([]);
+  // Where Loop was pressed in Edit with no mark and nothing selected: the
+  // section (or four bars) the playhead was in, as drums keeps.
+  const [loopAnchor, setLoopAnchor] = useState(null);
   // Compare, as on Generate: check up to four versions of regenerated areas
   // ("redoId:index", index -1 = Original) and the stage shows them side by
   // side. The stage carries the playhead across the swap.
@@ -184,22 +194,37 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
   // One loop per picked area (or per regenerated area when nothing is
   // picked), each with a bar of run-in and run-out so both seams are heard.
   // The loop that plays is the one the playhead is in; outside all of them
-  // playback just runs.
+  // playback just runs. The Edit tab keeps its own loops: each marked span
+  // plays exactly, and without a mark Loop takes the selected notes' bars
+  // (with the same run-in and run-out), else the anchor.
   const loops = useMemo(() => {
     if (!loopOn || !bars.length) return [];
+    if (tab === "edit") {
+      if (loopMarks.length) return loopMarks.map((mark) => ({ area: mark, startTick: mark.startTick, endTick: mark.endTick }));
+      if (selectedNotes.length) {
+        const first = barIndexAt(bars, Math.min(...selectedNotes.map((note) => note.tick)));
+        const last = barIndexAt(bars, Math.max(...selectedNotes.map((note) => note.tick)));
+        return [{
+          area: { startTick: bars[first], endTick: barEndTick(bars, last) },
+          startTick: bars[Math.max(0, first - 1)],
+          endTick: barEndTick(bars, Math.min(bars.length - 1, last + 1)),
+        }];
+      }
+      return loopAnchor ? [{ area: loopAnchor, startTick: loopAnchor.startTick, endTick: loopAnchor.endTick }] : [];
+    }
     const target = regions.length ? regions : redos.map((redo) => redo.region);
     return target.map((area) => ({
       area,
       startTick: bars[Math.max(0, barIndexAt(bars, area.startTick) - 1)],
       endTick: barEndTick(bars, Math.min(bars.length - 1, barIndexAt(bars, area.endTick - 1) + 1)),
     }));
-  }, [loopOn, regions, redos, bars]);
+  }, [loopOn, tab, loopMarks, loopAnchor, selectedNotes, regions, redos, bars]);
   const loopsRef = useRef(loops);
   loopsRef.current = loops;
   const [activeLoop, setActiveLoop] = useState(-1);
   const activeLoopRef = useRef(-1);
   const lastTimeRef = useRef(null);
-  const canLoop = Boolean(regions.length || redos.length);
+  const canLoop = tab === "edit" ? Boolean(doc) : Boolean(regions.length || redos.length);
 
   // The loop holding a tick: the playing one if it still does, else the one
   // whose area holds it, else any whose run-in or run-out does.
@@ -223,8 +248,9 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
   }, [loops]);
 
   // ---- playback ----
-  // A take opened (or closed) starts the clock over.
-  const sessionKey = doc?.chartText;
+  // A take opened (or closed) starts the clock over. An imported song's parts
+  // and difficulties share one chart, so its section tells them apart.
+  const sessionKey = doc ? `${doc.sectionName}:${doc.chartText}` : "";
   useEffect(() => {
     playhead.set({ time: 0, duration: doc?.durationSec || 0 });
     setDuration(doc?.durationSec || 0);
@@ -251,7 +277,7 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
     });
     return () => cancelAnimationFrame(frame);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, doc?.chartText]);
+  }, [active, sessionKey]);
 
   const seekTime = useCallback((seconds) => highwayRef.current?.seek?.(Math.max(0, seconds)), [highwayRef]);
 
@@ -286,6 +312,54 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
     if (!doc) return;
     highwayRef.current?.seek?.(doc.tempoMap.tickToSeconds(Math.max(0, tick)));
   }, [doc, highwayRef]);
+
+  // Spans dragged on the ruler become the mark, Loop comes on with fresh bars,
+  // and while it loops a playhead outside them goes to the span that plays.
+  // An empty list clears the mark and turns Loop off with it.
+  const setLoopMarks = useCallback((spans, turnOn = false) => {
+    if (!spans.length) {
+      setLoopMarksState([]);
+      setLoopOn(false);
+      return;
+    }
+    setLoopMarksState(spans);
+    if (turnOn) setLoopOn(true);
+    if (!doc || !(turnOn || loopOn)) return;
+    const now = doc.tempoMap.secondsToTick(playhead.get().time);
+    if (loopMarkIndexAt(spans, now) < 0) seekTick(loopSpanAt(spans, now).startTick);
+  }, [doc, playhead, seekTick, loopOn]);
+
+  // Loop with no mark: the selected notes' bars, else the section (or four
+  // bars) the playhead is in when pressed. On the Inpaint tab, as before.
+  const toggleLoop = useCallback(() => {
+    if (loopOn) {
+      setLoopOn(false);
+      return;
+    }
+    if (tab !== "edit") {
+      if (regions.length || redos.length) setLoopOn(true);
+      return;
+    }
+    if (!doc || !bars.length) return;
+    if (loopMarks.length) {
+      setLoopOn(true);
+      const now = doc.tempoMap.secondsToTick(playhead.get().time);
+      if (loopMarkIndexAt(loopMarks, now) < 0) seekTick(loopSpanAt(loopMarks, now).startTick);
+      return;
+    }
+    const now = doc.tempoMap.secondsToTick(playhead.get().time);
+    const section = sections.find((s) => now >= s.startTick && now < s.endTick);
+    const index = barIndexAt(bars, now);
+    const anchor = section
+      ? { startTick: section.startTick, endTick: section.endTick }
+      : { startTick: bars[index], endTick: barEndTick(bars, Math.min(bars.length - 1, index + 3)) };
+    setLoopAnchor(anchor);
+    setLoopOn(true);
+    if (!selectedNotes.length) {
+      const time = playhead.get().time;
+      if (time < doc.tempoMap.tickToSeconds(anchor.startTick) || time > doc.tempoMap.tickToSeconds(anchor.endTick)) seekTick(anchor.startTick);
+    }
+  }, [loopOn, tab, regions.length, redos.length, doc, bars, loopMarks, sections, playhead, selectedNotes.length, seekTick]);
 
   // The song map's timeline: the playhead and the roll follow the pointer.
   // Playback holds while the pointer is down and picks up where it lets go.
@@ -384,6 +458,8 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
   useEffect(() => {
     jobRef.current?.cancel();
     setLoopOn(false);
+    setLoopMarksState([]);
+    setLoopAnchor(null);
     setConfirm(null);
     setDragPreview(null);
   }, [sessionKey]);
@@ -547,6 +623,7 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
     else if (action === "delete") applyEditorChange({ type: "deleteSelection" });
     else if (action === "starPower" || action === "solo") {
       const picked = doc.notes.filter((note) => ids.includes(note.id));
+      if (!picked.length) return;
       const startTick = Math.min(...picked.map((n) => n.tick));
       const endTick = Math.max(...picked.map((n) => n.tick + Math.max(0, ...Object.values(n.sustainsByLane), 0))) + Math.round(doc.resolution / 8);
       applyEditorChange({ type: "addRange", kind: action, startTick, endTick });
@@ -555,7 +632,7 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
 
   // ---- keyboard ----
   const keyActions = useRef({});
-  keyActions.current = { tab, togglePlay, noteAction, redoSelection, regions, pending, canLoop, clearSelection, jumpSection, confirm, confirmOverwrite, cancelOverwrite, openWorkTab };
+  keyActions.current = { tab, canInpaint, togglePlay, noteAction, redoSelection, regions, pending, canLoop, clearSelection, loopMarks, setLoopMarks, toggleLoop, jumpSection, confirm, confirmOverwrite, cancelOverwrite, openWorkTab };
   useEffect(() => {
     // Another part's editor (drums) has its own keys on the same tabs.
     if (!active || !keysOn) return undefined;
@@ -582,17 +659,19 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
         return;
       } else if (e.key === "Tab") {
         e.preventDefault();
-        a.openWorkTab(a.tab === "regen" ? "edit" : "regen");
+        if (a.canInpaint) a.openWorkTab(a.tab === "regen" ? "edit" : "regen");
       } else if (e.key === " ") {
         e.preventDefault();
         a.togglePlay();
       } else if (e.key === "Escape") {
-        a.clearSelection();
+        // The Edit tab's loop mark goes first; Esc clears the rest.
+        if (a.tab === "edit" && a.loopMarks.length) a.setLoopMarks([]);
+        else a.clearSelection();
         setHelpOpen(false);
       } else if (e.key === "[" || e.key === "]") {
         e.preventDefault();
         a.jumpSection(e.key === "]" ? 1 : -1);
-      } else if (key === "l" && a.canLoop) setLoopOn((v) => !v);
+      } else if (key === "l" && a.canLoop) a.toggleLoop();
       else if (a.tab === "regen") {
         if (key === "r" && a.regions.length && !a.pending) a.redoSelection();
       } else if (e.key === "Delete" || e.key === "Backspace") {
@@ -622,7 +701,9 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
 
   return {
     active,
+    canInpaint,
     tab,
+    editor,
     doc,
     bars,
     sections,
@@ -646,7 +727,9 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
     loops,
     activeLoop,
     canLoop,
-    toggleLoop: () => setLoopOn((v) => !v),
+    loopMarks,
+    setLoopMarks,
+    toggleLoop,
     compareMarks: liveMarks,
     toggleCompareMark,
     comparing,

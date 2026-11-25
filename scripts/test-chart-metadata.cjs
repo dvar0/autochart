@@ -107,6 +107,337 @@ const library = require("../electron/libraryStore.cjs");
     assert.equal(hardOnly.meta.difficulty, "hard");
     assert.deepEqual(hardOnly.meta.availableDifficulties, ["hard"]);
     assert.ok(hardOnly.track.notes.length > 0);
+
+    // A chart of drums and bass with no guitar: the song opens on an empty
+    // guitar part, exports its parts, and its export round-trips.
+    const { exportsWithoutGuitar } = await import("../shared/partTracks.js");
+    const { isGuitarTake } = await import("../shared/finalSlots.js");
+    const { playableVersionsFromRecord } = await import("../src/services/songLibrary.js");
+    const { openingPartFor } = await import("../src/pages/generate/partTakes.js");
+    const noGuitarChart = "[Song]\n{\n  Name = \"No Guitar Here\"\n  Artist = \"Autochart\"\n  Charter = \"Human Author\"\n  Resolution = 192\n}\n" +
+      "[SyncTrack]\n{\n  0 = B 120000\n}\n[Events]\n{\n  0 = E \"section Intro\"\n}\n" +
+      "[ExpertDrums]\n{\n  0 = N 0 0\n  192 = N 1 0\n}\n[HardDrums]\n{\n  96 = N 1 0\n}\n" +
+      "[ExpertDoubleBass]\n{\n  0 = N 2 192\n}\n";
+    const noGuitar = await importSongFolder([new File([noGuitarChart], "notes.chart"), new File(["OggS"], "song.ogg")]);
+    assert.equal(noGuitar.track.notes.length, 0, "no-guitar: the guitar track is empty, not missing");
+    assert.equal(noGuitar.track.tempoMap.segments.length, 1, "no-guitar: the empty guitar track keeps the tempo map");
+    assert.deepEqual(noGuitar.meta.availableDifficulties, [], "no-guitar: no guitar difficulties are claimed");
+    assert.ok(noGuitar.meta.durationSec > 0, "no-guitar: the song still has a length");
+    const noGuitarRecord = migrateRecord(createSongFromImport(noGuitar));
+    assert.ok(exportsWithoutGuitar(noGuitarRecord), "no-guitar: its parts can export");
+    assert.equal(noGuitarRecord.parts.drums, undefined, "no-guitar: imported drums take no saved slots");
+    const playableNoGuitar = playableVersionsFromRecord(noGuitarRecord);
+    assert.deepEqual(playableNoGuitar.map((version) => version.id), ["imported"], "no-guitar: its chart stays with the song");
+    assert.equal(playableNoGuitar[0].track.notes.length, 0, "no-guitar: the chart's guitar track is empty");
+    assert.equal(isGuitarTake(playableNoGuitar[0]), false, "no-guitar: the imported chart is not a guitar take");
+    assert.equal(openingPartFor(noGuitarRecord.versions, noGuitarRecord.parts), "drums", "no-guitar: the song opens on the part that has a take");
+    assert.throws(() => buildFinalChartVersion({ versions: noGuitarRecord.versions, slots: {} }),
+      /Assign at least one difficulty/, "no-guitar: without its parts there is no final chart");
+    const noGuitarFinal = buildFinalChartVersion({
+      versions: noGuitarRecord.versions,
+      slots: {},
+      partSlotsFilled: exportsWithoutGuitar(noGuitarRecord),
+    }).finalVersion;
+    assert.equal(Object.keys(parseChart(noGuitarFinal.chart.text).tracks).length, 0, "no-guitar: the final chart ships no guitar");
+    {
+      const id = "no-guitar";
+      // The final chart is stored as a take, as ensureFinalVersionSaved does.
+      const withFinal = {
+        ...noGuitarRecord,
+        id,
+        versions: [...noGuitarRecord.versions, noGuitarFinal],
+        settings: { ...noGuitarRecord.settings, activeVersionId: noGuitarFinal.id },
+        assets: { ...noGuitarRecord.assets, audio: "song.ogg" },
+      };
+      await library.saveSong(context, { record: { ...withFinal, assets: {} } });
+      await fs.writeFile(path.join(context.projectsFolder, id, "song.ogg"), "OggS");
+      await library.saveSong(context, { record: withFinal });
+      const dest = path.join(root, "exports", id);
+      await library.exportSongToFolder(context, id, dest, { versionId: noGuitarFinal.id });
+      const out = parseChart(await fs.readFile(path.join(dest, "notes.chart"), "utf8"));
+      assert.equal(Object.keys(out.tracks).length, 0, "no-guitar: the export has no guitar part");
+      assert.deepEqual(out.drumTracks.expert.notes.map((note) => note.tick), [0, 192], "no-guitar: expert drums survive the export");
+      assert.equal(out.drumTracks.hard.notes.length, 1, "no-guitar: hard drums survive the export");
+      assert.equal(out.bassTracks.expert.notes.length, 1, "no-guitar: bass survives the export");
+      assert.match(await fs.readFile(path.join(dest, "song.ini"), "utf8"), /charter = Human Author/, "no-guitar: the charter stays");
+      const reopened = await importSongFolder([
+        new File([await fs.readFile(path.join(dest, "notes.chart"))], "notes.chart"),
+        new File([await fs.readFile(path.join(dest, "song.ini"))], "song.ini"),
+        new File(["OggS"], "song.ogg"),
+        new File([await fs.readFile(path.join(dest, "autochart.json"))], "autochart.json"),
+      ]);
+      const reopenedRecord = migrateRecord(createSongFromImport(reopened));
+      assert.ok(exportsWithoutGuitar(reopenedRecord), "no-guitar: the project file brings its parts back");
+      assert.deepEqual(
+        parseChart(reopened.chartText).drumTracks.expert.notes.map((note) => note.tick),
+        [0, 192],
+        "no-guitar: the re-imported chart keeps its drums"
+      );
+      assert.equal(playableVersionsFromRecord(reopenedRecord)[0].track.notes.length, 0, "no-guitar: still an empty guitar track after the round trip");
+      assert.equal(isGuitarTake(playableVersionsFromRecord(reopenedRecord)[0]), false, "no-guitar: still not a guitar take after the round trip");
+    }
+
+    // The imported chart cannot fill a guitar slot. Clearing the part slots
+    // closes the export; filling one opens it, including from a library
+    // summary that only kept hasText.
+    {
+      const blocked = buildFinalChartVersion({
+        versions: noGuitarRecord.versions,
+        slots: { expert: "imported", hard: "imported", medium: "imported", easy: "imported" },
+        partSlotsFilled: true,
+      });
+      assert.deepEqual(
+        Object.values(blocked.slots).filter(Boolean),
+        [],
+        "no-guitar: slotting the imported chart does not stick"
+      );
+      assert.ok(parseChart(blocked.finalVersion.chart.text).drumTracks.expert.notes.length, "no-guitar: the chart is still the base its parts export on");
+      const emptySlots = { easy: "", medium: "", hard: "", expert: "" };
+      const unassigned = {
+        ...noGuitarRecord,
+        parts: {
+          drums: { slots: emptySlots, removed: [] },
+          bass: { slots: emptySlots, removed: [] },
+        },
+      };
+      assert.equal(exportsWithoutGuitar(unassigned), false, "no-guitar: unassigning every slot closes the export");
+      const drumTake = { id: "drum-gen", source: "generated", chart: { text: "[ExpertDrums]\n{\n  0 = N 0 0\n}\n" } };
+      const assigned = {
+        ...noGuitarRecord,
+        parts: { drums: { takes: [drumTake], slots: { ...emptySlots, expert: drumTake.id }, removed: ["drums_imported_expert", "drums_imported_hard"] } },
+      };
+      assert.equal(exportsWithoutGuitar(assigned), true, "no-guitar: assigning a take opens the export without reloading");
+      assert.equal(openingPartFor(noGuitarRecord.versions, {
+        drums: { removed: ["drums_imported_expert", "drums_imported_hard"] },
+      }), "bass", "no-guitar: a removed drums import is not a take, so the song opens on bass");
+      assert.equal(openingPartFor(noGuitarRecord.versions, {
+        drums: { removed: ["drums_imported_expert", "drums_imported_hard"], takes: [drumTake] },
+      }), "drums", "no-guitar: a generated drums take is a take the song opens on");
+      assert.equal(openingPartFor(noGuitarRecord.versions, {
+        drums: { removed: ["drums_imported_expert", "drums_imported_hard"] },
+        bass: { removed: ["bass_imported_expert"] },
+        vocals: { takes: [{ id: "vox" }] },
+      }), "vocals", "no-guitar: with the other parts removed, a vocals take opens the song");
+      assert.equal(openingPartFor(noGuitarRecord.versions, {
+        drums: { removed: ["drums_imported_expert", "drums_imported_hard"] },
+        bass: { removed: ["bass_imported_expert"] },
+      }), "guitar", "no-guitar: with no take left, the song opens on guitar");
+      const summary = {
+        chart: { file: "notes.chart" },
+        versions: [{ id: "take-1", source: "generated", chart: { hasText: true } }],
+        parts: assigned.parts,
+      };
+      assert.equal(isGuitarTake(summary.versions[0]), true, "hasText: a generated take still counts");
+      assert.equal(isGuitarTake(playableNoGuitar[0]), false, "hasText: the no-guitar import still does not");
+      assert.equal(exportsWithoutGuitar(summary), true, "hasText: a library summary exports on its filled part slots");
+      assert.equal(exportsWithoutGuitar({ ...summary, parts: { drums: { ...assigned.parts.drums, slots: emptySlots } } }), false, "hasText: empty slots close it");
+      assert.equal(openingPartFor(migrateRecord(createSongFromImport(hardOnly)).versions, { drums: { takes: [drumTake] } }), "guitar", "a chart with guitar notes opens on guitar");
+    }
+
+    // A notes.mid with only vocals takes its length from the last sung note.
+    // A part whose notes sit at tick 0 falls through to the audio's own length.
+    {
+      const vlq = (value) => {
+        const bytes = [value & 0x7f];
+        for (let rest = value >> 7; rest > 0; rest >>= 7) bytes.unshift((rest & 0x7f) | 0x80);
+        return bytes;
+      };
+      const track = (events) => {
+        const body = [];
+        let last = 0;
+        for (const event of events) {
+          body.push(...vlq(event.tick - last));
+          last = event.tick;
+          body.push(...event.bytes);
+        }
+        body.push(0, 0xff, 0x2f, 0);
+        return Buffer.concat([
+          Buffer.from("MTrk"),
+          Buffer.from([(body.length >>> 24) & 255, (body.length >>> 16) & 255, (body.length >>> 8) & 255, body.length & 255]),
+          Buffer.from(body),
+        ]);
+      };
+      const name = Buffer.from("PART VOCALS");
+      const midi = Buffer.concat([
+        Buffer.from([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 1, 0, 2, 1, 0xe0]),
+        track([{ tick: 0, bytes: [0xff, 0x51, 3, 0x07, 0xa1, 0x20] }]),
+        track([
+          { tick: 0, bytes: [0xff, 0x03, name.length, ...name] },
+          { tick: 0, bytes: [0xff, 0x05, 2, 0x6c, 0x61] },
+          { tick: 0, bytes: [0x90, 60, 100] },
+          { tick: 960, bytes: [0x80, 60, 0] },
+        ]),
+      ]);
+      const vocalsOnly = await importSongFolder([
+        new File([midi], "notes.mid"),
+        new File(["[song]\nname = Vox\nartist = Autochart"], "song.ini"),
+        new File(["OggS"], "song.ogg"),
+      ]);
+      assert.ok(Math.abs(vocalsOnly.meta.durationSec - 1) < 0.02, "vocals-only: the last sung note is the song's length");
+      const rate = 8000;
+      const pcm = Buffer.alloc(rate * 2);
+      const header = Buffer.alloc(44);
+      header.write("RIFF", 0);
+      header.writeUInt32LE(36 + pcm.length, 4);
+      header.write("WAVE", 8);
+      header.write("fmt ", 12);
+      header.writeUInt32LE(16, 16);
+      header.writeUInt16LE(1, 20);
+      header.writeUInt16LE(1, 22);
+      header.writeUInt32LE(rate, 24);
+      header.writeUInt32LE(rate * 2, 28);
+      header.writeUInt16LE(2, 32);
+      header.writeUInt16LE(16, 34);
+      header.write("data", 36);
+      header.writeUInt32LE(pcm.length, 40);
+      const tickZero = "[Song]\n{\n  Resolution = 192\n}\n[SyncTrack]\n{\n  0 = B 120000\n}\n[ExpertDrums]\n{\n  0 = N 0 0\n}\n";
+      const fromAudio = await importSongFolder([
+        new File([tickZero], "notes.chart"),
+        new File([Buffer.concat([header, pcm])], "song.wav"),
+      ]);
+      assert.ok(Math.abs(fromAudio.meta.durationSec - 1) < 0.02, "a chart with no timed notes uses the audio's length");
+    }
+
+    // A project made from audio with only part takes exports: the final
+    // chart is built on the slotted part take, bare of its tracks, with the
+    // song's own sections; guitar takes keep theirs, Expert's first.
+    {
+      const { exportsWithoutGuitar, bareChart } = await import("../shared/partTracks.js");
+      const { audioLeadInMs, buildProjectFile, restoreProject } = await import("../shared/projectFile.js");
+      const emptySlots = { easy: "", medium: "", hard: "", expert: "" };
+      const songSections = { list: [{ timeSec: 1, name: "Intro 1" }, { timeSec: 2, name: "Verse 1" }], from: "guitar-model", timingKey: "key" };
+      const drumChart = writeChartText([[0, 0, 0], [192, 1, 0], [384, 2, 0]], { syncLines: ["0 = B 120000"], track: "ExpertDrums" }).text;
+      const drumTake = {
+        id: "drum-gen", name: "Take 1", source: "generated", status: "charted", chart: { text: drumChart },
+        settings: { difficulty: "expert" },
+        meta: { generatorId: "autochart.fretformer.v3-drums-onnx", durationSec: 4, leadInSilenceMs: 0, sourceVariantKey: "lead-in:0" },
+      };
+      const vocals = {
+        format: "autochart-vocals-v1", source: "model", resolution: 192, offset: 0,
+        sync: { bpms: [{ tick: 0, bpm: 120 }], timeSignatures: [{ tick: 0, numerator: 4, denominator: 4 }] },
+        lines: [{ id: "lead", notes: [[384, 192, 60, "la"], [768, 192, 62, "lo"]], phrases: [[384, 600]], percussion: [], star: [] }],
+      };
+      const vocalTake = {
+        id: "vox-edit", name: "Edit 1", source: "generated", status: "charted", vocals,
+        settings: { difficulty: "expert" }, meta: { edited: true, durationSec: 4, leadInSilenceMs: 0 },
+      };
+      const audioProject = (id, parts) => migrateRecord({
+        id, source: "audio", status: "charted", meta: { title: "Parts Only", artist: "Autochart", durationSec: 4 },
+        chart: { text: "" }, versions: [], parts, sections: songSections,
+      });
+
+      const drumsOnly = audioProject("drums-only", { drums: { takes: [drumTake], slots: { ...emptySlots, expert: drumTake.id } } });
+      assert.ok(exportsWithoutGuitar(drumsOnly), "drums-only: a generated drums take exports with no chart on the song");
+      const drumsFinal = buildFinalChartVersion({ versions: drumsOnly.versions, slots: {}, partSlotsFilled: true, song: drumsOnly }).finalVersion;
+      assert.doesNotMatch(drumsFinal.chart.text, /\[ExpertDrums\]/, "drums-only: the base keeps none of the take's tracks");
+      assert.match(drumsFinal.chart.text, /384 = E "section Intro 1"/, "drums-only: the song's sections go in on the base's beat map");
+      assert.match(drumsFinal.chart.text, /768 = E "section Verse 1"/);
+      assert.equal(drumsFinal.meta.durationSec, 4, "drums-only: the final chart keeps the base take's length");
+      assert.equal(drumsFinal.meta.sourceVariantKey, "lead-in:0");
+      {
+        const id = drumsOnly.id;
+        const final = { ...drumsOnly, versions: [drumsFinal], settings: { ...drumsOnly.settings, activeVersionId: drumsFinal.id }, assets: { audio: "song.ogg" } };
+        await library.saveSong(context, { record: { ...final, assets: {} } });
+        await fs.writeFile(path.join(context.projectsFolder, id, "song.ogg"), "OggS");
+        await library.saveSong(context, { record: final });
+        const dest = path.join(root, "exports", id);
+        await library.exportSongToFolder(context, id, dest, { versionId: drumsFinal.id });
+        const text = await fs.readFile(path.join(dest, "notes.chart"), "utf8");
+        const out = parseChart(text);
+        assert.equal(Object.keys(out.tracks).length, 0, "drums-only: no guitar in the export");
+        assert.deepEqual(out.drumTracks.expert.notes.map((note) => note.tick), [0, 192, 384], "drums-only: the drums take is exported");
+        assert.match(text, /section Intro 1/, "drums-only: the export has the song's sections");
+        const ini = await fs.readFile(path.join(dest, "song.ini"), "utf8");
+        assert.match(ini, /charter = Autochart\s*$/m, "drums-only: credited to Autochart alone, not as a mixed (human) chart");
+        assert.match(ini, /autochart_generated_drums = expert/);
+        const reopened = migrateRecord(createSongFromImport(await importSongFolder([
+          new File([text], "notes.chart"),
+          new File([ini], "song.ini"),
+          new File(["OggS"], "song.ogg"),
+          new File([await fs.readFile(path.join(dest, "autochart.json"))], "autochart.json"),
+        ])));
+        assert.deepEqual(reopened.sections?.list, songSections.list, "drums-only: the project file brings the song's sections back");
+        assert.ok(exportsWithoutGuitar(reopened), "drums-only: and its drums take");
+      }
+
+      // Vocals alone: an edited take with no chart text gets a base from its
+      // own tempo map; a generated one with chart text is stripped bare.
+      const vocalsOnly = audioProject("vocals-only", { vocals: { takes: [vocalTake], slots: { easy: "vox-edit", medium: "vox-edit", hard: "vox-edit", expert: "vox-edit" }, lyricSets: [{ id: "set1", text: "la lo" }], lyricsPick: "set1" } });
+      assert.ok(exportsWithoutGuitar(vocalsOnly), "vocals-only: a vocals take exports with no chart on the song");
+      const vocalsFinal = buildFinalChartVersion({ versions: [], slots: {}, partSlotsFilled: true, song: vocalsOnly }).finalVersion;
+      assert.match(vocalsFinal.chart.text, /\[SyncTrack\]\s*\{\s*0 = TS 4\s*0 = B 120000\s*\}/, "vocals-only: the base has the take's tempo map");
+      assert.match(vocalsFinal.chart.text, /section Verse 1/);
+      const generatedVocalChart = "[Song]\n{\n  Resolution = 192\n}\n[SyncTrack]\n{\n  0 = B 120000\n}\n[Events]\n{\n  384 = E \"phrase_start\"\n  384 = E \"lyric la\"\n  984 = E \"phrase_end\"\n}\n[ExpertVocals]\n{\n}\n";
+      const bare = bareChart(generatedVocalChart);
+      assert.doesNotMatch(bare, /ExpertVocals|phrase_|lyric/, "a part take's base has no vocals track or events");
+      assert.match(bare, /\[Events\]/, "the base keeps its [Events]");
+      {
+        const id = vocalsOnly.id;
+        const final = { ...vocalsOnly, versions: [vocalsFinal], settings: { ...vocalsOnly.settings, activeVersionId: vocalsFinal.id }, assets: { audio: "song.ogg" } };
+        await library.saveSong(context, { record: { ...final, assets: {} } });
+        await fs.writeFile(path.join(context.projectsFolder, id, "song.ogg"), "OggS");
+        await library.saveSong(context, { record: final });
+        const dest = path.join(root, "exports", id);
+        await library.exportSongToFolder(context, id, dest, { versionId: vocalsFinal.id });
+        const files = await fs.readdir(dest);
+        assert.ok(files.includes("notes.mid"), "vocals-only: sung vocals export as a notes.mid");
+        const ini = await fs.readFile(path.join(dest, "song.ini"), "utf8");
+        const reopened = migrateRecord(createSongFromImport(await importSongFolder([
+          new File([await fs.readFile(path.join(dest, "notes.mid"))], "notes.mid"),
+          new File([ini], "song.ini"),
+          new File(["OggS"], "song.ogg"),
+          new File([await fs.readFile(path.join(dest, "autochart.json"))], "autochart.json"),
+        ])));
+        assert.deepEqual(reopened.parts.vocals?.takes?.map((take) => take.id), ["vox-edit"], "vocals-only: the project file brings the vocals takes back");
+        assert.equal(reopened.parts.vocals.lyricsPick, "set1", "vocals-only: and its lyrics");
+        assert.ok(exportsWithoutGuitar(reopened), "vocals-only: still exports after the round trip");
+      }
+
+      // A part take with more lead-in sets the audio's; on restore the song's
+      // sections and a vocals take move by the lead-in they lacked.
+      {
+        const leadIn = { ...drumTake, id: "drum-lead", meta: { ...drumTake.meta, leadInSilenceMs: 1500, sourceVariantKey: "lead-in:1500" } };
+        const record = audioProject("lead-in", {
+          drums: { takes: [drumTake, leadIn], slots: { ...emptySlots, expert: leadIn.id } },
+          vocals: { takes: [vocalTake], slots: { ...emptySlots, expert: vocalTake.id } },
+        });
+        assert.equal(audioLeadInMs(record), 1500, "a part take's lead-in counts for the export's audio");
+        const file = JSON.parse(await buildProjectFile(record, { chartText: "x" }));
+        const { project } = await restoreProject(file, "x");
+        assert.deepEqual(project.sections.list.map((section) => section.timeSec), [2.5, 3.5], "restore: the song's sections move by the lead-in");
+        assert.equal(project.parts.vocals.takes[0].vocals.offset, 1.5, "restore: a vocals take moves by the lead-in it lacked");
+        assert.deepEqual(project.parts.drums.takes.map((take) => take.id), ["drum-gen", "drum-lead"], "restore: every drums take fits the audio");
+      }
+
+      // Guitar takes: the Expert slot's take gives the sections; the song's
+      // own are never spliced in over a guitar take.
+      const guitarTake = (id, sectionName) => ({
+        id, source: "generated", status: "charted", settings: { difficulty: "expert" },
+        meta: { generatorId: "autochart.fretformer.v2-onnx", durationSec: 4 },
+        chart: { text: writeChartText([[0, 0, 0], [192, 1, 0]], { syncLines: ["0 = B 120000"], globalEvents: [{ tick: 0, text: `E "section ${sectionName}"` }] }).text },
+      });
+      const take1 = guitarTake("take-1", "Take One Intro");
+      const take3 = guitarTake("take-3", "Take Three Intro");
+      const mixedRecord = audioProject("mixed", { drums: { takes: [drumTake], slots: { ...emptySlots, expert: drumTake.id } } });
+      const mixedFinal = buildFinalChartVersion({
+        versions: [take1, take3], slots: { expert: take3.id, hard: take1.id }, partSlotsFilled: true, song: mixedRecord,
+      }).finalVersion;
+      assert.match(mixedFinal.chart.text, /section Take Three Intro/, "mixed guitar takes: the Expert slot's sections ship");
+      assert.doesNotMatch(mixedFinal.chart.text, /Take One Intro/, "mixed guitar takes: only one take's sections");
+      assert.doesNotMatch(mixedFinal.chart.text, /Verse 1/, "a slotted guitar take keeps its own sections over the song's");
+      const hardFirst = buildFinalChartVersion({ versions: [take1, take3], slots: { hard: take1.id, easy: take3.id } }).finalVersion;
+      assert.match(hardFirst.chart.text, /Take One Intro/, "no Expert take: the hardest filled slot's sections ship");
+
+      // An imported chart stays the base, with its own sections.
+      const importedWithSections = { ...noGuitarRecord, parts: { drums: { takes: [drumTake], slots: { ...emptySlots, expert: drumTake.id } } }, sections: songSections };
+      const importedFinal = buildFinalChartVersion({
+        versions: importedWithSections.versions, slots: {}, partSlotsFilled: true, song: importedWithSections,
+      }).finalVersion;
+      assert.match(importedFinal.chart.text, /section Intro"/, "an imported chart's own sections win");
+      assert.doesNotMatch(importedFinal.chart.text, /Verse 1/, "the song's sections stay out over an imported chart's");
+      assert.match(importedFinal.chart.text, /Charter = "Human Author"/, "the imported chart is still the base");
+    }
+
     await assert.rejects(importSongFolder([new File([generated.chart.text], "notes.chart"), new File(["OggS"], "preview.ogg")]),
       /No audio file/);
     const injection = exportChartMetadata(generated, { charter: "Someone else", genre: 'Rock\ncharter = Spoofed' });
@@ -114,7 +445,23 @@ const library = require("../electron/libraryStore.cjs");
     assert.equal(chartSongMetadata(injection.chartText).genre, "Rock charter = Spoofed");
     const cleared = exportChartMetadata(generated, { genre: "" });
     assert.equal(chartSongMetadata(cleared.chartText).genre, undefined);
-    console.log("chart metadata: genre, fixed AI credit, mixed/edited lineage, export, re-import and song audio choice passed");
+
+    {
+      // Star power moved onto another beat map keeps a length of at least a tick,
+      // and the export writes none a game can't read.
+      const { withPartTracks } = await import("../shared/partTracks.js");
+      const { exportNotesFile } = await import("../shared/vocalsExport.js");
+      const chartAt = (resolution, track, body) => `[Song]\n{\n  Resolution = ${resolution}\n  Offset = 0\n}\n[SyncTrack]\n{\n  0 = TS 4\n  0 = B 120000\n}\n[Events]\n{\n}\n[${track}]\n{\n${body.map((line) => `  ${line}`).join("\n")}\n}\n`;
+      const guitarChart = chartAt(192, "ExpertSingle", ["0 = N 0 0", "192 = N 1 0"]);
+      const drumTake = { id: "drums_star", source: "generated", chart: { text: chartAt(480, "ExpertDrums", ["0 = N 1 0", "480 = N 2 0", "480 = S 2 1", "480 = S 2 1"]) }, settings: { difficulty: "expert" }, meta: {} };
+      const starRecord = { versions: [{ id: "guitar", chart: { text: guitarChart } }], parts: { drums: { takes: [drumTake], slots: { expert: drumTake.id } } } };
+      const moved = withPartTracks(guitarChart, starRecord, 0).chartText;
+      assert.match(moved, /192 = S 2 1\b/, "a one-tick phrase moved to a coarser grid keeps a tick");
+      assert.doesNotMatch(moved, /S 2 0\b/, "no star power of length 0");
+      const written = exportNotesFile(moved, starRecord, 0, { midi: false }).data;
+      assert.equal(written.match(/= S 2 /g).length, 1, "the same phrase twice is written once");
+    }
+    console.log("chart metadata: genre, fixed AI credit, mixed/edited lineage, export, re-import, part-only export, song sections, song audio choice and star power passed");
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

@@ -10,7 +10,7 @@
 // `doc.touched` lists the ticks changed by hand (sorted). Regenerating bars
 // that hold any asks before replacing them; a regenerate clears its bars.
 
-import { cloneEditorDoc, quantizeTick, snapTicks } from "./chartEditor.js";
+import { cloneEditorDoc, quantizeTick, snapTicks, wholeSpan } from "./chartEditor.js";
 
 const HISTORY_CAP = 100;
 
@@ -81,10 +81,9 @@ function makeRangeId(kind) {
 function normalizeRanges(ranges, preferredId = "") {
   const groups = new Map();
   for (const range of ranges) {
-    const startTick = Math.max(0, Math.min(range.startTick, range.endTick));
-    const endTick = Math.max(0, Math.max(range.startTick, range.endTick));
-    if (endTick <= startTick) continue;
-    const clean = { ...range, startTick, endTick };
+    const span = wholeSpan(range.startTick, range.endTick);
+    if (!span) continue;
+    const clean = { ...range, ...span };
     const group = groups.get(clean.kind) || [];
     group.push(clean);
     groups.set(clean.kind, group);
@@ -307,24 +306,18 @@ function applyOperation(state, action) {
       return { ...commit(state, withNotes(doc, notes)), selectedNoteIds: [] };
     }
     case "addRange": {
-      const startTick = Math.max(0, Math.min(action.startTick, action.endTick));
-      const endTick = Math.max(0, Math.max(action.startTick, action.endTick));
-      if (endTick <= startTick) return state;
-      const range = {
-        id: makeRangeId(action.kind),
-        kind: action.kind,
-        startTick,
-        endTick,
-      };
+      const span = wholeSpan(action.startTick, action.endTick);
+      if (!span) return state;
+      const range = { id: makeRangeId(action.kind), kind: action.kind, ...span };
       const ranges = normalizeRanges([...doc.ranges, range], range.id);
       return { ...commit(state, { ...doc, ranges }), selectedRangeIds: [range.id] };
     }
     case "updateRange": {
       const ranges = normalizeRanges(doc.ranges.map((range) => {
         if (range.id !== action.id) return range;
-        const startTick = Math.max(0, action.startTick ?? range.startTick);
-        const endTick = Math.max(0, action.endTick ?? range.endTick);
-        return { ...range, startTick: Math.min(startTick, endTick), endTick: Math.max(startTick, endTick) };
+        const startTick = Number(action.startTick ?? range.startTick);
+        const endTick = Number(action.endTick ?? range.endTick);
+        return Number.isFinite(startTick) && Number.isFinite(endTick) ? { ...range, startTick, endTick } : range;
       }), action.id);
       const nextDoc = { ...doc, ranges };
       return { ...commit(state, nextDoc), selectedRangeIds: pruneRangeSelection(state.selectedRangeIds, nextDoc) };
@@ -464,6 +457,37 @@ export function handEditedRegions(doc, regions) {
 function trackHandEdits(state, next, action) {
   if (next === state || !HAND_EDITS.has(action.type) || next.doc === state.doc) return next;
   return { ...next, doc: withTouched(state.doc, next.doc) };
+}
+
+// Action types that mutate the chart and therefore need a draft + dirty flag.
+const EDITOR_MUTATING = new Set([
+  "moveNotes", "deleteNotes", "addNote", "removeLane", "toggleTap", "toggleForce", "paintNoteFlag", "setSustain",
+  "quantizeSelection", "splitChords", "eraseGesture", "addRange", "updateRange", "deleteRanges", "deleteSelection",
+  "applyRedo", "pickRedoTakes", "undo", "redo",
+]);
+
+// Whether a change alters the chart (not just the selection or a no-op), so
+// it needs saving.
+export function editorChangeMutates(editorState, change) {
+  if (!EDITOR_MUTATING.has(change.type)) return false;
+  // Undoing a pick alone leaves the chart as it is: nothing to save.
+  if (change.type === "undo") return editorState.past.at(-1)?.doc !== undefined && editorState.past.at(-1).doc !== editorState.doc;
+  if (change.type === "redo") return editorState.future[0]?.doc !== undefined && editorState.future[0].doc !== editorState.doc;
+  if (change.type === "deleteSelection") {
+    return editorState.selectedNoteIds.length > 0 || editorState.selectedRangeIds.length > 0;
+  }
+  if (change.type === "deleteNotes" || change.type === "toggleTap" || change.type === "toggleForce" || change.type === "paintNoteFlag") {
+    return Boolean(change.ids?.length);
+  }
+  if (change.type === "eraseGesture") return Boolean(change.ids?.length || change.rangeIds?.length || change.sustainCuts?.length || change.rangeCuts?.length);
+  if (change.type === "splitChords") {
+    const ids = new Set(change.ids || []);
+    return Boolean(editorState.doc?.notes.some((note) => ids.has(note.id) && !note.open && note.lanes.length > 1));
+  }
+  if (change.type === "deleteRanges") return Boolean(change.ids?.length);
+  if (change.type === "moveNotes") return Boolean(change.ids?.length && (change.deltaTick || change.deltaLane));
+  if (change.type === "setSustain") return Boolean(change.id);
+  return true;
 }
 
 export function editorReducer(state, action) {

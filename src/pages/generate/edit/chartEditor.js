@@ -12,11 +12,23 @@ import { chartProvenance } from "../../../../shared/chartProvenance.js";
 import { parseChart } from "../../../lib/chart/parseChart.js";
 import { buildTempoMap } from "../../../lib/chart/tempoMap.js";
 import { newVersionId, sourceVariantMeta } from "../../../services/songSchema.js";
-import { findSection, sectionNameForDifficulty } from "../../../../shared/partTracks.js";
+import { findSection, partSectionName, PART_INFO } from "../../../../shared/partTracks.js";
+import { cleanStarPower } from "../../../../shared/chartWriter.js";
 
 const FRET_FORCE = 5;
 const FRET_TAP = 6;
 const FRET_OPEN = 7;
+
+// A range's ends as whole ticks, the earlier first and none before 0, or null
+// when they aren't numbers or the range would be empty.
+export function wholeSpan(a, b) {
+  const x = Math.round(Number(a));
+  const y = Math.round(Number(b));
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const startTick = Math.max(0, Math.min(x, y));
+  const endTick = Math.max(0, Math.max(x, y));
+  return endTick > startTick ? { startTick, endTick } : null;
+}
 
 function bodyLinesFor(chartText, sectionName) {
   const lines = String(chartText || "").split(/\r?\n/);
@@ -63,21 +75,23 @@ function makeRangeId(kind) {
 /**
  * Parse one difficulty track into an editable document. Notes are grouped by
  * tick with per-lane sustain preserved. Returns null pieces that the caller
- * blends with the canonical chart text.
+ * blends with the canonical chart text. `part` picks the track (guitar or
+ * bass: both are five frets and open notes).
  */
-export function parseEditableChart(chartText, difficulty = "expert") {
+export function parseEditableChart(chartText, difficulty = "expert", part = "guitar") {
   const text = String(chartText || "");
   const chart = parseChart(text);
   const resolution = chart.song.resolution || 192;
   const tempoMap = buildTempoMap(chart.sync, resolution);
 
+  const tracks = chart[PART_INFO[part].tracksKey] || chart.tracks;
   let chosen = difficulty;
-  if (!chart.tracks[chosen]) {
+  if (!tracks[chosen]) {
     const order = ["expert", "hard", "medium", "easy"];
-    chosen = order.find((d) => chart.tracks[d]) || Object.keys(chart.tracks)[0] || difficulty;
+    chosen = order.find((d) => tracks[d]) || Object.keys(tracks)[0] || difficulty;
   }
 
-  const sectionName = sectionNameForDifficulty(chosen);
+  const sectionName = partSectionName(part, chosen);
   const body = bodyLinesFor(text, sectionName);
 
   // tick -> editable note
@@ -114,14 +128,9 @@ export function parseEditableChart(chartText, difficulty = "expert") {
       }
     } else if (type === "S") {
       const parts = rest.split(/\s+/);
-      if (Number(parts[0]) === 2) {
-        starPower.push({
-          id: makeRangeId("starPower"),
-          kind: "starPower",
-          startTick: tick,
-          endTick: tick + (Number(parts[1]) || 0),
-        });
-      }
+      const length = Number(parts[1]);
+      const span = Number(parts[0]) === 2 && length > 0 ? wholeSpan(tick, tick + length) : null;
+      if (span) starPower.push({ id: makeRangeId("starPower"), kind: "starPower", ...span });
     } else if (type === "E") {
       const kind = soloMarkerKind(`E ${rest}`);
       if (kind) soloMarkers.push({ tick, kind });
@@ -342,14 +351,15 @@ function noteLinesForTick(note, indent) {
 }
 
 /**
- * Rewrites only the difficulty track section of chartText from the editor doc.
+ * Rewrites only the track section the doc was read from (its part and
+ * difficulty) in chartText from the editor doc.
  * Managed lines (N notes, `S 2` star power, `E solo`/`E soloend`) are
  * regenerated; any other body line (non-SP `S`, other `E` events) is preserved
  * at its original tick. Output is sorted by tick with a stable per-tick order.
  */
-export function writeEditableChart(chartText, difficulty, doc) {
+export function writeEditableChart(chartText, doc) {
   const text = String(chartText || "");
-  const sectionName = sectionNameForDifficulty(difficulty || doc.difficulty);
+  const { sectionName } = doc;
   const indent = detectIndent(bodyLinesFor(text, sectionName));
 
   // Preserve unmanaged body lines (keep them attached to their tick).
@@ -392,10 +402,10 @@ export function writeEditableChart(chartText, difficulty, doc) {
   if (section) {
     const before = lines.slice(0, section.bodyStart);
     const after = lines.slice(section.bodyEnd);
-    return [...before, ...bodyOut, ...after].join("\n");
+    return cleanStarPower([...before, ...bodyOut, ...after].join("\n"));
   }
   const trimmed = text.replace(/\s*$/, "");
-  return `${trimmed}\n[${sectionName}]\n{\n${bodyOut.join("\n")}\n}\n`;
+  return cleanStarPower(`${trimmed}\n[${sectionName}]\n{\n${bodyOut.join("\n")}\n}\n`);
 }
 
 function playableNoteCount(doc) {

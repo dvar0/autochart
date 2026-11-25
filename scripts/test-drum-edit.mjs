@@ -11,7 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  readDrumDoc, writeDrumDoc, drumTrackFromDoc, addHit, removeHits, moveHits, setCymbal, setDouble,
+  readDrumDoc, writeDrumDoc, drumTrackFromDoc, addHit, removeHits, moveHits, setCymbal, setDouble, setDynamic,
   toggleRange, quantize, defaultCymbal, hitCount, noteCount, hitAt,
 } from "../src/lib/chart/drumEdit.js";
 import { parseChart } from "../src/lib/chart/parseChart.js";
@@ -38,16 +38,21 @@ function chartWith(lines, name = "ExpertDrums") {
   return `[Song]\n{\n  Resolution = 192\n}\n[SyncTrack]\n{\n  0 = TS 4\n  0 = B 120000\n}\n[Events]\n{\n  0 = E "section Intro"\n  1536 = E "section Verse"\n}\n[${name}]\n{\n${lines.map((l) => `  ${l}`).join("\n")}\n}\n`;
 }
 const docOf = (lines) => readDrumDoc(chartWith(lines), "expert");
-const summary = (doc) => doc.hits.map((h) => `${h.tick}:${h.lane}${h.cymbal ? "c" : ""}${h.double ? "d" : ""}`);
+// A hit as "tick:lane", c for a cymbal, d for a 2x kick, g for a ghost note
+// and a for an accent.
+const summary = (doc) => doc.hits.map((h) => `${h.tick}:${h.lane}${h.cymbal ? "c" : ""}${h.double ? "d" : ""}${h.dynamic === "ghost" ? "g" : h.dynamic === "accent" ? "a" : ""}`);
+const lanePhrase = ({ tick, length }, kind) => ({ tick, length, kind });
 
 // What the real parser makes of a difficulty, as comparable plain data.
 function parsedShape(text, difficulty) {
   const track = parseChart(text).drumTracks[difficulty];
   if (!track) return null;
   return {
-    notes: track.notes.map((n) => ({ tick: n.tick, frets: n.frets, cymbals: n.cymbals, kick: n.kick, doubleKick: n.doubleKick })),
+    notes: track.notes.map((n) => ({ tick: n.tick, frets: n.frets, cymbals: n.cymbals, dynamics: n.dynamics, kick: n.kick, doubleKick: n.doubleKick })),
     starPower: track.starPower.map((s) => ({ tick: s.tick, length: s.length })),
     fills: track.fills.map((f) => ({ tick: f.tick, length: f.length })),
+    rolls: track.rolls.filter((roll) => roll.kind === "roll").map((roll) => lanePhrase(roll, "roll")),
+    swells: track.rolls.filter((roll) => roll.kind === "swell").map((roll) => lanePhrase(roll, "swell")),
     solos: track.solos,
   };
 }
@@ -55,13 +60,14 @@ function parsedShape(text, difficulty) {
 function docShape(doc) {
   const byTick = new Map();
   for (const hit of doc.hits) {
-    const note = byTick.get(hit.tick) || { tick: hit.tick, frets: [], cymbals: [], kick: false, doubleKick: false };
+    const note = byTick.get(hit.tick) || { tick: hit.tick, frets: [], cymbals: [], dynamics: {}, kick: false, doubleKick: false };
     if (hit.lane === "kick") {
       note.kick = true;
       note.doubleKick = hit.double;
     } else {
       note.frets.push(hit.lane);
       if (hit.cymbal) note.cymbals.push(hit.lane);
+      if (hit.dynamic) note.dynamics[hit.lane] = hit.dynamic;
     }
     byTick.set(hit.tick, note);
   }
@@ -69,6 +75,8 @@ function docShape(doc) {
     notes: [...byTick.values()].sort((a, b) => a.tick - b.tick),
     starPower: doc.starPower.map((s) => ({ tick: s.tick, length: s.length })),
     fills: doc.fills.map((f) => ({ tick: f.tick, length: f.length })),
+    rolls: doc.rolls.map((roll) => lanePhrase(roll, "roll")),
+    swells: doc.swells.map((roll) => lanePhrase(roll, "swell")),
     solos: doc.solos.map((s) => ({ startTick: s.tick, endTick: s.endTick })),
   };
 }
@@ -172,30 +180,66 @@ eq(readDrumDoc(chartWith(["0 = S 2 96", "0 = E solo"]), "expert"), null, "ranges
   eq(doc.resolution, 192, "resolution");
   eq(doc.sections, [{ tick: 0, name: "Intro" }, { tick: 1536, name: "Verse" }], "sections");
   eq(summary(doc), [
-    "192:kick", "192:0", "384:1c", "576:3c", "768:2c", "960:3", "1344:kickd", "1344:0", "1536:1", "1728:2",
+    "192:kick", "192:0a", "384:1cg", "576:3c", "768:2c", "960:3", "1344:kickd", "1344:0", "1536:1", "1728:2",
     "1920:0", "1920:1c", "1920:2", "2304:kick",
   ], "hits");
   ok(doc.hits.find((h) => h.tick === 1344 && h.lane === "kick").double, "N 32 makes a 2x kick (even beside an N 0)");
   eq(doc.starPower, [{ id: doc.starPower[0].id, tick: 1536, length: 384 }], "star power");
   eq(doc.fills, [{ id: doc.fills[0].id, tick: 1920, length: 192 }], "fills");
+  eq(doc.rolls, [{ id: doc.rolls[0].id, tick: 768, length: 96 }], "rolls");
+  eq(doc.swells, [{ id: doc.swells[0].id, tick: 1536, length: 96 }], "swells");
   eq(doc.solos.map((s) => [s.tick, s.endTick]), [[1536, 1824]], "solos");
   ok(doc.endTick >= 2304, "endTick");
   ok(typeof doc.tempoMap.tickToSeconds === "function" && typeof doc.tempoMap.secondsToTick === "function", "tempo map");
   same(doc.tempoMap.tickToSeconds(384), 1, "tempo map: 384 ticks at 120 bpm is a second");
 
-  // Remove the kick+red at 192: the accent and the kick's note event go with
-  // their tick only when no hit is left there; the stray flag at 1152 stays.
+  // Remove the kick+red at 192: the accent stays with its red hit and the
+  // kick's note event stays too while a hit is left at their tick; the stray
+  // flag at 1152 stays.
   let next = removeHits(doc, [hitAt(doc, 192, "kick").id]);
   let out = writeDrumDoc(text, "expert", next);
   ok(out.includes("192 = N 1 0") && out.includes("192 = N 34 0") && out.includes("192 = E \"note on kick\""), "other lines stay while a hit is left at their tick");
   ok(!out.includes("192 = N 0 0"), "the removed hit's line is gone");
   next = removeHits(next, [hitAt(next, 192, 0).id]);
   out = writeDrumDoc(text, "expert", next);
-  ok(!out.includes("192 = N 34") && !out.includes("note on kick"), "other lines go when every hit at their tick is gone");
+  ok(!out.includes("192 = N 34") && !out.includes("note on kick"), "the accent and the other lines go when every hit at their tick is gone");
   ok(out.includes("0 = E \"mix 3 drums0d\"") && out.includes("2112 = E \"lone event\"") && out.includes("1152 = N 66 0"), "lines at ticks that never had a hit stay");
   ok(out.includes("768 = S 65 96") && out.includes("1536 = S 66 96"), "rolls stay with their hits");
   // The rest of the file is untouched.
   same(out.replace(/ {2}192 = [^\n]*\n/g, ""), text.replace(/ {2}192 = [^\n]*\n/g, ""), "only tick 192 changed");
+
+  // Ghost notes and accents: a pad's own, written after its hit's lines.
+  const red192 = () => hitAt(doc, 192, 0).id;
+  const yellow384 = () => hitAt(doc, 384, 1).id;
+  const ghost = writeDrumDoc(text, "expert", setDynamic(doc, [red192()], "ghost"));
+  ok(ghost.includes("192 = N 1 0") && ghost.includes("192 = N 40 0") && !ghost.includes("192 = N 34"), "setting a ghost note rewrites the hit's lines");
+  same(ghost.replace(/ {2}192 = [^\n]*\n/g, ""), text.replace(/ {2}192 = [^\n]*\n/g, ""), "…and only that tick");
+  const normal = writeDrumDoc(text, "expert", setDynamic(doc, [yellow384()], "ghost", false));
+  ok(normal.includes("384 = N 2 0") && normal.includes("384 = N 66 0") && !normal.includes("384 = N 41"), "making a hit normal drops its ghost note");
+  const noGhost = setDynamic(doc, [yellow384()], "ghost", false);
+  same(writeDrumDoc(text, "expert", setDynamic(noGhost, [hitAt(noGhost, 384, 1).id], "ghost")), text, "setting it back gives the original lines");
+  ok(writeDrumDoc(text, "expert", setCymbal(doc, [yellow384()], false)).includes("384 = N 41 0"), "a hit rewritten for its cymbal keeps its ghost note");
+  eq(parsedShape(ghost, "expert").notes.find((n) => n.tick === 192).dynamics, { 0: "ghost" }, "…parsed as a ghost");
+
+  // An accent and a ghost note on one pad: the last one read wins, and both
+  // lines stay while the hit isn't touched.
+  const both = chartWith(["192 = N 1 0", "192 = N 40 0", "192 = N 34 0", "384 = N 2 0"]);
+  const bothDoc = readDrumDoc(both, "expert");
+  same(hitAt(bothDoc, 192, 0).dynamic, "accent", "the last of an accent and a ghost note wins");
+  same(writeDrumDoc(both, "expert", bothDoc), both, "…and both lines round trip");
+  const movedBoth = writeDrumDoc(both, "expert", moveHits(bothDoc, [hitAt(bothDoc, 192, 0).id], 96, 0));
+  ok(movedBoth.includes("288 = N 1 0") && movedBoth.includes("288 = N 34 0") && !movedBoth.includes("N 40"), "…until the hit is rewritten: then one line says it");
+
+  // A ghost note or an accent with no pad under it marks nothing: it stays,
+  // until a hit is put in its place.
+  const unhit = chartWith(["192 = N 42 0", "384 = N 0 0", "384 = N 37 0", "576 = N 2 0"]);
+  const unhitDoc = readDrumDoc(unhit, "expert");
+  eq(summary(unhitDoc), ["384:kick", "576:1"], "a dynamic with no pad there marks nothing");
+  ok(writeDrumDoc(unhit, "expert", unhitDoc).includes("192 = N 42 0"), "it stays while nothing is put in its place");
+  ok(writeDrumDoc(unhit, "expert", setCymbal(unhitDoc, [hitAt(unhitDoc, 576, 1).id], true)).includes("384 = N 37 0"), "…and through an edit elsewhere");
+  const taken = writeDrumDoc(unhit, "expert", addHit(unhitDoc, 192, 2));
+  ok(!taken.includes("192 = N 42 0") && taken.includes("192 = N 3 0"), "a hit put in its place goes without it");
+  eq(parsedShape(taken, "expert").notes.find((n) => n.tick === 192).dynamics, {}, "…parsed as a normal hit");
 
   // The orange: kept while its hit is as it was, dropped once that changed.
   const green576 = hitAt(doc, 576, 3);
@@ -204,7 +248,7 @@ eq(readDrumDoc(chartWith(["0 = S 2 96", "0 = E solo"]), "expert"), null, "ranges
   same(same576, text, "undoing a change restores the original lines");
   const toTom = writeDrumDoc(text, "expert", setCymbal(doc, [green576.id], false));
   ok(!toTom.includes("576 = N 5 0") && !toTom.includes("576 = N 68") && toTom.includes("576 = N 4 0"), "changing a hit drops its orange and flag, writes the lane plainly");
-  eq(parsedShape(toTom, "expert").notes.find((n) => n.tick === 576), { tick: 576, frets: [3], cymbals: [], kick: false, doubleKick: false }, "…and it parses as a green tom");
+  eq(parsedShape(toTom, "expert").notes.find((n) => n.tick === 576), { tick: 576, frets: [3], cymbals: [], dynamics: {}, kick: false, doubleKick: false }, "…and it parses as a green tom");
   ok(toTom.includes("768 = N 67 0") && toTom.includes("384 = N 41 0"), "other ticks untouched");
   // A lone orange moved away goes.
   const lone = hitAt(doc, 960, 3);
@@ -235,9 +279,17 @@ eq(readDrumDoc(chartWith(["0 = S 2 96", "0 = E solo"]), "expert"), null, "ranges
   const easy = writeDrumDoc(text, "easy", addHit(readDrumDoc(text, "easy"), 960, 0));
   ok(easy.includes("[ExpertDrums]\n{\n  192 = N 2 0\n  384 = N 66 0\n}\n"), "editing easy leaves expert as it was");
   // A difficulty the text lacks gets a section.
-  const grown = writeDrumDoc("[Song]\n{\n}\n", "hard", addHit(addHit({ ...doc, hits: [], starPower: [], fills: [], solos: [] }, 0, "kick"), 192, 1));
+  const empty = { ...doc, hits: [], starPower: [], fills: [], rolls: [], swells: [], solos: [] };
+  const grown = writeDrumDoc("[Song]\n{\n}\n", "hard", addHit(addHit(empty, 0, "kick"), 192, 1));
   eq(parsedShape(grown, "hard").notes.map((n) => [n.tick, n.kick, n.frets]), [[0, true, []], [192, false, [1]]], "a missing section is made");
-  same(writeDrumDoc("[Song]\n{\n}\n", "hard", { ...doc, hits: [], starPower: [], fills: [], solos: [] }), "[Song]\n{\n}\n", "an empty doc makes no section");
+  same(writeDrumDoc("[Song]\n{\n}\n", "hard", empty), "[Song]\n{\n}\n", "an empty doc makes no section");
+  // The phrases of a doc written into a text without a drum section land there too.
+  const withPhrases = { ...addHit(empty, 96, 1), fills: [{ id: "f1", tick: 96, length: 24 }], rolls: [{ id: "r1", tick: 192, length: 96 }], swells: [{ id: "w1", tick: 384, length: 48 }] };
+  const moved = writeDrumDoc("[Song]\n{\n}\n", "hard", withPhrases);
+  ok(moved.includes("[HardDrums]\n{\n  96 = N 2 0\n  96 = S 64 24\n  192 = S 65 96\n  384 = S 66 48\n}"), "rolls and swells are written as S 65 and S 66, by tick");
+  eq(parsedShape(moved, "hard").rolls, [{ tick: 192, length: 96, kind: "roll" }], "…and parse back as a roll");
+  eq(parsedShape(moved, "hard").swells, [{ tick: 384, length: 48, kind: "swell" }], "…and a swell");
+  same(writeDrumDoc(moved, "hard", readDrumDoc(moved, "hard")), moved, "…and what was written round trips");
 }
 
 // ---------- ops ----------
@@ -348,6 +400,33 @@ eq(readDrumDoc(chartWith(["0 = S 2 96", "0 = E solo"]), "expert"), null, "ranges
   eq(summary(setDouble(doc, ids([96, 0], [0, "kick"]), true))[0], "0:kickd", "pads in the pick are ignored");
   ok(setDouble(doc, ids([0, "kick"]), true).hits.every((h) => h.lane === "kick" || !h.double), "no pad becomes double");
 
+  // setDynamic
+  next = setDynamic(doc, ids([96, 0], [192, 1]), "ghost");
+  eq(summary(next), ["0:kick", "96:0g", "192:1cg", "288:2", "384:3c", "480:kickd"], "ghost notes on");
+  same(hitAt(next, 192, 1).cymbal, true, "…a ghost keeps its cymbal");
+  next = setDynamic(doc, ids([96, 0], [288, 2]), "accent");
+  eq(summary(next), ["0:kick", "96:0a", "192:1c", "288:2a", "384:3c", "480:kickd"], "accents on");
+  next = setDynamic(doc, ids([96, 0], [192, 1], [0, "kick"]), "ghost", "toggle");
+  eq(summary(next), ["0:kick", "96:0g", "192:1cg", "288:2", "384:3c", "480:kickd"], "toggle with none set turns them all on; the kick is left alone");
+  next = setDynamic(setDynamic(doc, ids([96, 0]), "ghost"), ids([96, 0]), "ghost", "toggle");
+  eq(summary(next), summary(doc), "toggle with all of them ghosts makes them normal");
+  let mixed = setDynamic(setDynamic(doc, ids([96, 0], [288, 2]), "ghost"), ids([288, 2]), "accent");
+  eq(summary(mixed).filter((s) => /^(96|288):/.test(s)), ["96:0g", "288:2a"], "an accent replaces a ghost note");
+  eq(summary(setDynamic(mixed, ids([96, 0], [288, 2]), "ghost", "toggle")).filter((s) => /^(96|288):/.test(s)), ["96:0g", "288:2g"], "toggle with one not a ghost makes them all ghosts");
+  eq(summary(setDynamic(mixed, ids([96, 0], [288, 2]), "accent", false)).filter((s) => /^(96|288):/.test(s)), ["96:0", "288:2"], "off makes them all normal, a ghost note too");
+  same(setDynamic(doc, ids([0, "kick"], [480, "kick"]), "accent"), doc, "kicks only: nothing to do");
+  same(setDynamic(doc, ids([96, 0]), "ghost", false), doc, "already normal: same doc");
+  eq(setDynamic(doc, ids([288, 2]), "accent", "toggle"), setDynamic(doc, ids([288, 2]), "accent"), "toggle and on agree when none is set");
+  same(setDynamic(doc, ids([96, 0]), "loud"), doc, "an unknown dynamic does nothing");
+  ok(setDynamic(doc, doc.hits.map((h) => h.id), "accent").hits.every((h) => h.lane === "kick" ? !h.dynamic : h.dynamic === "accent"), "every pad, no kick");
+  // A ghost moves and snaps with its hit.
+  next = moveHits(setDynamic(doc, ids([96, 0]), "ghost"), ids([96, 0]), 0, 1);
+  eq(summary(next).filter((s) => /^96:/.test(s)), ["96:1g"], "a moved hit keeps its ghost note");
+  eq(hitAt(quantize(docOf(["100 = N 1 0", "100 = N 40 0"]), ["h0"], 96), 96, 0).dynamic, "ghost", "quantize keeps it too");
+  // A moved hit landing on another brings its own dynamic.
+  next = moveHits(setDynamic(doc, ids([96, 0]), "accent"), ids([96, 0]), 96, 1);
+  same(hitAt(next, 192, 1).dynamic, "accent", "the mover's dynamic wins the place");
+
   // quantize
   const messy = docOf(["100 = N 1 0", "190 = N 2 0", "290 = N 3 0", "400 = N 4 0", "430 = N 0 0", "432 = N 2 0"]);
   next = quantize(messy, messy.hits.map((h) => h.id), 96);
@@ -424,11 +503,29 @@ eq(readDrumDoc(chartWith(["0 = S 2 96", "0 = E solo"]), "expert"), null, "ranges
   eq(toggleRange(rdoc, "solos", 960, 1100).solos.map((s) => [s.tick, s.endTick]), [[768, 1100]], "solos join");
   eq(toggleRange(rdoc, "solos", 1500, 1700).solos.map((s) => [s.tick, s.endTick]), [[768, 960], [1500, 1700]], "solos add");
   ok(toggleRange(rdoc, "solos", 1500, 5000).endTick >= 5000, "a range past the end grows endTick");
+  // rolls + swells: their own kinds, apart from each other and from fills
+  const lanesOf = (d, kind) => d[kind].map((r) => [r.tick, r.length]);
+  const laned = docOf(["0 = N 0 0", "96 = S 65 192", "480 = S 66 96", "1920 = N 1 0"]);
+  eq(lanesOf(laned, "rolls"), [[96, 192]], "a roll reads into rolls");
+  eq(lanesOf(laned, "swells"), [[480, 96]], "a swell reads into swells");
+  eq(lanesOf(laned, "fills"), [], "…not fills");
+  r = toggleRange(laned, "rolls", 1000, 1100);
+  eq(lanesOf(r, "rolls"), [[96, 192], [1000, 100]], "add a roll");
+  eq(lanesOf(r, "swells"), [[480, 96]], "…leaving the swells");
+  r = toggleRange(laned, "rolls", 96, 288);
+  eq(lanesOf(r, "rolls"), [], "a span equal to a roll removes it");
+  r = toggleRange(laned, "rolls", 0, 2000);
+  eq(lanesOf(r, "rolls"), [[0, 2000]], "a span over everything makes one roll");
+  eq(lanesOf(toggleRange(laned, "swells", 0, 2000), "swells"), [[0, 2000]], "swells range like rolls");
+  r = toggleRange(laned, "swells", 100, 480);
+  eq(lanesOf(r, "swells"), [[100, 476]], "adding that touches a swell extends it");
+  eq(lanesOf(r, "rolls"), [[96, 192]], "…and leaves the rolls");
+  ok(toggleRange(laned, "rolls", 1500, 5000).endTick >= 5000, "a roll past the end grows endTick");
 
   // Ids never repeat across kinds or adds.
   let busy = rdoc;
-  for (let k = 0; k < 6; k++) busy = toggleRange(addHit(busy, 5000 + k * 96, 1), "solos", 6000 + k * 200, 6100 + k * 200);
-  const all = [...busy.hits, ...busy.starPower, ...busy.fills, ...busy.solos].map((x) => x.id);
+  for (let k = 0; k < 6; k++) busy = toggleRange(toggleRange(addHit(busy, 5000 + k * 96, 1), "solos", 6000 + k * 200, 6100 + k * 200), k % 2 ? "rolls" : "swells", 7000 + k * 200, 7100 + k * 200);
+  const all = [...busy.hits, ...busy.starPower, ...busy.fills, ...busy.rolls, ...busy.swells, ...busy.solos].map((x) => x.id);
   eq(new Set(all).size, all.length, "ids are unique across hits and ranges");
 }
 
@@ -449,6 +546,12 @@ eq(readDrumDoc(chartWith(["0 = S 2 96", "0 = E solo"]), "expert"), null, "ranges
     () => { doc = toggleRange(doc, "starPower", 1600, 1700); },
     () => { doc = toggleRange(doc, "fills", 2304, 2400); },
     () => { doc = toggleRange(doc, "solos", 2000, 2200); },
+    () => { doc = setDynamic(doc, [pick(960, 3), pick(1920, 0), pick(2304, "kick")], "accent"); },
+    () => { doc = setDynamic(doc, [pick(1920, 0)], "ghost"); },
+    () => { doc = toggleRange(doc, "rolls", 2200, 2300); },
+    () => { doc = toggleRange(doc, "swells", 1000, 1100); },
+    () => { doc = toggleRange(doc, "rolls", 1000, 1100); },
+    () => { doc = toggleRange(doc, "swells", 1536, 1632); },
     () => { doc = quantize(doc, doc.hits.map((h) => h.id), 48); },
     () => { doc = moveHits(doc, [pick(1344, "kick")], -1344, 0); },
   ];
@@ -495,6 +598,23 @@ eq(readDrumDoc(chartWith(["0 = S 2 96", "0 = E solo"]), "expert"), null, "ranges
   same(track.notes.length, noteCount(doc), "its notes");
   same(track.chartText, writeDrumDoc(text, "expert", doc), "play mode gets the written text");
   ok(track.notes.every((n) => typeof n.time === "number"), "notes have times");
+  // The track carries what the highway shows: each pad's dynamic, and each
+  // roll and swell in seconds over the lanes its hits are on (a tick is half
+  // a second over 384 here, so they are read in half-seconds).
+  const byTick = new Map(track.notes.map((n) => [n.tick, n]));
+  eq(byTick.get(192).dynamics, { 0: "accent" }, "an accent reaches the track");
+  eq(byTick.get(480).dynamics, { 1: "ghost" }, "…and a ghost note, moved with its hit");
+  eq(byTick.get(576).dynamics, {}, "a normal hit has none");
+  const ticks = (seconds) => Math.round(seconds * 384);
+  eq(track.rolls.map((roll) => [roll.kind, ticks(roll.start), ticks(roll.end), ...roll.lanes]), [
+    ["roll", 768, 864, 2, 2], ["swell", 1536, 1632, 1, 1],
+  ], "rolls and swells in seconds over their lanes");
+  eq(track.fills.map((fill) => [ticks(fill.start), ticks(fill.end)]), [[1920, 2112]], "fills in seconds");
+  // A roll with hits on lanes apart spans them, its last tick held; one with
+  // no hit has no lanes.
+  const spread = drumTrackFromDoc(text, "expert", toggleRange(doc, "rolls", 192, 480));
+  eq(spread.rolls.map((roll) => roll.lanes), [[0, 1], [2, 2], [1, 1]], "a roll over the red and the yellow spans both (rolls come by tick)");
+  eq(drumTrackFromDoc(text, "expert", toggleRange(doc, "rolls", 3000, 3200)).rolls.at(-1).lanes, null, "a roll with no hit has no lanes");
   const empty = drumTrackFromDoc(text, "expert", removeHits(doc, doc.hits.map((h) => h.id)));
   same(empty.notes.length, 0, "an emptied doc is a track with no notes");
 }
@@ -541,6 +661,20 @@ eq(readDrumDoc(chartWith(["0 = S 2 96", "0 = E solo"]), "expert"), null, "ranges
   console.log(`long chart: ${doc.hits.length} hits, ${(long.length / 1024).toFixed(0)} KB (with a guitar part)`);
   console.log(`  drumTrackFromDoc ${rebuild.toFixed(1)} ms (write ${write.toFixed(1)}, read ${read.toFixed(1)}, one op ${op.toFixed(2)})`);
   ok(rebuild < 30, `drumTrackFromDoc under 30 ms (${rebuild.toFixed(1)})`);
+}
+
+// ---------- star power the games can read ----------
+
+{
+  // A chart whose star power overlaps, repeats and has bad lengths: an edit
+  // writes it back as whole, ordered phrases with none over another.
+  const bad = chartWith(["0 = N 1 0", "192 = N 2 0", "384 = N 3 0", "384 = S 2 48", "0 = S 2 200", "100 = S 2 200", "100 = S 2 200", "500 = S 2 0", "510 = S 2 abc", "600 = S 2 12.6"]);
+  const starLines = (text) => text.split("\n").filter((line) => /= S 2 /.test(line)).map((line) => line.trim());
+  const edited = writeDrumDoc(bad, "expert", addHit(readDrumDoc(bad, "expert"), 576, 0));
+  eq(starLines(edited), ["0 = S 2 300", "384 = S 2 48", "600 = S 2 13"], "an edit writes star power whole, in order and not over another");
+  eq(starLines(writeDrumDoc(edited, "expert", readDrumDoc(edited, "expert"))), starLines(edited), "and writing it again changes nothing");
+  const spans = toggleRange(toggleRange(docOf(["0 = N 1 0"]), "starPower", 10.4, 99.6), "starPower", NaN, Infinity);
+  ok(spans.starPower.every((range) => Number.isInteger(range.tick) && Number.isInteger(range.length) && range.length > 0), "a range toggled over odd ticks is whole");
 }
 
 console.log(`${checks} checks, ${roundTrips} round trips over ${charts.length} charts`);

@@ -1,6 +1,6 @@
 // The drum Edit tab's data: one drum difficulty of a `.chart` as an editable
-// doc (hits, star power, fills, solos), the ops the editor runs on it, and the
-// way back to `.chart` text.
+// doc (hits, star power, fills, rolls, swells, solos), the ops the editor runs
+// on it, and the way back to `.chart` text.
 //
 // Everything here is pure: no React, no DOM. A doc is plain data and every op
 // returns a new doc (the same one when nothing changed), so the editor can
@@ -8,18 +8,29 @@
 //
 // `.chart` drum values: `N` 0 kick, 1-4 red/yellow/blue/green (5, a 5-lane
 // chart's orange, folds into green), 32 the 2x kick, 66/67/68 a cymbal flag on
-// the yellow/blue/green hit at that tick. `S 2` is star power, `S 64` a drum
-// fill, `E solo` / `E soloend` a solo.
+// the yellow/blue/green hit at that tick, 34-37 an accent on that pad's hit
+// and 40-43 a ghost note. `S 2` is star power, `S 64` a drum fill, `S 65` a
+// roll, `S 66` a swell (a roll over two lanes), `E solo` / `E soloend` a solo.
 //
 // Writing touches only the lines the edit changed. Lines the doc doesn't model
-// (accents, ghosts, rolls, text events, an orange) stay where they were, and a
-// chart that wasn't edited comes back byte for byte.
+// (text events, an orange, a kick lane) stay where they were, and a chart that
+// wasn't edited comes back byte for byte.
 
+import { cleanStarPower } from "../../../shared/chartWriter.js";
 import { DRUM_TRACK_BY_DIFFICULTY, parseChart } from "./parseChart.js";
 import { buildPlayableDrumTrack, buildTempoMap } from "./tempoMap.js";
 
 const PAD_LANES = [0, 1, 2, 3];
-const RANGE_KINDS = ["starPower", "fills", "solos"];
+// The ranges of a doc: the first four are `S` phrases, each over a length;
+// solos are two markers over a span.
+const RANGE_KINDS = ["starPower", "fills", "rolls", "swells", "solos"];
+const PHRASE_KINDS = { 2: "starPower", 64: "fills", 65: "rolls", 66: "swells" };
+const PHRASE_CODES = { starPower: 2, fills: 64, rolls: 65, swells: 66 };
+const RANGE_PREFIX = { starPower: "sp", fills: "f", rolls: "r", swells: "w", solos: "s" };
+// The `N` value an accent and a ghost note start from: the red pad's, the
+// yellow, blue and green ones follow.
+const ACCENT_BASE = 34;
+const GHOST_BASE = 40;
 
 // Where a lane sorts within a tick: kick, then red to green.
 export function laneOrder(lane) {
@@ -74,7 +85,9 @@ function locateSection(lines, name) {
 const LINE_PATTERN = /^\s*(\d+)\s*=\s*(\S+)\s*(.*?)\s*$/;
 
 // Order of a line within its tick: hits (kick, red to green, each pad before
-// its flag), then star power and fills, then solo markers, then the rest.
+// its flag), then their accents and ghost notes, then star power, fills,
+// rolls and swells, then solo markers, then the rest.
+const ORDER_DYNAMIC = 10;
 const ORDER_PHRASE = 20;
 const ORDER_SOLO = 30;
 const ORDER_OTHER = 40;
@@ -95,8 +108,9 @@ function soloKind(rest) {
 function scanBody(body) {
   const info = new Array(body.length);
   const hitMap = new Map();
-  const flags = [];
-  const spans = { starPower: [], fills: [] };
+  const cymbals = [];
+  const dynamics = [];
+  const spans = { starPower: [], fills: [], rolls: [], swells: [] };
   const soloMarkers = [];
   const hitTicks = new Set();
 
@@ -104,7 +118,7 @@ function scanBody(body) {
     const key = slotKey(tick, lane);
     let hit = hitMap.get(key);
     if (!hit) {
-      hit = { tick, lane, cymbal: false, double: false, lines: [] };
+      hit = { tick, lane, cymbal: false, double: false, dynamic: null, lines: [] };
       hitMap.set(key, hit);
       hitTicks.add(tick);
     }
@@ -137,16 +151,19 @@ function scanBody(body) {
         role = "hit";
         order = hitOrder(lane);
       } else if (value >= 66 && value <= 68) {
-        flags.push({ tick, lane: value - 65, index });
+        cymbals.push({ tick, lane: value - 65, index });
         role = "flag";
         order = hitOrder(value - 65, true);
+      } else if ((value >= ACCENT_BASE && value < ACCENT_BASE + 4) || (value >= GHOST_BASE && value < GHOST_BASE + 4)) {
+        const ghost = value >= GHOST_BASE;
+        dynamics.push({ tick, lane: value - (ghost ? GHOST_BASE : ACCENT_BASE), dynamic: ghost ? "ghost" : "accent", index });
+        role = "dynamic";
+        order = ORDER_DYNAMIC;
       }
     } else if (type === "S") {
-      const kind = Number(parts[0]);
-      const length = Number(parts[1]) || 0;
-      if (kind === 2) spans.starPower.push({ tick, length, index });
-      else if (kind === 64) spans.fills.push({ tick, length, index });
-      if (kind === 2 || kind === 64) {
+      const kind = PHRASE_KINDS[parts[0]];
+      if (kind) {
+        spans[kind].push({ tick, length: Number(parts[1]) || 0, index });
         role = "span";
         order = ORDER_PHRASE;
       }
@@ -161,8 +178,9 @@ function scanBody(body) {
     info[index] = { tick, order, role };
   });
 
-  // A flag marks the pad hit it sits on; one with no pad there marks nothing.
-  for (const flag of flags) {
+  // A cymbal flag marks the pad hit it sits on; one with no pad there marks
+  // nothing.
+  for (const flag of cymbals) {
     const hit = hitMap.get(slotKey(flag.tick, flag.lane));
     if (hit) {
       hit.cymbal = true;
@@ -171,6 +189,19 @@ function scanBody(body) {
     } else {
       info[flag.index].role = "stray-flag";
       info[flag.index].slot = slotKey(flag.tick, flag.lane);
+    }
+  }
+
+  // An accent or a ghost note the same way, the last of several deciding.
+  for (const mark of dynamics) {
+    const hit = hitMap.get(slotKey(mark.tick, mark.lane));
+    if (hit) {
+      hit.dynamic = mark.dynamic;
+      hit.lines.push(mark.index);
+      info[mark.index].role = "hit";
+    } else {
+      info[mark.index].role = "stray-flag";
+      info[mark.index].slot = slotKey(mark.tick, mark.lane);
     }
   }
 
@@ -253,20 +284,23 @@ export function readDrumDoc(chartText, difficulty = "expert") {
     lane: hit.lane,
     cymbal: hit.cymbal,
     double: hit.double,
+    dynamic: hit.dynamic,
   }));
-  const starPower = scan.spans.starPower
+  // The `S` phrases of each kind, in tick order.
+  const ranges = (kind) => scan.spans[kind]
     .sort((a, b) => a.tick - b.tick || a.index - b.index)
-    .map((span) => ({ id: `sp${counter++}`, tick: span.tick, length: span.length }));
-  const fills = scan.spans.fills
-    .sort((a, b) => a.tick - b.tick || a.index - b.index)
-    .map((span) => ({ id: `f${counter++}`, tick: span.tick, length: span.length }));
+    .map((span) => ({ id: `${RANGE_PREFIX[kind]}${counter++}`, tick: span.tick, length: span.length }));
+  const starPower = ranges("starPower");
+  const fills = ranges("fills");
+  const rolls = ranges("rolls");
+  const swells = ranges("swells");
   const solos = scan.solos
     .sort((a, b) => a.tick - b.tick)
     .map((solo) => ({ id: `s${counter++}`, tick: solo.tick, endTick: solo.endTick }));
 
   let endTick = lastContentTick(lines);
   for (const hit of hits) endTick = Math.max(endTick, hit.tick);
-  for (const range of [...starPower, ...fills]) endTick = Math.max(endTick, range.tick + range.length);
+  for (const range of [...starPower, ...fills, ...rolls, ...swells]) endTick = Math.max(endTick, range.tick + range.length);
   for (const solo of solos) endTick = Math.max(endTick, solo.endTick);
 
   return {
@@ -278,6 +312,8 @@ export function readDrumDoc(chartText, difficulty = "expert") {
     hits,
     starPower,
     fills,
+    rolls,
+    swells,
     solos,
     // The next number for an id, so new items never reuse one.
     nextId: counter,
@@ -290,6 +326,7 @@ function hitLines(hit) {
   if (hit.lane === "kick") return [{ order: 0, rest: `N ${hit.double ? 32 : 0} 0` }];
   const lines = [{ order: hitOrder(hit.lane), rest: `N ${hit.lane + 1} 0` }];
   if (hit.cymbal && hit.lane > 0) lines.push({ order: hitOrder(hit.lane, true), rest: `N ${65 + hit.lane} 0` });
+  if (hit.dynamic) lines.push({ order: ORDER_DYNAMIC, rest: `N ${(hit.dynamic === "ghost" ? GHOST_BASE : ACCENT_BASE) + hit.lane} 0` });
   return lines;
 }
 
@@ -344,16 +381,17 @@ export function writeDrumDoc(chartText, difficulty, doc) {
     docTicks.add(hit.tick);
     const cymbal = hit.lane !== "kick" && hit.lane > 0 && !!hit.cymbal;
     const double = hit.lane === "kick" && !!hit.double;
+    const dynamic = hit.lane === "kick" ? null : hit.dynamic ?? null;
     const original = scan.hitMap.get(key);
-    if (original && original.cymbal === cymbal && original.double === double) {
+    if (original && original.cymbal === cymbal && original.double === double && original.dynamic === dynamic) {
       for (const index of original.lines) keep[index] = true;
     } else {
-      for (const line of hitLines({ ...hit, cymbal, double })) add(hit.tick, line.order, line.rest);
+      for (const line of hitLines({ ...hit, cymbal, double, dynamic })) add(hit.tick, line.order, line.rest);
     }
   }
 
-  // Star power and fills.
-  for (const [kind, code] of [["starPower", 2], ["fills", 64]]) {
+  // Star power, fills, rolls and swells.
+  for (const [kind, code] of Object.entries(PHRASE_CODES)) {
     const originals = new Map();
     for (const span of scan.spans[kind]) addToMap(originals, `${span.tick}:${span.length}`, span);
     for (const range of doc[kind] || []) {
@@ -382,8 +420,9 @@ export function writeDrumDoc(chartText, difficulty, doc) {
   for (const list of originalSolos.values()) if (list.length) soloChanged = true;
   if (!soloChanged) for (const index of scan.strayMarkers) keep[index] = true;
 
-  // Everything else stays, unless the hits at its tick are all gone. A flag
-  // with no pad under it goes once its place has a hit.
+  // Everything else stays, unless the hits at its tick are all gone. A cymbal
+  // flag, an accent or a ghost note with no pad under it goes once its place
+  // has a hit.
   body.forEach((line, index) => {
     const entry = scan.info[index];
     if (entry.role !== "other" && entry.role !== "stray-flag") return;
@@ -416,13 +455,13 @@ export function writeDrumDoc(chartText, difficulty, doc) {
   if (!section) {
     if (!out.length) return text;
     const lead = text && !/\n$/.test(text) ? eol : "";
-    return `${text}${lead}[${name}]${eol}{${eol}${out.join("")}}${eol}`;
+    return cleanStarPower(`${text}${lead}[${name}]${eol}{${eol}${out.join("")}}${eol}`);
   }
   const before = [];
   for (let i = 0; i < bodyStart; i++) before.push(lines[i], seps[i]);
   const after = [];
   for (let i = bodyEnd; i < lines.length; i++) after.push(lines[i], seps[i]);
-  return before.join("") + out.join("") + after.join("");
+  return cleanStarPower(before.join("") + out.join("") + after.join(""));
 }
 
 /**
@@ -433,7 +472,7 @@ export function writeDrumDoc(chartText, difficulty, doc) {
 export function drumTrackFromDoc(chartText, difficulty, doc) {
   const text = writeDrumDoc(chartText, difficulty, doc);
   const chart = parseChart(text);
-  if (!chart.drumTracks[difficulty]) chart.drumTracks[difficulty] = { notes: [], starPower: [], fills: [], solos: [] };
+  if (!chart.drumTracks[difficulty]) chart.drumTracks[difficulty] = { notes: [], starPower: [], fills: [], rolls: [], solos: [] };
   return buildPlayableDrumTrack(chart, difficulty);
 }
 
@@ -490,7 +529,7 @@ export function addHit(doc, tick, lane, { cymbal = false } = {}) {
     if (existing.cymbal === flag) return doc;
     return withHits(doc, doc.hits.map((hit) => (hit === existing ? { ...hit, cymbal: flag } : hit)));
   }
-  const hit = { id: `h${doc.nextId ?? doc.hits.length}`, tick: at, lane, cymbal: flag, double: false };
+  const hit = { id: `h${doc.nextId ?? doc.hits.length}`, tick: at, lane, cymbal: flag, double: false, dynamic: null };
   return { ...withHits(doc, [...doc.hits, hit]), nextId: (doc.nextId ?? doc.hits.length) + 1 };
 }
 
@@ -555,12 +594,16 @@ export function moveHits(doc, ids, dTick, dLane = 0) {
   });
 }
 
-function setFlag(doc, ids, on, field, eligible) {
+// Sets a hit's mark for the picked hits `eligible` picks. `on` is true, false
+// or "toggle", which turns it on for them all if any is off, else off. The
+// mark is `onValue` when on and `offValue` when off.
+function setFlag(doc, ids, on, field, eligible, onValue = true, offValue = false) {
   const picked = idSet(ids);
   const chosen = doc.hits.filter((hit) => picked.has(hit.id) && eligible(hit));
   if (!chosen.length) return doc;
-  const value = on === "toggle" ? chosen.some((hit) => !hit[field]) : !!on;
-  if (chosen.every((hit) => hit[field] === value)) return doc;
+  const mark = (hit) => hit[field] ?? offValue;
+  const value = (on === "toggle" ? chosen.some((hit) => mark(hit) !== onValue) : !!on) ? onValue : offValue;
+  if (chosen.every((hit) => mark(hit) === value)) return doc;
   const set = new Set(chosen.map((hit) => hit.id));
   return { ...doc, hits: doc.hits.map((hit) => (set.has(hit.id) ? { ...hit, [field]: value } : hit)) };
 }
@@ -576,6 +619,15 @@ export function setDouble(doc, ids, on) {
   return setFlag(doc, ids, on, "double", (hit) => hit.lane === "kick");
 }
 
+// Ghost notes and accents: pads only, a kick has neither. `dynamic` is
+// "ghost" or "accent"; `on` false makes the hits normal again, and "toggle"
+// turns them all to `dynamic` if any isn't, else all normal. A hit is one or
+// the other, so setting one replaces the other.
+export function setDynamic(doc, ids, dynamic, on = true) {
+  if (dynamic !== "ghost" && dynamic !== "accent") return doc;
+  return setFlag(doc, ids, on, "dynamic", (hit) => hit.lane !== "kick", dynamic, null);
+}
+
 function spanOf(kind, range) {
   return [range.tick, kind === "solos" ? range.endTick : range.tick + range.length];
 }
@@ -585,9 +637,10 @@ function makeRange(kind, id, start, end) {
 }
 
 /**
- * Star power, fills or solos over a span. If existing ranges of that kind
- * already cover the whole span, it's taken out of them (a range it cuts in two
- * becomes two); otherwise the span becomes a range, joined with any it touches.
+ * Star power, fills, rolls, swells or solos over a span. If existing ranges
+ * of that kind already cover the whole span, it's taken out of them (a range
+ * it cuts in two becomes two); otherwise the span becomes a range, joined
+ * with any it touches.
  */
 export function toggleRange(doc, kind, startTick, endTick) {
   if (!RANGE_KINDS.includes(kind)) return doc;
@@ -596,7 +649,7 @@ export function toggleRange(doc, kind, startTick, endTick) {
   if (a === b) return doc;
   const list = doc[kind] || [];
   let counter = doc.nextId ?? 0;
-  const prefix = { starPower: "sp", fills: "f", solos: "s" }[kind];
+  const prefix = RANGE_PREFIX[kind];
   const fresh = () => `${prefix}${counter++}`;
 
   // Is the span inside the union of the existing ranges?
