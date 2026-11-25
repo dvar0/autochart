@@ -6,7 +6,7 @@
 //   node scripts/yarg-engine/runCs.cjs <case.json | dir-of-cases> <outDir> [--core <path>]
 //   node scripts/yarg-engine/runCs.cjs --charts <listFile|songDir|corpusRoot>... <outDir>
 //        [--instruments FiveFretGuitar,FiveFretBass,ProDrums,FourLaneDrums] [--difficulties Easy,...,ExpertPlus]
-//        [--limit N] [--no-notes] [--strict] [--core <path>]
+//        [--limit N] [--no-notes] [--strict] [--vocals] [--core <path>]
 //   node scripts/yarg-engine/runCs.cjs --describe [outFile.md] [--core <path>]
 //
 // See FORMAT.md for the output.
@@ -32,7 +32,7 @@ function parseArgs(argv) {
     else if (a === "--charts") opts.mode = "charts";
     else if (a === "--describe") opts.mode = "describe";
     else if (["--instruments", "--difficulties", "--limit"].includes(a)) opts.flags[a] = argv[++i];
-    else if (["--no-notes", "--strict"].includes(a)) opts.flags[a] = true;
+    else if (["--no-notes", "--strict", "--vocals"].includes(a)) opts.flags[a] = true;
     else if (a.startsWith("--")) fail(`unknown option ${a}`);
     else opts.positional.push(a);
   }
@@ -122,7 +122,7 @@ function main() {
     else args.push("--list", p);
   }
   for (const k of ["--instruments", "--difficulties", "--limit"]) if (opts.flags[k]) args.push(k, String(opts.flags[k]));
-  for (const k of ["--no-notes", "--strict"]) if (opts.flags[k]) args.push(k);
+  for (const k of ["--no-notes", "--strict", "--vocals"]) if (opts.flags[k]) args.push(k);
   const dll = ensureBuilt(core);
   process.exit(runDll(dll, args));
 }

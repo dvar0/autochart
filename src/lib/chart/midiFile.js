@@ -63,6 +63,7 @@ export function parseMidi(input) {
       pos = end;
       continue;
     }
+    const start = pos;
     const events = [];
     let name = "";
     let tick = 0;
@@ -79,7 +80,9 @@ export function parseMidi(input) {
         if (type === 0x2f) break;
         if (type >= 0x01 && type <= 0x07) {
           const text = decodeText(body);
-          if (type === 0x03 && !name) name = text.trim();
+          // A bracketed text ("[ENHANCED_OPENS]") is an event, even written as
+          // a track name: the name is the first one that isn't.
+          if (type === 0x03 && !name && !/^\[.*\]$/.test(text.trim())) name = text.trim();
           events.push({ tick, kind: "text", type, text });
         } else if (type === 0x51 && size === 3) {
           events.push({ tick, kind: "tempo", usPerQuarter: (body[0] << 16) | (body[1] << 8) | body[2] });
@@ -114,33 +117,30 @@ export function parseMidi(input) {
       }
     }
     pos = end;
-    tracks.push({ name, events });
+    // `body`: the track as written, for tracks kept as they came.
+    tracks.push({ name, events, body: data.subarray(start, end) });
   }
   return { format, division, tracks };
 }
 
 // A note-on/note-off pair per note, for keys in `keys` (a Set, or null for
-// every key): { tick, length, key, velocity }. A note-on over a note still
-// held closes the held one there.
+// every key): { tick, length, key, velocity }. As YARG pairs them: a note-off
+// closes the note-on of its own key and channel, a note-on over a note still
+// held is ignored, and a note-on that never gets its note-off is dropped.
 export function pairNotes(events, keys = null) {
   const open = new Map();
   const notes = [];
-  const close = (key, tick) => {
-    const start = open.get(key);
-    if (!start) return;
-    open.delete(key);
-    notes.push({ tick: start.tick, length: Math.max(0, tick - start.tick), key, velocity: start.velocity });
-  };
   for (const event of events) {
     if ((event.kind !== "on" && event.kind !== "off") || (keys && !keys.has(event.key))) continue;
+    const id = `${event.key}|${event.channel}`;
     if (event.kind === "on") {
-      close(event.key, event.tick);
-      open.set(event.key, event);
-    } else {
-      close(event.key, event.tick);
+      if (!open.has(id)) open.set(id, event);
+    } else if (open.has(id)) {
+      const start = open.get(id);
+      open.delete(id);
+      notes.push({ tick: start.tick, length: Math.max(0, event.tick - start.tick), key: start.key, velocity: start.velocity });
     }
   }
-  for (const key of [...open.keys()]) close(key, open.get(key).tick);
   return notes.sort((a, b) => a.tick - b.tick || a.key - b.key);
 }
 

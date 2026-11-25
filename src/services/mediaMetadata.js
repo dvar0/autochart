@@ -620,7 +620,8 @@ async function parseMp4(file) {
 // Read chunk headers and bounded metadata bodies; never read through the audio
 // merely to reach an embedded cover at the end of a large file.
 async function parseWaveMetadata(file) {
-  const out = { meta: {}, picture: null };
+  const out = { meta: {}, picture: null, durationSec: 0 };
+  let byteRate = 0;
   const read = async (start, size) => new Uint8Array(await file.slice(start, start + size).arrayBuffer());
   const header = await read(0, 12);
   if (header.length < 12) return out;
@@ -634,7 +635,14 @@ async function parseWaveMetadata(file) {
     const size = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(4, true);
     const start = offset + 8;
     if (start + size > end) break;
-    if ((id.toLowerCase() === 'id3 ' || id === 'LIST') && size <= remaining) {
+    if (id === 'fmt ' && size >= 16 && remaining >= 16) {
+      const fmt = await read(start, 16);
+      remaining -= 16;
+      if (fmt.length >= 16) byteRate = new DataView(fmt.buffer, fmt.byteOffset, fmt.byteLength).getUint32(8, true);
+    } else if (id === 'data' && byteRate > 0 && size > 0) {
+      // The data chunk's size is the audio. Don't read the samples.
+      out.durationSec = size / byteRate;
+    } else if ((id.toLowerCase() === 'id3 ' || id === 'LIST') && size <= remaining) {
       const body = await read(start, size); remaining -= size;
       if (id.toLowerCase() === 'id3 ') {
         const parsed = parseId3(body);
@@ -702,6 +710,9 @@ export async function readMediaFileMetadata(file, { videoUrl = null, skipVideoTh
   return {
     meta,
     albumBlob,
+    // WAV length from the fmt and data headers. Other formats leave 0; the
+    // chart's last note is the length then.
+    durationSec: Number(parsed.durationSec) > 0 ? Number(parsed.durationSec) : 0,
     raw: parsed,
   };
 }

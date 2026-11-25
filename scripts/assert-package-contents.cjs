@@ -208,6 +208,9 @@ function isAllowedAppFile(relative, platform, arch, distAllowlist = new Set()) {
     "shared/timingSignature.js",
     "shared/partTracks.js",
     "shared/songIni.js",
+    "shared/jaLyrics.js",
+    "shared/chartMidi.js",
+    "shared/vocalsExport.js",
     "engine/lib/generationStages.cjs",
     "engine/lib/chartTiming.mjs",
     "engine/lib/transcriberSettings.mjs",
@@ -227,6 +230,18 @@ function isAllowedAppFile(relative, platform, arch, distAllowlist = new Set()) {
     "docs/lgpl-3.0.txt",
     "docs/gpl-3.0.txt",
     "docs/moonscraper-bsd.txt",
+    "docs/apache-2.0.txt",
+    "docs/ipadic.txt",
+    "node_modules/kuromoji/package.json",
+    "node_modules/kuromoji/LICENSE-2.0.txt",
+    "node_modules/doublearray/package.json",
+    "node_modules/doublearray/LICENSE.txt",
+    "node_modules/doublearray/doublearray.js",
+    "node_modules/async/package.json",
+    "node_modules/async/dist/async.js",
+    "node_modules/wanakana/package.json",
+    "node_modules/wanakana/LICENSE",
+    "node_modules/wanakana/cjs/index.js",
     "docs/minizlib-mit.txt",
     "docs/onnxruntime-third-party-notices.txt",
     "docs/third-party-notices.md",
@@ -252,6 +267,8 @@ function isAllowedAppFile(relative, platform, arch, distAllowlist = new Set()) {
   if (/^engine\/bin\/[^/]+\.cjs$/.test(relative)) return true;
   if (/^engine\/lib\/onnx\/[^/]+\.(?:cjs|mjs)$/.test(relative)) return true;
   if (/^node_modules\/onnxruntime-node\/dist\/[^/]+\.js$/.test(relative)) return true;
+  if (/^node_modules\/kuromoji\/src\/.+\.js$/.test(relative)) return true;
+  if (/^node_modules\/kuromoji\/dict\/[^/]+\.dat\.gz$/.test(relative)) return true;
   if (/^node_modules\/onnxruntime-common\/dist\/cjs\/[^/]+\.js$/.test(relative)) return true;
   return relative.startsWith(`node_modules/onnxruntime-node/bin/napi-v6/${platform}/${arch}/`);
 }

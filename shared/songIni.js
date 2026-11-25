@@ -47,6 +47,10 @@ export function buildSongIni(meta, resources = {}) {
     // No diff_guitar/diff_band tier: YARG and Clone Hero parse those as integer
     // star tiers (0-6) and we have no honest tier for a generated chart, so the
     // games fall back to their "unset" display instead of garbage values.
+    // A notes.mid is read as its notes.chart was: the chart's Offset, and no
+    // sustain cut but the one-tick notes (shared/chartMidi.js).
+    ["delay", resources.delay || ""],
+    ["sustain_cutoff_threshold", resources.sustainCutoff || ""],
     ["background", resources.background || ""],
     ["video", resources.video || ""],
     ["video_start_time", resources.video ? resources.videoStartTime ?? 0 : ""],

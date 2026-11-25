@@ -8,6 +8,7 @@
 import { exportChartMetadata } from "../../shared/chartProvenance.js";
 import { buildSongIni } from "../../shared/songIni.js";
 import { withPartTracks } from "../../shared/partTracks.js";
+import { exportNotesFile } from "../../shared/vocalsExport.js";
 import { t } from "../i18n/index.js";
 import { decodeAudioFile } from "../../engine/web/audio.mjs";
 import { loadMelTables } from "../../engine/web/stemStore.mjs";
@@ -107,7 +108,9 @@ export async function cloneHeroFiles(songId, versionId = null) {
   const leadInMs = audioLeadInMs(record, version);
   const exportedChartText = delayChart(exported.chartText, leadInMs - takeLeadInMs).chartText;
 
-  const files = [{ name: "notes.chart", data: new Blob([exportedChartText], { type: "text/plain" }) }];
+  // Sung vocals make the chart a notes.mid; otherwise the words go in the .chart.
+  const notesFile = exportNotesFile(exportedChartText, record, leadInMs);
+  const files = [{ name: notesFile.name, data: new Blob([notesFile.data], { type: notesFile.name.endsWith(".mid") ? "audio/midi" : "text/plain" }) }];
   files.push(await songAudio(record, leadInMs));
   // Square art for the games: wide covers cropped, missing ones generated.
   const album = record._blobs?.albumArt;
@@ -118,7 +121,7 @@ export async function cloneHeroFiles(songId, versionId = null) {
     const ext = extOf(record.assets?.albumArt || album.name, album.type);
     files.push({ name: /^(jpe?g|webp|gif)$/.test(ext) ? "album.jpg" : "album.png", data: album });
   }
-  const resources = { proDrums: merged.parts.drums.difficulties.length > 0 && !merged.parts.drums.orange };
+  const resources = { proDrums: merged.parts.drums.difficulties.length > 0 && !merged.parts.drums.orange, ...notesFile.ini };
   const bg = record._blobs?.background;
   const bgBlob = bg?.blob || bg;
   if (bgBlob instanceof Blob) {
@@ -147,7 +150,7 @@ export async function cloneHeroFiles(songId, versionId = null) {
     stemSets.push(stemSet);
     files.push({ name: tablesFileName(stemSet), data: new Blob([bytes], { type: "application/octet-stream" }) });
   }
-  const projectJson = await buildProjectFile(record, { version, chartText: exportedChartText, stemSets });
+  const projectJson = await buildProjectFile(record, { version, chartText: notesFile.name === "notes.chart" ? notesFile.data : exportedChartText, stemSets });
   files.push({ name: PROJECT_FILE, data: new Blob([projectJson], { type: "application/json" }) });
   return { record, versionId: version?.id || null, files };
 }

@@ -25,7 +25,7 @@ hashes the commit, so a different Core rebuilds the harness). Outputs are byte-i
 node scripts/yarg-engine/runCs.cjs <case.json | dir-of-cases> <outDir> [--core <YARG.Core checkout>]
 node scripts/yarg-engine/runCs.cjs --charts <listFile | songDir | corpusRoot>... <outDir>
         [--instruments FiveFretGuitar,FiveFretBass,ProDrums,FourLaneDrums] [--difficulties Easy,Medium,Hard,Expert,ExpertPlus]
-        [--limit N] [--no-notes] [--strict] [--core <path>]
+        [--limit N] [--no-notes] [--strict] [--vocals] [--core <path>]
 node scripts/yarg-engine/runCs.cjs --describe [outFile.md]       # prints the tables of section 10
 ```
 
@@ -254,6 +254,10 @@ Per song one `<sha1(songDir)[0..16]>.json` plus one `index.json` in the output f
   all five; a track that throws while loading is `{ "error": "Type: message" }`.
 - Notes are the loaded chart as in play mode **before** the game-layer step of section 3.4: drum activator flags are
   not set. Note references use the difficulty's own note list.
+- `--vocals` adds `song`: `{sections, globalEvents, lyrics, vocals, harmony}`. `lyrics` is the chart's lyrics line
+  (`LyricsTrack.Phrases`); `vocals` and `harmony` list each part as `{isHarmony, phrases}`, a phrase being
+  `{tick, tickLength, time, timeLength, note, lyrics}` with `note` its phrase note (the sung notes are its
+  `childNotes`, dumped as notes are).
 - `--no-notes` replaces each difficulty by `{noteCount, phraseCount}` (about 8 times faster and 15 times smaller).
 - A song that fails (not scannable, parse error) gets `{format, songDir, ok: false, error}` and an entry with
   `ok: false` in `index.json`; the run continues. `index.json`: `{format, songCount, errorCount, scanMs, wallMs,

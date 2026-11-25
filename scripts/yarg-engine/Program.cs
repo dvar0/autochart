@@ -128,6 +128,7 @@ public static class Program
                 case "--limit": opt.Limit = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--no-notes": opt.NoNotes = true; break;
                 case "--strict": opt.Strict = true; break;
+                case "--vocals": opt.Vocals = true; break;
                 default: throw new ArgumentException("unknown option " + args[i]);
             }
         }

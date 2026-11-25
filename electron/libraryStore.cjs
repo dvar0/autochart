@@ -1381,6 +1381,9 @@ async function exportSongToFolder(userDataPath, songId, destDir, options = {}) {
   const takeLeadInMs = projectFile.versionLeadInMs(exportVersion || { meta: exportChart.meta });
   const leadInSilenceMs = projectFile.audioLeadInMs(song, exportVersion || { meta: exportChart.meta });
   const chartText = projectFile.delayChart(exportChart.chartText, leadInSilenceMs - takeLeadInMs).chartText;
+  // Sung vocals make the chart a notes.mid; otherwise the words go in the .chart.
+  const { exportNotesFile } = await import("../shared/vocalsExport.js");
+  const notesFile = exportNotesFile(chartText, song, leadInSilenceMs);
   const analysisAudioPath = String(exportChart.meta?.analysisAudioPath || "");
   const configuredCacheFolder =
     userDataPath && typeof userDataPath === "object"
@@ -1421,6 +1424,7 @@ async function exportSongToFolder(userDataPath, songId, destDir, options = {}) {
     // Clone Hero and YARG use negative values to delay video playback.
     videoStartTime: bg?.type === "video" && leadInSilenceMs > 0 ? -leadInSilenceMs : 0,
     proDrums: exportChart.parts.drums.difficulties.length > 0 && !exportChart.parts.drums.orange,
+    ...notesFile.ini,
   };
   const exportedDurationSec = Number(exportChart.meta?.durationSec) > 0
     ? Number(exportChart.meta.durationSec) + (leadInSilenceMs - takeLeadInMs) / 1000
@@ -1428,7 +1432,7 @@ async function exportSongToFolder(userDataPath, songId, destDir, options = {}) {
   const tables = await exportTables(song, exportVersion, engineCacheRoots, projectFile);
   const projectJson = await projectFile.buildProjectFile(song, {
     version: exportVersion,
-    chartText,
+    chartText: notesFile.name === "notes.chart" ? notesFile.data : chartText,
     stemSets: tables.map((table) => table.stemSet),
   });
   const resolvedDestDir = path.resolve(destDir);
@@ -1474,7 +1478,7 @@ async function exportSongToFolder(userDataPath, songId, destDir, options = {}) {
       await fs.mkdir(stageDir);
     }
     stageState = await folderState(stageDir);
-    await atomicWrite(path.join(stageDir, "notes.chart"), chartText);
+    await atomicWrite(path.join(stageDir, notesFile.name), notesFile.data);
     await atomicWrite(
       path.join(stageDir, "song.ini"),
       buildSongIni({ ...exportChart.songMeta, durationSec: exportedDurationSec }, iniResources)

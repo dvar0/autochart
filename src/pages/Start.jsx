@@ -432,7 +432,7 @@ function useDeviceState() {
 
 // ---------- page ----------
 
-const noSong = () => t("No Clone Hero song there. It needs a notes.chart and the song's audio.");
+const noSong = () => t("No Clone Hero song there. It needs a notes.chart or notes.mid and the song's audio.");
 
 export default function Start({ onSong, onOpenChart, onOpenSettings, confirmCloseSong = async () => true }) {
   const [hot, setHot] = useState(false);

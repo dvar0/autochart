@@ -18,6 +18,7 @@ public static class Charts
         public int Limit = int.MaxValue;
         public bool NoNotes;
         public bool Strict;
+        public bool Vocals;
         public string OutDir = "";
     }
 
@@ -43,6 +44,38 @@ public static class Charts
             else o.Add(d.ToString(), ChartDump.DumpDifficulty(dd, refs));
         }
         return o;
+    }
+
+    // Vocals, harmonies, the lyrics line, sections and global events (--vocals).
+    private static Obj DumpSong(SongChart chart)
+    {
+        static List<object?> Parts(VocalsTrack track)
+        {
+            var parts = new List<object?>();
+            foreach (var part in track.Parts)
+            {
+                var phrases = new List<object?>();
+                foreach (var phrase in part.NotePhrases)
+                {
+                    var refs = NoteRefs.Build(new List<VocalNote> { phrase.PhraseParentNote });
+                    phrases.Add(new Obj()
+                        .Add("tick", phrase.Tick)
+                        .Add("tickLength", phrase.TickLength)
+                        .Add("time", phrase.Time)
+                        .Add("timeLength", phrase.TimeLength)
+                        .Add("note", ChartDump.DumpNote(phrase.PhraseParentNote, refs))
+                        .Add("lyrics", Reflect.Dump(phrase.Lyrics, null)));
+                }
+                parts.Add(new Obj().Add("isHarmony", part.IsHarmony).Add("phrases", phrases));
+            }
+            return parts;
+        }
+        return new Obj()
+            .Add("sections", Reflect.Dump(chart.Sections, null))
+            .Add("globalEvents", Reflect.Dump(chart.GlobalEvents, null))
+            .Add("lyrics", Reflect.Dump(chart.Lyrics.Phrases, null))
+            .Add("vocals", Parts(chart.Vocals))
+            .Add("harmony", Parts(chart.Harmony));
     }
 
     public static int Run(Options opt)
@@ -108,7 +141,7 @@ public static class Charts
                     {
                         object? t = inst switch
                         {
-                            Instrument.FiveFretGuitar or Instrument.FiveFretBass or Instrument.FiveFretRhythm or Instrument.FiveFretCoopGuitar =>
+                            Instrument.FiveFretGuitar or Instrument.FiveFretBass or Instrument.FiveFretRhythm or Instrument.FiveFretCoopGuitar or Instrument.Keys =>
                                 DumpTrack(chart.GetFiveFretTrack(inst), diffs, opt.NoNotes),
                             Instrument.ProDrums or Instrument.FourLaneDrums or Instrument.FiveLaneDrums =>
                                 DumpTrack(chart.GetDrumsTrack(inst), diffs, opt.NoNotes),
@@ -128,6 +161,7 @@ public static class Charts
                     .Add("settings", d.Settings)
                     .Add("syncTrack", ChartDump.DumpSync(chart.SyncTrack))
                     .Add("tracks", tracks);
+                if (opt.Vocals) root.Add("song", DumpSong(chart));
                 json = Json.ToText(root);
                 rec.Add("loadMs", Math.Round(d.LoadMs, 3));
                 rec.Add("ok", true);
