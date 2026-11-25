@@ -96,10 +96,22 @@ export function partCanInpaint(generators = [], part = "guitar") {
   return generators.some((generator) => generator.capabilities?.inpaint && generatorPart(generator) === part);
 }
 
-// Another part's model ("drums", "bass"): the first one that can run, else the first one.
-export function partGeneratorFrom(generators = [], part) {
+// The models a person can pick for another part ("drums", "bass", "vocals"):
+// every one that can run, or the first one when none can, so the part still
+// names a model to download.
+export function partGeneratorChoices(generators = [], part) {
   const models = generators.filter((generator) => generatorPart(generator) === part);
-  return models.find((generator) => generator.setup?.ready) || models[0] || null;
+  const usable = models.filter((generator) => generator.availability !== "installed" || generator.setup?.ready);
+  return usable.length ? usable : models.slice(0, 1);
+}
+
+// Another part's model: the picked one while it can be chosen, else the first
+// one that can run, else the first one.
+export function partGeneratorFrom(generators = [], part, pickedId = "") {
+  const choices = partGeneratorChoices(generators, part);
+  return choices.find((generator) => generator.id === pickedId)
+    || choices.find((generator) => generator.setup?.ready)
+    || choices[0] || null;
 }
 
 // The generator new projects start on: the user's pick while it is usable, then
