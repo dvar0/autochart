@@ -10,6 +10,7 @@
 - `npm run release:verify` — release gate: dependency audit, package contents, runtime artifacts, source licenses, path safety, media persistence, direct engine/WebGPU parity, and packaged generation smoke checks
 - `npm run release:stage -- /new/output /linux/artifacts /windows/artifacts /mac/artifacts` — verify completed native artifacts and stage six public downloads with exact sources/notices in one ZIP; `npm run test:release-staging` checks this consolidation
 - `npm run smoke:generate -- --wipe` — clean-install generation smoke test (downloads the chart generation package, generates from `fixtures/demo/`, asserts streamed `partial_chart` note lines)
+- `npm run test:library-recovery` — a project save interrupted between its two folder moves: the project left in its backup comes back on the first listing, and stages left by a process that's gone are removed
 - `npm run test:installer` / `test:ffmpeg-source` — asset-installer and FFmpeg Corresponding Source security harnesses
 - `npm run test:app-updates` — update feed signature, offer/what's-new state, download re-check and AppImage swap (no network); the feed itself comes from `scripts/make-update-feed.cjs` (see `docs/github-release.md`)
 - `npm run test:v010:frontend` / `test:v010:backend` — v0.1.0 UI and backend regression contracts

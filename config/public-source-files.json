@@ -224,6 +224,7 @@
     "scripts/test-huggingface-privacy.py",
     "scripts/test-imported-final-chart.cjs",
     "scripts/test-library-folder-prompt-electron.cjs",
+    "scripts/test-library-recovery.cjs",
     "scripts/test-i18n.cjs",
     "scripts/test-live-score.cjs",
     "scripts/test-media-metadata.cjs",

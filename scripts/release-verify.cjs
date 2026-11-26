@@ -555,6 +555,7 @@ async function main() {
     await runNode("Bundled FFmpeg audio behavior", "scripts/test-ffmpeg-audio.cjs");
     await runNode("Application security harness", "scripts/test-application-security.cjs");
     await runNode("Path-backed media persistence harness", "scripts/test-media-persistence.cjs");
+    await runNode("Interrupted project save recovery", "scripts/test-library-recovery.cjs");
     await runNode("Imported audio/video metadata", "scripts/test-media-metadata.cjs");
     await runNode("Final-container readiness harness", "scripts/test-release-smoke.cjs");
     await runNode("Smoke deletion-boundary harness", "scripts/test-smoke-path-safety.cjs");

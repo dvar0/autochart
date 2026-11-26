@@ -815,8 +815,74 @@ async function readManifest(dir, expectedId = path.basename(dir)) {
   return validateManifest(dir, manifest, expectedId);
 }
 
+// A save swaps its staged copy in by moving the project folder to a backup
+// first (projectWorkPath). A process that died between the two moves leaves
+// the project only in its backup, and a stage it never moved in. The first
+// listing moves such a backup back and removes those stages. Folders of a
+// process still running are left alone, and nothing is followed through a link.
+const WORK_FOLDER_RE = /^\.([a-zA-Z0-9_-]+)\.autochart-(stage|backup)-(\d+)-[0-9a-f-]{36}$/;
+const recoveredRoots = new Map();
+
+function processRunning(pid) {
+  if (pid === process.pid) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+async function realFolder(folder) {
+  try {
+    const stat = await fs.lstat(folder);
+    return stat.isDirectory() && !stat.isSymbolicLink();
+  } catch (err) {
+    if (err?.code === "ENOENT") return false;
+    throw err;
+  }
+}
+
+async function recoverInterruptedSaves(context, root) {
+  const entries = await fs.readdir(root, { withFileTypes: true });
+  const leftovers = entries
+    .map((ent) => ({ ent, match: WORK_FOLDER_RE.exec(ent.name) }))
+    .filter(({ ent, match }) => match && ent.isDirectory() && !processRunning(Number(match[3])))
+    .map(({ ent, match }) => ({ folder: path.join(root, ent.name), id: match[1], kind: match[2] }))
+    .filter(({ folder }) => isStrictChild(root, folder) && path.dirname(folder) === root);
+  for (const { folder, id } of leftovers.filter((item) => item.kind === "backup")) {
+    await serializeProjectWrite(context, id, async () => {
+      const project = path.join(root, id);
+      if (!(await realFolder(folder)) || await folderState(project)) return;
+      await fs.rename(folder, project);
+      await syncDirectory(root);
+      console.warn(`[library] Restored project ${id} from an interrupted save.`);
+    });
+  }
+  for (const { folder, id } of leftovers.filter((item) => item.kind === "stage")) {
+    await serializeProjectWrite(context, id, async () => {
+      if (!(await realFolder(folder))) return;
+      await fs.rm(folder, { recursive: true, force: true });
+    });
+  }
+}
+
+// Once per projects folder in this process; a failed pass is tried again.
+function recoverInterruptedSavesOnce(context, root) {
+  if (!recoveredRoots.has(root)) {
+    const pass = recoverInterruptedSaves(context, root);
+    recoveredRoots.set(root, pass);
+    pass.catch((err) => {
+      recoveredRoots.delete(root);
+      console.error(`[library] Could not recover interrupted saves: ${err.message || err}`);
+    });
+  }
+  return recoveredRoots.get(root).catch(() => {});
+}
+
 async function listSongs(context) {
   const root = await canonicalProjectRoot(context, { create: true });
+  await recoverInterruptedSavesOnce(context, root);
   const entries = await fs.readdir(root, { withFileTypes: true });
   const results = await Promise.all(entries
     .filter((ent) => ent.isDirectory() && SAFE_ID_RE.test(ent.name))
@@ -853,6 +919,7 @@ async function listSongSummaries(context, { coverUrl = null } = {}) {
   const { chartTimingKey } = await import("../shared/timingSignature.js");
   const { librarySummary } = await import("../shared/librarySummary.js");
   const root = await canonicalProjectRoot(context, { create: true });
+  await recoverInterruptedSavesOnce(context, root);
   const entries = await fs.readdir(root, { withFileTypes: true });
   const seen = new Set();
   const results = await Promise.all(entries

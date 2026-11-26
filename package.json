@@ -41,6 +41,7 @@
     "test:generation-queue": "electron scripts/test-generation-queue.cjs",
     "test:generation-navigation": "electron scripts/test-generation-navigation.cjs",
     "test:library-folder-prompt": "electron scripts/test-library-folder-prompt-electron.cjs",
+    "test:library-recovery": "node scripts/test-library-recovery.cjs",
     "test:window-fit": "node scripts/test-window-fit.cjs",
     "test:owned-fullscreen": "electron scripts/test-owned-fullscreen-electron.cjs",
     "test:theme": "node scripts/test-theme.cjs",
