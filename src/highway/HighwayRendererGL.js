@@ -1062,6 +1062,7 @@ export class HighwayRendererGL extends HighwayCore {
       gl.vertexAttribPointer(corner, 2, gl.FLOAT, false, 0, 0);
       const buf = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      const attribs = [];
       let offset = 0;
       for (const [name, size] of layout) {
         const loc = gl.getAttribLocation(prog.program, name);
@@ -1069,11 +1070,12 @@ export class HighwayRendererGL extends HighwayCore {
           gl.enableVertexAttribArray(loc);
           gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride * 4, offset * 4);
           gl.vertexAttribDivisor(loc, 1);
+          attribs.push(loc, size, offset);
         }
         offset += size;
       }
       gl.bindVertexArray(null);
-      return { vao, buf };
+      return { vao, buf, attribs, stride, first: 0 };
     };
     this._shapeVao = instanced(this._shape, SHAPE_LAYOUT, 24);
     this._spriteVao = instanced(this._sprite, SPRITE_LAYOUT, 12);
@@ -1326,7 +1328,7 @@ export class HighwayRendererGL extends HighwayCore {
     const upload = (vao, batch) => {
       if (!batch.count) return;
       gl.bindBuffer(gl.ARRAY_BUFFER, vao);
-      gl.bufferData(gl.ARRAY_BUFFER, batch.data.subarray(0, batch.count * batch.stride), gl.STREAM_DRAW);
+      gl.bufferData(gl.ARRAY_BUFFER, batch.data, gl.STREAM_DRAW, 0, batch.count * batch.stride);
     };
     upload(this._shapeVao.buf, this._shapes);
     upload(this._spriteVao.buf, this._sprites);
@@ -1344,7 +1346,7 @@ export class HighwayRendererGL extends HighwayCore {
         gl.uniform2f(prog.u("uSize"), p.width, p.height);
         gl.uniform1f(prog.u("uDpr"), this._dpr);
         gl.bindVertexArray(this._shapeVao.vao);
-        this._bindInstances(this._shapeVao.buf, this._shape, SHAPE_LAYOUT, 24, cmd.first);
+        this._bindInstances(this._shapeVao, cmd.first);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, cmd.count);
       } else if (cmd.type === "sprite") {
         if (!cmd.count) continue;
@@ -1355,7 +1357,7 @@ export class HighwayRendererGL extends HighwayCore {
         gl.bindTexture(gl.TEXTURE_2D, this._atlas.pages[cmd.page].tex);
         gl.uniform1i(prog.u("uTex"), 0);
         gl.bindVertexArray(this._spriteVao.vao);
-        this._bindInstances(this._spriteVao.buf, this._sprite, SPRITE_LAYOUT, 12, cmd.first);
+        this._bindInstances(this._spriteVao, cmd.first);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, cmd.count);
       } else if (cmd.type === "flame") {
         if (!cmd.count) continue;
@@ -1364,7 +1366,7 @@ export class HighwayRendererGL extends HighwayCore {
         gl.uniform2f(prog.u("uSize"), p.width, p.height);
         gl.uniform1f(prog.u("uTime"), songTime);
         gl.bindVertexArray(this._flameVao.vao);
-        this._bindInstances(this._flameVao.buf, this._flame, FLAME_LAYOUT, 12, cmd.first);
+        this._bindInstances(this._flameVao, cmd.first);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, cmd.count);
       } else if (cmd.type === "strip") {
         if (!cmd.count) continue;
@@ -1382,15 +1384,16 @@ export class HighwayRendererGL extends HighwayCore {
   }
 
   // Points the instance attributes at a command's first instance.
-  _bindInstances(buf, prog, layout, stride, first) {
+  // The VAO keeps the pointers, so they only move when the first instance changes.
+  _bindInstances(inst, first) {
+    if (inst.first === first) return;
     const gl = this.gl;
-    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-    let offset = 0;
-    for (const [name, size] of layout) {
-      const loc = gl.getAttribLocation(prog.program, name);
-      if (loc >= 0) gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride * 4, (first * stride + offset) * 4);
-      offset += size;
+    const { attribs, stride } = inst;
+    gl.bindBuffer(gl.ARRAY_BUFFER, inst.buf);
+    for (let i = 0; i < attribs.length; i += 3) {
+      gl.vertexAttribPointer(attribs[i], attribs[i + 1], gl.FLOAT, false, stride * 4, (first * stride + attribs[i + 2]) * 4);
     }
+    inst.first = first;
   }
 
   _runBoard(mode, songTime) {
@@ -1635,45 +1638,67 @@ export class HighwayRendererGL extends HighwayCore {
     const solid = p.halfWidthNear * p.scaleForY(p.strikeY) + over;
     const h0 = ends ? solid : p.halfWidthNear * p.scaleForY(y0) + over;
     const h1 = ends ? solid : p.halfWidthNear * p.scaleForY(y1) + over;
-    const mix = (k) => [[0, 1, 2].map((i) => c0[i] + (c1[i] - c0[i]) * k), a0 + (a1 - a0) * k];
-    // The vertical span left at screen x once the bar's end is rounded off.
-    const span = (x) => {
-      if (!ends) return [y0, y1];
-      // A blunt end, rounded through its full height.
-      const R = (ends.bottom - ends.top) * 0.48;
-      const d = solid - Math.abs(x - p.centerX);
-      if (d < 0) return [y0, y0];
-      const cut = d >= R ? 0 : R - Math.sqrt(R * R - (R - d) * (R - d));
-      return [Math.max(y0, ends.top + cut), Math.min(y1, ends.bottom - cut)];
-    };
+    // A blunt end, rounded through its full height.
+    const R = ends ? (ends.bottom - ends.top) * 0.48 : 0;
     const cmd = this._command("strip", blend);
     const N = ends ? 72 : 24;
-    // Columns bunch up toward the ends, where the rounding is.
-    const at = (j) => {
+    // Two columns, reused: this one and the one before it.
+    let a = this._archColA || (this._archColA = {});
+    let b = this._archColB || (this._archColB = {});
+    for (let j = 0; j <= N; j++) {
+      // Columns bunch up toward the ends, where the rounding is.
       const f = (j / N) * 2 - 1;
-      return Math.sign(f) * (1 - Math.pow(1 - Math.abs(f), 1.6));
-    };
-    for (let j = 0; j < N; j++) {
-      const fa = at(j);
-      const fb = at(j + 1);
-      const cols = [[p.centerX + fa * h0, p.centerX + fa * h1], [p.centerX + fb * h0, p.centerX + fb * h1]].map(([xt, xb]) => {
-        let [s0, s1] = span((xt + xb) / 2);
-        const ok = s1 > s0;
-        // Past the rounding this band is gone: pinch it to a point.
-        if (!ok) s0 = s1 = Math.min(y1, Math.max(y0, (s0 + s1) / 2));
-        const k0 = (s0 - y0) / (y1 - y0);
-        const k1 = (s1 - y0) / (y1 - y0);
-        return { xt: xt + (xb - xt) * k0, xb: xt + (xb - xt) * k1, s0, s1, m0: mix(k0), m1: mix(k1), ok };
-      });
-      const [a, b2] = cols;
-      if (!a.ok && !b2.ok) continue;
-      const quad = [
-        [a.xt, a.s0, a.m0], [b2.xt, b2.s0, b2.m0], [b2.xb, b2.s1, b2.m1],
-        [a.xt, a.s0, a.m0], [b2.xb, b2.s1, b2.m1], [a.xb, a.s1, a.m1],
-      ];
-      for (const [x, y, [c, al]] of quad) this._vertex(x, y + this._archAt(x), c, al, 0, 1, 0, 0, 0, 0);
-      cmd.count += 6;
+      const fj = Math.sign(f) * (1 - Math.pow(1 - Math.abs(f), 1.6));
+      const xt = p.centerX + fj * h0;
+      const xb = p.centerX + fj * h1;
+      // The vertical span left at screen x once the bar's end is rounded off.
+      let s0 = y0;
+      let s1 = y1;
+      if (ends) {
+        const d = solid - Math.abs((xt + xb) / 2 - p.centerX);
+        if (d < 0) s1 = y0;
+        else {
+          const cut = d >= R ? 0 : R - Math.sqrt(R * R - (R - d) * (R - d));
+          s0 = Math.max(y0, ends.top + cut);
+          s1 = Math.min(y1, ends.bottom - cut);
+        }
+      }
+      const ok = s1 > s0;
+      // Past the rounding this band is gone: pinch it to a point.
+      if (!ok) s0 = s1 = Math.min(y1, Math.max(y0, (s0 + s1) / 2));
+      b.k0 = (s0 - y0) / (y1 - y0);
+      b.k1 = (s1 - y0) / (y1 - y0);
+      b.xt = xt + (xb - xt) * b.k0;
+      b.xb = xt + (xb - xt) * b.k1;
+      b.s0 = s0;
+      b.s1 = s1;
+      b.ok = ok;
+      if (j > 0 && (a.ok || b.ok)) {
+        this._archVertex(a.xt, a.s0, c0, a0, c1, a1, a.k0);
+        this._archVertex(b.xt, b.s0, c0, a0, c1, a1, b.k0);
+        this._archVertex(b.xb, b.s1, c0, a0, c1, a1, b.k1);
+        this._archVertex(a.xt, a.s0, c0, a0, c1, a1, a.k0);
+        this._archVertex(b.xb, b.s1, c0, a0, c1, a1, b.k1);
+        this._archVertex(a.xb, a.s1, c0, a0, c1, a1, a.k1);
+        cmd.count += 6;
+      }
+      const swap = a;
+      a = b;
+      b = swap;
     }
+  }
+
+  // A vertex of an arch band, its color mixed `k` of the way from c0 to c1.
+  _archVertex(x, y, c0, a0, c1, a1, k) {
+    const i = this._verts.next();
+    const d = this._verts.data;
+    d[i] = x; d[i + 1] = y + this._archAt(x);
+    d[i + 2] = c0[0] + (c1[0] - c0[0]) * k;
+    d[i + 3] = c0[1] + (c1[1] - c0[1]) * k;
+    d[i + 4] = c0[2] + (c1[2] - c0[2]) * k;
+    d[i + 5] = a0 + (a1 - a0) * k;
+    d[i + 6] = 0; d[i + 7] = 1;
+    d[i + 8] = 0; d[i + 9] = 0; d[i + 10] = 0; d[i + 11] = 0;
   }
 
 

@@ -100,6 +100,7 @@ export class VocalsRenderer {
     this._beatStrength = null;
     this.vocals = null;
     this._phrases = [];
+    this._lines = [];
     this._pans = [];
     this._span = MIN_SPAN;
     this._noteTube = 16;
@@ -205,6 +206,8 @@ export class VocalsRenderer {
     if (vocals === this.vocals) return;
     this.vocals = vocals || null;
     this._phrases = (vocals?.lead?.phrases || []).filter((phrase) => phrase.syllables.length);
+    // Harmonies under the lead.
+    this._lines = [...(vocals?.lines || [])].sort((a, c) => (a.id === "lead" ? 1 : 0) - (c.id === "lead" ? 1 : 0));
     this._sparks.length = 0;
     this._planPans();
     this._clearTextCaches();
@@ -332,6 +335,44 @@ export class VocalsRenderer {
       nextY,
       short,
     };
+    this._grads = this.ctx ? this._makeGradients() : null;
+  }
+
+  // Star power's wash, `star` (0-1) strong. Only its fades need a new one.
+  _wash(star) {
+    const b = this.box;
+    const wash = this.ctx.createLinearGradient(0, b.top, 0, b.laneBottom);
+    wash.addColorStop(0, "rgba(150,225,255,0)");
+    wash.addColorStop(0.5, `rgba(150,225,255,${0.1 * star})`);
+    wash.addColorStop(1, "rgba(150,225,255,0)");
+    return wash;
+  }
+
+  // The stage's fixed gradients, made once for each size.
+  _makeGradients() {
+    const ctx = this.ctx;
+    const b = this.box;
+    const past = ctx.createLinearGradient(0, 0, b.nowX, 0);
+    past.addColorStop(0, "rgba(0,0,0,0.95)");
+    past.addColorStop(0.35, "rgba(0,0,0,0.75)");
+    past.addColorStop(1, "rgba(0,0,0,0)");
+    const edge = Math.min(80, b.W * 0.08);
+    const future = ctx.createLinearGradient(b.W - edge, 0, b.W, 0);
+    future.addColorStop(0, "rgba(0,0,0,0)");
+    future.addColorStop(1, "rgba(0,0,0,1)");
+    const soft = b.pad * 1.2;
+    const above = ctx.createLinearGradient(0, b.top - b.pad * 0.5, 0, b.top - b.pad * 0.5 + soft);
+    above.addColorStop(0, "rgba(0,0,0,1)");
+    above.addColorStop(1, "rgba(0,0,0,0)");
+    const below = ctx.createLinearGradient(0, b.laneBottom + b.pad * 0.5 - soft, 0, b.laneBottom + b.pad * 0.5);
+    below.addColorStop(0, "rgba(0,0,0,0)");
+    below.addColorStop(1, "rgba(0,0,0,1)");
+    const wash = this._wash(1);
+    const now = ctx.createLinearGradient(0, b.top - b.pad * 0.5, 0, b.laneBottom + b.pad * 0.5);
+    now.addColorStop(0, "rgba(255,255,255,0)");
+    now.addColorStop(0.5, "rgba(255,255,255,0.45)");
+    now.addColorStop(1, "rgba(255,255,255,0)");
+    return { past, future, edge, above, below, soft, wash, now };
   }
 
   // ── Drawing ───────────────────────────────────────────────────────────
@@ -350,8 +391,7 @@ export class VocalsRenderer {
     this._noteTube = clamp(this._semitone() * 1.5, this.band ? 8 : 10, b.tube);
     const star = this._starAmount(time);
 
-    // Harmonies under the lead.
-    const lines = [...vocals.lines].sort((a, c) => (a.id === "lead" ? 1 : 0) - (c.id === "lead" ? 1 : 0));
+    const lines = this._lines;
     this._drawBack(time, star);
     for (const line of lines) this._drawRibbon(line, time);
     this._drawMarked(time);
@@ -455,29 +495,15 @@ export class VocalsRenderer {
     const b = this.box;
     ctx.save();
     ctx.globalCompositeOperation = "destination-out";
-    const past = ctx.createLinearGradient(0, 0, b.nowX, 0);
-    past.addColorStop(0, "rgba(0,0,0,0.95)");
-    past.addColorStop(0.35, "rgba(0,0,0,0.75)");
-    past.addColorStop(1, "rgba(0,0,0,0)");
+    const { past, future, edge, above, below, soft } = this._grads;
     ctx.fillStyle = past;
     ctx.fillRect(0, b.top - b.tube, b.nowX, b.laneH + b.tube * 2);
-    const edge = Math.min(80, b.W * 0.08);
-    const future = ctx.createLinearGradient(b.W - edge, 0, b.W, 0);
-    future.addColorStop(0, "rgba(0,0,0,0)");
-    future.addColorStop(1, "rgba(0,0,0,1)");
     ctx.fillStyle = future;
     ctx.fillRect(b.W - edge, b.top - b.tube, edge, b.laneH + b.tube * 2);
     // The bands soften at the lane's top and bottom (notes stay clear of
     // them).
-    const soft = b.pad * 1.2;
-    const above = ctx.createLinearGradient(0, b.top - b.pad * 0.5, 0, b.top - b.pad * 0.5 + soft);
-    above.addColorStop(0, "rgba(0,0,0,1)");
-    above.addColorStop(1, "rgba(0,0,0,0)");
     ctx.fillStyle = above;
     ctx.fillRect(0, b.top - b.pad * 0.5, b.W, soft);
-    const below = ctx.createLinearGradient(0, b.laneBottom + b.pad * 0.5 - soft, 0, b.laneBottom + b.pad * 0.5);
-    below.addColorStop(0, "rgba(0,0,0,0)");
-    below.addColorStop(1, "rgba(0,0,0,1)");
     ctx.fillStyle = below;
     ctx.fillRect(0, b.laneBottom + b.pad * 0.5 - soft, b.W, soft);
     ctx.restore();
@@ -566,11 +592,7 @@ export class VocalsRenderer {
     const ctx = this.ctx;
     const b = this.box;
     if (star > 0) {
-      const wash = ctx.createLinearGradient(0, b.top, 0, b.laneBottom);
-      wash.addColorStop(0, "rgba(150,225,255,0)");
-      wash.addColorStop(0.5, `rgba(150,225,255,${0.1 * star})`);
-      wash.addColorStop(1, "rgba(150,225,255,0)");
-      ctx.fillStyle = wash;
+      ctx.fillStyle = star === 1 ? this._grads.wash : this._wash(star);
       ctx.fillRect(0, b.top, b.W, b.laneH);
     }
     const times = this._beatTimes;
@@ -683,11 +705,7 @@ export class VocalsRenderer {
   _drawNowMark(time, lines) {
     const ctx = this.ctx;
     const b = this.box;
-    const grad = ctx.createLinearGradient(0, b.top - b.pad * 0.5, 0, b.laneBottom + b.pad * 0.5);
-    grad.addColorStop(0, "rgba(255,255,255,0)");
-    grad.addColorStop(0.5, "rgba(255,255,255,0.45)");
-    grad.addColorStop(1, "rgba(255,255,255,0)");
-    ctx.fillStyle = grad;
+    ctx.fillStyle = this._grads.now;
     ctx.fillRect(b.nowX - 1, b.top - b.pad * 0.5, 2, b.laneH + b.pad);
     for (const line of lines) {
       const lead = line.id === "lead";
