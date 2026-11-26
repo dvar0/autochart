@@ -2,7 +2,8 @@
 // slots all read this list, so a removed import or a generated take is the
 // same take everywhere.
 
-import { PART_INFO } from "../../../shared/partTracks.js";
+import { chartWithPhrasesOf, PART_INFO, phraseSourceDifficulty } from "../../../shared/partTracks.js";
+import { versionLeadInMs } from "../../../shared/projectFile.js";
 import { isGuitarTake, withImportedGuitarTakes } from "../../../shared/finalSlots.js";
 import { parseChart } from "../../lib/chart/parseChart.js";
 import { buildPlayablePartTrack } from "../../lib/chart/tempoMap.js";
@@ -151,6 +152,40 @@ export function listedPartTakes(imported, saved, part) {
     ...shown,
     ...generated.map((version, index) => generatedPartTake(version, part, String.fromCharCode(65 + (imported || []).length + index))),
   ];
+}
+
+// The tracks a part's takes in its final slots show: each with the star
+// power and solos (and a drums take's fills, rolls and swells) the final
+// chart gives it, those of the Expert slot's take, else the hardest filled
+// slot's (shared/partTracks.js). That take, and takes outside the final
+// chart, keep their own, so they aren't in the map. `leadInOf(take)`: the
+// lead-in a take's chart was made with.
+export function finalPhraseTracks(takes, slots, part, leadInOf = versionLeadInMs) {
+  const tracks = new Map();
+  if (part === "vocals") return tracks;
+  const sourceId = slots?.[phraseSourceDifficulty(slots)] || "";
+  const source = sourceId ? takes.find((take) => take.id === sourceId) : null;
+  if (!source?.chart?.text) return tracks;
+  const slotted = new Set(Object.values(slots).filter(Boolean));
+  const from = { text: source.chart.text, difficulty: source.difficulty, leadInMs: leadInOf(source) };
+  for (const take of takes) {
+    if (take.id === sourceId || !slotted.has(take.id) || !take.chart?.text) continue;
+    const text = chartWithPhrasesOf({ text: take.chart.text, difficulty: take.difficulty, leadInMs: leadInOf(take) }, from, part);
+    if (text === take.chart.text) continue;
+    try {
+      tracks.set(take.id, buildPlayablePartTrack(parseChart(text), part, take.difficulty));
+    } catch {
+      // The take keeps its own track.
+    }
+  }
+  return tracks;
+}
+
+// A drums or bass part's takes with those tracks. `importedLeadInMs`: the
+// imported chart's lead-in.
+export function withFinalPhrases(takes, slots, part, importedLeadInMs = 0) {
+  const tracks = finalPhraseTracks(takes, slots, part, (take) => (take.source === "imported-chart" ? importedLeadInMs : versionLeadInMs(take)));
+  return tracks.size ? takes.map((take) => (tracks.has(take.id) ? { ...take, track: tracks.get(take.id) } : take)) : takes;
 }
 
 // One part's visible takes, imported and generated, the list the deck shows.

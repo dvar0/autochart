@@ -38,6 +38,15 @@ function cloneRenderableNotes(track, starPhrases) {
   return notes;
 }
 
+// A track's phrases in short: a take's star power, solos or fills can change
+// while its notes don't (a part's final chart lends it the Expert slot's).
+function phrasesKey(list) {
+  if (!list?.length) return 0;
+  let sum = 0;
+  for (const phrase of list) sum += Number(phrase.start ?? phrase.tick) || 0;
+  return `${list.length}~${Math.round(sum * 1000)}`;
+}
+
 const isVocalChart = (chart) => chart?.track?.instrument === "vocals";
 
 // The state the engine's clock and notes come from: the first fret-board
@@ -275,7 +284,10 @@ function JoinedHighwayCompare(
             chart.id || index,
             chart.updatedAt || "",
             track?.notes?.length || 0,
-            track?.starPower?.length || 0,
+            phrasesKey(track?.starPower),
+            phrasesKey(track?.solos),
+            phrasesKey(track?.fills),
+            phrasesKey(track?.rolls),
             track?.song?.offset || 0,
             track?.song?.resolution || 0,
             chart.compareOffset || 0,

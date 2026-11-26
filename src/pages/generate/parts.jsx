@@ -18,6 +18,7 @@ import {
   importedVocalTakes,
   listedPartTakes,
   patchMeta,
+  withFinalPhrases,
 } from "./partTakes.js";
 
 // A part's mark, the same drawing the live board uses for its stem.
@@ -69,8 +70,9 @@ function takeFor(takes, slots, difficulty) {
 // One part's takes and slots. What the part holds is saved in the song
 // (project.songParts[part]): the model's takes, the final slots, and the
 // imported takes removed or renamed.
-// `imported`: the takes the imported song has for the part.
-function usePartTakes(project, part, imported) {
+// `imported`: the takes the imported song has for the part, from a chart
+// with `importedLeadInMs` of lead-in.
+function usePartTakes(project, part, imported, importedLeadInMs = 0) {
   const saved = project.songParts?.[part] || null;
   const [selectedId, setSelectedId] = useState("");
   const savedTakes = saved?.takes;
@@ -99,6 +101,12 @@ function usePartTakes(project, part, imported) {
     const next = { ...emptyFinalSlots(), ...(saved?.slots || importedSlots) };
     return Object.fromEntries(Object.entries(next).map(([key, id]) => [key, ids.has(id) ? id : ""]));
   }, [saved?.slots, importedSlots, takes]);
+  // What the stage and compare show: a take in the final chart with the
+  // final chart's star power, solos and fills.
+  const shownTakes = useMemo(
+    () => withFinalPhrases(takes, slots, part, importedLeadInMs),
+    [takes, slots, part, importedLeadInMs]
+  );
 
   // A take the part's model just made is the one on stage; a picked take
   // that's gone (another song, or removed) gives way to the newest one. Both
@@ -162,7 +170,7 @@ function usePartTakes(project, part, imported) {
 
   return {
     id: part,
-    takes,
+    takes: shownTakes,
     slots,
     selectedId,
     select: setSelectedId,
@@ -230,8 +238,9 @@ export default function useParts(project) {
   const importedBass = useMemo(() => importedPartTakes(importedChartText, "bass", importedDuration), [importedChartText]);
   const savedVocals = project.songParts?.vocals?.imported || null;
   const importedVocals = useMemo(() => importedVocalTakes(savedVocals, importedChartText), [savedVocals, importedChartText]);
-  const drums = usePartTakes(project, "drums", importedDrums);
-  const bass = usePartTakes(project, "bass", importedBass);
+  const importedLeadInMs = versionLeadInMs(importedSource);
+  const drums = usePartTakes(project, "drums", importedDrums, importedLeadInMs);
+  const bass = usePartTakes(project, "bass", importedBass, importedLeadInMs);
   const vocals = usePartTakes(project, "vocals", importedVocals);
   const byPart = { drums, bass, vocals };
   // The song's sections follow its guitar Expert slot's take (see

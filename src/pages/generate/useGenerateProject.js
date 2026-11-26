@@ -105,7 +105,7 @@ import {
 import { msg, t, tn } from "../../i18n/index.js";
 import { isGuitarTake, isImportedGuitarTake } from "../../../shared/finalSlots.js";
 import { exportsWithoutGuitar, hasVocalNotes } from "../../../shared/partTracks.js";
-import { openingPartFor } from "./partTakes.js";
+import { finalPhraseTracks, openingPartFor } from "./partTakes.js";
 import { separationLeadInName } from "./separationNames.js";
 import { renderStemWav } from "./stemRender.js";
 import { stemParts, stemRowsFor } from "./stemSets.js";
@@ -2286,8 +2286,15 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   };
 
 
+  // A guitar take in a final slot shows the final chart's star power and
+  // solos (the Expert slot's take's), as the export writes them.
+  const finalPhraseTrackById = useMemo(
+    () => finalPhraseTracks(versionOptions, cleanFinalSlots(finalSlots, versionOptions.filter(isGuitarTake)), "guitar"),
+    [versionOptions, finalSlots]
+  );
   const decoratedVersions = versionOptions.map((v, index) => ({
     ...v,
+    track: finalPhraseTrackById.get(v.id) || v.track,
     badge:
       v.source === "imported-chart"
         ? v.badge || "A"

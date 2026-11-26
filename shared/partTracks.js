@@ -259,6 +259,26 @@ export function withPhrasesOf(body, source, part) {
   return out;
 }
 
+/**
+ * A take's chart as its part's final chart plays it: its track with the
+ * phrases (withPhrasesOf) of `source`'s track, moved onto its timing as the
+ * export moves them. The take's text as it was when either track is missing.
+ *
+ * @param {{ text: string, difficulty: string, leadInMs: number }} take
+ * @param {{ text: string, difficulty: string, leadInMs: number }} source
+ * @param {"guitar"|"drums"|"bass"} part
+ * @returns {string}
+ */
+export function chartWithPhrasesOf(take, source, part) {
+  const lines = String(take.text || "").split(/\r?\n/);
+  const section = findSection(lines, partSectionName(part, take.difficulty));
+  const from = sectionBody(source.text, partSectionName(part, source.difficulty));
+  if (!section || !hasNotes(from)) return take.text;
+  const moved = retimeBody(from, chartTiming(source.text), chartTiming(take.text), take.leadInMs - source.leadInMs);
+  const body = withPhrasesOf(lines.slice(section.bodyStart, section.bodyEnd), moved, part);
+  return lines.slice(0, section.bodyStart).concat(body, lines.slice(section.bodyEnd)).join("\n");
+}
+
 // ---------- takes ----------
 
 // The imported chart a part's imported takes come from (as parts.jsx picks it).
