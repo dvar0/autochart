@@ -35,12 +35,16 @@ const PRESS_LIFT = 0.35;
 // Star gems turn slowly (one turn in 16 s, fivefold so it repeats every 72°).
 // The turn is painted as this many frames and crossfaded between them.
 const STAR_FRAMES = 12;
+// A star's top as painted (HighwayRenderer._drawStarGem): its height over
+// width, and how far above the gem's middle its centre sits, in radii.
+const STAR_FLAT = 0.44;
+const STAR_MIDDLE_Y = -0.1;
 // Rails: width as a fraction of the board's half width.
 const RAIL = 0.06;
 const MAX_BEATS = 32;
 const MAX_SOLOS = 4;
 const SHAPE_LAYOUT = [["aRect", 4], ["aParams", 4], ["aC0", 4], ["aC1", 4], ["aC2", 4], ["aExtra", 4]];
-const SPRITE_LAYOUT = [["aDst", 4], ["aUvA", 4], ["aUvB", 4], ["aAM", 4]];
+const SPRITE_LAYOUT = [["aDst", 4], ["aUv", 4], ["aAM", 4]];
 const FLAME_LAYOUT = [["aRect", 4], ["aColor", 4], ["aParams", 4]];
 const QUAD_ORDER = [0, 1, 2, 0, 2, 3];
 
@@ -591,35 +595,32 @@ void main() {
 const SPRITE_VS = `#version 300 es
 in vec2 aCorner;
 in vec4 aDst;
-in vec4 aUvA;
-in vec4 aUvB;
+in vec4 aUv;
 in vec4 aAM;
 uniform vec2 uSize;
-out vec2 vA;
-out vec2 vB;
-flat out vec2 vAM;
+out vec2 vUv;
+flat out float vAlpha;
 void main() {
-  // aAM.z turns the sprite about its middle (radians, clockwise on screen).
+  // aAM.y turns the sprite about its middle (radians, clockwise on screen).
+  // aAM.z, when set, is how flat the turn's plane is drawn (height over
+  // width): a star turns in the highway's plane, not the screen's.
   vec2 local = (aCorner - 0.5) * aDst.zw;
-  float c = cos(aAM.z), s = sin(aAM.z);
-  vec2 pos = aDst.xy + 0.5 * aDst.zw + vec2(c * local.x - s * local.y, s * local.x + c * local.y);
+  float c = cos(aAM.y), s = sin(aAM.y);
+  float k = aAM.z > 0.0 ? aAM.z : 1.0;
+  vec2 pos = aDst.xy + 0.5 * aDst.zw + vec2(c * local.x - s * local.y / k, k * s * local.x + c * local.y);
   gl_Position = vec4(pos.x / uSize.x * 2.0 - 1.0, 1.0 - pos.y / uSize.y * 2.0, 0.0, 1.0);
-  vA = mix(aUvA.xy, aUvA.zw, aCorner);
-  vB = mix(aUvB.xy, aUvB.zw, aCorner);
-  vAM = aAM.xy;
+  vUv = mix(aUv.xy, aUv.zw, aCorner);
+  vAlpha = aAM.x;
 }`;
 
 const SPRITE_FS = `#version 300 es
 precision highp float;
 uniform sampler2D uTex;
-in vec2 vA;
-in vec2 vB;
-flat in vec2 vAM;
+in vec2 vUv;
+flat in float vAlpha;
 out vec4 outColor;
 void main() {
-  vec4 c = texture(uTex, vA);
-  if (vAM.y > 0.0) c = mix(c, texture(uTex, vB), vAM.y);
-  outColor = c * vAM.x;
+  outColor = texture(uTex, vUv) * vAlpha;
 }`;
 
 const STRIP_VS = `#version 300 es
@@ -1075,7 +1076,7 @@ export class HighwayRendererGL extends HighwayCore {
       return { vao, buf };
     };
     this._shapeVao = instanced(this._shape, SHAPE_LAYOUT, 24);
-    this._spriteVao = instanced(this._sprite, SPRITE_LAYOUT, 16);
+    this._spriteVao = instanced(this._sprite, SPRITE_LAYOUT, 12);
     this._flameVao = instanced(this._flame, FLAME_LAYOUT, 12);
 
     this._boardVao = gl.createVertexArray();
@@ -1101,7 +1102,7 @@ export class HighwayRendererGL extends HighwayCore {
     gl.bindVertexArray(null);
 
     this._shapes = new FloatBatch(24);
-    this._sprites = new FloatBatch(16);
+    this._sprites = new FloatBatch(12);
     this._verts = new FloatBatch(12, 1024);
     this._flameBatch = new FloatBatch(12, 64);
     this._commands = [];
@@ -1245,7 +1246,7 @@ export class HighwayRendererGL extends HighwayCore {
   }
 
   // Places a sprite by its full (uncropped) rectangle.
-  _spriteAt(rec, x, y, w, h, alpha = 1, blend = "normal", recB = null, mix = 0, angle = 0) {
+  _spriteAt(rec, x, y, w, h, alpha = 1, blend = "normal", angle = 0, flat = 0) {
     if (!rec || rec.empty || alpha <= 0) return;
     const cmd = this._command("sprite", blend, rec.page);
     const i = this._sprites.next();
@@ -1255,9 +1256,7 @@ export class HighwayRendererGL extends HighwayCore {
     d[i + 2] = (rec.fx1 - rec.fx0) * w;
     d[i + 3] = (rec.fy1 - rec.fy0) * h;
     d[i + 4] = rec.u0; d[i + 5] = rec.v0; d[i + 6] = rec.u1; d[i + 7] = rec.v1;
-    const b = recB && !recB.empty && recB.page === rec.page ? recB : rec;
-    d[i + 8] = b.u0; d[i + 9] = b.v0; d[i + 10] = b.u1; d[i + 11] = b.v1;
-    d[i + 12] = alpha; d[i + 13] = b === rec ? 0 : mix; d[i + 14] = angle; d[i + 15] = 0;
+    d[i + 8] = alpha; d[i + 9] = angle; d[i + 10] = flat; d[i + 11] = 0;
     cmd.count++;
   }
 
@@ -1356,7 +1355,7 @@ export class HighwayRendererGL extends HighwayCore {
         gl.bindTexture(gl.TEXTURE_2D, this._atlas.pages[cmd.page].tex);
         gl.uniform1i(prog.u("uTex"), 0);
         gl.bindVertexArray(this._spriteVao.vao);
-        this._bindInstances(this._spriteVao.buf, this._sprite, SPRITE_LAYOUT, 16, cmd.first);
+        this._bindInstances(this._spriteVao.buf, this._sprite, SPRITE_LAYOUT, 12, cmd.first);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, cmd.count);
       } else if (cmd.type === "flame") {
         if (!cmd.count) continue;
@@ -1751,7 +1750,7 @@ export class HighwayRendererGL extends HighwayCore {
         const angle = this._archAngle(x);
         const base = this._buttonSprite(lane, "pad-base");
         const half = base.half;
-        this._spriteAt(base, x - half, y + dy - half, half * 2, half * 2, 1, "normal", null, 0, angle);
+        this._spriteAt(base, x - half, y + dy - half, half * 2, half * 2, 1, "normal", angle);
         this._pistons.push({ pad: true, x, lane, color, lit, glow, lift: hop, half, y: y + dy, r, tilt: 1 + rock * 0.02, angle });
         continue;
       }
@@ -1909,7 +1908,7 @@ export class HighwayRendererGL extends HighwayCore {
       if (k === 0 || k === this.laneCount) continue;
       const ribs = this._buttonSprite(0, "ribs");
       const hs = ribs.half;
-      this._spriteAt(ribs, x - hs, yy - hs, hs * 2, hs * 2, 1, "normal", null, 0, this._archAngle(x));
+      this._spriteAt(ribs, x - hs, yy - hs, hs * 2, hs * 2, 1, "normal", this._archAngle(x));
     }
     // The kick caps sit just outside the rails, where the rails end: each
     // leans with its rail, its top level with the pads, and rests on a round
@@ -1994,9 +1993,9 @@ export class HighwayRendererGL extends HighwayCore {
       const top = this._buttonSprite(lane, pad ? (lit ? "pad-top-lit" : "pad-top") : lit ? "top-lit" : "top");
       // A rocking pad tilts toward or away from the player: taller or flatter.
       const h = half * tilt;
-      this._spriteAt(top, x - half, y - rise - h, half * 2, h * 2, 1, "normal", null, 0, angle);
+      this._spriteAt(top, x - half, y - rise - h, half * 2, h * 2, 1, "normal", angle);
       if (lit && glow > 0) {
-        this._spriteAt(this._buttonSprite(lane, pad ? "pad-glow" : "glow"), x - half, y - rise - h, half * 2, h * 2, Math.min(1, glow), "normal", null, 0, angle);
+        this._spriteAt(this._buttonSprite(lane, pad ? "pad-glow" : "glow"), x - half, y - rise - h, half * 2, h * 2, Math.min(1, glow), "normal", angle);
       }
     }
   }
@@ -2074,12 +2073,23 @@ export class HighwayRendererGL extends HighwayCore {
     if (!(r > 0)) return;
     const drum = kind === "tom" || kind === "cymbal";
     if (star && !drum) {
+      // The nearest painted turn, turned the rest of the way (a few degrees)
+      // in the highway's plane about the star's middle. Fading between two
+      // turns instead shows both stars at once.
       const pos = (this._starAngle(songTime) / STAR_PERIOD) * STAR_FRAMES;
-      const f0 = Math.floor(pos) % STAR_FRAMES;
-      const f1 = (f0 + 1) % STAR_FRAMES;
-      const a = this._gemSprite(color, kind, true, f0);
-      const b = this._gemSprite(color, kind, true, f1);
-      this._spriteAt(a, x - r * 2, y - r * 2, r * 4, r * 4, alpha, "normal", b, pos - Math.floor(pos));
+      const n = Math.round(pos);
+      const rec = this._gemSprite(color, kind, true, n % STAR_FRAMES);
+      if (rec.empty) return;
+      const turn = ((pos - n) * STAR_PERIOD) / STAR_FRAMES;
+      const c = Math.cos(turn);
+      const s = Math.sin(turn);
+      // The turn about the star's middle, moved to the sprite's: the sprite
+      // is cropped to what's painted, so its middle sits elsewhere.
+      const dx = ((rec.fx0 + rec.fx1) / 2 - 0.5) * r * 4;
+      const dy = ((rec.fy0 + rec.fy1) / 2 - 0.5) * r * 4 - STAR_MIDDLE_Y * r;
+      const mx = c * dx - (s / STAR_FLAT) * dy - dx;
+      const my = STAR_FLAT * s * dx + c * dy - dy;
+      this._spriteAt(rec, x - r * 2 + mx, y - r * 2 + my, r * 4, r * 4, alpha, "normal", turn, STAR_FLAT);
       return;
     }
     this._spriteAt(this._gemSprite(color, kind, !!star, 0, dynamic), x - r * 2, y - r * 2, r * 4, r * 4, alpha);
