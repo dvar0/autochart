@@ -10,7 +10,7 @@ Autochart is local-first. Your songs, charts and projects never leave your devic
 
 ## Network access
 
-Network access is limited to downloading the chart generation package files named by Autochart's shipped, pinned catalog from the package source configured by the user or release configuration, and to checking for app updates. The catalog itself ships with Autochart; setup does not fetch or trust a remote catalog. Autochart does not upload songs, project files, charts, media, diagnostics, or identifiers. After the package is installed, generation runs against local model/runtime files.
+Network access is limited to downloading the chart generation package files named by Autochart's shipped, pinned catalog from the package source configured by the user or release configuration, to checking for app updates, and to looking up lyrics when you ask for them. The catalog itself ships with Autochart; setup does not fetch or trust a remote catalog. Autochart does not upload songs, project files, charts, media, diagnostics, or identifiers. After the package is installed, generation runs against local model/runtime files.
 
 The default package source is the public Autochart model repository on Hugging
 Face, pinned to a fixed commit. Downloads do not require a Hugging Face account
@@ -29,6 +29,14 @@ estimate how many copies are opened each day. Turn it off with **Check for
 updates** in Settings; the update sheet's **Check now** still checks when you
 ask. An update only downloads when you choose **Download update**, and its file
 must match the signed checksum before it can install.
+
+**Find lyrics** in the vocals tab looks the song up on LRCLIB (lrclib.net), a
+free lyrics database. It sends the song's title, artist and length (its file
+name when it has no title), and the words you type in its search box, and
+nothing else. It only does so when
+you open Find lyrics; nothing is looked up on its own. Like any website,
+LRCLIB receives the connection's IP address and the requested URLs. The
+browser version does the same.
 
 A release may bundle the package instead of downloading it; that does not add a new service or data collection path.
 
