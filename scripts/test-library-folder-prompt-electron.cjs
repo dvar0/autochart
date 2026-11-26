@@ -65,7 +65,7 @@ async function main() {
       const out = path.join(settings.cloneHeroLibraryFolder, "Folder prompt fixture");
       return { path: out, message: `Saved Autochart copy to Clone Hero / YARG library: ${out}` };
     });
-    ipcMain.handle("library:listSongs", () => library.listSongs(context));
+    ipcMain.handle("library:listSongs", () => library.listSongSummaries(context));
     ipcMain.handle("library:getSong", (_event, id) => library.getSong(context, id));
     ipcMain.handle("library:saveSong", (_event, payload) => library.saveSong(context, payload));
     ipcMain.handle("library:patchSong", (_event, payload) => library.patchSong(context, payload));

@@ -65,6 +65,8 @@ function normalizeVersion(raw, fallback = {}) {
   if (!chartText && raw?.chart?.hasText) {
     version.chart.hasText = true;
     if (raw.chart.timingKey) version.chart.timingKey = raw.chart.timingKey;
+    // An imported chart's, in place of its text (shared/finalSlots.js).
+    if (Array.isArray(raw.chart.guitarDifficulties)) version.chart.guitarDifficulties = raw.chart.guitarDifficulties;
   }
   if (provenance) version.provenance = provenance;
   if (raw?.metrics || fallback.metrics) {
@@ -313,6 +315,10 @@ export function migrateRecord(raw) {
     // The tracks of the song's notes.mid the app doesn't open, kept as they
     // came for the export (shared/vocalsExport.js keptMidiTracks).
     ...(raw.otherTracks ? { otherTracks: raw.otherTracks } : {}),
+    // A Library listing's stand-ins for the parts and stems (shared/librarySummary.js).
+    ...(raw.partSummary ? { partSummary: raw.partSummary } : {}),
+    ...(Array.isArray(raw.separatedStemSets) ? { separatedStemSets: raw.separatedStemSets } : {}),
+    ...(raw.coverUrl ? { coverUrl: raw.coverUrl } : {}),
   };
 
   if (raw.audio || raw.albumArt || raw.background) {

@@ -49,6 +49,18 @@ export function difficultySectionsWithNotes(chartText = "") {
   return found;
 }
 
+/**
+ * The guitar difficulties a version's chart ships: read from its text, or,
+ * in a Library listing (which leaves the text out), from `guitarDifficulties`.
+ *
+ * @param {{text?: string, guitarDifficulties?: string[]}} chart
+ * @returns {string[]}
+ */
+export function chartGuitarDifficulties(chart) {
+  if (chart?.text) return difficultySectionsWithNotes(chart.text);
+  return Array.isArray(chart?.guitarDifficulties) ? [...chart.guitarDifficulties] : [];
+}
+
 // An imported chart's guitar difficulties are takes of their own, one per
 // difficulty that has notes, as its drums and bass are
 // (src/pages/generate/partTakes.js). They aren't saved: the song keeps the
@@ -66,7 +78,7 @@ export function isImportedGuitarTake(version) {
 }
 
 const isImportedChart = (version) =>
-  Boolean(version) && version.id !== "final_chart" && version.source === "imported-chart" && Boolean(version.chart?.text) && !isImportedGuitarTake(version);
+  Boolean(version) && version.id !== "final_chart" && version.source === "imported-chart" && Boolean(version.chart?.text || version.chart?.hasText) && !isImportedGuitarTake(version);
 
 /**
  * `versions` with the imported chart's guitar takes after it (Easy first, so
@@ -86,7 +98,7 @@ export function withImportedGuitarTakes(versions = []) {
     if (isImportedGuitarTake(version) && version.importedFrom === chart.id) continue;
     out.push(version);
     if (version !== chart) continue;
-    const charted = difficultySectionsWithNotes(chart.chart.text);
+    const charted = chartGuitarDifficulties(chart.chart);
     charted.forEach((difficulty, index) => {
       const { noteCount, ...meta } = chart.meta || {};
       out.push({
@@ -120,7 +132,7 @@ export function importedGuitarSlots(slots = {}, versions = []) {
     if (isImportedGuitarTake(version)) {
       if (!charted.has(version.importedFrom)) charted.set(version.importedFrom, []);
       charted.get(version.importedFrom).push(version.settings?.difficulty);
-    } else if (isImportedChart(version)) charted.set(version.id, difficultySectionsWithNotes(version.chart.text));
+    } else if (isImportedChart(version)) charted.set(version.id, chartGuitarDifficulties(version.chart));
   }
   const next = { ...(slots || {}) };
   for (const [difficulty, id] of Object.entries(next)) {
@@ -159,5 +171,5 @@ export function importedFinalSlotSeed(versions = [], order = FINAL_SLOT_SEED_ORD
 export function isGuitarTake(version) {
   if (!version || version.id === "final_chart") return false;
   if (version.source !== "imported-chart") return Boolean(version.chart?.text || version.chart?.hasText);
-  return isImportedGuitarTake(version) && difficultySectionsWithNotes(version.chart?.text || "").includes(version.settings?.difficulty);
+  return isImportedGuitarTake(version) && chartGuitarDifficulties(version.chart).includes(version.settings?.difficulty);
 }

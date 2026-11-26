@@ -212,6 +212,57 @@ const { persistGeneratedTake } = require("../electron/generatedTake.cjs");
       const same = migrateRecord({ ...listed, versions: listed.versions.map((version) => ({ ...version, chart: { ...version.chart, timingKey: "k" } })) });
       assert.equal(finalValidationMessage(buildFinalSlotVersions(finalSlotsFromRecord(same, same.versions), same.versions)), "");
     }
+    // The Library's listing leaves the charts, parts and stems out; what it shows must match the full project.
+    {
+      const { migrateRecord } = await import("../src/services/songSchema.js");
+      const { finalSlotsFromRecord, buildFinalSlotVersions, finalValidationMessage } = await import("../src/services/finalChart.js");
+      const { isGuitarTake, withImportedGuitarTakes } = await import("../shared/finalSlots.js");
+      const { exportsWithoutGuitar, partFinalSlots, partTakeCount } = await import("../shared/partTracks.js");
+      const { separatedStemSets } = await import("../shared/librarySummary.js");
+      const { takeTitle } = await import("../src/pages/generate/takeNames.js");
+      await library.saveSong(context, { record: { id: "stems", source: "generated", meta: {}, settings: {}, chart: { text: "" },
+        versions: [{ id: "g", source: "generated", chart: { text: expert }, settings: { difficulty: "expert" } }],
+        sourceArtifacts: { demucs: { items: [
+          { id: "htdemucs", stems: { vocals: { path: "/x/vocals.ogg" } }, stemSets: { htdemucs_6s: {} } },
+          { id: "padded", sourceVariantKey: "lead-in:2000", stemSets: { other: {} } },
+        ] } },
+      } });
+      const view = (record) => {
+        const versions = record.versions.filter((version) => version.id !== "final_chart");
+        const slots = finalSlotsFromRecord(record, withImportedGuitarTakes(versions));
+        const slotVersions = buildFinalSlotVersions(slots, versions);
+        return {
+          takes: withImportedGuitarTakes(record.versions).filter(isGuitarTake).length + partTakeCount(record),
+          parts: partFinalSlots(record),
+          withoutGuitar: exportsWithoutGuitar(record),
+          slots,
+          slotIds: Object.fromEntries(Object.entries(slotVersions).map(([difficulty, version]) => [difficulty, version?.id || ""])),
+          issue: finalValidationMessage(slotVersions),
+          stems: separatedStemSets(record),
+          titles: withImportedGuitarTakes(versions).map((version) => takeTitle(version)),
+          variants: versions.map((version) => [version.meta.sourceVariantKey, version.meta.leadInSilenceMs, version.meta.noteCount]),
+        };
+      };
+      const listing = await library.listSongSummaries(context);
+      assert(listing.length >= 8, "the listing has every project");
+      for (const summary of listing) {
+        assert(!summary.parts && !summary.sourceArtifacts, `${summary.id}: the listing leaves parts and stems out`);
+        assert(summary.versions.every((version) => !version.chart?.text), `${summary.id}: the listing leaves the charts out`);
+        // Listings, as before, read song.json alone, not the chart file beside it.
+        const { text, ...chart } = (await library.getSong(context, summary.id)).chart || {};
+        const full = migrateRecord({ ...(await library.getSong(context, summary.id)), chart });
+        assert.deepEqual(view(migrateRecord(summary)), view(full), `${summary.id}: the listing reads as the project`);
+      }
+      assert.deepEqual(separatedStemSets(migrateRecord(listing.find((record) => record.id === "stems"))), ["htdemucs_6s", "htdemucs"]);
+      await assert.rejects(library.saveSong(context, { record: migrateRecord(listing.find((record) => record.id === "parts")) }), /listing/);
+      // Kept while song.json is unchanged, read again once it's saved.
+      assert.deepEqual(await library.listSongSummaries(context), listing);
+      await library.patchSong(context, { record: { id: "stems", meta: { title: "Renamed" } } });
+      assert.equal((await library.listSongSummaries(context)).find((record) => record.id === "stems").meta.title, "Renamed");
+      const art = await library.listSongSummaries(context, { coverUrl: (id, name, revision) => `${id}/${name}/${revision}` });
+      assert(art.every((record) => !record.coverUrl), "no album art, no cover URL");
+    }
+
     console.log("imported final chart: native timing, difficulty sections, saved slots, and legacy records passed");
   } finally {
     await fs.rm(root, { recursive: true, force: true });

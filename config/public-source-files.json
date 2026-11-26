@@ -263,6 +263,7 @@
     "shared/finalSlots.js",
     "shared/generatedVersion.js",
     "shared/jaLyrics.js",
+    "shared/librarySummary.js",
     "shared/partTracks.js",
     "shared/projectFile.js",
     "shared/sng.js",

@@ -27,6 +27,7 @@ import { generatorDifficultyIds, generatorStemSetId, readsStems, sourceChartPayl
 import { hasElectronEngine, isWebApp } from "./runtimeBridge.js";
 import { getSongRecord, getStoredAssetSource, readSongAudioSeconds } from "./songLibrary.js";
 import { DEFAULT_DEMUCS_ID } from "./songSchema.js";
+import { separatedStemSets } from "../../shared/librarySummary.js";
 import { msg, t, tn } from "../i18n/index.js";
 
 // The desktop Library's queue: songs charted one job at a time, each start to
@@ -201,17 +202,6 @@ function newItem({ songId, title, artist, durationSec, separated }) {
     saved: false,
     saveError: "",
   };
-}
-
-// The stem sets a project already has for its unpadded audio.
-function separatedStemSets(record) {
-  const stemSets = new Set();
-  for (const artifact of record?.sourceArtifacts?.demucs?.items || []) {
-    if (artifact.sourceVariantKey !== "lead-in:0") continue;
-    for (const id of Object.keys(artifact.stemSets || {})) stemSets.add(id);
-    if (artifact.cache?.workspace || Object.values(artifact.stems || {}).some((stem) => stem?.path)) stemSets.add("htdemucs");
-  }
-  return [...stemSets];
 }
 
 function itemFromRecord(record) {

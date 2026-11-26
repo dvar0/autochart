@@ -137,6 +137,7 @@
       "shared/projectFile.js",
       "shared/chartDelay.js",
       "shared/timingSignature.js",
+      "shared/librarySummary.js",
       "shared/partTracks.js",
       "shared/songIni.js",
       "shared/jaLyrics.js",

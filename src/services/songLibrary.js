@@ -363,6 +363,8 @@ export function revokeCoverUrl(id) {
 
 async function resolveCoverUrl(rec) {
   if (hasElectronLibrary() && rec.assets?.albumArt) {
+    // A Library listing comes with it.
+    if (rec.coverUrl) return rec.coverUrl;
     const key = assetCacheKey(rec, "cover", rec.assets.albumArt);
     if (assetUrlCache.has(key)) return assetUrlCache.get(key);
     const url = await getElectronAssetUrl(rec.id, rec.assets.albumArt);
@@ -378,8 +380,8 @@ async function resolveCoverUrl(rec) {
 // One formatter for every card; building one per call is slow for a big library.
 const ADDED_DATE = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
 
-export async function recordToCard(rec) {
-  const r = migrateRecord(rec);
+// `rec` is a migrated record, as getAllSongRecords gives them.
+export async function recordToCard(r) {
   const m = r.meta || {};
   const s = r.settings || {};
   return {

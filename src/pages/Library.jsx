@@ -235,7 +235,9 @@ function DetailPanel({
   theme,
 }) {
   const { tint } = useCoverAccent(song, theme);
-  const summary = buildProjectSummary(record);
+  const language = useLanguage();
+  // The page re-renders on every queue tick; the summary only changes with the record.
+  const summary = useMemo(() => buildProjectSummary(record), [record, language]);
   const actionDisabled = Boolean(actionBusy) || !summary.canExportFinal;
 
   return (

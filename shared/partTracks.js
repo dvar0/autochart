@@ -438,6 +438,11 @@ function vocalsInfo(record) {
  * @returns {Record<string, Record<string, boolean>>}
  */
 export function partFinalSlots(record) {
+  // A Library listing carries these instead of the parts (shared/librarySummary.js).
+  if (record?.partSummary) {
+    return Object.fromEntries(Object.entries(record.partSummary.finalSlots)
+      .map(([part, filled]) => [part, Object.fromEntries(DIFFICULTIES.map((difficulty) => [difficulty, filled.includes(difficulty)]))]));
+  }
   const imported = importedSource(record);
   const result = {};
   for (const part of EXPORTED_PARTS) {
@@ -456,6 +461,7 @@ export function partFinalSlots(record) {
  * @returns {number}
  */
 export function partTakeCount(record) {
+  if (record?.partSummary) return record.partSummary.takeCount;
   const imported = importedSource(record);
   let count = 0;
   for (const part of PART_IDS) {
@@ -485,6 +491,7 @@ export function partTakeCount(record) {
  */
 export function exportsWithoutGuitar(record) {
   if (!record) return false;
+  if (record.partSummary) return record.partSummary.exportsWithoutGuitar;
   const imported = importedSource(record);
   for (const part of EXPORTED_PARTS) {
     const slots = partSlots(record, part, imported);

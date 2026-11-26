@@ -499,10 +499,20 @@ function patchSong(context, payload) {
 async function saveSongUnlocked(context, payload, options = {}) {
   const record = payload?.record;
   if (!record?.id) throw new Error("Song record must include an id.");
-  // A library listing leaves the takes' charts out; saving one would drop them.
-  if (Array.isArray(record.versions) && record.versions.some((v) => v?.chart?.hasText && !v.chart.text)) {
+  // A library listing leaves the takes' charts and the parts out; saving one would drop them.
+  if (record.partSummary || (Array.isArray(record.versions) && record.versions.some((v) => v?.chart?.hasText && !v.chart.text))) {
     throw new Error("Cannot save a project listing; read the project in full first.");
   }
+  forgetSummary(record.id);
+  try {
+    return await writeSong(context, payload, options);
+  } finally {
+    forgetSummary(record.id);
+  }
+}
+
+async function writeSong(context, payload, options = {}) {
+  const record = payload.record;
   const id = safeSongId(record.id);
   const root = await canonicalProjectRoot(context, { create: true });
   const rootStat = await fs.lstat(root);
@@ -821,33 +831,63 @@ async function listSongs(context) {
   return records.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 }
 
-// The library page's listing: every project without its takes' chart text
-// and generation provenance, which are nearly all of a manifest's size and
-// would otherwise cross IPC on every visit. Projects are read in full when
-// opened, exported or saved.
-async function listSongSummaries(context) {
-  const { chartTimingKey } = await import("../shared/timingSignature.js");
-  return (await listSongs(context)).map((record) => ({
-    ...record,
-    versions: Array.isArray(record.versions)
-      ? record.versions.map((version) => versionSummary(version, chartTimingKey))
-      : record.versions,
-  }));
+// The library page's listing: every project without its takes' charts, its
+// parts' takes and its stems' details (shared/librarySummary.js), which are
+// nearly all of a manifest's size and would otherwise cross IPC on every
+// visit. Projects are read in full when opened, exported or saved.
+// Listings are kept by project folder while its song.json is unchanged.
+const summaryCache = new Map();
+
+function forgetSummary(id) {
+  let name;
+  try {
+    name = safeSongId(id);
+  } catch {
+    return;
+  }
+  for (const key of summaryCache.keys()) if (path.basename(key) === name) summaryCache.delete(key);
 }
 
-function versionSummary({ chart, provenance, ...version }, chartTimingKey) {
-  // An imported chart keeps its text: the Library reads which difficulties it
-  // ships to fill the final chart (shared/finalSlots.js importedFinalSlotSeed).
-  if (version.source === "imported-chart") {
-    return { ...version, chart, ...(provenance?.sourceTransform ? { provenance: { sourceTransform: provenance.sourceTransform } } : {}) };
+// `coverUrl(id, fileName, revision)` gives each listing its album art's URL.
+async function listSongSummaries(context, { coverUrl = null } = {}) {
+  const { chartTimingKey } = await import("../shared/timingSignature.js");
+  const { librarySummary } = await import("../shared/librarySummary.js");
+  const root = await canonicalProjectRoot(context, { create: true });
+  const entries = await fs.readdir(root, { withFileTypes: true });
+  const seen = new Set();
+  const results = await Promise.all(entries
+    .filter((ent) => ent.isDirectory() && SAFE_ID_RE.test(ent.name))
+    .map(async (ent) => {
+      try {
+        const dir = await canonicalProjectDir(context, ent.name);
+        seen.add(dir);
+        const stat = await fs.lstat(path.join(dir, MANIFEST_NAME));
+        const cached = summaryCache.get(dir);
+        if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size && cached.ino === stat.ino) return cached;
+        const manifest = await readManifest(dir);
+        let cover = null;
+        if (manifest.assets?.albumArt) {
+          try {
+            const art = await mediaAssetIn(dir, manifest, manifest.assets.albumArt, "albumArt");
+            cover = { name: art.name, revision: `${art.size}-${art.lastModified}` };
+          } catch {
+            /* the Library asks for it on its own */
+          }
+        }
+        const entry = { mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino, summary: librarySummary(manifest, chartTimingKey), cover };
+        summaryCache.set(dir, entry);
+        return entry;
+      } catch {
+        return null; /* skip corrupt or unsafe project folders */
+      }
+    }));
+  for (const key of summaryCache.keys()) {
+    if (path.dirname(key) === root && !seen.has(key)) summaryCache.delete(key);
   }
-  const { text, ...chartRest } = chart || {};
-  return {
-    ...version,
-    // The timing key lets the Library tell when takes can't share a final chart.
-    chart: { ...chartRest, hasText: Boolean(text), timingKey: chartTimingKey(text || "") },
-    ...(provenance?.sourceTransform ? { provenance: { sourceTransform: provenance.sourceTransform } } : {}),
-  };
+  return results
+    .filter(Boolean)
+    .map(({ summary, cover }) => (cover && coverUrl ? { ...summary, coverUrl: coverUrl(summary.id, cover.name, cover.revision) } : summary))
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 }
 
 function getSong(context, id) {
@@ -907,9 +947,12 @@ async function getAssetSource(context, id, fileName) {
 }
 
 async function getMediaAssetSource(context, id, fileName, expectedRole = "") {
-  const name = strictFileName(fileName, "project media asset");
   const projectDir = await canonicalProjectDir(context, id);
-  const manifest = await readManifest(projectDir);
+  return mediaAssetIn(projectDir, await readManifest(projectDir), fileName, expectedRole);
+}
+
+async function mediaAssetIn(projectDir, manifest, fileName, expectedRole = "") {
+  const name = strictFileName(fileName, "project media asset");
   const declared = [
     manifest.assets?.audio
       ? { name: manifest.assets.audio, role: "audio" }
@@ -1547,6 +1590,7 @@ module.exports = {
   saveSong,
   listSongs,
   listSongSummaries,
+  forgetSummary,
   getSong,
   getProjectDeletionDetails,
   assetUrl,

@@ -700,7 +700,7 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle("library:listSongs", async () => {
-    return libraryStore.listSongSummaries(await libraryContext());
+    return libraryStore.listSongSummaries(await libraryContext(), { coverUrl: mediaAssetUrl });
   });
 
   ipcMain.handle("library:patchSong", async (event, payload) => {
@@ -729,6 +729,7 @@ function registerIpcHandlers() {
       throw new Error("The confirmed project details no longer match the project being deleted.");
     }
     await shell.trashItem(details.path);
+    libraryStore.forgetSummary(payload.id);
     return { ok: true, path: details.path, disposition: "trash" };
   });
 

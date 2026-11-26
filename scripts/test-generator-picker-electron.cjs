@@ -113,7 +113,7 @@ async function main() {
       assets: { audio: { name: "song.wav", mime: "audio/wav", data: await fs.readFile(path.join(ROOT, "fixtures/demo/autochart-demo-30s.wav")) } },
     });
     ipcMain.handle("settings:get", () => ({ setupComplete: true }));
-    ipcMain.handle("library:listSongs", () => library.listSongs(context));
+    ipcMain.handle("library:listSongs", () => library.listSongSummaries(context));
     ipcMain.handle("library:getSong", (_event, id) => library.getSong(context, id));
     ipcMain.handle("library:saveSong", (_event, payload) => library.saveSong(context, payload));
     ipcMain.handle("library:patchSong", (_event, payload) => library.patchSong(context, payload));
