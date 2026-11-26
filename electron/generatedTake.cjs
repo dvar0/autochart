@@ -18,11 +18,19 @@ function withSeparation(sourceArtifacts = {}, result, now) {
   } };
 }
 
+// The song's own length from a take: the audio the run heard, less the
+// lead-in it was given.
+function songLengthOf(take) {
+  const seconds = Number(take?.meta?.durationSec) || 0;
+  return seconds > 0 ? Math.max(0, seconds - (Number(take.meta.leadInSilenceMs) || 0) / 1000) : 0;
+}
+
 // Commit before replying to the renderer. A drum, bass or vocals take
 // (input.part "drums", "bass" or "vocals") goes in that part of the song
 // (record.parts[part]: takes and final slots), apart from the guitar takes. A
 // vocals take keeps its pitched notes (the run's report.vocals) and, as one
-// vocals chart serves every difficulty, fills the slots that are empty. A
+// vocals chart serves every difficulty, fills the slots that are empty (when
+// it has a note). A
 // navigation, reload, or lost IPC listener cannot turn a successfully
 // generated chart into an orphaned result.
 async function persistGeneratedTake(context, projectId, result, input = {}) {
@@ -32,7 +40,7 @@ async function persistGeneratedTake(context, projectId, result, input = {}) {
   }
   const { buildGeneratedVersion } = await import("../shared/generatedVersion.js");
   const { importedFinalSlotSeed, importedGuitarSlots } = await import("../shared/finalSlots.js");
-  const { PART_INFO, partSlotIds } = await import("../shared/partTracks.js");
+  const { PART_INFO, hasVocalNotes, partSlotIds } = await import("../shared/partTracks.js");
   let savedVersion;
   if (PART_INFO[input.part]?.ownTakes) {
     const partName = input.part;
@@ -59,7 +67,9 @@ async function persistGeneratedTake(context, projectId, result, input = {}) {
       const slots = PART_INFO[partName].exported
         ? partSlotIds(record, partName)
         : { easy: "", medium: "", hard: "", expert: "", ...(part.slots || {}) };
-      for (const slot of PART_INFO[partName].allSlots ? Object.keys(slots) : [difficulty]) {
+      // A vocals run that heard no singing keeps its take but fills no slot.
+      const fills = partName !== "vocals" || hasVocalNotes(savedVersion.vocals);
+      for (const slot of !fills ? [] : PART_INFO[partName].allSlots ? Object.keys(slots) : [difficulty]) {
         slots[slot] = (input.replaceFinal ? "" : slots[slot]) || savedVersion.id;
       }
       const now = Date.now();
@@ -67,6 +77,7 @@ async function persistGeneratedTake(context, projectId, result, input = {}) {
         ...record, updatedAt: now, status: record.status === "generating" ? "charted" : record.status,
         sourceArtifacts: withSeparation(record.sourceArtifacts, result, now),
         parts: { ...(record.parts || {}), [partName]: { ...part, takes: [...takes, savedVersion], slots } },
+        ...(!record.meta?.durationSec && songLengthOf(savedVersion) ? { meta: { ...record.meta, durationSec: songLengthOf(savedVersion) } } : {}),
         // The song's own sections, from the run's sections pass.
         ...(!record.sections && Array.isArray(result.songSections?.list) ? { sections: songSectionsOf(result.songSections) } : {}),
       } };
@@ -103,13 +114,14 @@ async function persistGeneratedTake(context, projectId, result, input = {}) {
       id: "arr_final", name: "Final Chart", kind: "difficulty-slots", createdAt: now,
       slots: { easy: "", medium: "", hard: "", expert: "" },
     };
-    // Seed difficulties the imported chart already ships (Expert-only songs are
-    // the norm) so the final chart keeps them next to the generated take.
-    // The renderer may have reloaded or navigated away by the time we commit.
-    const slots = importedFinalSlotSeed(versions);
-    for (const [slot, versionId] of Object.entries(importedGuitarSlots(final.slots || {}, versions))) {
-      if (versionId) slots[slot] = versionId;
-    }
+    // A song whose final chart was never set gets the difficulties the
+    // imported chart already ships (Expert-only songs are the norm), so the
+    // final chart keeps them next to the generated take. Once it is set, a
+    // slot the user emptied stays empty. The renderer may have reloaded or
+    // navigated away by the time we commit.
+    const slots = finalIndex < 0
+      ? importedFinalSlotSeed(versions)
+      : { easy: "", medium: "", hard: "", expert: "", ...importedGuitarSlots(final.slots || {}, versions) };
     // A take from the queue was asked for to be played, so it becomes the final
     // chart's; the take it replaces stays in the project. Otherwise what the
     // slot holds (an imported difficulty too) stays.
@@ -130,7 +142,9 @@ async function persistGeneratedTake(context, projectId, result, input = {}) {
       },
       ...(!record.chart?.text ? {
         chart: { text: result.chartText },
-        meta: { ...record.meta, noteCount: savedVersion.meta.noteCount, durationSec: savedVersion.meta.durationSec, availableDifficulties: [difficulty] },
+        meta: { ...record.meta, noteCount: savedVersion.meta.noteCount, durationSec: songLengthOf(savedVersion), availableDifficulties: [difficulty] },
+      } : !record.meta?.durationSec && songLengthOf(savedVersion) ? {
+        meta: { ...record.meta, durationSec: songLengthOf(savedVersion) },
       } : {}),
     } };
   });

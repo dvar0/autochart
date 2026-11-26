@@ -141,6 +141,55 @@ const { persistGeneratedTake } = require("../electron/generatedTake.cjs");
       assert.deepEqual(parts.drums.slots, { easy: drums.savedVersion.id, medium: "", hard: "drums_imported_hard", expert: "drums_imported_expert" });
       assert.deepEqual(parts.bass.slots, { easy: "", medium: "", hard: "bass_imported_hard", expert: bass.savedVersion.id }, "an empty Expert section leaves the slot to the new take");
     }
+    // Guitar slots the user emptied stay empty: a new guitar take fills only
+    // its own, and the final chart doesn't pick guitar again on its own.
+    {
+      const { finalSlotsFromRecord } = await import("../src/services/finalChart.js");
+      const twoDifficulties = `${expert}[HardSingle]\n{\n  0 = N 1 0\n}\n`;
+      const original = { id: "original", source: "imported-chart", chart: { text: twoDifficulties }, settings: { difficulty: "expert" } };
+      const emptied = { easy: "", medium: "", hard: "", expert: "" };
+      await library.saveSong(context, { record: { id: "emptied", source: "imported-chart", meta: {}, settings: {},
+        chart: { text: twoDifficulties }, versions: [original], arrangements: [{ id: "arr_final", slots: emptied }] } });
+      const easyTake = await persistGeneratedTake(context, "emptied", { status: "completed", jobId: "emptied_easy", chartText: easy }, { difficulty: "easy" });
+      const after = await library.getSong(context, "emptied");
+      assert.deepEqual(after.arrangements[0].slots, { ...emptied, easy: easyTake.savedVersion.id }, "a new take doesn't bring emptied imported difficulties back");
+      assert.deepEqual(finalSlotsFromRecord({ arrangements: [{ id: "arr_final", slots: emptied }] }, [original]), emptied, "emptied guitar slots stay empty");
+      assert.equal(finalSlotsFromRecord({}, [original]).expert, "guitar_imported_expert", "a song with no saved slots gets its imported difficulties");
+      assert.equal(finalSlotsFromRecord({ arrangements: [{ id: "arr_final", slots: { expert: "gone" } }] }, [original]).expert, "guitar_imported_expert",
+        "slots whose takes are all gone are picked again");
+    }
+    // A vocals run that hears nothing keeps its take out of the slots; one
+    // that hears singing fills them. A take's length is the audio the run heard.
+    {
+      await library.saveSong(context, { record: { id: "vocals", source: "audio", meta: {}, settings: {}, chart: { text: "" }, versions: [] } });
+      const lines = (notes) => [{ id: "lead", notes, phrases: notes.length ? [[0, 400]] : [], percussion: [], star: [] }];
+      const vocalsRun = (jobId, notes) => ({
+        status: "completed", jobId, chartText: expert,
+        report: { vocals: { format: 1, resolution: 192, offset: 0, sync: { bpms: [{ tick: 0, bpm: 120 }] }, lines: lines(notes) }, timing: { audioDuration: 42.5 } },
+      });
+      const silent = await persistGeneratedTake(context, "vocals", vocalsRun("vocals_silent", []), { difficulty: "expert", part: "vocals" });
+      let saved = await library.getSong(context, "vocals");
+      assert.equal(saved.parts.vocals.takes.length, 1, "the silent take is kept");
+      assert.deepEqual(saved.parts.vocals.slots, { easy: "", medium: "", hard: "", expert: "" }, "but fills no slot");
+      assert.equal(silent.savedVersion.meta.durationSec, 42.5, "a take's length comes from the run");
+      assert.equal(saved.meta.durationSec, 42.5, "and gives the song its length");
+      const sung = await persistGeneratedTake(context, "vocals", vocalsRun("vocals_sung", [[0, 96, 60, "la"]]), { difficulty: "expert", part: "vocals" });
+      saved = await library.getSong(context, "vocals");
+      assert.deepEqual(Object.values(saved.parts.vocals.slots), Array(4).fill(sung.savedVersion.id), "a take with notes fills every slot");
+    }
+    // The final chart lists each track's lines in tick order (some charts put
+    // solo markers before the notes, and YARG refuses those).
+    {
+      const { sortTrackLines } = require("../shared/chartWriter.js");
+      const unordered = expert.replace("[ExpertSingle]\n{\n", '[ExpertSingle]\n{\n  192 = E solo\n  384 = E soloend\n');
+      assert.notEqual(unordered, expert);
+      const imported = { id: "unordered", source: "imported-chart", chart: { text: unordered }, settings: { difficulty: "expert" } };
+      const { finalVersion } = buildFinalChartVersion({ versions: [imported], slots: { expert: "guitar_imported_expert" } });
+      const ticks = (text) => text.split("[ExpertSingle]")[1].split("}")[0].split("\n").map((line) => line.match(/^\s*(\d+)\s*=/)?.[1]).filter(Boolean).map(Number);
+      assert.ok(ticks(unordered).some((tick, k, all) => k && all[k - 1] > tick), "the fixture is out of order");
+      assert.deepEqual(ticks(finalVersion.chart.text), [...ticks(unordered)].sort((a, b) => a - b), "the final chart's track is in tick order");
+      assert.equal(sortTrackLines(expert), expert, "a chart in order is left as it is");
+    }
     // The Library's project list carries no chart text, but still sees that an
     // older-timing take can't share a final chart with a new one.
     {

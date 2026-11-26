@@ -1240,8 +1240,8 @@ export function joinNext(vocals, noteIndex) {
   return finish(vocals, ctx);
 }
 
-// A new note with no word yet, at `tick` and `pitch`, as long as `length`
-// or up to the next note. It fits between the notes around it (or nothing
+// A new note with no word yet, at `tick` and `pitch` (-1 for an unpitched
+// one), as long as `length` or up to the next note. It fits between the notes around it (or nothing
 // is added). Inside a line it joins it; just outside one it joins the nearer
 // line (within two bars); else it starts a line of its own. Returns the
 // vocals and the new note's index.
@@ -1257,9 +1257,12 @@ export function placeNote(vocals, tick, length, pitch) {
   const next = notes[index];
   const start = Math.max(Math.round(tick), prev ? prev[0] + prev[1] : 0);
   const room = next ? next[0] - start : Infinity;
-  const len = Math.min(Math.max(shortest, Math.round(length)), room);
-  if (len < shortest) return { vocals, index: -1 };
-  const value = Math.min(PITCH_MAX, Math.max(PITCH_MIN, Math.round(Number(pitch) || 60)));
+  // An unpitched note (pitch -1, a notes.chart's lyric) stays one: it may be
+  // as short as nothing, but not on another note's tick.
+  const unpitched = pitch != null && Number(pitch) < 0;
+  const len = Math.min(Math.max(unpitched ? 0 : shortest, Math.round(Number(length) || 0)), room);
+  if (unpitched ? !(room > 0) || (prev && start <= prev[0]) : len < shortest) return { vocals, index: -1 };
+  const value = unpitched ? -1 : Math.min(PITCH_MAX, Math.max(PITCH_MIN, Math.round(Number(pitch) || 60)));
   notes.splice(index, 0, [start, len, value, ""]);
   const marks = marksOf(ctx.line);
   const end = start + len;

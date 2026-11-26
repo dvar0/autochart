@@ -1202,7 +1202,6 @@ export default {
   "Bass can't be inpainted yet": "Ainda não dá para fazer inpaint de baixo",
   "Generate bass to preview it.": "Gere o baixo para ver.",
   "Bass · {take}": "Baixo · {take}",
-  "Drum and bass takes can only be saved in the desktop app.": "Takes de bateria e baixo só podem ser salvos no app para desktop.",
   "Generate drums to preview them.": "Gere a bateria para ver.",
   "Drums can't be inpainted yet": "Ainda não dá para fazer inpaint de bateria",
   "Make one on the Generate tab, or pick another difficulty.": "Faça um na aba Gerar ou escolha outra dificuldade.",
@@ -1505,4 +1504,8 @@ export default {
   "Cut this note in two at the playhead, or in the middle": "Dividir esta nota em duas no cursor de reprodução, ou no meio",
   "Delete the selected notes; their words move on (Del)": "Excluir as notas escolhidas; as palavras passam para as próximas (Del)",
   "Where clicks, drags and new notes land (Shift: finer)": "Onde caem os cliques, os arrastes e as notas novas (Shift: mais fino)",
+  "Drums, bass and vocals takes can only be saved in the desktop app.": "Takes de bateria, baixo e voz só podem ser salvos no app para desktop.",
+  "{file} couldn't be read, so only the chart was opened.": "Não foi possível ler {file}, então só o chart foi aberto.",
+  "{count} take was made with more lead-in than this export's audio holds and couldn't be brought back. Exports from this version keep every take.|{count} takes were made with more lead-in than this export's audio holds and couldn't be brought back. Exports from this version keep every take.": ["{count} take foi feito com mais silêncio inicial do que o áudio desta exportação tem e não pôde ser recuperado. Exportações desta versão mantêm todos os takes.", "{count} takes foram feitos com mais silêncio inicial do que o áudio desta exportação tem e não puderam ser recuperados. Exportações desta versão mantêm todos os takes."],
+  "{take} heard no singing, so it isn't in the final chart.": "{take} não ouviu nenhum canto, então não está no chart final.",
 };

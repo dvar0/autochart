@@ -228,8 +228,9 @@ function readRanges(events, kinds) {
       if (kinds[kind] && length > 0) ranges[kinds[kind]].push([event.tick, length]);
     } else if (event.type === "E") {
       const text = eventText(event.rest);
-      if (text === "solo") soloStart = event.tick;
-      else if (text === "soloend" && soloStart != null) {
+      const marker = text.toLowerCase();
+      if (marker === "solo") soloStart = event.tick;
+      else if ((marker === "soloend" || marker === "solo_end") && soloStart != null) {
         // A .chart solo holds the note on its end tick; a MIDI's stops before it.
         ranges.solo.push([soloStart, event.tick - soloStart + 1]);
         soloStart = null;
@@ -601,6 +602,15 @@ function chartEnd(chart) {
   return end;
 }
 
+// Where the vocals' last note or phrase ends, in the chart's ticks.
+function vocalsEnd(vocals) {
+  let end = 0;
+  for (const line of vocals?.lines || []) {
+    for (const [tick, length] of [...(line.notes || []), ...(line.phrases || [])]) end = Math.max(end, tick + Math.max(0, length || 0));
+  }
+  return end;
+}
+
 /**
  * The exported chart as a notes.mid.
  *
@@ -629,7 +639,7 @@ export function chartToMidi(chartText, { vocals = null, tracks: kept = [], beat 
   if (drums) tracks.push(drums);
   for (const track of vocalsTracks(vocals)) tracks.push(track);
   for (const { body } of kept) tracks.push({ encode: () => body });
-  if (beat) tracks.push(beatTrack(chart, resolution, Math.max(chartEnd(chart), ...kept.map(({ body }) => midiTrackEnd(body)))));
+  if (beat) tracks.push(beatTrack(chart, resolution, Math.max(chartEnd(chart), vocalsEnd(vocals), ...kept.map(({ body }) => midiTrackEnd(body)))));
   const offset = Number(chart.song.get("offset")) || 0;
   return { bytes: fileBytes(tracks, resolution), ini: { delay: Math.round(offset * 1000), sustainCutoff: SUSTAIN_CUTOFF } };
 }

@@ -240,9 +240,9 @@ export default function useParts(project) {
   // nothing.
   const finalTakes = FINAL_SLOT_ORDER.map((difficulty) => project.finalSlotVersions?.[difficulty] || null);
   const songSections = useMemo(
-    () => songSectionList({ slotVersions: project.finalSlotVersions, versions: project.candidateVersions, sections: project.importedSong?.sections }),
+    () => songSectionList({ slotVersions: project.finalSlotVersions, versions: project.candidateVersions, sections: project.songSections }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [...finalTakes.map((take) => take?.chart?.text || ""), ...finalTakes.map((take) => versionLeadInMs(take)), importedChartText, versionLeadInMs(importedSource), project.importedSong?.sections],
+    [...finalTakes.map((take) => take?.chart?.text || ""), ...finalTakes.map((take) => versionLeadInMs(take)), importedChartText, versionLeadInMs(importedSource), project.songSections],
   );
   const other = byPart[part] || null;
   // The song's saved lyrics for the vocals model (Generate on vocals).

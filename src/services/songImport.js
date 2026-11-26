@@ -13,7 +13,7 @@ import { chartTiming } from "../../shared/partTracks.js";
 import { readMidiVocals } from "../lib/chart/vocals.js";
 import { buildPlayableTrack } from "../lib/chart/tempoMap.js";
 import { DIFF } from "../data/difficultyMetadata.js";
-import { t } from "../i18n/index.js";
+import { t, tn } from "../i18n/index.js";
 import { isVideoMedia, readMediaFileMetadata } from "./mediaMetadata.js";
 import { buildSourceReplacementRecord } from "../pages/generate/sourceReplacement.js";
 import { seedSeparation } from "./generation.js";
@@ -200,7 +200,7 @@ export async function importSongFolder(fileList, { difficulty = "expert" } = {})
   // whose vocals are sung ships a notes.mid, and the project holds its chart.
   const projectFile = find((n) => n === PROJECT_FILE);
   const project = projectFile ? parseProjectFile(await projectFile.text()) : null;
-  if (projectFile && !project) warnings.push(`${PROJECT_FILE} couldn't be read, so only the chart was opened.`);
+  if (projectFile && !project) warnings.push(t("{file} couldn't be read, so only the chart was opened.", { file: PROJECT_FILE }));
   let restore = null;
   let chartText = chartFile ? withIniDelay(await fileText(chartFile), ini) : "";
   if (project) {
@@ -240,7 +240,11 @@ export async function importSongFolder(fileList, { difficulty = "expert" } = {})
   const partCount = chart
     ? Object.keys(chart.tracks).length + Object.keys(chart.drumTracks).length + Object.keys(chart.bassTracks).length
     : 0;
-  if (!chart || (!partCount && !vocals)) {
+  // A reopened export's drums, bass and vocals takes come back from its
+  // project (its final chart has only the timing when it has no guitar).
+  const restoredParts = Object.values(restore?.project.parts || {})
+    .some((part) => (Array.isArray(part?.takes) && part.takes.length > 0) || part?.imported?.lines?.length > 0);
+  if (!chart || (!partCount && !vocals && !restoredParts)) {
     throw new Error(midBytes && !chartFile
       ? t("The notes.mid in this folder has no notes Autochart can open.")
       : t("This song has no part Autochart can open."));
@@ -274,7 +278,11 @@ export async function importSongFolder(fileList, { difficulty = "expert" } = {})
       .map((f) => ({ stemSet: stemSetOfTablesFile(basename(f)), file: f }))
       .filter(({ stemSet }) => stemSet && project.tables?.[stemSet]);
     if (restore.dropped) {
-      warnings.push(`${restore.dropped} take${restore.dropped === 1 ? " was" : "s were"} made with more lead-in than this export's audio holds and couldn't be brought back. Exports from this version keep every take.`);
+      warnings.push(tn(
+        restore.dropped,
+        "{count} take was made with more lead-in than this export's audio holds and couldn't be brought back. Exports from this version keep every take.",
+        "{count} takes were made with more lead-in than this export's audio holds and couldn't be brought back. Exports from this version keep every take.",
+      ));
     }
   }
 

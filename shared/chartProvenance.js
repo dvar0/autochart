@@ -15,7 +15,7 @@ export function chartDifficulties(text = "") {
 }
 
 // Parts besides guitar an export marks one by one (autochart_generated_drums).
-const MARKED_PARTS = ["drums", "bass"];
+const MARKED_PARTS = ["drums", "bass", "vocals"];
 
 export function provenanceFromMetadata(metadata, text = "") {
   if (String(metadata.autochart_ai_generated).toLowerCase() !== "true") return null;
@@ -141,7 +141,7 @@ function hasHumanTracks(text, provenance, parts = {}) {
   return false;
 }
 
-// `parts`: what withPartTracks says about the drums and bass in the chart.
+// `parts`: what withPartTracks says about the drums, bass and vocals in the chart.
 export function exportChartMetadata(version, songMeta = {}, versions = [], parts = {}) {
   const text = version.chart?.text || "";
   const provenance = chartProvenance(version, versions);

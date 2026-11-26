@@ -2,7 +2,8 @@
 
 import { parseChart } from "../lib/chart/parseChart.js";
 import { buildPlayableTrack } from "../lib/chart/tempoMap.js";
-import { importedGuitarTakeId, withImportedGuitarTakes } from "../../shared/finalSlots.js";
+import { importedGuitarTakeId, isGuitarTake, withImportedGuitarTakes } from "../../shared/finalSlots.js";
+import { partTakeCount } from "../../shared/partTracks.js";
 import { coverArtSeed } from "../lib/coverArt/render.js";
 import {
   createSongFromImport,
@@ -389,7 +390,8 @@ export async function recordToCard(rec) {
     year: m.year || "",
     genre: m.genre || "",
     charter: m.charter || "Imported",
-    takes: (r.versions || []).length,
+    // Guitar takes (an imported chart's difficulties too) and the parts' takes.
+    takes: withImportedGuitarTakes(r.versions || []).filter(isGuitarTake).length + partTakeCount(r),
     added: ADDED_DATE.format(new Date(r.createdAt)),
     status: r.status || "charted",
     fav: Boolean(r.meta?.favorite),
@@ -554,6 +556,9 @@ export async function recordToImported(rec, { audioBuffer: providedAudioBuffer =
     arrangements: r.arrangements || [],
     sourceArtifacts: r.sourceArtifacts || {},
     parts: r.parts || {},
+    // The song's own sections (a model's sections pass), for songs whose
+    // guitar take names none.
+    sections: r.sections || null,
     activeVersionId: activeVersion?.id || null,
     audioBuffer,
     audioFile,

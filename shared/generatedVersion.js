@@ -38,9 +38,8 @@ export function buildGeneratedVersion(result, baseVersion, settings, index = 1, 
   const noteCount = options.noteCount ?? (part === "vocals"
     ? Number(report.event_count || 0)
     : countGeneratedNotes(chartText, difficulty, part || "guitar") || Number(report.event_count || result.metrics?.eventCount || 0));
-  const durationSec =
-    Number(report.package_validation?.audio_duration_seconds || result.metrics?.packageValidation?.audio_duration_seconds || 0) ||
-    baseVersion?.meta?.durationSec || 0;
+  // The length of the audio the run heard, its lead-in included.
+  const durationSec = Number(report.timing?.audioDuration) || baseVersion?.meta?.durationSec || 0;
   const effectiveGeneration = result.generation || result.provenance?.generation || settings.generation || null;
   const sourceSeparation = result.sourceSeparation || result.provenance?.sourceSeparation || settings.demucsSeparation || null;
   const sourceTransform = result.sourceTransform || result.provenance?.sourceTransform || settings.sourceTransform || null;

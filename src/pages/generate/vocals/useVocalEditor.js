@@ -493,10 +493,11 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
   const eachPicked = useCallback((op) => apply((d) => picked.reduce((acc, index) => op(acc, index), d)), [apply, picked]);
   // Notes taken out, last first so the indices hold. One picked note
   // gone leaves the pick on the note after it.
-  const removeNotes = useCallback((indices) => {
+  // withWords: the notes' words go with them (a cut), else they move on.
+  const removeNotes = useCallback((indices, { withWords = false } = {}) => {
     const list = [...new Set(indices)].filter((index) => notes[index]).sort((a, b) => b - a);
     if (!list.length) return false;
-    const ok = apply((d) => list.reduce((acc, index) => deleteNote(acc, index), d));
+    const ok = apply((d) => list.reduce((acc, index) => deleteNote(withWords ? setLyric(acc, index, "") : acc, index), d));
     if (!ok) return false;
     setTyping(null);
     if (list.length === 1 && selected === list[0] && notes.length > 1) setSelected(Math.min(list[0], notes.length - 2));
@@ -775,7 +776,8 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
       if (shortcut === "selectAll") pickMany(notes.map((_, index) => index));
       else if (shortcut === "copy") copyPicked();
       else if (shortcut === "cut") {
-        if (copyPicked()) removePicked();
+        // The cut words are on the clipboard, so they don't move on.
+        if (copyPicked()) removeNotes(picked, { withWords: true });
       } else if (shortcut === "paste") paste();
       else if (shortcut === "duplicate") duplicate();
       return;

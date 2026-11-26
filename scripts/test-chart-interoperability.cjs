@@ -309,6 +309,38 @@ const chartWriter = require("../shared/chartWriter.js");
     assert.match(mixedSlots, /\[ExpertKeyboard\]/, "and its other tracks");
   }
 
+  // A notes.mid export: a solo ended with any spelling the games read, and a
+  // BEAT track that runs to the end of the vocals too.
+  {
+    const { chartToMidi } = await import("../shared/chartMidi.js");
+    const { midiToChart } = await import("../src/lib/chart/midiChart.js");
+    const base = chartWriter.writeChartText([[0, 0, 0], [192, 1, 0], [384, 2, 0]], { syncLines: ["0 = B 120000"] }).text;
+    for (const end of ["soloend", "solo_end", "SoloEnd"]) {
+      const text = base.replace("[ExpertSingle]\n{\n", `[ExpertSingle]\n{\n  0 = E solo\n  384 = E ${end}\n`);
+      const back = midiToChart(chartToMidi(text).bytes).chartText;
+      assert.match(back, /^\s*0 = E solo\s*$/m, `a solo ended by ${end} is kept`);
+      assert.match(back, /^\s*384 = E soloend\s*$/m);
+    }
+    // The tracks of a MIDI file: { name, body }.
+    const midiTracks = (bytes) => {
+      const out = [];
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      for (let at = 14; at + 8 <= bytes.length;) {
+        const length = view.getUint32(at + 4);
+        const body = bytes.subarray(at + 8, at + 8 + length);
+        const name = body[1] === 0xff && body[2] === 0x03 ? new TextDecoder().decode(body.subarray(4, 4 + body[3])) : "";
+        out.push({ name, body });
+        at += 8 + length;
+      }
+      return out;
+    };
+    const { midiTrackEnd } = await import("../shared/chartMidi.js");
+    const vocals = { resolution: 192, lines: [{ id: "lead", notes: [[192, 96, 60, "la"], [7680, 192, 62, "lo"]], phrases: [[192, 7680]], star: [], percussion: [] }] };
+    const beat = midiTracks(chartToMidi(base, { vocals, beat: true }).bytes).find((track) => track.name === "BEAT");
+    assert.ok(beat, "a BEAT track is written");
+    assert.ok(midiTrackEnd(beat.body) >= 7680, "the BEAT track runs to the vocals' end");
+  }
+
   console.log("chart interoperability fixtures passed (raw metadata, no C-style escapes, back-to-back solos, star power, note types kept, kept parts)");
 })().catch((error) => {
   console.error(error.stack || error.message || error);

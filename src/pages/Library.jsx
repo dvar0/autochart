@@ -15,7 +15,7 @@ import { takeTitle } from "./generate/takeNames.js";
 import { PARTS } from "../data/modelFamilies.js";
 import { plainText } from "../lib/richText.js";
 import { isGuitarTake, withImportedGuitarTakes } from "../../shared/finalSlots.js";
-import { exportsWithoutGuitar, partFinalSlots } from "../../shared/partTracks.js";
+import { exportsWithoutGuitar, partFinalSlots, partTakeCount } from "../../shared/partTracks.js";
 import useCoverAccent from "../hooks/useCoverAccent.js";
 import useLibraryFolderGate, { isMissingLibraryFolderError } from "../hooks/useLibraryFolderGate.js";
 import {
@@ -101,7 +101,7 @@ function buildProjectSummary(record) {
     partSlots,
     finalAssignedCount,
     // An imported chart with no guitar difficulties is the song's chart, not a take.
-    totalTakes: PARTS.reduce((sum, part) => sum + (part.ownTakes ? record?.parts?.[part.id]?.takes?.length || 0 : 0), guitarTakes),
+    totalTakes: guitarTakes + partTakeCount(record),
     latestTakeDate: latestGenerated ? fmtProjectDate(versionDate(latestGenerated)) : "",
     // A song whose guitar difficulties hold nothing still exports when a part
     // (drums, bass, vocals) fills its slots.
@@ -558,7 +558,9 @@ export default function Library({
     setDropHot("");
     setImportError(null);
     setStatusMsg("");
-    readDrop(event.dataTransfer).then(({ folders, songs, directories, archives, file }) => {
+    readDrop(event.dataTransfer).then(({ folders, songs, directories, archives, file, skipped }) => {
+      // Archives that couldn't be opened are left out, and said so.
+      if (skipped.length) setStatusMsg(skipped.join(" "));
       if (folders.length || songs.length > 1 || (queueOpen && songs.length)) {
         if (bulkImportBusy()) setImportError(t("Songs are still importing. Drop more once they're in."));
         else {

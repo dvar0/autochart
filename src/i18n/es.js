@@ -1202,7 +1202,6 @@ export default {
   "Bass can't be inpainted yet": "Aún no se puede hacer inpaint de bajo",
   "Generate bass to preview it.": "Genera el bajo para verlo.",
   "Bass · {take}": "Bajo · {take}",
-  "Drum and bass takes can only be saved in the desktop app.": "Las tomas de batería y bajo solo se pueden guardar en la app de escritorio.",
   "Generate drums to preview them.": "Genera la batería para verla.",
   "Drums can't be inpainted yet": "Aún no se puede hacer inpaint de batería",
   "Make one on the Generate tab, or pick another difficulty.": "Haz una en la pestaña Generar o elige otra dificultad.",
@@ -1505,4 +1504,8 @@ export default {
   "Cut this note in two at the playhead, or in the middle": "Partir esta nota en dos en el cursor de reproducción, o a la mitad",
   "Delete the selected notes; their words move on (Del)": "Eliminar las notas elegidas; sus palabras pasan a las siguientes (Supr)",
   "Where clicks, drags and new notes land (Shift: finer)": "Dónde caen los clics, los arrastres y las notas nuevas (Shift: más fino)",
+  "Drums, bass and vocals takes can only be saved in the desktop app.": "Las tomas de batería, bajo y voz solo se pueden guardar en la app de escritorio.",
+  "{file} couldn't be read, so only the chart was opened.": "No se pudo leer {file}, así que solo se abrió el chart.",
+  "{count} take was made with more lead-in than this export's audio holds and couldn't be brought back. Exports from this version keep every take.|{count} takes were made with more lead-in than this export's audio holds and couldn't be brought back. Exports from this version keep every take.": ["{count} toma se hizo con más silencio inicial del que tiene el audio de esta exportación y no se pudo recuperar. Las exportaciones de esta versión conservan todas las tomas.", "{count} tomas se hicieron con más silencio inicial del que tiene el audio de esta exportación y no se pudieron recuperar. Las exportaciones de esta versión conservan todas las tomas."],
+  "{take} heard no singing, so it isn't in the final chart.": "{take} no oyó ningún canto, así que no está en el chart final.",
 };

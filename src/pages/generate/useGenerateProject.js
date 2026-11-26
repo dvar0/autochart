@@ -104,7 +104,7 @@ import {
 } from "../../services/projectRun.js";
 import { msg, t, tn } from "../../i18n/index.js";
 import { isGuitarTake, isImportedGuitarTake } from "../../../shared/finalSlots.js";
-import { exportsWithoutGuitar } from "../../../shared/partTracks.js";
+import { exportsWithoutGuitar, hasVocalNotes } from "../../../shared/partTracks.js";
 import { openingPartFor } from "./partTakes.js";
 import { separationLeadInName } from "./separationNames.js";
 import { renderStemWav } from "./stemRender.js";
@@ -764,6 +764,8 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const lastPartSongIdRef = useRef(null);
   // The song's other parts as saved: { drums: { takes, slots, removed, meta }, bass: ... }.
   const [songParts, setSongParts] = useState({});
+  // The song's own sections (record.sections), which a part's run can write.
+  const [songSections, setSongSections] = useState(null);
   const [sourceArtifacts, setSourceArtifacts] = useState(() => emptySourceArtifacts());
   // Padded analysis audio for lead-in takes, tagged with the path it was read
   // from so a take never plays another lead-in's audio. Recent files stay in
@@ -1058,6 +1060,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     setFinalSlots(finalSlotsFromRecord(importedSong, versions));
     setSourceArtifacts(normalizeSourceArtifactsState(importedSong.sourceArtifacts));
     setSongParts(importedSong.parts || {});
+    setSongSections(importedSong.sections || null);
     setSingleVersion(importedSong.activeVersionId || importedVersion?.id || "imported");
     setCompareVersionIds(initialCompareVersionIds(versions, importedVersion, generatedVersion));
     setCompareSelection([]);
@@ -2037,18 +2040,22 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       }
       if (partRun && result.chartText) {
         // The main process saved the take in the song's part.
-        if (!result.savedVersion) throw new Error(t("Drum and bass takes can only be saved in the desktop app."));
+        if (!result.savedVersion) throw new Error(t("Drums, bass and vocals takes can only be saved in the desktop app."));
         const savedRecord = await getSongRecord(runSongId);
         if (songId) {
           setSongParts(savedRecord?.parts || {});
           setSourceArtifacts(normalizeSourceArtifactsState(savedRecord?.sourceArtifacts));
+          // The run may have written the song's sections.
+          setSongSections(savedRecord?.sections || null);
         } else {
           const payload = await recordToImported(savedRecord);
           pendingSeedSongIdRef.current = null;
           onGeneratedSong?.(payload);
         }
         flashJustGenerated(result.savedVersion.id);
-        setStatusMsg(t("Generated {take} as a new take.", { take: result.savedVersion.name }));
+        setStatusMsg(part === "vocals" && !hasVocalNotes(result.savedVersion.vocals)
+          ? t("{take} heard no singing, so it isn't in the final chart.", { take: result.savedVersion.name })
+          : t("Generated {take} as a new take.", { take: result.savedVersion.name }));
         onSaved?.();
       } else if (result.chartText) {
         const resultSeparation = result.sourceSeparation || runDemucsSeparation;
@@ -3044,6 +3051,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     // song & media
     songId,
     importedSong,
+    songSections,
     hasMedia,
     details,
     setField,

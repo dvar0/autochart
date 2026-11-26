@@ -358,22 +358,81 @@ function slotBody(source, part, difficulty) {
   return null;
 }
 
-// The vocals an export writes, gated the way slottedVocals (vocalsExport.js)
-// picks them: a take in a slot with its words, or the imported ones while
-// they weren't removed.
-function hasSlottedVocals(vocals) {
-  if (!vocals) return false;
+// Whether a vocals chart (a take's, or the imported one) has a note to sing.
+export function hasVocalNotes(vocals) {
+  return Boolean(vocals?.lines?.some((line) => Array.isArray(line?.notes) && line.notes.length > 0));
+}
+
+// An imported notes.chart's own lyrics (the vocals tab shows them as the
+// imported take when the song came with no notes.mid vocals).
+const CHART_LYRIC = /^[ \t]*\d+[ \t]*=[ \t]*E[ \t]+"?lyric[ \t]/im;
+
+// Which final slots the vocals fill, the way slottedVocals (vocalsExport.js)
+// picks them: the saved slots, else the imported take in every slot; a slot
+// counts when its take is there and has a note. `chartLyrics` counts an
+// imported notes.chart's lyrics as the imported take.
+function vocalsSlotsFilled(record, chartLyrics = false) {
+  const vocals = record?.parts?.vocals;
+  const takes = Array.isArray(vocals?.takes) ? vocals.takes : [];
+  const removed = (Array.isArray(vocals?.removed) ? vocals.removed : []).includes(IMPORTED_VOCALS_ID);
+  const imported = !removed && (vocals?.imported?.lines
+    ? hasVocalNotes(vocals.imported)
+    : chartLyrics && CHART_LYRIC.test(importedSource(record)?.text || ""));
+  const slots = vocals?.slots && typeof vocals.slots === "object" ? vocals.slots : null;
+  return Object.fromEntries(DIFFICULTIES.map((difficulty) => {
+    const id = slots ? slots[difficulty] : IMPORTED_VOCALS_ID;
+    return [difficulty, Boolean(id) && (id === IMPORTED_VOCALS_ID ? imported : takes.some((take) => take.id === id && hasVocalNotes(take.vocals)))];
+  }));
+}
+
+/**
+ * The vocals take an export writes: the first filled slot's, hardest first
+ * (one vocals part serves every difficulty). `take` is null for the imported
+ * vocals; `difficulties` are the slots that take fills.
+ *
+ * @param {object} record the song record
+ * @returns {{ id: string, take: object | null, difficulties: string[] } | null}
+ */
+export function exportedVocalsTake(record) {
+  const vocals = record?.parts?.vocals;
+  if (!vocals) return null;
+  const filled = vocalsSlotsFilled(record);
+  const slots = vocals.slots && typeof vocals.slots === "object" ? vocals.slots : null;
+  const idAt = (difficulty) => (slots ? String(slots[difficulty] || "") : IMPORTED_VOCALS_ID);
+  const difficulty = [...DIFFICULTIES].reverse().find((item) => filled[item]);
+  if (!difficulty) return null;
+  const id = idAt(difficulty);
   const takes = Array.isArray(vocals.takes) ? vocals.takes : [];
-  const slots = vocals.slots && typeof vocals.slots === "object" ? vocals.slots : {};
-  if (DIFFICULTIES.some((difficulty) => takes.some((take) => take.id === slots[difficulty] && take.vocals?.lines))) return true;
-  return Boolean(vocals.imported?.lines && !(Array.isArray(vocals.removed) ? vocals.removed : []).includes("vocals_imported"));
+  return {
+    id,
+    take: id === IMPORTED_VOCALS_ID ? null : takes.find((take) => take.id === id) || null,
+    difficulties: DIFFICULTIES.filter((item) => filled[item] && idAt(item) === id),
+  };
+}
+
+// What the export's vocals add to its AI marks, as withPartTracks reports
+// drums and bass.
+function vocalsInfo(record) {
+  const info = { difficulties: [], generatedDifficulties: [], generators: [], orange: false };
+  const slotted = exportedVocalsTake(record);
+  if (!slotted) return info;
+  info.difficulties = slotted.difficulties;
+  if (!slotted.take) return info;
+  const takes = Array.isArray(record.parts.vocals.takes) ? record.parts.vocals.takes : [];
+  const origin = takeOrigin(slotted.take, takes);
+  if (origin.generated) {
+    info.generatedDifficulties = slotted.difficulties;
+    if (origin.generator) info.generators.push(origin.generator);
+  }
+  return info;
 }
 
 /**
  * Which final slots each part (drums, bass, vocals) fills, as the export
  * reads them: { drums: { easy: true, ... }, ... }. A slot counts when its take
- * is in hand; imported tracks fill slots too, and imported vocals fill every
- * slot until the song saves its own.
+ * is in hand; imported tracks fill slots too, and imported vocals (a
+ * notes.mid's, or a notes.chart's lyrics) fill every slot until the song
+ * saves its own.
  *
  * @param {object} record the song record (versions, parts, chart)
  * @returns {Record<string, Record<string, boolean>>}
@@ -385,15 +444,34 @@ export function partFinalSlots(record) {
     const slots = partSlots(record, part, imported);
     result[part] = Object.fromEntries(DIFFICULTIES.map((difficulty) => [difficulty, Boolean(slots[difficulty] && slotSource(record, part, slots[difficulty], imported))]));
   }
-  const vocals = record?.parts?.vocals;
-  const takes = Array.isArray(vocals?.takes) ? vocals.takes : [];
-  const importedVocals = Boolean(vocals?.imported?.lines && !(Array.isArray(vocals.removed) ? vocals.removed : []).includes(IMPORTED_VOCALS_ID));
-  const slots = vocals?.slots && typeof vocals.slots === "object" ? vocals.slots : null;
-  result.vocals = Object.fromEntries(DIFFICULTIES.map((difficulty) => {
-    const id = slots ? slots[difficulty] : IMPORTED_VOCALS_ID;
-    return [difficulty, Boolean(id) && (id === IMPORTED_VOCALS_ID ? importedVocals : takes.some((take) => take.id === id && take.vocals?.lines))];
-  }));
+  result.vocals = vocalsSlotsFilled(record, true);
   return result;
+}
+
+/**
+ * How many drums, bass and vocals takes a song has, as their tabs list them:
+ * its model's takes and the imported chart's tracks the user didn't remove.
+ *
+ * @param {object} record the song record (versions, parts, chart)
+ * @returns {number}
+ */
+export function partTakeCount(record) {
+  const imported = importedSource(record);
+  let count = 0;
+  for (const part of PART_IDS) {
+    if (!PART_INFO[part].ownTakes) continue;
+    const saved = record?.parts?.[part];
+    const removed = new Set(Array.isArray(saved?.removed) ? saved.removed : []);
+    count += Array.isArray(saved?.takes) ? saved.takes.length : 0;
+    if (part === "vocals") {
+      const has = saved?.imported?.lines ? hasVocalNotes(saved.imported) : CHART_LYRIC.test(imported?.text || "");
+      if (has && !removed.has(IMPORTED_VOCALS_ID)) count += 1;
+    } else if (imported) {
+      count += DIFFICULTIES.filter((difficulty) => !removed.has(importedPartTakeId(part, difficulty)) &&
+        hasNotes(sectionBody(imported.text, partSectionName(part, difficulty)))).length;
+    }
+  }
+  return count;
 }
 
 /**
@@ -412,7 +490,8 @@ export function exportsWithoutGuitar(record) {
     const slots = partSlots(record, part, imported);
     if (DIFFICULTIES.some((difficulty) => slots[difficulty] && slotSource(record, part, slots[difficulty], imported))) return true;
   }
-  return hasSlottedVocals(record.parts?.vocals);
+  // A notes.chart's lyrics need the chart they came in, so they don't count here.
+  return Object.values(vocalsSlotsFilled(record)).some(Boolean);
 }
 
 // ---------- a final chart with no guitar ----------
@@ -693,6 +772,7 @@ export function withImportedChart(text, importedText, leadInMs = 0, importedLead
  * @param {object} record the song record (versions, parts)
  * @param {number} leadInMs the lead-in `chartText` was charted with
  * @returns {{ chartText: string, parts: Record<string, { difficulties: string[], generatedDifficulties: string[], generators: string[], orange: boolean }> }}
+ *   (vocals included: the slots its exported take fills)
  */
 export function withPartTracks(chartText, record, leadInMs = 0) {
   let text = String(chartText || "");
@@ -731,5 +811,8 @@ export function withPartTracks(chartText, record, leadInMs = 0) {
     if (sections.length) text = `${text.replace(/\s*$/, "")}\n${sections.join("\n")}\n`;
     parts[part] = info;
   }
+  // Vocals aren't a .chart track (vocalsExport.js writes them), but the
+  // export marks them as it does drums and bass.
+  parts.vocals = vocalsInfo(record);
   return { chartText: text, parts };
 }

@@ -273,6 +273,16 @@ export async function restoreProject(file, chartText) {
       .map((take) => onExportedAudio(take, exportedLeadIn - versionLeadInMs(take)));
     parts[part] = { ...saved, takes };
   }
+  // The vocals a notes.mid import brought play with the imported chart, which
+  // moves later by the lead-in it lacked.
+  const importedVocals = parts.vocals?.imported;
+  if (importedVocals?.lines) {
+    const imported = all.find((version) => version.source === "imported-chart" && version.chart?.text);
+    const delayMs = exportedLeadIn - (imported ? versionLeadInMs(imported) : 0);
+    if (delayMs > 0) {
+      parts.vocals = { ...parts.vocals, imported: { ...importedVocals, offset: (Number(importedVocals.offset) || 0) + delayMs / 1000 } };
+    }
+  }
   // The song's sections are in seconds of its audio, which now starts with
   // the lead-in.
   const sections = file.project.sections;
@@ -285,9 +295,11 @@ export async function restoreProject(file, chartText) {
       sections: Array.isArray(sections?.list)
         ? { ...sections, list: sections.list.map((section) => ({ ...section, timeSec: Number(section.timeSec) + exportedLeadIn / 1000 })) }
         : null,
-      // So are the notes.mid tracks kept as they came.
+      // So are the notes.mid tracks kept as they came: they were charted
+      // with that much less lead-in than the audio now holds, so the next
+      // export moves them later by it (vocalsExport.js keptMidiTracks).
       otherTracks: file.project.otherTracks?.tracks
-        ? { ...file.project.otherTracks, leadInMs: (Number(file.project.otherTracks.leadInMs) || 0) + exportedLeadIn }
+        ? { ...file.project.otherTracks, leadInMs: (Number(file.project.otherTracks.leadInMs) || 0) - exportedLeadIn }
         : null,
     },
     activeVersionId: exportedId,

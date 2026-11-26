@@ -15,10 +15,12 @@ function generatedWith(meta) {
 // the phrase exports have always had (isAutochartExportIni knows it).
 function aiLoadingPhrase(meta) {
   const guitar = meta.autochart_generated_difficulties || "";
-  const others = [["drums", meta.autochart_generated_drums], ["bass", meta.autochart_generated_bass]].filter(([, list]) => list);
+  const others = [["drums", meta.autochart_generated_drums], ["bass", meta.autochart_generated_bass], ["vocals", meta.autochart_generated_vocals]]
+    .filter(([, list]) => list);
   if (!others.length) return `Contains AI-generated guitar difficulties: ${guitar}. ${generatedWith(meta)}`;
+  // One vocals part serves every difficulty, so it goes without a list.
   const parts = [["guitar", guitar], ...others].filter(([, list]) => list)
-    .map(([name, list]) => `${name} (${String(list).split(",").join(", ")})`);
+    .map(([name, list]) => (name === "vocals" ? name : `${name} (${String(list).split(",").join(", ")})`));
   return `Contains AI-generated ${parts.join(", ")}. ${generatedWith(meta)}`;
 }
 
@@ -37,6 +39,7 @@ export function buildSongIni(meta, resources = {}) {
     ["autochart_generated_difficulties", meta.autochart_generated_difficulties],
     ["autochart_generated_drums", meta.autochart_generated_drums],
     ["autochart_generated_bass", meta.autochart_generated_bass],
+    ["autochart_generated_vocals", meta.autochart_generated_vocals],
     ["autochart_generator", meta.autochart_generator],
     // Marks the folder as an Autochart export so a later export may replace it.
     ["autochart_export", "1"],

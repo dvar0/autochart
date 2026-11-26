@@ -6,10 +6,10 @@
 // notes.chart gets the words as lyric events inside phrase markers. Shared by
 // the desktop and browser exports.
 
-import { cleanStarPower } from "./chartWriter.js";
+import { cleanStarPower, sortTrackLines } from "./chartWriter.js";
 import { VOCALS_TRACK, base64ToBytes, chartToMidi, retimeMidiTrack } from "./chartMidi.js";
 import { applyLyricScript, isJapaneseText } from "./jaLyrics.js";
-import { chartTiming, importedSource, msToTick, tempoTiming, tickToMs } from "./partTracks.js";
+import { chartTiming, exportedVocalsTake, importedSource, msToTick, tempoTiming, tickToMs } from "./partTracks.js";
 import { versionLeadInMs } from "./projectFile.js";
 
 const DIFFICULTIES = ["expert", "hard", "medium", "easy"];
@@ -21,24 +21,12 @@ const PHRASE_GAP_MS = 2000;
 const IMPORTED_ID = "vocals_imported";
 
 // The slotted take's vocals and the lead-in they were charted with, as the
-// vocals tab picks them: the saved slots, else the imported take in every
-// slot; a slot whose take is gone (or removed) is empty.
+// vocals tab picks them (partTracks.js exportedVocalsTake).
 function slottedVocals(record) {
-  const part = record?.parts?.vocals;
-  if (!part) return null;
-  const takes = Array.isArray(part.takes) ? part.takes : [];
-  const removed = Array.isArray(part.removed) && part.removed.includes(IMPORTED_ID);
-  const imported = part.imported?.lines && !removed
-    ? { vocals: part.imported, leadInMs: importedSource(record)?.leadInMs || 0 }
-    : null;
-  const slots = part.slots || (imported ? { expert: IMPORTED_ID } : {});
-  for (const difficulty of DIFFICULTIES) {
-    const id = slots[difficulty];
-    if (id === IMPORTED_ID && imported) return imported;
-    const take = id && takes.find((item) => item.id === id);
-    if (take?.vocals?.lines) return { vocals: take.vocals, leadInMs: versionLeadInMs(take) };
-  }
-  return null;
+  const slotted = exportedVocalsTake(record);
+  if (!slotted) return null;
+  if (!slotted.take) return { vocals: record.parts.vocals.imported, leadInMs: importedSource(record)?.leadInMs || 0 };
+  return { vocals: slotted.take.vocals, leadInMs: versionLeadInMs(slotted.take) };
 }
 
 function scripted(record, vocals) {
@@ -179,6 +167,27 @@ function spliceLyrics(chartText, line) {
   return lines.slice(0, from).concat(merged.map((item) => item.line), lines.slice(from + count)).join(eol);
 }
 
+// Whether the song's own (imported) vocals are still in its final slots: they
+// are until the vocals part is saved with them removed or out of every slot.
+function importedVocalsSlotted(record) {
+  const part = record?.parts?.vocals;
+  if (!part) return true;
+  if (Array.isArray(part.removed) && part.removed.includes(IMPORTED_ID)) return false;
+  if (!part.slots || typeof part.slots !== "object") return true;
+  return DIFFICULTIES.some((difficulty) => part.slots[difficulty] === IMPORTED_ID);
+}
+
+// The chart without its lyric and phrase events.
+function stripLyrics(chartText) {
+  const lines = chartText.split(/\r?\n/);
+  const start = lines.findIndex((item) => item.trim() === "[Events]");
+  if (start < 0) return chartText;
+  const eol = chartText.includes("\r\n") ? "\r\n" : "\n";
+  let close = start + 1;
+  while (close < lines.length && lines[close].trim() !== "}") close += 1;
+  return lines.filter((item, index) => index <= start || index >= close || !LYRIC_EVENT.test(item)).join(eol);
+}
+
 /**
  * The notes.mid tracks a song came with that the app doesn't open (Pro
  * Guitar, Elite Drums, VENUE and the like, saved with the song as
@@ -224,8 +233,10 @@ export function keptMidiTracks(record, chartText, leadInMs = 0, withVocals = fal
  * @returns {{ name: string, data: string | Uint8Array, ini: object }} `ini` goes in buildSongIni's resources
  */
 export function exportNotesFile(chartText, record, leadInMs = 0, { midi = true } = {}) {
-  const text = cleanStarPower(chartText, { dropEmpty: true });
+  let text = cleanStarPower(sortTrackLines(chartText), { dropEmpty: true });
   const vocals = text ? exportedVocals(record, text, leadInMs) : null;
+  // The lyrics an imported chart came with go when its take leaves the slots.
+  if (text && !vocals && !importedVocalsSlotted(record)) text = stripLyrics(text);
   const kept = text ? keptMidiTracks(record, text, leadInMs, Boolean(vocals)) : { tracks: [], beat: false };
   if (midi && (hasPitchedVocals(vocals) || kept.tracks.length)) {
     const { bytes, ini } = chartToMidi(text, { vocals, tracks: kept.tracks, beat: kept.beat });

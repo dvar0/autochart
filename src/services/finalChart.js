@@ -192,8 +192,12 @@ export function finalSlotsFromRecord(record, versions = [], { infer = true, orde
   const arrangements = Array.isArray(record?.arrangements) ? record.arrangements : [];
   const arrangement = arrangements.find((item) => item.id === FINAL_ARRANGEMENT_ID);
   const finalVersion = record?.versions?.find((version) => version.id === FINAL_VERSION_ID);
-  const cleaned = cleanFinalSlots(arrangement?.slots || finalVersion?.meta?.slotVersionIds || {}, versions, order);
-  return infer && !Object.values(cleaned).some(Boolean) ? inferFinalSlots(versions, order) : cleaned;
+  const saved = arrangement?.slots || finalVersion?.meta?.slotVersionIds || null;
+  const cleaned = cleanFinalSlots(saved || {}, versions, order);
+  // Slots are picked for the song until it has its own; ones the user
+  // emptied stay empty, but slots whose takes are all gone are picked again.
+  const lost = !Object.values(cleaned).some(Boolean) && Object.values(saved || {}).some(Boolean);
+  return infer && (!saved || lost) ? inferFinalSlots(versions, order) : cleaned;
 }
 
 export function buildFinalSlotVersions(slots = {}, versions = [], order = FINAL_SLOT_ORDER) {

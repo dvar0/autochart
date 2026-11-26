@@ -596,7 +596,12 @@ async function main() {
       },
     };
     const folderFiles = [
-      { name: "notes.chart", webkitRelativePath: "Song/notes.chart", text: async () => chartText() },
+      {
+        name: "notes.chart",
+        webkitRelativePath: "Song/notes.chart",
+        text: async () => chartText(),
+        arrayBuffer: async () => new TextEncoder().encode(chartText()).buffer,
+      },
       fakeFolderAudio,
     ];
     const importUrl = `${pathToFileURL(path.join(__dirname, "..", "src", "services", "songImport.js")).href}?bounded-import=${Date.now()}`;

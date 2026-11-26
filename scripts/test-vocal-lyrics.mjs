@@ -49,6 +49,8 @@ function vocals(notes, phrases, extra = {}) {
 function run(start, lyrics, pitch = 60) {
   return lyrics.map((lyric, k) => [start + k * 192, 150, pitch + (k % 3), lyric]);
 }
+// A bare chart for export checks.
+const CHART_FOR_LYRICS = "[Song]\n{\n  Resolution = 192\n}\n[SyncTrack]\n{\n  0 = B 120000\n}\n[Events]\n{\n}\n[ExpertSingle]\n{\n  0 = N 0 0\n}\n";
 const words = (v) => v.lines[0].notes.map((n) => n[3]);
 const marks = (v) => v.lines[0].notes.map((n) => (n[4] === 1 ? 1 : 0));
 
@@ -511,6 +513,27 @@ eq(LM_PROMPT_LANGUAGE.ja, "Spanish", "japanese is prompted as Spanish");
     const far = placeNote(base, 16 * 192, 96, 60);
     eq(far.vocals.lines[0].phrases.length, 3, "far from any line: a line of its own");
     eq(phraseRanges(far.vocals).map((r) => [r.first, r.last]), [[0, 1], [2, 2], [3, 3]], "and the notes group by it");
+  }
+
+  // A notes.chart's lyrics are unpitched (pitch -1, no length): a copy of one
+  // stays unpitched, so the export keeps them as .chart lyrics.
+  {
+    const unpitched = vocals([[192, 0, -1, "hel-"], [384, 0, -1, "lo"]], [[192, 384]]);
+    const copy = placeNote(unpitched, 768, 0, -1);
+    eq(copy.vocals.lines[0].notes[copy.index].slice(0, 3), [768, 0, -1], "an unpitched copy keeps pitch -1 and its length");
+    const pasted = setLyric(copy.vocals, copy.index, "lo");
+    eq(exportNotesFile(CHART_FOR_LYRICS, { parts: { vocals: { takes: [{ id: "t", vocals: pasted }], slots: { expert: "t" } } } }).name, "notes.chart",
+      "pasted unpitched words still export as a notes.chart");
+    eq(placeNote(unpitched, 384, 0, -1).index, -1, "not on another note's tick");
+    eq(placeNote(unpitched, 500, 96, 64).vocals.lines[0].notes[2].slice(0, 3), [500, 96, 64], "a pitched note is still pitched");
+  }
+  // Cut: the cut notes' words go with them (they're on the clipboard), as
+  // the editor clears each word before it deletes the note.
+  {
+    const base = vocals(run(0, ["one", "two", "three"]), [[0, 3 * 192]]);
+    const cut = deleteNote(setLyric(base, 0, ""), 0);
+    eq(words(cut), ["two", "three"], "cutting a note doesn't move its word on");
+    eq(words(deleteNote(base, 0)), ["one", "two§three"], "deleting one moves the words on");
   }
 
   // Drawing a stroke, and cutting a note.
