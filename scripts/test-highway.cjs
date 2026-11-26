@@ -29,8 +29,8 @@ function recordingCanvas(width = 900, height = 600) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'autochart-highway-'));
   try {
     const outfile = path.join(dir, 'highway.cjs');
-    await build({ stdin: { contents: 'export { HighwayRenderer } from "./src/highway/HighwayRenderer.js"; export { GameEngine } from "./src/highway/GameEngine.js"; export { FramePacer } from "./src/highway/framePacer.js";', resolveDir: path.resolve(__dirname, '..') }, bundle: true, platform: 'node', format: 'cjs', outfile, logLevel: 'silent' });
-    const { HighwayRenderer, GameEngine, FramePacer } = require(outfile);
+    await build({ stdin: { contents: 'export { HighwayRenderer } from "./src/highway/HighwayRenderer.js"; export { GameEngine } from "./src/highway/GameEngine.js"; export { FramePacer } from "./src/highway/framePacer.js"; export { computeLaneRect } from "./src/highway/sharedGLSurface.js";', resolveDir: path.resolve(__dirname, '..') }, bundle: true, platform: 'node', format: 'cjs', outfile, logLevel: 'silent' });
+    const { HighwayRenderer, GameEngine, FramePacer, computeLaneRect } = require(outfile);
     global.window = { devicePixelRatio: 3 };
     global.document = { createElement: () => recordingCanvas() };
     global.requestAnimationFrame = () => 1;
@@ -410,6 +410,34 @@ function recordingCanvas(width = 900, height = 600) {
       engine.running = false;
       assert.equal(frames, 40, 'engine: onFrame every frame');
       assert.ok(draws.length >= 19 && draws.length <= 21, `engine: ${draws.length} draws of 40 frames at half rate`);
+    }
+
+    // Shared WebGL surface lane-rect math: bottom-left GL origin and
+    // HighwayCore-compatible device sizing across side, grid and fractional DPR.
+    {
+      const canvasRect = { left: 100, top: 50, width: 900, height: 600 };
+      const topLeft = computeLaneRect(canvasRect, { left: 100, top: 50, width: 450, height: 300 }, 1200, 2);
+      assert.deepEqual(topLeft, { x: 0, y: 600, width: 900, height: 600, cssWidth: 450, cssHeight: 300 });
+
+      const bottomRight = computeLaneRect(canvasRect, { left: 551, top: 351, width: 449, height: 299 }, 1200, 2);
+      assert.deepEqual(bottomRight, { x: 902, y: 0, width: 898, height: 598, cssWidth: 449, cssHeight: 299 });
+
+      // Fractional DPR matches Math.round(Math.round(size) * dpr) from HighwayCore.resize.
+      const fracCanvas = { left: 237.25, top: 263.38, width: 989.5, height: 361.4 };
+      const fracBackingH = Math.round(Math.round(fracCanvas.height) * 0.8);
+      const fracSlot0 = computeLaneRect(fracCanvas, { left: 237.25, top: 263.38, width: 329.82, height: 361.4 }, fracBackingH, 0.8);
+      assert.deepEqual(fracSlot0, { x: 0, y: 0, width: 264, height: 289, cssWidth: 330, cssHeight: 361 });
+      const fracSlot1 = computeLaneRect(fracCanvas, { left: 568.07, top: 263.38, width: 328.84, height: 361.4 }, fracBackingH, 0.8);
+      assert.equal(fracSlot1.width, Math.round(Math.round(328.84) * 0.8));
+      assert.equal(fracSlot1.height, fracBackingH);
+      assert.equal(fracSlot1.y, 0);
+      assert.ok(fracSlot1.x >= fracSlot0.x + fracSlot0.width, 'adjacent lanes do not overlap');
+
+      const tiny = computeLaneRect(canvasRect, { left: 100, top: 50, width: 0, height: 0 }, 600, 1);
+      assert.equal(tiny.cssWidth, 1);
+      assert.equal(tiny.cssHeight, 1);
+      assert.equal(tiny.width, 1);
+      assert.equal(tiny.height, 1);
     }
 
     console.log('Highway geometry, streaming, cache, and playback regressions passed');

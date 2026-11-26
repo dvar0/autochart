@@ -8,6 +8,7 @@ import { VocalsRenderer } from "./VocalsRenderer.js";
 // options.kind "vocals" gets the vocals stage instead of a fret board.
 export function createHighwayRenderer(canvas, options) {
   if (options?.kind === "vocals") return new VocalsRenderer(canvas, options);
+  if (options?.surface) return new HighwayRendererGL(null, options);
   if (!highwayClassic()) {
     try {
       return new HighwayRendererGL(canvas, options);

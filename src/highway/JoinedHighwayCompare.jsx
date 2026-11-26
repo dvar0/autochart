@@ -9,6 +9,7 @@ import {
 } from "react";
 import { GameEngine, advanceVisualNotes, rearmVisualNotes } from "./GameEngine.js";
 import { createHighwayRenderer, replaceHighwayRenderer } from "./createHighwayRenderer.js";
+import { SharedGLSurface } from "./sharedGLSurface.js";
 import { computeBeatGrid } from "./beatGrid.js";
 import { t } from "../i18n/index.js";
 import HighwayBackground from "./HighwayBackground.jsx";
@@ -66,14 +67,17 @@ function prepareVocalState(chart, canvas, index) {
   };
 }
 
-function prepareRenderState(chart, canvas, index) {
-  if (!chart?.track || !canvas) return null;
-  if (isVocalChart(chart)) return prepareVocalState(chart, canvas, index);
+function prepareRenderState(chart, node, index, surface = null) {
+  if (!chart?.track || !node) return null;
+  if (isVocalChart(chart)) return prepareVocalState(chart, node, index);
   const inElectron = hasElectronLibrary();
-  const renderer = createHighwayRenderer(canvas, {
+  const options = {
     zMax: highwayTilt(),
     effectProfile: inElectron ? "rich" : "lite",
-  });
+  };
+  const renderer = surface
+    ? createHighwayRenderer(null, { ...options, surface, element: node })
+    : createHighwayRenderer(node, options);
   renderer.setInstrument(chart.track.instrument === "drums" ? "drums" : "guitar");
   const starPhrases = resolveStarPhrases(chart.track.starPower, chart.track.tempoMap);
   const notes = cloneRenderableNotes(chart.track, starPhrases);
@@ -117,7 +121,7 @@ function trackSync(track, audioCtx) {
 }
 
 
-function createJoinedRendererAdapter(getStates, getEngine) {
+function createJoinedRendererAdapter(getStates, getEngine, getSurface) {
   return {
     setNotes(notes) {
       const base = baseState(getStates());
@@ -151,12 +155,15 @@ function createJoinedRendererAdapter(getStates, getEngine) {
       base?.renderer.flashLane?.(lane, songTime);
     },
     resize() {
+      getSurface()?.resize();
       for (const state of getStates()) state.renderer.resize();
     },
     draw(baseSongTime = 0) {
       const states = getStates();
       const base = baseState(states);
       if (!base) return;
+      const surface = getSurface();
+      if (surface) surface.beginFrame();
       const audioCtx = getEngine()?.audioCtx || null;
       const baseSync = trackSync(base.track, audioCtx);
       const globalTime = baseSongTime + (base.compareOffset || 0);
@@ -195,6 +202,8 @@ function JoinedHighwayCompare(
   ref
 ) {
   const stageRef = useRef(null);
+  const sharedCanvasRef = useRef(null);
+  const surfaceRef = useRef(null);
   const canvasRefs = useRef([]);
   const statesRef = useRef([]);
   const engineRef = useRef(null);
@@ -207,6 +216,9 @@ function JoinedHighwayCompare(
 
   const stemStyles = useStemStyles();
   const stemStyle = stemStyleFor(stemStyles, stemGraph?.ids);
+  const { tilt } = useHighwaySettings();
+  const look = highwayClassic() ? "classic" : "webgl";
+  const [sharedFailed, setSharedFailed] = useState(false);
   const audioBufferRef = useRef(audioBuffer);
   audioBufferRef.current = audioBuffer;
   const audioStreamRef = useRef(audioStream);
@@ -224,6 +236,36 @@ function JoinedHighwayCompare(
 
   const hasAudio = Boolean(audioBuffer);
   const visibleCharts = charts.slice(0, 4).filter((chart) => chart?.track);
+  // Vocals are bands across the top; the fret boards keep the chosen layout
+  // below them. Each keeps its place in the pick order for its badge.
+  const bandSlots = [];
+  const highwaySlots = [];
+  visibleCharts.forEach((chart, index) => (isVocalChart(chart) ? bandSlots : highwaySlots).push({ chart, index }));
+  const useShared = look === "webgl" && !sharedFailed && highwaySlots.length > 0;
+  const useSharedRef = useRef(useShared);
+  useSharedRef.current = useShared;
+
+  const ensureSurface = useCallback(() => {
+    const canvas = sharedCanvasRef.current;
+    if (!canvas) return null;
+    if (surfaceRef.current && surfaceRef.current.canvas === canvas) return surfaceRef.current;
+    if (surfaceRef.current) {
+      surfaceRef.current.dispose(true);
+      surfaceRef.current = null;
+    }
+    try {
+      const surface = new SharedGLSurface(canvas);
+      surface.onRestored = () => {
+        if (!engineRef.current?.running) adapterRef.current?.draw(engineRef.current?.chartTime || 0);
+      };
+      surfaceRef.current = surface;
+      return surface;
+    } catch (err) {
+      console.warn("Shared WebGL highway unavailable, using per-lane canvases:", err);
+      setSharedFailed(true);
+      return null;
+    }
+  }, []);
   const chartsKey = useMemo(
     () =>
       visibleCharts
@@ -390,7 +432,8 @@ function JoinedHighwayCompare(
 
     const adapter = createJoinedRendererAdapter(
       () => statesRef.current,
-      () => engineRef.current
+      () => engineRef.current,
+      () => surfaceRef.current
     );
     const engine = new GameEngine(adapter);
     adapterRef.current = adapter;
@@ -417,9 +460,27 @@ function JoinedHighwayCompare(
         loadedAudioRef.current = startAudio;
         decodedAudioRef.current.set(startAudio, { engine, decoded: engine.buffer });
 
-        const states = visibleCharts
-          .map((chart, index) => prepareRenderState(chart, canvasRefs.current[index], index))
-          .filter(Boolean);
+        let surface = null;
+        if (useSharedRef.current) {
+          surface = ensureSurface();
+          if (!surface) return;
+          surface.resize();
+        }
+        let states;
+        try {
+          states = visibleCharts
+            .map((chart, index) => prepareRenderState(chart, canvasRefs.current[index], index, isVocalChart(chart) ? null : surface))
+            .filter(Boolean);
+        } catch (err) {
+          if (surface) {
+            console.warn("Shared WebGL highway failed, using per-lane canvases:", err);
+            surface.dispose(true);
+            if (surfaceRef.current === surface) surfaceRef.current = null;
+            setSharedFailed(true);
+            return;
+          }
+          throw err;
+        }
         statesRef.current = states;
         if (!states.length) throw new Error(t("No chart lanes are available for joined compare."));
 
@@ -455,7 +516,12 @@ function JoinedHighwayCompare(
       for (const state of statesRef.current) state.renderer.dispose?.();
       statesRef.current = [];
     };
-  }, [hasAudio, chartsKey, playPreview, setPlayingState, stopEngine, syncVideo]);
+  }, [hasAudio, chartsKey, sharedFailed, ensureSurface, playPreview, setPlayingState, stopEngine, syncVideo]);
+
+  useEffect(() => () => {
+    surfaceRef.current?.dispose(true);
+    surfaceRef.current = null;
+  }, []);
 
   // A stem picked (or put back) swaps the audio in place: same time, still
   // playing if it was. Its timing matches the song's, so nothing moves.
@@ -501,23 +567,57 @@ function JoinedHighwayCompare(
     return () => cancelAnimationFrame(raf);
   }, [stemGraph, stemStyle, ready]);
 
-  // Tilt and look are shared with the single preview's Highway settings.
-  const { tilt } = useHighwaySettings();
   // A canvas keeps the kind of drawing it started with, so a look change
-  // gets fresh ones (keyed below) and each renderer moves onto its new canvas.
-  const look = highwayClassic() ? "classic" : "webgl";
+  // moves each fret-board lane between the shared WebGL surface and its own
+  // 2D canvas.
   useEffect(() => {
+    if (!ready) {
+      if (!useShared && surfaceRef.current) {
+        surfaceRef.current.dispose(true);
+        surfaceRef.current = null;
+      }
+      return;
+    }
+    let surface = null;
+    if (useShared) {
+      surface = ensureSurface();
+      if (!surface) return;
+      surface.resize();
+    }
     let moved = false;
-    for (const state of statesRef.current) {
-      // The vocals stage has one look and keeps its canvas.
-      if (state.vocal) continue;
-      const canvas = canvasRefs.current[state.index];
-      if (!canvas || state.renderer.canvas === canvas) continue;
-      state.renderer = replaceHighwayRenderer(state.renderer, canvas, { effectProfile: hasElectronLibrary() ? "rich" : "lite" });
-      moved = true;
+    const effectProfile = hasElectronLibrary() ? "rich" : "lite";
+    try {
+      for (const state of statesRef.current) {
+        // The vocals stage has one look and keeps its canvas.
+        if (state.vocal) continue;
+        const node = canvasRefs.current[state.index];
+        if (!node) continue;
+        if (surface) {
+          if (state.renderer._surface === surface && state.renderer._element === node) continue;
+          state.renderer = replaceHighwayRenderer(state.renderer, null, { surface, element: node, effectProfile });
+          moved = true;
+        } else {
+          if (state.renderer.canvas === node) continue;
+          state.renderer = replaceHighwayRenderer(state.renderer, node, { effectProfile });
+          moved = true;
+        }
+      }
+    } catch (err) {
+      if (surface) {
+        console.warn("Shared WebGL highway failed, using per-lane canvases:", err);
+        surface.dispose(true);
+        if (surfaceRef.current === surface) surfaceRef.current = null;
+        setSharedFailed(true);
+        return;
+      }
+      throw err;
+    }
+    if (!useShared && surfaceRef.current) {
+      surfaceRef.current.dispose(true);
+      surfaceRef.current = null;
     }
     if (moved && !engineRef.current?.running) adapterRef.current?.draw(engineRef.current?.chartTime || 0);
-  }, [look, ready]);
+  }, [useShared, look, ready, ensureSurface]);
   useEffect(() => {
     for (const state of statesRef.current) if (!state.vocal) state.renderer.setPerspective(tilt);
     if (!engineRef.current?.running) adapterRef.current?.draw(engineRef.current?.chartTime || 0);
@@ -558,22 +658,27 @@ function JoinedHighwayCompare(
 
   useEffect(() => stopEngine, [stopEngine]);
 
-  // Vocals are bands across the top; the fret boards keep the chosen layout
-  // below them. Each keeps its place in the pick order for its badge.
-  const bandSlots = [];
-  const highwaySlots = [];
-  visibleCharts.forEach((chart, index) => (isVocalChart(chart) ? bandSlots : highwaySlots).push({ chart, index }));
   const renderSlot = (chart, index, slotClass, keyedByLook) => (
     <div className={slotClass} key={`${chart.id || index}-${index}`}>
-      <canvas
-        // A fret board's canvas is new when the look changes; the vocals
-        // stage draws the same either way.
-        key={keyedByLook ? look : "vocals"}
-        ref={(node) => {
-          canvasRefs.current[index] = node;
-        }}
-        className="joined-highway-canvas"
-      />
+      {keyedByLook && useShared ? (
+        <div
+          key="shared"
+          ref={(node) => {
+            canvasRefs.current[index] = node;
+          }}
+          className="joined-highway-canvas"
+        />
+      ) : (
+        <canvas
+          // A fret board's canvas is new when the look changes; the vocals
+          // stage draws the same either way.
+          key={keyedByLook ? look : "vocals"}
+          ref={(node) => {
+            canvasRefs.current[index] = node;
+          }}
+          className="joined-highway-canvas"
+        />
+      )}
       <div className="joined-highway-label">
         <span className="compare-badge">{chart.badge || index + 1}</span>
         <span className="joined-highway-name" title={chart.name || t("Chart")}>
@@ -607,6 +712,12 @@ function JoinedHighwayCompare(
               style={{ "--joined-count": highwaySlots.length }}
             >
               {highwaySlots.map(({ chart, index }) => renderSlot(chart, index, "joined-highway-slot", true))}
+              {useShared && (
+                <canvas
+                  ref={sharedCanvasRef}
+                  className="joined-highway-shared-canvas"
+                />
+              )}
             </div>
           )}
         </div>

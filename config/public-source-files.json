@@ -287,6 +287,7 @@
     "src/highway/highwayCore.js",
     "src/highway/playBindings.js",
     "src/highway/playLook.js",
+    "src/highway/sharedGLSurface.js",
     "src/highway/timeStretch.js",
     "src/i18n/es.js",
     "src/i18n/index.js",

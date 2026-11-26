@@ -12,6 +12,8 @@ import { KICK_COLOR, OPEN_NOTE_COLOR } from "../data/notePalette.js";
 import { DRUM_MARK_RGBA, GHOST_ALPHA, FILL_RGB, drumDynamic } from "./drumPick.js";
 import { HighwayRenderer } from "./HighwayRenderer.js";
 import { MISS_COLOR, MISS_ALPHA, TAIL_NONE, TAIL_BURN, TAIL_DIM, tailLook } from "./playLook.js";
+import { createProjection } from "./projection.js";
+import { GL_CONTEXT_ATTRS } from "./sharedGLSurface.js";
 import {
   HighwayCore,
   OVERSTRUM_LIFE,
@@ -335,6 +337,7 @@ void main() {
 
 const BOARD_FS = `#version 300 es
 precision highp float;
+uniform vec2 uOrigin;
 uniform vec2 uDev;
 uniform float uShift;
 uniform float uDpr;
@@ -366,7 +369,8 @@ float vnoise(vec2 p) {
 }
 
 void main() {
-  vec2 p = vec2(gl_FragCoord.x, uDev.y - gl_FragCoord.y) / uDpr - vec2(0.0, uShift);
+  vec2 fc = gl_FragCoord.xy - uOrigin;
+  vec2 p = vec2(fc.x, uDev.y - fc.y) / uDpr - vec2(0.0, uShift);
   float cx = uProj.x, hy = uProj.y, sy = uProj.z, sf = uProj.w;
   float half0 = uProj2.x, lanes = uProj2.y, zMax = uProj2.z, look = uProj2.w;
   float scale = sf + (p.y - hy) * (1.0 - sf) / (sy - hy);
@@ -1007,6 +1011,12 @@ export class HighwayRendererGL extends HighwayCore {
   constructor(canvas, options) {
     super(canvas, options);
     this.kind = "webgl";
+    this._surface = options?.surface || null;
+    this._element = options?.element || null;
+    this._originX = 0;
+    this._originY = 0;
+    this._devWidth = 0;
+    this._devHeight = 0;
     this._flameLifeScale = 1.5;
     this._pistons = [];
     this._fretHeld = new Float64Array(8).fill(-1e9);
@@ -1015,39 +1025,47 @@ export class HighwayRendererGL extends HighwayCore {
     // The 2D painters, borrowed to paint gems, frets and flames once.
     this._painter = Object.create(HighwayRenderer.prototype);
     this._scratch = document.createElement("canvas");
-    this._lost = false;
-    this._onLost = (event) => {
-      event.preventDefault();
-      this._lost = true;
-    };
-    this._onRestored = () => {
+    if (this._surface) {
+      this._lost = this._surface.lost;
+      this.gl = this._surface.gl;
+      this._surface.register(this);
+    } else {
       this._lost = false;
-      this._initGL();
-      this.cssWidth = 0;
-      this.resize();
-    };
-    canvas.addEventListener("webglcontextlost", this._onLost);
-    canvas.addEventListener("webglcontextrestored", this._onRestored);
-    this.gl = canvas.getContext("webgl2", {
-      alpha: true,
-      premultipliedAlpha: true,
-      antialias: true,
-      depth: false,
-      stencil: false,
-      preserveDrawingBuffer: false,
-    });
-    if (!this.gl) throw new Error("WebGL2 unavailable");
+      this._onLost = (event) => {
+        event.preventDefault();
+        this._handleContextLost();
+      };
+      this._onRestored = () => {
+        this._handleContextRestored();
+      };
+      canvas.addEventListener("webglcontextlost", this._onLost);
+      canvas.addEventListener("webglcontextrestored", this._onRestored);
+      this.gl = canvas.getContext("webgl2", GL_CONTEXT_ATTRS);
+      if (!this.gl) throw new Error("WebGL2 unavailable");
+    }
+    if (!this._lost) this._initGL();
+    this.resize();
+  }
+
+  _handleContextLost() {
+    this._lost = true;
+  }
+
+  _handleContextRestored() {
+    this._lost = false;
     this._initGL();
+    this.cssWidth = 0;
     this.resize();
   }
 
   _initGL() {
     const gl = this.gl;
-    this._board = compileProgram(gl, BOARD_VS, BOARD_FS);
-    this._shape = compileProgram(gl, SHAPE_VS, SHAPE_FS);
-    this._sprite = compileProgram(gl, SPRITE_VS, SPRITE_FS);
-    this._strip = compileProgram(gl, STRIP_VS, STRIP_FS);
-    this._flame = compileProgram(gl, FLAME_VS, FLAME_FS);
+    const prog = (name, vs, fs) => (this._surface ? this._surface.program(name, () => compileProgram(gl, vs, fs)) : compileProgram(gl, vs, fs));
+    this._board = prog("board", BOARD_VS, BOARD_FS);
+    this._shape = prog("shape", SHAPE_VS, SHAPE_FS);
+    this._sprite = prog("sprite", SPRITE_VS, SPRITE_FS);
+    this._strip = prog("strip", STRIP_VS, STRIP_FS);
+    this._flame = prog("flame", FLAME_VS, FLAME_FS);
     const corners = new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]);
     this._cornerBuf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, this._cornerBuf);
@@ -1114,13 +1132,67 @@ export class HighwayRendererGL extends HighwayCore {
     this._atlasKey = "";
   }
 
+  resize() {
+    if (!this._surface) {
+      super.resize();
+      this._originX = 0;
+      this._originY = 0;
+      this._devWidth = this.canvas.width;
+      this._devHeight = this.canvas.height;
+      return;
+    }
+    const r = this._surface.laneRect(this._element);
+    const dpr = this._surface.dpr;
+    if (
+      r.cssWidth === this.cssWidth &&
+      r.cssHeight === this.cssHeight &&
+      r.x === this._originX &&
+      r.y === this._originY &&
+      r.width === this._devWidth &&
+      r.height === this._devHeight &&
+      dpr === this._dpr &&
+      this.proj &&
+      this.proj.lookAhead === this.lookAhead &&
+      this._projectionZ === this.zMax
+    ) return;
+    this.cssWidth = r.cssWidth;
+    this.cssHeight = r.cssHeight;
+    this._originX = r.x;
+    this._originY = r.y;
+    this._devWidth = r.width;
+    this._devHeight = r.height;
+    this._dpr = dpr;
+    this.proj = createProjection(r.cssWidth, r.cssHeight, this.lookAhead, this.zMax, this.laneCount);
+    this._projectionZ = this.zMax;
+    this._onResize(dpr);
+  }
+
   dispose() {
+    if (this._surface) {
+      this._surface.unregister(this);
+      if (!this._lost && this._cornerBuf) {
+        const gl = this.gl;
+        gl.deleteBuffer(this._cornerBuf);
+        gl.deleteBuffer(this._shapeVao.buf);
+        gl.deleteBuffer(this._spriteVao.buf);
+        gl.deleteBuffer(this._flameVao.buf);
+        gl.deleteBuffer(this._stripBuf);
+        gl.deleteVertexArray(this._shapeVao.vao);
+        gl.deleteVertexArray(this._spriteVao.vao);
+        gl.deleteVertexArray(this._flameVao.vao);
+        gl.deleteVertexArray(this._boardVao);
+        gl.deleteVertexArray(this._stripVao);
+      }
+      this._atlas?.dispose();
+      return;
+    }
     this.canvas.removeEventListener("webglcontextlost", this._onLost);
     this.canvas.removeEventListener("webglcontextrestored", this._onRestored);
     this._atlas.dispose();
   }
 
   _onResize(dpr) {
+    if (this._lost) return;
     // Sprites are painted at the size they show at the strike line; a big
     // enough change repaints them. A new screen scale does too, even when the
     // window resized to match it and the pixel size came out the same: the
@@ -1285,7 +1357,7 @@ export class HighwayRendererGL extends HighwayCore {
   // ------------------------------------------------------------ frame
 
   draw(songTime) {
-    if (this._lost) return;
+    if (this._lost || !this.proj) return;
     const gl = this.gl;
     const p = this.proj;
     this._commands.length = 0;
@@ -1319,9 +1391,16 @@ export class HighwayRendererGL extends HighwayCore {
     this._atlas.upload();
     // A kick punch dips the whole view for a moment.
     this._shift = Math.round(this._kickPunch() * this._dpr) / this._dpr;
-    gl.viewport(0, -Math.round(this._shift * this._dpr), this.canvas.width, this.canvas.height);
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    const shiftPx = Math.round(this._shift * this._dpr);
+    if (this._surface) {
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(this._originX, this._originY, this._devWidth, this._devHeight);
+      gl.viewport(this._originX, this._originY - shiftPx, this._devWidth, this._devHeight);
+    } else {
+      gl.viewport(0, -shiftPx, this._devWidth, this._devHeight);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    }
     gl.disable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);
 
@@ -1381,6 +1460,7 @@ export class HighwayRendererGL extends HighwayCore {
       }
     }
     gl.bindVertexArray(null);
+    if (this._surface) gl.disable(gl.SCISSOR_TEST);
   }
 
   // Points the instance attributes at a command's first instance.
@@ -1406,7 +1486,8 @@ export class HighwayRendererGL extends HighwayCore {
     const bottomHalf = p.halfWidthNear * p.scaleForY(p.height) * (1 + RAIL) + 2;
     const y1 = mode === 1 ? p.horizonY + (p.strikeY - p.horizonY) * 0.3 : p.height;
     gl.uniform4f(prog.u("uRect"), p.centerX - bottomHalf, far.y - 1, p.centerX + bottomHalf, y1);
-    gl.uniform2f(prog.u("uDev"), this.canvas.width, this.canvas.height);
+    gl.uniform2f(prog.u("uOrigin"), this._originX, this._originY);
+    gl.uniform2f(prog.u("uDev"), this._devWidth, this._devHeight);
     gl.uniform1f(prog.u("uShift"), this._shift);
     gl.uniform1f(prog.u("uDpr"), this._dpr);
     gl.uniform4f(prog.u("uProj"), p.centerX, p.horizonY, p.strikeY, p.scaleFar);
