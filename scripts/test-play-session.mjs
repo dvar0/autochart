@@ -346,6 +346,55 @@ await section("start past the end, before the first note, and restart", () => {
   assert.throws(() => s.start(0), (e) => e instanceof PlayError && e.code === "disposed");
 });
 
+await section("lead-in: frets light and a held fret counts for the first note; nothing is judged before the start", () => {
+  const { chartText, iniText } = readSong(path.join(HARNESS, "fixtures", "guitar-basic"));
+  const s = createPlaySession({ chartText, iniText, part: "guitar", difficulty: "expert" });
+  const first = s.notes[0];
+  truthy(first.frets.length >= 1, "a fret note first");
+  const names = ["green", "red", "yellow", "blue", "orange"];
+  s.start(first.time);
+  let over = 0;
+  s.on("overstrum", () => over++);
+  // during the lead-in: the strike line follows the held frets, the engine hears nothing
+  const held = first.frets.map((f) => names[f]);
+  for (const a of held) s.previewInput(a, true, first.time - 1);
+  s.previewInput("strumDown", true, first.time - 1);
+  s.previewFrame(first.time - 1);
+  for (const f of first.frets) eq(s.heldLanes.lanes[f], true, "fret lit in the lead-in");
+  eq(s.stats.notesHit, 0);
+  eq(over, 0, "no overstrum in the lead-in");
+  eq(first.play.state, "pending");
+  // the run starts with those frets still down, then the first strum hits
+  s.holdFrets((a) => held.includes(a), first.time);
+  s.update(first.time);
+  eq(s.queueInput("strumDown", true, first.time + 0.01), true);
+  s.update(first.time + 0.05);
+  eq(first.play.state, "hit", "the held fret counted for the first note");
+  eq(over, 0);
+  s.dispose();
+});
+
+await section("armed (paused before Play): frets light and go out, nothing is judged", () => {
+  const { chartText, iniText } = readSong(path.join(HARNESS, "fixtures", "guitar-basic"));
+  const s = createPlaySession({ chartText, iniText, part: "guitar", difficulty: "expert" });
+  s.start(0);
+  s.pause();
+  let over = 0;
+  s.on("overstrum", () => over++);
+  s.previewInput("red", 1, 0);
+  s.previewInput("strumDown", 1, 0);
+  s.previewFrame(0);
+  eq(s.heldLanes.lanes[1], true, "red lit while armed");
+  eq(s.heldLanes.open, false);
+  s.previewInput("red", 0, 0);
+  s.previewFrame(0);
+  eq(s.heldLanes.lanes[1], false, "red out on release");
+  eq(s.heldLanes.open, true);
+  eq(over, 0);
+  eq(s.stats.notesHit, 0);
+  s.dispose();
+});
+
 await section("errors are PlayError codes", () => {
   const { chartText, iniText } = readSong(path.join(HARNESS, "fixtures", "guitar-basic"));
   const code = (opts) => { try { createPlaySession(opts); } catch (e) { return e instanceof PlayError ? e.code : "other:" + e; } return null; };

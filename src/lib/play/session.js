@@ -223,6 +223,8 @@ const DRUM_ACTION_MAP = Object.freeze({
   greenCymbal: DrumsAction.GreenCymbal,
 });
 
+const PREVIEW_FRET_BIT = Object.freeze({ green: 1, red: 2, yellow: 4, blue: 8, orange: 16 });
+
 // DrumsAction number -> highway lane (0..3) or "kick"
 const DRUM_ACTION_LANE = new Map([
   [DrumsAction.RedDrum, 0], [DrumsAction.YellowDrum, 1], [DrumsAction.BlueDrum, 2], [DrumsAction.GreenDrum, 3],
@@ -411,6 +413,7 @@ class PlaySession {
     this._sweepFrom = 0;
     this._lastInputs = new Map();
     this._resumeInputs = new Map();
+    this._previewMask = 0;
     this._pulseUntil = [0, 0, 0, 0];
     this._kickUntil = 0;
     this._missCount = 0;
@@ -520,6 +523,7 @@ class PlaySession {
     this._resumeInputs.clear();
     this._pulseUntil.fill(0);
     this._kickUntil = 0;
+    this._previewMask = 0;
     this._missCount = 0;
     this._overCount = 0;
     this._finishedSent = false;
@@ -689,6 +693,36 @@ class PlaySession {
     }
     this._feed(input, action);
     return true;
+  }
+
+  // Before the run reaches its start (the song's lead-in): the strike line answers the player, nothing is judged
+  // and the engine hears nothing. Call previewFrame(chartTime) every frame while it lasts.
+  previewInput(action, value, chartTime) {
+    if (this.state !== "playing" && this.state !== "paused") return;
+    if (this._drums) {
+      if (Object.prototype.hasOwnProperty.call(DRUM_ACTION_MAP, action)) this._drumPulse(this._makeInput(action, value, chartTime));
+      return;
+    }
+    const bit = PREVIEW_FRET_BIT[action];
+    if (bit === undefined) return;
+    this._previewMask = value ? this._previewMask | bit : this._previewMask & ~bit;
+  }
+
+  previewFrame(chartTime) {
+    if (this._drums) { this._syncHeld(chartTime); return; }
+    const held = this.heldLanes;
+    const m = this._previewMask;
+    for (let i = 0; i < 5; i++) held.lanes[i] = (m & (1 << i)) !== 0;
+    held.open = m === 0;
+    held.kick = false;
+    held.mask = m;
+  }
+
+  // The run has reached its start: frets still held from the lead-in count from this moment (guitar and bass).
+  holdFrets(isDown, chartTime) {
+    this._previewMask = 0;
+    if (this._drums || this.state !== "playing") return;
+    for (const action of Object.keys(PREVIEW_FRET_BIT)) if (isDown(action)) this.queueInput(action, true, chartTime);
   }
 
   _makeInput(action, value, chartTime) {

@@ -27,7 +27,7 @@ import { useOwnedFullscreen } from "../hooks/useOwnedFullscreen.js";
 import { hasElectronLibrary } from "../services/runtimeBridge.js";
 import { stemStyleFor, useStemStyles } from "./stemStyle.js";
 import HighwaySettingsMenu, { highwayClassic, highwayTilt, loadHighwayVolume, saveHighwayVolume, useHighwaySettings } from "./HighwaySettingsMenu.jsx";
-import { createPlaySession } from "../lib/play/session.js";
+import { createPlaySession, DRUM_PULSE_SECONDS } from "../lib/play/session.js";
 import { createPlayClock } from "../lib/play/clock.js";
 import { createInputHub } from "../lib/play/input/inputHub.js";
 import { playBindings } from "./playBindings.js";
@@ -156,11 +156,14 @@ function HighwayPreview(
   const needsStartRef = useRef(true);
   const startTimeRef = useRef(0);
   const lastUpdateRef = useRef(0);
+  const leadInRef = useRef(false);
   const controlsOpenRef = useRef(false);
   const controlsHubRef = useRef(false);
   const rearmTimerRef = useRef(0);
+  const armedTimerRef = useRef(0);
   const frameRef = useRef(null);
   const menuRef = useRef(null); // the Start/pause and Restart bindings
+  const armedRef = useRef(null); // the strike line before Play
   const finishRunRef = useRef(null);
   controlsOpenRef.current = controlsOpen;
   const stemStyles = useStemStyles();
@@ -529,6 +532,9 @@ function HighwayPreview(
       session.start(head);
       startTimeRef.current = head;
       lastUpdateRef.current = head;
+      leadInRef.current = true;
+      // Frets already held when Play is pressed light up through the lead-in too.
+      for (const action of ["green", "red", "yellow", "blue", "orange"]) if (hub.isDown(action)) session.previewInput(action, 1, head);
       needsStartRef.current = false;
       hudRef.current?.reset();
       hudRef.current?.update(session.stats);
@@ -674,13 +680,44 @@ function HighwayPreview(
     const clock = clockRef.current;
     if (!session || !hub || !clock || session.state !== "playing") return;
     const now = clock.frameTime();
-    // The song's lead-in, before the playhead the run starts at: nothing to judge yet.
-    if (now < startTimeRef.current) { hub.drain(); return; }
+    // The song's lead-in, before the playhead the run starts at: nothing to judge yet, but the strike line answers.
+    if (now < startTimeRef.current) {
+      for (const ev of hub.drain()) session.previewInput(ev.action, ev.value, now);
+      session.previewFrame(now);
+      leadInRef.current = true;
+      return;
+    }
+    // Frets held through the lead-in count from the start.
+    if (leadInRef.current) {
+      leadInRef.current = false;
+      session.holdFrets((a) => hub.isDown(a), Math.max(startTimeRef.current, lastUpdateRef.current));
+    }
     hub.pump(session, clock);
     const time = Math.max(now, lastUpdateRef.current);
     lastUpdateRef.current = time;
     session.update(time);
     hudRef.current?.update(session.stats);
+  };
+
+  // Play mode before Play (or paused): nothing is judged, but the strike line answers the frets and pads.
+  armedRef.current = (ev) => {
+    const engine = engineRef.current;
+    const session = sessionRef.current;
+    const renderer = rendererRef.current;
+    if (!engine || !session || !renderer || engine.running || session.state !== "paused" || controlsOpenRef.current || playBindings.learning) return;
+    const time = engine.chartTime;
+    session.previewInput(ev.action, ev.value, time);
+    session.previewFrame(time);
+    renderer.draw(time);
+    // A pad hit is a flash: it goes out on its own.
+    if (session.part === "drums" && ev.value > 0) {
+      clearTimeout(armedTimerRef.current);
+      armedTimerRef.current = setTimeout(() => {
+        if (engineRef.current?.running || sessionRef.current !== session || session.state !== "paused") return;
+        session.previewFrame(time + 1);
+        rendererRef.current?.draw(engineRef.current.chartTime);
+      }, DRUM_PULSE_SECONDS * 1000);
+    }
   };
 
   // The Start/pause and Restart bindings, from any device. Restart goes back to the top and plays straight away,
@@ -732,7 +769,9 @@ function HighwayPreview(
     if (engine.running) { engine.pause(); setPlayingState(false); videoRef.current?.pause(); }
     engine.playMode = true;
     engine.onFrame = (time) => frameRef.current?.(time);
-    const offMenu = startHub()?.subscribe((ev) => menuRef.current?.(ev));
+    const hub = startHub();
+    const offMenu = hub?.subscribe((ev) => menuRef.current?.(ev));
+    const offArmed = hub?.subscribe((ev) => armedRef.current?.(ev));
     applyTrack(latestTrackRef.current, { preserveTime: true });
     if (!sessionRef.current) setPlayMode(false); // the chart can't be judged (the error says why)
     // Escape pauses; with nothing running it leaves play mode. A learning row or the Controls sheet take it first.
@@ -747,7 +786,9 @@ function HighwayPreview(
     return () => {
       window.removeEventListener("keydown", onKey, true);
       offMenu?.();
+      offArmed?.();
       clearTimeout(rearmTimerRef.current);
+      clearTimeout(armedTimerRef.current);
       playModeRef.current = false;
       engine.playMode = false;
       engine.onFrame = null;
