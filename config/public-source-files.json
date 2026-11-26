@@ -522,6 +522,7 @@
     "src/services/mediaMetadata.js",
     "src/services/modelSetup.js",
     "src/services/notices.js",
+    "src/services/pendingSaves.js",
     "src/services/projectRun.js",
     "src/services/runtimeBridge.js",
     "src/services/songArchives.js",

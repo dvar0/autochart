@@ -25,7 +25,7 @@ import {
   buildSourceReplacementRecord,
 } from "./sourceReplacement.js";
 import { createEditorState, editorChangeMutates, editorReducer } from "./edit/editorReducer.js";
-import { DEFAULT_INPAINT_GENERATOR_ID, PART_BY_ID, MODEL_FAMILIES, defaultGeneratorIdFrom, generatorPart, partCanInpaint, partGeneratorChoices, partGeneratorFrom, savedGeneratorChoice, selectableGeneratorsFrom } from "../../data/modelFamilies.js";
+import { DEFAULT_INPAINT_GENERATOR_ID, PART_BY_ID, MODEL_FAMILIES, defaultGeneratorIdFrom, generatorPart, partCanInpaint, partGeneratorChoices, partGeneratorFrom, partPickKey, savedGeneratorChoice, selectableGeneratorsFrom } from "../../data/modelFamilies.js";
 import {
   LITE_FAMILY, LITE_GENERATOR_ID, nextSeparationClock, separationIsSlow, separationSecondsLeft,
 } from "./liteOffer.js";
@@ -87,12 +87,14 @@ import {
   getSongRecord,
   getStoredAssetSource,
   markProjectExported,
+  playableVersion,
   playableVersionsFromRecord,
   recordToImported,
   saveSongRecord,
   updateSongRecord,
 } from "../../services/songLibrary.js";
 import { DEFAULT_DEMUCS_ID, newSongId } from "../../services/songSchema.js";
+import { registerPendingSave } from "../../services/pendingSaves.js";
 import { queueJobFor, queueJobIdFor, queueRunByJob, stopQueue, subscribeQueue } from "../../services/generationQueue.js";
 import {
   generatorDifficultyIds,
@@ -664,7 +666,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const [partPicks, setPartPicks] = useState(() => {
     const picks = {};
     for (const part of ["drums", "bass", "vocals"]) {
-      try { picks[part] = localStorage.getItem(`autochart.partModel.${part}`) || ""; } catch { picks[part] = ""; }
+      try { picks[part] = localStorage.getItem(partPickKey(part)) || ""; } catch { picks[part] = ""; }
     }
     return picks;
   });
@@ -745,6 +747,12 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const [editorDirty, setEditorDirty] = useState(false);
   const [editorSavedAt, setEditorSavedAt] = useState(0);
   const editorSavingRef = useRef(false);
+  // The editor save in flight (resolves when it ends), and whether one is
+  // running, so the autosave arms again once it ends.
+  const editorSaveRef = useRef(Promise.resolve());
+  const [editorSaving, setEditorSaving] = useState(false);
+  const editorDirtyRef = useRef(editorDirty);
+  editorDirtyRef.current = editorDirty;
   // Edits made this session whose place in the final chart isn't saved yet.
   const editSlotsUnsavedRef = useRef(new Set());
   const editorRevisionRef = useRef(0);
@@ -1397,7 +1405,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const selectPartGenerator = (part, id) => {
     if (!partGeneratorChoices(generators, part).some((generator) => generator.id === id)) return;
     setPartPicks((current) => ({ ...current, [part]: id }));
-    try { localStorage.setItem(`autochart.partModel.${part}`, id); } catch { /* the pick just isn't remembered */ }
+    try { localStorage.setItem(partPickKey(part), id); } catch { /* the pick just isn't remembered */ }
   };
   const partDemucsArtifactFor = (part) => separationForLeadIn(
     compatibleDemucsArtifacts,
@@ -1476,7 +1484,8 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     });
     setLocalVersions(nextVersions);
     try {
-      await updateSongRecord(songId, { versions: nextVersions.map(versionForSave).filter(Boolean) });
+      const saving = await takesWithEditorChart(nextVersions);
+      await updateSongRecord(songId, { versions: saving.map(versionForSave).filter(Boolean) });
       onSaved?.();
     } catch (err) {
       setStatusMsg(err.message || t("Could not save the take."));
@@ -1492,7 +1501,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     setBusyAction("removing");
     setStatusMsg("");
     try {
-      const sourceVersions = versionOptions.filter(
+      const sourceVersions = (await takesWithEditorChart(versionOptions)).filter(
         (item) => !removedIds.has(item.id) && item.id !== FINAL_VERSION_ID
       );
       const cleanSlots = removing.reduce(
@@ -2204,7 +2213,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     if (!songId) throw new Error(t("Generate or open a saved song before building the final chart."));
     const previousFinalVersion = versionOptions.find((version) => version.id === FINAL_VERSION_ID) || null;
     const { slots: cleanSlots, finalVersion, versionsWithFinal } = buildFinalChartVersion({
-      versions: versionOptions,
+      versions: await takesWithEditorChart(versionOptions),
       slots: finalSlots,
       previousVersion: previousFinalVersion,
       // A song whose guitar holds nothing exports on its parts' slots.
@@ -2792,6 +2801,17 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     if (mutating) setEditorDirty(true);
   };
 
+  // A save that sends the takes first waits for an editor save in flight
+  // (else it would land after it and put back what it saved), and carries the
+  // edit as it stands now, saved or not.
+  const takesWithEditorChart = async (versions) => {
+    await editorSaveRef.current;
+    const doc = editorState.doc;
+    if (!doc || !editorDraftVersionId) return versions;
+    const chartText = writeEditableChart(doc.chartText, doc);
+    return versions.map((v) => (v.id === editorDraftVersionId ? updateEditedVersion(v, chartText, doc) : v));
+  };
+
   const undoEditorChange = () => applyEditorChange({ type: "undo" });
   const redoEditorChange = () => applyEditorChange({ type: "redo" });
 
@@ -2804,6 +2824,9 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     const chartText = writeEditableChart(doc.chartText, doc);
     const savedRevision = editorState.revision;
     editorSavingRef.current = true;
+    setEditorSaving(true);
+    let saveEnded;
+    editorSaveRef.current = new Promise((resolve) => { saveEnded = resolve; });
     if (!quiet) {
       setBusyAction("saving-edit");
       setStatusMsg("");
@@ -2833,7 +2856,17 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
             }
             : {}),
         });
-        await refreshImportedSong();
+        // The draft in the takes becomes what was just saved; the rest of
+        // the list stays as it is now (a rename made meanwhile included). A
+        // draft removed meanwhile stays removed.
+        const songDifficulty = importedSong?.settings?.difficulty;
+        setLocalVersions((current) => {
+          const list = current.length ? current : nextVersions;
+          if (list.some((v) => v.id === draftId)) {
+            return list.map((v) => (v.id === draftId ? playableVersion(updateEditedVersion(v, chartText, doc), songDifficulty) : v));
+          }
+          return existing ? list : [...list, playableVersion(draft, songDifficulty)];
+        });
       } else {
         setLocalVersions(nextVersions);
       }
@@ -2846,7 +2879,10 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       const editedIds = [editorSourceVersionId, editorDraftVersionId, draftId];
       setSingleVersion((current) => (editedIds.includes(current) ? draftId : current));
       // Changes made while this save was in flight stay dirty for the next one.
-      if (editorRevisionRef.current === savedRevision) setEditorDirty(false);
+      if (editorRevisionRef.current === savedRevision) {
+        editorDirtyRef.current = false;
+        setEditorDirty(false);
+      }
       setEditorSavedAt(Date.now());
       if (!quiet) setStatusMsg(t("Edit saved as draft."));
       onSaved?.();
@@ -2857,16 +2893,38 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       return false;
     } finally {
       editorSavingRef.current = false;
+      setEditorSaving(false);
+      saveEnded();
       if (!quiet) setBusyAction("");
     }
   };
+  const saveEditorDraftRef = useRef(saveEditorDraft);
+  saveEditorDraftRef.current = saveEditorDraft;
+  // Saves an edit still waiting on the autosave, once a save in flight ends.
+  const flushEditorDraft = async () => {
+    await editorSaveRef.current;
+    if (editorDirtyRef.current) await saveEditorDraftRef.current({ quiet: true });
+  };
+  const flushEditorDraftRef = useRef(flushEditorDraft);
+  flushEditorDraftRef.current = flushEditorDraft;
+  // Closing the project (opening another song unmounts it) or the app saves
+  // what's pending. The save carries on after the unmount; its state updates
+  // then do nothing.
+  useEffect(() => {
+    const unregister = registerPendingSave(() => flushEditorDraftRef.current());
+    return () => {
+      unregister();
+      void flushEditorDraftRef.current();
+    };
+  }, []);
 
   useEffect(() => {
-    if (!editorDirty || !editorState.doc || busyAction) return undefined;
-    const timer = setTimeout(() => { void saveEditorDraft({ quiet: true }); }, 1200);
+    // An edit made while a save runs is armed again once that save ends.
+    if (!editorDirty || !editorState.doc || busyAction || editorSaving) return undefined;
+    // The latest render's save, so it sends the takes as they are by then.
+    const timer = setTimeout(() => { void saveEditorDraftRef.current({ quiet: true }); }, 1200);
     return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editorDirty, editorState.revision, busyAction]);
+  }, [editorDirty, editorState.doc, editorState.revision, busyAction, editorSaving]);
 
   const editorSourceVersion = decoratedVersions.find((v) => v.id === editorSourceVersionId) || null;
   const editorDraftVersion = decoratedVersions.find((v) => v.id === editorDraftVersionId) || null;

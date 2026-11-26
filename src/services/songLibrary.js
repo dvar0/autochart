@@ -5,6 +5,7 @@ import { buildPlayableTrack } from "../lib/chart/tempoMap.js";
 import { importedGuitarTakeId, isGuitarTake, withImportedGuitarTakes } from "../../shared/finalSlots.js";
 import { partTakeCount } from "../../shared/partTracks.js";
 import { coverArtSeed } from "../lib/coverArt/render.js";
+import { trackSave } from "./pendingSaves.js";
 import {
   createSongFromImport,
   mergeSongRecord,
@@ -315,7 +316,12 @@ export async function deleteProjectRecord(id, expectedPath, expectedTitle) {
  * @param {string} id
  * @param {object} patch - meta, settings, chart, assets, _blobs
  */
-export async function updateSongRecord(id, patch) {
+// Every patch is tracked so closing the app waits for it to land.
+export function updateSongRecord(id, patch) {
+  return trackSave(patchSongRecord(id, patch));
+}
+
+async function patchSongRecord(id, patch) {
   if (hasElectronLibrary() && electronLibrary().patchSong) {
     const payload = await prepareElectronPayload({ ...patch, id });
     // Send only the requested fields. Sending a stale whole record for a
@@ -484,30 +490,35 @@ export function playableVersionsFromRecord(rec) {
   const r = migrateRecord(rec);
   const versions = [];
   for (const version of withImportedGuitarTakes(r.versions || [])) {
-    const chartText = version.chart?.text;
-    if (!chartText) continue;
+    if (!version.chart?.text) continue;
     try {
-      const chart = parseChart(chartText);
-      let chosen = version.settings?.difficulty || r.settings?.difficulty || "expert";
-      if (!chart.tracks[chosen]?.notes.length) {
-        const order = ["expert", "hard", "medium", "easy"];
-        // A chart with no guitar part keeps the asked difficulty: its track
-        // comes back empty.
-        chosen = order.find((d) => chart.tracks[d]?.notes.length) || order.find((d) => chart.tracks[d]) || chosen;
-      }
-      const track = buildPlayableTrack(chart, chosen);
-      versions.push({
-        ...version,
-        difficulty: chosen,
-        noteCount: version.meta?.noteCount || track.notes.length,
-        track,
-      });
+      versions.push(playableVersion(version, r.settings?.difficulty));
     } catch (err) {
       console.warn("[library] Skipping invalid chart version:", version.id, err);
     }
   }
 
   return versions;
+}
+
+// A take with its chart read into a playable track. `songDifficulty`: the
+// song's own, for a take that names none. Throws on a chart that can't be read.
+export function playableVersion(version, songDifficulty) {
+  const chart = parseChart(version.chart.text);
+  let chosen = version.settings?.difficulty || songDifficulty || "expert";
+  if (!chart.tracks[chosen]?.notes.length) {
+    const order = ["expert", "hard", "medium", "easy"];
+    // A chart with no guitar part keeps the asked difficulty: its track
+    // comes back empty.
+    chosen = order.find((d) => chart.tracks[d]?.notes.length) || order.find((d) => chart.tracks[d]) || chosen;
+  }
+  const track = buildPlayableTrack(chart, chosen);
+  return {
+    ...version,
+    difficulty: chosen,
+    noteCount: version.meta?.noteCount || track.notes.length,
+    track,
+  };
 }
 
 export async function recordToImported(rec, { audioBuffer: providedAudioBuffer = null } = {}) {

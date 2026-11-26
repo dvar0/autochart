@@ -472,6 +472,12 @@ function serializeProjectWrite(context, id, operation) {
   return task;
 }
 
+// Settles once no project write is left running (a write queued meanwhile
+// is waited for too).
+async function waitForProjectWrites() {
+  while (projectWrites.size) await Promise.allSettled([...projectWrites.values()]);
+}
+
 function saveSong(context, payload, options = {}) {
   return serializeProjectWrite(context, payload?.record?.id, () => saveSongUnlocked(context, payload, options));
 }
@@ -1650,6 +1656,7 @@ async function exportSongIntoFolder(userDataPath, songId, folder, taken, options
 }
 
 module.exports = {
+  waitForProjectWrites,
   updateSong,
   patchSong,
   SOURCE_ASSET,

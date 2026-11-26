@@ -1003,6 +1003,61 @@ function registerIpcHandlers() {
   });
 }
 
+// How long a closing window waits for its renderer to save pending edits,
+// then for project writes still running.
+const CLOSE_FLUSH_TIMEOUT_MS = 4000;
+const CLOSE_WRITES_TIMEOUT_MS = 10000;
+let quitRequested = false;
+let nextCloseRequestId = 1;
+
+function settleWithin(promise, ms) {
+  let timer;
+  return Promise.race([
+    Promise.resolve(promise).catch(() => {}),
+    new Promise((resolve) => { timer = setTimeout(resolve, ms); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+// Asks the window's renderer to save what's pending; resolves on its answer.
+function requestRendererFlush(win) {
+  const contents = win.webContents;
+  if (contents.isDestroyed() || contents.isCrashed()) return Promise.resolve();
+  const requestId = nextCloseRequestId++;
+  return new Promise((resolve) => {
+    const onReady = (event, id) => {
+      if (event.sender !== contents || id !== requestId) return;
+      done();
+    };
+    const done = () => {
+      ipcMain.removeListener("window:closeReady", onReady);
+      contents.removeListener("destroyed", done);
+      resolve();
+    };
+    ipcMain.on("window:closeReady", onReady);
+    contents.once("destroyed", done);
+    contents.send("window:closeRequest", requestId);
+  });
+}
+
+// The first close of a window is held while its edits and the project writes
+// they start land, each for a few seconds at most; then it closes for real.
+function holdCloseForSaves(win) {
+  let state = "open";
+  win.on("close", (event) => {
+    if (state === "flushed") return;
+    event.preventDefault();
+    if (state === "flushing") return;
+    state = "flushing";
+    settleWithin(requestRendererFlush(win), CLOSE_FLUSH_TIMEOUT_MS)
+      .then(() => settleWithin(libraryStore.waitForProjectWrites(), CLOSE_WRITES_TIMEOUT_MS))
+      .then(() => {
+        state = "flushed";
+        if (quitRequested) app.quit();
+        else if (!win.isDestroyed()) win.close();
+      });
+  });
+}
+
 function createWindow() {
   const iconPath = resolveAppIconPath();
   // Default to the ~1280x800 design size, but never open larger than the
@@ -1038,6 +1093,7 @@ function createWindow() {
   win.on("leave-full-screen", sendFullscreenState);
 
   setupWindowSecurity(win);
+  holdCloseForSaves(win);
 
   installWindowFit(win);
 
@@ -1116,6 +1172,10 @@ if (hasSingleInstanceLock) {
       else focusPrimaryWindow();
     });
   });
+
+  // Quitting closes each window, which holds for its saves (see
+  // holdCloseForSaves) and quits again once they land.
+  app.on("before-quit", () => { quitRequested = true; });
 
   app.on("window-all-closed", () => {
     if (process.platform !== "darwin") app.quit();

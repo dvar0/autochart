@@ -339,6 +339,32 @@ function assert(condition, message) {
       { runtimeFallback: { from: "webgpu" } }, { error: "Audio file is missing" },
       { error: "Model file unavailable for WebGPU" }, { error: "ENOSPC writing CUDA output" },
     ]) assert(!recovery.canRetryUsingCpu({ ...failedHardwareRun, ...override }), "unrelated, active, or CPU failure offered recovery");
+    // Closing the app: every editor's pending edit is flushed, and the app
+    // waits for each write, including one a flush or a landed write starts.
+    const pendingSaves = await bundle("src/services/pendingSaves.js", temp);
+    {
+      const landed = [];
+      const write = (name, ms, then) => pendingSaves.trackSave(new Promise((resolve) => setTimeout(() => {
+        landed.push(name);
+        then?.();
+        resolve();
+      }, ms)));
+      write("in flight", 30, () => write("queued after it", 10));
+      const off = pendingSaves.registerPendingSave(() => { write("guitar edit", 20); });
+      pendingSaves.registerPendingSave(async () => { throw new Error("a failed flush doesn't stop the others"); });
+      pendingSaves.registerPendingSave(() => { write("bass edit", 5); });
+      await pendingSaves.flushPendingSaves();
+      assert([...landed].sort().join() === "bass edit,guitar edit,in flight,queued after it", "closing left a save behind");
+      off();
+      landed.length = 0;
+      await pendingSaves.flushPendingSaves();
+      assert(!landed.includes("guitar edit"), "an unregistered editor still flushes");
+    }
+    // A save that sends the takes waits for the editor's and carries its
+    // chart; an edit made during a save is saved once that one ends.
+    assert((hookSource.match(/await takesWithEditorChart\(/g) || []).length === 3, "export, rename and remove don't wait for the editor save");
+    assert(/busyAction \|\| editorSaving\) return undefined/.test(hookSource), "the autosave doesn't arm again after a save in flight");
+    assert(hookSource.includes("void flushEditorDraftRef.current();"), "closing a project drops a pending guitar edit");
     console.log("frontend contract checks passed");
   } finally {
     await fs.rm(temp, { recursive: true, force: true });

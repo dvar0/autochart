@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { PART_BY_ID } from "../../../data/modelFamilies.js";
 import { t } from "../../../i18n/index.js";
+import { registerPendingSave } from "../../../services/pendingSaves.js";
 import { pickPartTake } from "../partTakes.js";
 import { buildEditorPreviewTrack, parseEditableChart, writeEditableChart } from "./chartEditor.js";
 import { createEditorState, editorChangeMutates, editorReducer } from "./editorReducer.js";
@@ -80,6 +81,8 @@ export default function useRollPartEditor(partId, partState, fallbackDifficulty,
   // Leaving the tab (or the part, or the song) saves what's pending, so
   // nothing waits on the autosave below.
   useEffect(() => (active ? flush : undefined), [active, flush]);
+  // Closing the app saves it too.
+  useEffect(() => registerPendingSave(flush), [flush]);
 
   const applyEditorChange = useCallback((change) => {
     const mutating = editorChangeMutates(latest.current.state, change);

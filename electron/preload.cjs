@@ -59,6 +59,18 @@ contextBridge.exposeInMainWorld("autochart", {
       ipcRenderer.on("window:fullscreen-changed", listener);
       return () => ipcRenderer.removeListener("window:fullscreen-changed", listener);
     },
+    // Closing the window waits (a few seconds at most) for `flush`, which
+    // saves edits still waiting on their autosave.
+    onCloseRequest: (flush) => {
+      const listener = (_event, requestId) => {
+        Promise.resolve()
+          .then(flush)
+          .catch(() => {})
+          .then(() => ipcRenderer.send("window:closeReady", requestId));
+      };
+      ipcRenderer.on("window:closeRequest", listener);
+      return () => ipcRenderer.removeListener("window:closeRequest", listener);
+    },
   },
   library: {
     isAvailable: () => true,

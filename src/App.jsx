@@ -14,7 +14,8 @@ import Start from "./pages/Start.jsx";
 import Setup from "./pages/Setup.jsx";
 import Settings from "./pages/Settings.jsx";
 import useResolvedTheme from "./hooks/useResolvedTheme.js";
-import { isWebApp } from "./services/runtimeBridge.js";
+import { electronWindow, isWebApp } from "./services/runtimeBridge.js";
+import { flushPendingSaves } from "./services/pendingSaves.js";
 import { ConfirmHost, askConfirm } from "./components/ConfirmDialog.jsx";
 import UpdateSheet from "./components/UpdateSheet.jsx";
 import WhatsNewSheet from "./components/WhatsNewSheet.jsx";
@@ -128,6 +129,13 @@ export default function App() {
     };
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
+
+  // Closing the desktop app saves edits still waiting on their autosave.
+  useEffect(() => {
+    const appWindow = electronWindow();
+    if (!appWindow?.onCloseRequest) return undefined;
+    return appWindow.onCloseRequest(flushPendingSaves);
   }, []);
 
   // The web works on one song at a time, so opening another closes this one.
