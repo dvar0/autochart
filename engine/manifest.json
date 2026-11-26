@@ -268,7 +268,7 @@
       "label": "Fretformer 3 Drums",
       "titleTag": "Drums",
       "badge": "Beta",
-      "description": "Pro drums model: kick, snare, toms and cymbals with 2x kick, plus ghost notes and accents, fills, and rolls and swells where the audio calls for them, drafted every beat together and the weakest bars redrawn. Uses Fretformer 3's stem model and beat finder.",
+      "description": "Pro drums model: kick, snare, toms and cymbals with 2x kick, ghost notes and accents, and rolls where the audio calls for them, drafted every beat together and the weakest bars redrawn. Fills are placed bar by bar first, so they end on the downbeat with a crash. Uses Fretformer 3's stem model and beat finder.",
       "status": "experimental",
       "availability": "installed",
       "platforms": [
@@ -286,8 +286,7 @@
         ],
         "usesStemCache": true,
         "mdTiming": true,
-        "liveScore": true,
-        "drumFlags": ["dyn", "fill", "roll"]
+        "liveScore": true
       },
       "separation": {
         "model": "mel-student",

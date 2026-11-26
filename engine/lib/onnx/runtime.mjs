@@ -26,9 +26,21 @@
 import { graphEntry, graphDevices } from "./manifest.mjs";
 
 let host = null;
+const sessionResetListeners = new Set();
 
 export function installHost(next) {
   host = next;
+}
+
+export function onSessionReset(fn) {
+  sessionResetListeners.add(fn);
+  return () => sessionResetListeners.delete(fn);
+}
+
+export function notifySessionReset() {
+  for (const fn of sessionResetListeners) {
+    try { fn(); } catch { /* ignore */ }
+  }
 }
 
 function current() {

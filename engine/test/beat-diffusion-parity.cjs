@@ -5,14 +5,18 @@
 // bar starts and the reference's draft, revised bars and tokens) on CPU or
 // WebGPU and compares token for token. Drum fixtures (export_drum_onnx.py)
 // carry only the prefix, bar starts and the reference's stream, and run on
-// the reference's sampler defaults.
+// the reference's sampler defaults. Drum fixtures with a fill lane (token
+// format v7) also carry the reference's decoded grid and lane spans: the
+// engine's chart port is checked against them, and when the tokens differ
+// (quantized graphs) the row reports how many hits and fills agree.
 //
 //   node engine/test/beat-diffusion-parity.cjs --model <model folder> --fixtures <dir> [--device webgpu]
 
 const fs = require("fs");
 const path = require("path");
-require("../lib/onnx/sessionLoader.cjs");
+const { releaseAllSessions } = require("../lib/onnx/sessionLoader.cjs");
 const bd = require("../lib/onnx/beatDiffusion.mjs");
+const drums = require("../lib/onnx/drumTokens.mjs");
 
 function arg(name, fallback = null) {
   const i = process.argv.indexOf(name);
@@ -29,6 +33,49 @@ function readNpy(file) {
   const shape = header.match(/\(([^)]*)\)/)[1].split(",").filter((s) => s.trim()).map(Number);
   const start = buf.byteOffset + headerStart + headerLen;
   return { shape, data: new Float32Array(buf.buffer.slice(start, buf.byteOffset + buf.length)) };
+}
+
+function f1(got, want) {
+  const w = new Map();
+  for (const k of want) w.set(k, (w.get(k) || 0) + 1);
+  let hit = 0;
+  for (const k of got) if (w.get(k) > 0) { hit += 1; w.set(k, w.get(k) - 1); }
+  return got.length + want.length ? Math.round((2 * hit / (got.length + want.length)) * 1000) / 1000 : 1;
+}
+
+// v7 drum fixtures: the chart port on the reference's own stream, and the
+// engine's take against the reference (hits, fill spans)
+function drumChartCheck(fx, tokens) {
+  const key = (g) => JSON.stringify(g);
+  const refBeats = drums.splitDrumStream(fx.stream);
+  const port = drums.drumInstantsV7(refBeats);
+  const portSpans = drums.drumLaneSpansV3(port);
+  const gridMatch = key(port) === key(fx.grid);
+  const spansMatch = key(portSpans) === key(fx.lane_spans);
+  const got = drums.drumInstantsV7(drums.splitDrumStream(tokens));
+  const inst = (g) => g.map(([b, p, h]) => `${b}:${p}:${h.join("")}`);
+  const fills = (spans) => spans.filter((s) => s[2] === "fill").map((s) => `${s[0]}-${s[1]}`);
+  const fillEnds = (spans) => spans.filter((s) => s[2] === "fill").map((s) => `${s[1]}`);
+  const gotSpans = drums.drumLaneSpansV3(got);
+  // and the drum section of the engine's chart against the reference writer's
+  // (fixtures that carry it: the reference's take at the app's tempo map)
+  let chartTextMatch = true;
+  if (fx.chart_drum_lines) {
+    const { text } = drums.drumChartText(refBeats, {
+      difficulty: "expert", resolution: fx.chart_resolution, syncLines: fx.chart_sync_lines, tokenFormat: "drum_combo_v7",
+    });
+    const body = (text.match(/\[ExpertDrums\]\s*\{\n([\s\S]*?)\n\}/) || [, ""])[1];
+    const lines = body.split("\n").map((l) => l.trim()).filter(Boolean);
+    chartTextMatch = key(lines) === key(fx.chart_drum_lines);
+  }
+  return {
+    chartPortMatch: gridMatch && spansMatch && chartTextMatch,
+    ...(fx.chart_drum_lines ? { chartTextMatch } : {}),
+    hitF1: f1(inst(got), inst(fx.grid)),
+    fills: `${fills(gotSpans).length}/${fills(fx.lane_spans).length}`,
+    fillSpanF1: f1(fills(gotSpans), fills(fx.lane_spans)),
+    fillEndF1: f1(fillEnds(gotSpans), fillEnds(fx.lane_spans)),
+  };
 }
 
 function firstDiff(a, b) {
@@ -91,6 +138,7 @@ async function main() {
         draftMatch: firstDiff(trace.draft, fx.draft) === null,
         revisedBarsMatch: JSON.stringify(trace.revisedBars) === JSON.stringify(fx.revised_bars),
       } : {}),
+      ...(fx.grid ? drumChartCheck(fx, tokens) : {}),
       seconds: Math.round((Date.now() - t0) / 100) / 10,
       calls: decoder.calls,
     };
@@ -98,7 +146,7 @@ async function main() {
       row.context = { expected: expected.slice(Math.max(0, diff - 8), diff + 8), got: tokens.slice(Math.max(0, diff - 8), diff + 8) };
     }
     console.log(JSON.stringify(row));
-    if (row.match) passed += 1;
+    if (row.match && row.chartPortMatch !== false) passed += 1;
   }
   console.log(`beat-diffusion parity (${device}): ${passed}/${cases.length} cases match`);
   if (passed === cases.length) console.log("beat-diffusion parity passed");
@@ -108,4 +156,4 @@ async function main() {
 main().catch((err) => {
   console.error(err);
   process.exitCode = 1;
-});
+}).finally(() => releaseAllSessions());

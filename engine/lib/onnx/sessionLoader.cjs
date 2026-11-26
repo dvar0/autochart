@@ -11,7 +11,15 @@ const path = require("path");
 const { execFile } = require("child_process");
 const { Worker } = require("worker_threads");
 const { graphPath, loadNpz } = require("./modelsManifest.cjs");
-const { installHost } = require("./runtime.mjs");
+const { installHost, notifySessionReset } = require("./runtime.mjs");
+
+async function releaseSession(session) {
+  if (!session) return;
+  try {
+    if (typeof session.release === "function") await session.release();
+    else if (typeof session.dispose === "function") await session.dispose();
+  } catch { /* ignore */ }
+}
 
 function defaultThreads() {
   try {
@@ -144,15 +152,10 @@ async function probeWebgpuAvailable(probeGraphPath, { log = null } = {}) {
       graphOptimizationLevel: "all",
     });
     const actualDevice = sessionDevice(probe, "webgpu");
+    await releaseSession(probe);
     if (actualDevice !== "webgpu") {
       if (log) log(`[sessionLoader] WebGPU probe initialized ${actualDevice || "an unknown provider"}`);
-      if (typeof probe.dispose === "function") {
-        try { probe.dispose(); } catch { /* ignore */ }
-      }
       return false;
-    }
-    if (typeof probe.dispose === "function") {
-      try { probe.dispose(); } catch { /* ignore */ }
     }
     if (log) log(`[sessionLoader] WebGPU probe succeeded`);
     return true;
@@ -187,6 +190,13 @@ async function resolveDevice(requested, probeGraphPath, opts = {}) {
 }
 
 const sessionCache = new Map();
+const rawSessions = new Set();
+
+async function createRawSession(source, sessionOptions) {
+  const session = await ort.InferenceSession.create(source, sessionOptions);
+  rawSessions.add(session);
+  return session;
+}
 
 function cacheKey(onnxPath, resolvedDevice, preferredOutputLocation, cpuGraph = null, gpuGraph = null, threads = 0) {
   const graph = resolvedDevice === "cpu" ? cpuGraph : resolvedDevice === "webgpu" ? gpuGraph : null;
@@ -301,7 +311,7 @@ async function createSession(defaultPath, options = {}) {
   }
   const actualDevice = sessionDevice(session, resolvedDevice);
   if (isAcceleratedDevice(resolvedDevice) && actualDevice !== resolvedDevice) {
-    try { session.dispose?.(); } catch { /* ignore */ }
+    await releaseSession(session);
     latchRuntimeFallback(
       resolvedDevice,
       `session initialized ${actualDevice || "an unknown provider"}`,
@@ -372,12 +382,34 @@ async function readModelBytes(manifest, file, offset = 0, length = null) {
 
 function clearSessionCache() {
   sessionCache.clear();
+  rawSessions.clear();
+  notifySessionReset();
+  resetAutoDeviceResolution();
+}
+
+// Release every live ONNX session (cached and raw) and close open model file
+// handles. Dropping the last WebGPU session tears down the Dawn/Vulkan device
+// cleanly before process exit, so driver background compiler threads finish
+// before libc static destructors run.
+async function releaseAllSessions() {
+  const sessions = new Set([...sessionCache.values(), ...rawSessions]);
+  sessionCache.clear();
+  rawSessions.clear();
+  notifySessionReset();
+  for (const session of sessions) {
+    await releaseSession(session);
+  }
+  const handles = Array.from(modelFiles.values());
+  modelFiles.clear();
+  for (const pending of handles) {
+    try { await (await pending).close(); } catch { /* ignore */ }
+  }
   resetAutoDeviceResolution();
 }
 
 installHost({
   createSession,
-  createRawSession: (source, sessionOptions) => ort.InferenceSession.create(source, sessionOptions),
+  createRawSession,
   tensor,
   sessionDevice,
   graphSource: graphPath,
@@ -392,6 +424,7 @@ module.exports = {
   tensor,
   runSession,
   clearSessionCache,
+  releaseAllSessions,
   normalizeDevice,
   resolveDevice,
   probeWebgpu,

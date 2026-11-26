@@ -1125,18 +1125,26 @@ const NO_ISSUES = { orphan_modifiers: 0, orphan_positions: 0, notes_without_posi
 const SINGLE_LANE_PARTS = {
   [DRUM_INSTRUMENT]: {
     // the vocab keys depend on the model's token format (v0: 217 tokens, v3:
-    // 311 with DYN/LANE in beats and FLAG tokens in the prefix)
+    // 311 with DYN/LANE in beats and FLAG tokens in the prefix, v7: 338 with
+    // four flags, a fill-rate token and a fill lane per beat)
     vocabKeysFor: (stage) => drumVocabKeys(stage?.modelConfig?.tokenFormat),
     split: splitDrumStream,
     count: drumHitCount,
     countUnit: "hits",
     boardNotes: drumBoardNotes,
     noteLines: drumNoteLines,
-    prefixTokens: (settings, stage) => drumPrefixTokens(
-      settings.difficulty,
-      settings.drumFlags,
-      stage?.modelConfig?.tokenFormat,
-    ),
+    // v7 models prompt with their own fixed defaults (stage.promptDefaults):
+    // the app shows no flag controls for them
+    prefixTokens: (settings, stage) => {
+      const tokenFormat = stage?.modelConfig?.tokenFormat;
+      const fixed = tokenFormat === "drum_combo_v7" ? stage?.promptDefaults || {} : null;
+      return drumPrefixTokens(
+        settings.difficulty,
+        fixed ? fixed.flags || {} : settings.drumFlags,
+        tokenFormat,
+        fixed ? fixed.fillRate || "auto" : "auto",
+      );
+    },
     chart({ tokens, metadata, difficulty, resolution, syncLines, offset, stage, tokenFormat }) {
       const beats = splitDrumStream(tokens);
       const { text, noteLineCount } = drumChartText(beats, {
@@ -1390,6 +1398,9 @@ function diffusionEvents(onDiffusion, structure, notesOf = beatNotes, instrument
     },
     detail(event) {
       if (event.kind === "layout") {
+        // the board's section and star power marks are the guitar lane's; a
+        // drum model's lane holds its fills
+        if (instrument !== "guitar") return;
         const now = Date.now();
         if (event.written < event.total && now - lastLayoutAt < 90) return;
         lastLayoutAt = now;

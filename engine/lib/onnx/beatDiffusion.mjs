@@ -11,11 +11,11 @@
 // drum model) has only the notes lane: four graphs (no writer), no lane
 // content, a head with no lane input, and the draft starts straight on the notes.
 
-import { createGraphSession, createRawSession, tensor, runSession, loadTables, sessionDevice } from "./runtime.mjs";
+import { createGraphSession, createRawSession, tensor, runSession, loadTables, sessionDevice, onSessionReset } from "./runtime.mjs";
 import { kvCacheGatherGraph } from "./kvCacheGatherGraph.mjs";
 import { PAD_TOKEN, BOS_TOKEN, EOS_TOKEN, POS_BASE, NOTE_BASE, OPEN_TOKEN } from "./chartEventStream.mjs";
 import { joinStream, mergeLanes, barSpans, noteContent, roundHalfEven, splitBeatStream } from "./beatLanes.mjs";
-import { DRUM_INSTRUMENT, drumNoteLevelFor } from "./drumTokens.mjs";
+import { DRUM_INSTRUMENT, drumNoteLevelFor, mergeFillLane } from "./drumTokens.mjs";
 import { disposeGpuTensor } from "./transcribe.mjs";
 
 export const BEAT_DIFFUSION_FORMAT = "beat_diffusion_v1";
@@ -69,6 +69,7 @@ export function beatDiffusionStage(manifest) {
 // time, and the writer took 3-5x longer than on the CPU. With a GPU it runs on
 // CPU sessions of its graphs (writer, writer memory, head), the rest on the GPU.
 // Its calls are small enough that two threads beat one per core.
+const WRITER_ONLY_KEYS = new Set(["writerMemory", "writerStep"]);
 const WRITER_KEYS = ["writerMemory", "writerStep", "head"];
 const WRITER_THREADS = 2;
 
@@ -78,16 +79,22 @@ export async function loadBeatDiffusion(manifest, device = "cpu", log = null) {
   const lanes = stage.modelConfig?.structureLane !== false;
   const sessions = {};
   for (const [key, role] of Object.entries(BEAT_DIFFUSION_ROLES)) {
-    if (!lanes && (key === "writerMemory" || key === "writerStep")) continue;
+    if (WRITER_ONLY_KEYS.has(key)) continue;
     const options = { device, log };
     if (GPU_OUTPUTS[key]) options.preferredOutputLocation = GPU_OUTPUTS[key];
     sessions[key] = await createGraphSession(manifest, role, options);
   }
   let writerSessions = sessions;
-  if (lanes && WRITER_KEYS.some((key) => sessionDevice(sessions[key], device) !== "cpu")) {
-    writerSessions = { ...sessions };
-    for (const key of WRITER_KEYS) {
-      writerSessions[key] = await createGraphSession(manifest, BEAT_DIFFUSION_ROLES[key], { device: "cpu", threads: WRITER_THREADS, log });
+  if (lanes) {
+    if (sessionDevice(sessions.head, device) !== "cpu") {
+      writerSessions = { ...sessions };
+      for (const key of WRITER_KEYS) {
+        writerSessions[key] = await createGraphSession(manifest, BEAT_DIFFUSION_ROLES[key], { device: "cpu", threads: WRITER_THREADS, log });
+      }
+    } else {
+      for (const key of WRITER_ONLY_KEYS) {
+        sessions[key] = await createGraphSession(manifest, BEAT_DIFFUSION_ROLES[key], { device: "cpu", log });
+      }
     }
   }
   const tables = await loadTables(manifest, stage.tables.file);
@@ -115,6 +122,7 @@ function gatherCacheRows(cache, rows) {
 }
 
 let gpuGatherSession = null;
+onSessionReset(() => { gpuGatherSession = null; });
 async function gatherGpuRows(k, v, rows) {
   if (!gpuGatherSession) {
     gpuGatherSession = createRawSession(kvCacheGatherGraph(), {
@@ -275,6 +283,14 @@ export class BeatDiffusionDecoder {
     this.maxLaneTokens = Number(config.maxLaneTokens);
     this.vocab = Number(config.vocabSize);
     this.structureLane = config.structureLane !== false;
+    // the writer hears how many beats ago its last lane holding this token
+    // was (the drum fill writer: its fill activations)
+    this.writerGapToken = config.writerGapToken == null ? null : Number(config.writerGapToken);
+    this.writerGapBins = Number(config.writerGapBins || 64);
+    // drums: each beat's fill lane goes after its notes
+    this.mergeLanes = config.instrument === DRUM_INSTRUMENT
+      ? (notes, lanes) => notes.map((beat, b) => mergeFillLane(beat, lanes[b]))
+      : mergeLanes;
     // which tokens the repeats check counts as a bar's notes (vocals: every
     // POS and vocal token, as for drums; the drum token format decides which
     // of its tokens a beat holds)
@@ -569,16 +585,23 @@ export class BeatDiffusionDecoder {
     let prev = new Float32Array(batch * d);
     for (let b = 0; b < batch; b += 1) prev.set(this.writerBos, b * d);
     const lanes = [];
+    const gapToken = this.writerGapToken;
+    let last = -1; // the last beat whose lane holds the gap token
     try {
       for (let t = 0; t < n; t += 1) {
-        const out = await runSession(this.w.writerStep, {
+        const feeds = {
           writer_base: mem.writer_base,
           prev: tensor("float32", prev, [batch, d]),
           cross_k: mem.cross_k,
           cross_v: mem.cross_v,
           past_k: pastK,
           past_v: pastV,
-        });
+        };
+        if (gapToken != null) {
+          const gap = last >= 0 ? Math.min(t - last - 1, this.writerGapBins - 1) : this.writerGapBins;
+          feeds.gap = int64(new Array(batch).fill(gap), [batch]);
+        }
+        const out = await runSession(this.w.writerStep, feeds);
         this.calls.writer += 1;
         disposeGpuTensor(pastK);
         disposeGpuTensor(pastV);
@@ -587,6 +610,7 @@ export class BeatDiffusionDecoder {
         const ws = Float32Array.from(await cpuData(out.writer_state));
         const { beats: sampled } = await this.sampleBeats(ws, batch, LANE_STRUCTURE, kw, this.w.head);
         lanes.push(sampled[0]);
+        if (gapToken != null && sampled[0].includes(gapToken)) last = t;
         const [content] = await this.contents([sampled[0]], LANE_STRUCTURE);
         prev = new Float32Array(batch * d);
         for (let b = 0; b < batch; b += 1) prev.set(content, b * d);
@@ -795,7 +819,7 @@ export class BeatDiffusionDecoder {
     } else {
       throw new Error("structure-writer models draft in order first or notes_first");
     }
-    const stream = (notes) => joinStream(cond, this.structureLane ? mergeLanes(notes, markerLanes || lanes) : notes);
+    const stream = (notes) => joinStream(cond, this.structureLane ? this.mergeLanes(notes, markerLanes || lanes) : notes);
     if (trace) {
       trace.draft = stream(beats);
       trace.revisedBars = [];
@@ -918,7 +942,7 @@ export class BeatDiffusionDecoder {
       ...kw, steps: draftSteps, gumbelScale,
       onStep: fillStep(0, (s, total, current) => report("draft", 0, (units.draft * s) / total, current)),
     });
-    const stream = (current) => joinStream(cond, mergeLanes(current, lanes));
+    const stream = (current) => joinStream(cond, this.mergeLanes(current, lanes));
     if (trace) {
       trace.draft = stream(beats);
       trace.revisedBars = [];

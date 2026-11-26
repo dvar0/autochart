@@ -1,7 +1,7 @@
 // JS port of the reference ONNX transcriber. Greedy (T<=0) is the CPU parity bar;
 // sampled mode uses app-owned RNG (not bit-compatible with numpy PCG64).
 
-import { createSession, createRawSession, tensor, runSession, graphPath } from "./runtime.mjs";
+import { createSession, createRawSession, tensor, runSession, graphPath, onSessionReset } from "./runtime.mjs";
 import { KV_CACHE_SLICE_ONNX_BASE64 } from "./kvCacheSliceGraph.mjs";
 import { inPlaceDecoderGraph } from "./decoderInPlace.mjs";
 import { layerKvDecoderGraph, layerKvResizeGraph } from "./decoderLayerKv.mjs";
@@ -256,6 +256,7 @@ function layerKvDecoder(sess) {
 }
 
 let layerResizeSession = null;
+onSessionReset(() => { layerResizeSession = null; });
 // Each layer's first `keep` rows in new buffers with room for `cap`.
 async function resizeLayers(k, v, keep, cap) {
   if (!layerResizeSession) {
@@ -785,6 +786,7 @@ function sliceCacheData({ nLayers, batch, nHead, headDim, length }, data, keep) 
 }
 
 let gpuSliceSession = null;
+onSessionReset(() => { gpuSliceSession = null; });
 async function sliceGpuCache(k, v, keep) {
   if (!gpuSliceSession) {
     gpuSliceSession = createRawSession(Uint8Array.from(atob(KV_CACHE_SLICE_ONNX_BASE64), (c) => c.charCodeAt(0)), {

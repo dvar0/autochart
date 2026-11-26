@@ -10,6 +10,11 @@
 // token only when some pad is not normal), LANE (the instant lies in a roll, a
 // swell, a fill, or a combination) and FLAG (three prefix tokens after DIFF,
 // each off / on / auto: does this part mark dynamics, fills, roll lanes).
+// Token format v7 keeps v3's ids below 302 and adds four prefix flags
+// (ghost, accent, fill, roll), FILL lengths (half beats), a fill-rate prompt
+// token and a per-beat fill lane: FNONE, or FACT POS FILL (the fill's
+// activation instant and its length). The lane is written beat by beat after
+// the notes and sits after the beat's notes in the stream.
 // Free of Node APIs: shared with the browser engine.
 
 import { writeChartText } from "../../../shared/chartWriter.js";
@@ -30,7 +35,18 @@ export const FLAG_BASE = LANE_BASE + LANE_CODES.length; // 302
 export const FLAG_NAMES = ["dyn", "fill", "roll"];
 export const FLAG_STATES = ["off", "on", "auto"];
 export const DRUM_VOCAB_SIZE_V3 = FLAG_BASE + FLAG_NAMES.length * FLAG_STATES.length; // 311
-export const DRUM_TOKEN_FORMATS = { drum_combo_v0: DRUM_VOCAB_SIZE, drum_combo_v3: DRUM_VOCAB_SIZE_V3 };
+// token format v7
+export const FLAG_NAMES_V7 = ["ghost", "accent", "fill", "roll"];
+export const FILL_BASE = FLAG_BASE + FLAG_NAMES_V7.length * FLAG_STATES.length; // 314
+export const N_FILL_LENGTHS = 17; // 0, 0.5, ..., 8 beats
+export const RATE_BASE = FILL_BASE + N_FILL_LENGTHS; // 331
+export const FILL_RATE_STATES = ["auto", "r1", "r2", "r3", "r4"];
+export const FLANE_BASE = RATE_BASE + FILL_RATE_STATES.length; // 336
+export const FL_NONE = FLANE_BASE;
+export const FL_ACT = FLANE_BASE + 1;
+export const DRUM_VOCAB_SIZE_V7 = FLANE_BASE + 2; // 338
+const DEFAULT_FILL_TICKS = 4 * TICKS_PER_BEAT; // a FACT written without its length
+export const DRUM_TOKEN_FORMATS = { drum_combo_v0: DRUM_VOCAB_SIZE, drum_combo_v3: DRUM_VOCAB_SIZE_V3, drum_combo_v7: DRUM_VOCAB_SIZE_V7 };
 export const DRUM_DIFFICULTIES = ["expert", "hard", "medium", "easy"];
 const SECTION_NAMES = { expert: "ExpertDrums", hard: "HardDrums", medium: "MediumDrums", easy: "EasyDrums" };
 
@@ -41,9 +57,20 @@ export const DRUM_VOCAB_KEYS_V3 = {
   DRUM_VOCAB_SIZE: DRUM_VOCAB_SIZE_V3, TICKS_PER_BEAT,
 };
 
+export const DRUM_VOCAB_KEYS_V7 = {
+  DIFF_BASE: DRUM_DIFF_BASE, POS_BASE, DRUM_BASE, N_COMBOS: DRUM_COMBOS, DYN_BASE, N_DYN, LANE_BASE, FLAG_BASE,
+  FILL_BASE, N_FILL_LENGTHS, RATE_BASE, FLANE_BASE, FL_NONE, FL_ACT, DRUM_VOCAB_SIZE: DRUM_VOCAB_SIZE_V7, TICKS_PER_BEAT,
+};
+
 // The vocab keys a drum model manifest must agree on for its token format.
 export function drumVocabKeys(tokenFormat = "drum_combo_v0") {
+  if (tokenFormat === "drum_combo_v7") return DRUM_VOCAB_KEYS_V7;
   return tokenFormat === "drum_combo_v3" ? DRUM_VOCAB_KEYS_V3 : DRUM_VOCAB_KEYS;
+}
+
+// Instants with extras (dynamics, lanes) in the chart: v3 and v7.
+export function drumHasMarks(tokenFormat) {
+  return tokenFormat === "drum_combo_v3" || tokenFormat === "drum_combo_v7";
 }
 
 export function drumDifficultyToken(difficulty) {
@@ -63,6 +90,7 @@ export function isDrumNoteLevelV3(t) {
 }
 
 export function drumNoteLevelFor(tokenFormat = "drum_combo_v0") {
+  // v7: POS and DRUM only (as the reference's repeats check reads it)
   return tokenFormat === "drum_combo_v3" ? isDrumNoteLevelV3 : isDrumNoteLevel;
 }
 
@@ -78,11 +106,144 @@ export function drumFlagTokens(flags = {}) {
   return FLAG_NAMES.map((name) => drumFlagToken(name, flags[name] || "auto"));
 }
 
-// [DIFF, dyn flag, fill flag, roll flag] for a v3 model; [DIFF] for v0.
-export function drumPrefixTokens(difficulty, flags = {}, tokenFormat = "drum_combo_v0") {
+// [DIFF, dyn flag, fill flag, roll flag] for a v3 model; [DIFF] for v0;
+// v7: [DIFF, ghost, accent, fill, roll, RATE], every flag and the rate
+// "auto" below Expert (as the model was trained).
+export function drumPrefixTokens(difficulty, flags = {}, tokenFormat = "drum_combo_v0", fillRate = "auto") {
   const prefix = [drumDifficultyToken(difficulty)];
   if (tokenFormat === "drum_combo_v3") prefix.push(...drumFlagTokens(flags));
+  if (tokenFormat === "drum_combo_v7") {
+    const expert = String(difficulty || "expert").toLowerCase() === "expert";
+    FLAG_NAMES_V7.forEach((name, i) => {
+      const state = expert ? String(flags[name] || "auto") : "auto";
+      const s = FLAG_STATES.indexOf(state);
+      if (s < 0) throw new Error(`drum flag ${name}=${state} is not a flag this model reads`);
+      prefix.push(FLAG_BASE + i * FLAG_STATES.length + s);
+    });
+    const rate = FILL_RATE_STATES.indexOf(expert ? String(fillRate || "auto") : "auto");
+    if (rate < 0) throw new Error(`fill rate ${fillRate} is not one this model reads`);
+    prefix.push(RATE_BASE + rate);
+  }
   return prefix;
+}
+
+export function isFillLaneToken(t) {
+  return t >= FLANE_BASE && t < DRUM_VOCAB_SIZE_V7;
+}
+
+// A generated v7 beat (notes, then its fill lane) -> [notes, lane].
+export function splitFillLane(beat) {
+  const k = beat.findIndex(isFillLaneToken);
+  return k < 0 ? [beat.slice(), []] : [beat.slice(0, k), beat.slice(k)];
+}
+
+// A beat's notes plus its fill lane, as the model's stream holds them: a lane
+// that doesn't start with a lane token gets FNONE first.
+export function mergeFillLane(notes, lane) {
+  const l = lane && lane.length ? lane : [FL_NONE];
+  return [...notes, ...(isFillLaneToken(l[0]) ? l : [FL_NONE, ...l])];
+}
+
+// [activation tick, length in ticks] of each fill in per-beat fill lanes. A
+// FACT without its POS sits at position 0, one without its length gets 4
+// beats; other tokens out of grammar are dropped.
+export function fillActsFromLanes(lanes) {
+  const acts = [];
+  lanes.forEach((lane, b) => {
+    if (!lane.length || lane[0] !== FL_ACT) return;
+    const rest = lane.slice(1);
+    let pos = 0;
+    if (rest.length && rest[0] >= POS_BASE && rest[0] < DRUM_BASE) pos = rest.shift() - POS_BASE;
+    let length = DEFAULT_FILL_TICKS;
+    if (rest.length && rest[0] >= FILL_BASE && rest[0] < FILL_BASE + N_FILL_LENGTHS) {
+      length = (rest.shift() - FILL_BASE) * (TICKS_PER_BEAT / 2);
+    }
+    acts.push([b * TICKS_PER_BEAT + pos, length]);
+  });
+  return acts;
+}
+
+function lowerBound(xs, v) {
+  let lo = 0;
+  let hi = xs.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (xs[mid] < v) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function upperBound(xs, v) {
+  let lo = 0;
+  let hi = xs.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (xs[mid] <= v) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+// A time-sorted grid [beat, pos, hit, dyn, lane] with its fill flags set from
+// acts [activation instant index, length in ticks]: the instants up to the
+// length before each activation are fill. A fill never reaches back past the
+// previous activation; one that would touch it starts two instants after it,
+// and one right after it (no room for a separate span) is dropped.
+function placeFills(grid, acts) {
+  const qs = grid.map(([b, p]) => b * TICKS_PER_BEAT + p);
+  const fillAt = new Array(grid.length).fill(0);
+  let prevAct = null;
+  for (const [iAct, length] of [...acts].sort((x, y) => x[0] - y[0] || x[1] - y[1])) {
+    let i0 = lowerBound(qs, qs[iAct] - length);
+    if (prevAct != null && i0 <= prevAct + 1) {
+      const close = qs[prevAct + 1] - qs[prevAct] <= LANE_MAX_GAP.fill;
+      if (close && iAct <= prevAct + 1) continue;
+      const minI0 = close ? prevAct + 2 : prevAct + 1;
+      if (i0 < minI0) i0 = minI0;
+    }
+    for (let i = i0; i <= iAct; i += 1) fillAt[i] = 1;
+    prevAct = iAct;
+  }
+  return grid.map(([b, p, h, d, lf], i) => [b, p, h, d, [lf[0], fillAt[i]]]);
+}
+
+// Generated v7 beats (each = notes + fill lane) -> time-sorted instants
+// [beat, pos, hit, dyn, lane]. Each fill's activation goes on the instant of
+// its beat nearest the FACT position (an empty beat: the nearest instant
+// within half a beat, else the fill is dropped), then placeFills' rules.
+export function drumInstantsV7(beats) {
+  const split = beats.map(splitFillLane);
+  const raw = split.flatMap(([notes], b) => drumBeatInstantsV3(notes).map(([pos, hit, dyn, lane]) => [b, pos, hit, dyn, lane]));
+  const grid = raw.map((x, i) => [x, i]).sort((a, c) => a[0][0] - c[0][0] || a[0][1] - c[0][1] || a[1] - c[1]).map(([x]) => x);
+  const qs = grid.map(([b, p]) => b * TICKS_PER_BEAT + p);
+  const acts = [];
+  const used = new Set();
+  for (const [a, length] of fillActsFromLanes(split.map(([, lane]) => lane))) {
+    const beat = Math.floor(a / TICKS_PER_BEAT);
+    let lo = lowerBound(qs, beat * TICKS_PER_BEAT);
+    let hi = lowerBound(qs, (beat + 1) * TICKS_PER_BEAT);
+    if (lo === hi) {
+      lo = lowerBound(qs, a - TICKS_PER_BEAT / 2);
+      hi = upperBound(qs, a + TICKS_PER_BEAT / 2);
+      if (lo === hi) continue;
+    }
+    let iAct = lo;
+    for (let i = lo + 1; i < hi; i += 1) {
+      const da = Math.abs(qs[i] - a);
+      const db = Math.abs(qs[iAct] - a);
+      if (da < db || (da === db && qs[i] < qs[iAct])) iAct = i;
+    }
+    if (used.has(iAct)) continue;
+    used.add(iAct);
+    acts.push([iAct, length]);
+  }
+  return placeFills(grid, acts);
+}
+
+// The fill lane of each beat (the notes' own tokens removed).
+export function drumFillLanes(beats) {
+  return beats.map((beat) => splitFillLane(beat)[1]);
 }
 
 // [red, yellow, blue, green] dynamics (0 normal, 1 ghost, 2 accent) -> DYN
@@ -294,6 +455,8 @@ export function drumChartText(beats, { difficulty = "expert", resolution = 192, 
   if (tokenFormat === "drum_combo_v3") {
     const instants = beats.flatMap((beat, b) => drumBeatInstantsV3(beat).map(([pos, hit, dyn, lane]) => [b, pos, hit, dyn, lane]));
     trackEvents = drumV3TrackEvents(instants, resolution);
+  } else if (tokenFormat === "drum_combo_v7") {
+    trackEvents = drumV3TrackEvents(drumInstantsV7(beats), resolution);
   }
   const { text, noteLineCount } = writeChartText(lines, { title, artist, charter, resolution, offset, syncLines, difficulty, track, trackEvents });
   return { text, noteLineCount, hitCount: drumHitCount(beats) };

@@ -1743,10 +1743,21 @@ async function resolveOnnxTranscriberDevice(job, onnxLib, manifest, resolvedDevi
 
 module.exports = { onnxDetectBeats };
 
+async function shutdownAndExit(code) {
+  try {
+    const loaderPath = require.resolve("../lib/onnx/sessionLoader.cjs");
+    const cached = require.cache[loaderPath];
+    if (cached && cached.exports && typeof cached.exports.releaseAllSessions === "function") {
+      await cached.exports.releaseAllSessions();
+    }
+  } catch { /* ignore */ }
+  return finishProcess(code);
+}
+
 if (require.main === module) main().then(
-  (result) => finishProcess(result?.status === "completed" ? 0 : 1),
+  (result) => shutdownAndExit(result?.status === "completed" ? 0 : 1),
   (err) => {
     emit({ type: "error", message: err.message || String(err) });
-    return finishProcess(1);
+    return shutdownAndExit(1);
   }
 );
