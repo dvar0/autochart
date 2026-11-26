@@ -66,6 +66,10 @@ function enableNativeWayland() {
   app.commandLine.appendSwitch("ozone-platform", "wayland");
   app.commandLine.appendSwitch("ozone-platform-hint", "wayland");
   app.commandLine.appendSwitch("enable-features", "WaylandWindowDecorations");
+  // Chromium tells the compositor the color space of what it draws, and some
+  // (Hyprland's auto HDR) switch the screen to HDR when such a window goes
+  // fullscreen. The app draws plain sRGB, which compositors assume anyway.
+  app.commandLine.appendSwitch("disable-features", "WaylandWpColorManagerV1");
 
   if (!app.isPackaged) {
     console.log("[electron] Native Wayland enabled via Ozone.");
