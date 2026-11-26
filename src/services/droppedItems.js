@@ -6,7 +6,7 @@
 // its own files, the shape importSongFolder() reads.
 
 import { isSongMedia } from "./mediaMetadata.js";
-import { isSongArchive, songFoldersFromArchive } from "./songArchives.js";
+import { SongArchiveError, isSongArchive, songFoldersFromArchive } from "./songArchives.js";
 
 const SONG_FILES = new Set(["notes.chart", "notes.mid", "notes.midi", "song.ini"]);
 const MAX_DEPTH = 8;
@@ -53,23 +53,44 @@ function entryFile(entry) {
   return new Promise((resolve, reject) => entry.file(resolve, reject));
 }
 
-async function collectSongFolders(entry, depth, folders) {
+// The song folders packed in each archive. One that can't be opened is
+// skipped, its reason added to `skipped`; when nothing else came in, the
+// first reason is the error.
+async function archiveFolders(archives, folders, skipped) {
+  for (const archive of archives) {
+    try {
+      folders.push(...await songFoldersFromArchive(archive));
+    } catch (error) {
+      if (!(error instanceof SongArchiveError)) throw error;
+      skipped.push(error);
+    }
+  }
+}
+
+function throwIfNothing(folders, skipped) {
+  if (!folders.length && skipped.length) throw skipped[0];
+}
+
+async function collectSongFolders(entry, depth, folders, archives) {
   const entries = await listDirectory(entry);
   const files = await Promise.all(entries.filter((child) => child.isFile).map(entryFile));
   if (isSongFolder(files)) {
     folders.push({ name: entry.name, files });
     return;
   }
+  // A folder of .sng or .zip songs, as a folder pick reads it.
+  archives.push(...files.filter(isSongArchive));
   if (depth >= MAX_DEPTH) return;
   const children = entries.filter((child) => child.isDirectory).sort((a, b) => a.name.localeCompare(b.name));
-  for (const child of children) await collectSongFolders(child, depth + 1, folders);
+  for (const child of children) await collectSongFolders(child, depth + 1, folders, archives);
 }
 
 /**
- * Reads a drop into { folders, songs, directories, archives, file }.
+ * Reads a drop into { folders, songs, directories, archives, file, skipped }.
  * `folders` lists every song folder found; `songs` is those folders plus
  * each loose audio or video file as { name, file }; `file` is the first loose
- * file when no song folder was dropped.
+ * file when no song folder was dropped; `skipped` says why each archive that
+ * couldn't be opened was left out.
  * The DataTransfer is only readable during the drop event, so call this
  * from the handler before awaiting anything else.
  */
@@ -79,22 +100,26 @@ export function readDrop(dataTransfer) {
   const looseFiles = Array.from(dataTransfer?.files || []);
   return (async () => {
     const folders = [];
+    const inFolders = [];
+    const skipped = [];
     const directories = entries.filter((entry) => entry?.isDirectory);
-    for (const entry of directories) await collectSongFolders(entry, 0, folders);
+    for (const entry of directories) await collectSongFolders(entry, 0, folders, inFolders);
     const fileEntries = entries.filter((entry) => entry?.isFile);
     const picked = fileEntries.length ? await Promise.all(fileEntries.map(entryFile)) : directories.length ? [] : looseFiles;
-    for (const archive of picked.filter(isSongArchive)) folders.push(...await songFoldersFromArchive(archive));
+    await archiveFolders([...picked.filter(isSongArchive), ...inFolders], folders, skipped);
     const files = picked.filter((file) => !isSongArchive(file));
     // A song's files dropped without their folder still make one song.
     const looseSong = isSongFolder(files);
     if (looseSong) folders.push({ name: "", files });
     const media = looseSong ? [] : files.filter(isSongMedia).map((file) => ({ name: file.name, file }));
+    if (!media.length && !files.length) throwIfNothing(folders, skipped);
     return {
       folders,
       songs: [...folders, ...media],
       directories: directories.length,
-      archives: picked.length - files.length,
+      archives: picked.length - files.length + inFolders.length,
       file: folders.length ? null : files[0] || null,
+      skipped: skipped.map((error) => error.message),
     };
   })();
 }
@@ -124,14 +149,18 @@ export const CAN_PICK_FOLDERS = typeof HTMLInputElement !== "undefined"
 /**
  * The song folders in a folder pick: every song folder by its relative
  * path (see songFoldersFromFileList), plus the songs packed in any .sng or
- * .zip inside it.
+ * .zip inside it. An archive that can't be opened is left out, and
+ * `onSkipped` gets the reasons.
  */
-export async function songFoldersFromFolderPick(fileList) {
+export async function songFoldersFromFolderPick(fileList, { onSkipped } = {}) {
   const files = Array.from(fileList || []);
   const archives = files.filter(isSongArchive);
   const folders = songFoldersFromFileList(files.filter((file) => !isSongArchive(file)));
   const songFolders = folders.filter(({ files: folderFiles }) => isSongFolder(folderFiles));
-  for (const archive of archives) songFolders.push(...await songFoldersFromArchive(archive));
+  const skipped = [];
+  await archiveFolders(archives, songFolders, skipped);
+  if (!folders.length) throwIfNothing(songFolders, skipped);
+  if (skipped.length) onSkipped?.(skipped.map((error) => error.message));
   return songFolders.length ? songFolders : folders;
 }
 
