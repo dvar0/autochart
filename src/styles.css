@@ -1408,23 +1408,50 @@ a.brand-row, a.rail-item { text-decoration: none; }
 .settings-recovery { flex-direction: row; align-items: center; justify-content: space-between; gap: 16px; }
 
 /* models */
-.model-list { display: flex; flex-direction: column; gap: 8px; }
-.model-row {
+.model-list { display: flex; flex-direction: column; }
+.model-list-part { margin-top: 10px; }
+/* A generation: its name, then its boxes. */
+.model-gen { margin-top: 14px; }
+.model-gen-head { display: flex; align-items: center; gap: 8px; margin: 0 2px 8px; }
+.model-gen-head b { font-family: var(--font-display); font-size: 18px; font-weight: 800; line-height: 1; color: var(--text); }
+.model-fold {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  padding: 2px 4px;
+  border: 0;
+  background: none;
+  color: var(--text-dim);
+  font: 600 var(--fs-sm) var(--font-ui);
+  cursor: pointer;
+}
+.model-gen-head.folds { cursor: pointer; user-select: none; }
+.model-fold:hover,
+.model-gen-head.folds:hover .model-fold { color: var(--text); }
+.model-fold:focus-visible { outline: 2px solid var(--purple-bd); outline-offset: 2px; }
+.model-fold svg { width: 12px; height: 12px; transition: transform .12s; }
+.model-fold[aria-expanded="true"] svg { transform: rotate(180deg); }
+.model-gen-list { display: flex; flex-direction: column; gap: 8px; }
+.model-gen-list[hidden] { display: none; }
+/* Each model line is its own box; the chart and vocals models are picked by
+   clicking one, the pick outlined. */
+.model-lines { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.model-line {
   position: relative;
   display: grid;
-  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
-  min-height: 64px;
-  padding: 10px 14px;
+  min-height: 56px;
+  padding: 8px 14px;
   border-radius: var(--r-box);
   background: var(--surface-2);
   box-shadow: inset 0 0 0 2px transparent;
-  transition: box-shadow .12s;
+  transition: box-shadow .12s, background .12s;
 }
-.model-row.selected { box-shadow: inset 0 0 0 2px var(--purple-bri); }
-/* The pick target covers the whole row; the switch and the action sit above
-   it so their buttons never nest inside it. */
+.model-line.pickable:hover:not(.selected) { background: color-mix(in oklab, var(--surface-2), var(--purple-bg) 55%); }
+.model-line.selected { background: var(--purple-bg); box-shadow: inset 0 0 0 2px var(--purple-bd); }
 .model-pick {
   position: absolute;
   inset: 0;
@@ -1436,18 +1463,30 @@ a.brand-row, a.rail-item { text-decoration: none; }
 }
 .model-pick:disabled { cursor: default; }
 .model-pick:focus-visible { outline: 2px solid var(--purple-bd); outline-offset: 2px; }
-.model-row-copy, .model-row-action, .model-badge, .model-radio { pointer-events: none; }
-.model-row-option, .model-row-action > * { pointer-events: auto; position: relative; }
-.model-radio {
-  width: 18px;
-  height: 18px;
-  border-radius: var(--r-pill);
-  box-shadow: inset 0 0 0 2px var(--text-faint);
-  transition: box-shadow .12s;
+.model-line.pickable :is(.model-badge, .model-row-copy, .model-row-action) { pointer-events: none; }
+.model-line .model-row-action > * { position: relative; pointer-events: auto; }
+/* Parts side by side, each a centered tile, three to a row. */
+.model-lines.across { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.model-lines.across .model-line {
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  align-content: start;
+  gap: 6px;
+  padding: 12px 8px;
+  text-align: center;
 }
-.model-row:not(.selected) .model-pick:hover:not(:disabled) ~ .model-radio { box-shadow: inset 0 0 0 2px var(--text-dim); }
-.model-row.selected .model-radio { box-shadow: inset 0 0 0 5px var(--purple-bri); }
-.model-pick:disabled ~ .model-radio { opacity: .4; }
+.model-lines.across .model-row-copy { align-items: center; }
+.model-lines.across .model-badge { width: 40px; height: 40px; }
+.model-lines.across .model-row-action { min-width: 0; justify-content: center; flex-wrap: wrap; gap: 6px; }
+.model-lines.across .model-row-name { justify-content: center; }
+.model-lines.across .model-action { min-height: 30px; padding: 0 10px; }
+/* Phones: a line's action drops under its name instead of squeezing it. */
+@media (max-width: 520px) {
+  .model-line { grid-template-columns: auto minmax(0, 1fr); }
+  .model-line .model-row-action { grid-column: 1 / -1; justify-content: flex-start; flex-wrap: wrap; min-width: 0; }
+  .model-lines.across .model-line { grid-template-columns: minmax(0, 1fr); }
+  .model-lines.across .model-row-action { grid-column: auto; justify-content: center; }
+}
 .model-row-note { color: var(--text-dim); font-size: var(--fs-sm); }
 .model-row-option {
   display: flex;
@@ -1492,8 +1531,8 @@ a.brand-row, a.rail-item { text-decoration: none; }
 .model-badge {
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
+  width: 36px;
+  height: 36px;
   border-radius: var(--r-box);
   color: #fff;
   font-family: var(--font-display);
@@ -1507,6 +1546,11 @@ a.brand-row, a.rail-item { text-decoration: none; }
 .model-badge.fretformer-1 { background: linear-gradient(135deg, var(--fret-y), var(--fret-o)); }
 .model-badge.fretformer-2-fill-in { background: linear-gradient(135deg, var(--fret-b), var(--fret-r)); }
 .model-badge.fretformer-2-lite { background: linear-gradient(135deg, var(--fret-g), var(--fret-y)); }
+.model-badge.fretformer-3-guitar { background: linear-gradient(135deg, var(--fret-g), var(--fret-b)); }
+.model-badge.fretformer-3-bass { background: linear-gradient(135deg, var(--fret-b), var(--fret-o)); }
+.model-badge.fretformer-3-drums { background: linear-gradient(135deg, var(--fret-r), var(--fret-y)); }
+.model-badge.vocals-large,
+.model-badge.vocals-small { background: linear-gradient(135deg, var(--purple-bri), var(--fret-r)); }
 .model-row-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .model-row-name b { font-size: var(--fs-base); font-weight: 700; color: var(--text); }
 .model-row-copy small { overflow: hidden; color: var(--text-dim); font-size: var(--fs-sm); text-overflow: ellipsis; white-space: nowrap; }
@@ -1522,7 +1566,7 @@ a.brand-row, a.rail-item { text-decoration: none; }
 .model-row-action { display: flex; align-items: center; justify-content: flex-end; gap: 12px; min-width: 132px; }
 .model-action.btn-primary,
 .model-action.settings-secondary { min-height: 34px; padding: 0 14px; font-size: var(--fs-sm); }
-.model-row .settings-secondary { background: var(--surface); }
+.model-line .settings-secondary { background: var(--surface); }
 .settings-models .install-progress { margin-top: 12px; }
 .model-remove.settings-secondary { width: 34px; min-height: 34px; padding: 0; justify-content: center; }
 .model-remove svg { width: 15px; height: 15px; }

@@ -876,6 +876,7 @@ function registerIpcHandlers() {
       ...modelManager.decorateManifest(manifest, scan),
       preferences: {
         defaultGeneratorId: settings.defaultGeneratorId || "",
+        defaultVocalsGeneratorId: settings.defaultVocalsGeneratorId || "",
         fillInDrafts: settings.fillInDrafts === true,
         liteOfferDeclined: settings.liteOfferDeclined === true,
       },

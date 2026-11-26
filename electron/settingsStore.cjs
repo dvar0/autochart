@@ -37,6 +37,8 @@ const DEFAULT_SETTINGS = {
   language: "system",
   // Generator new projects start on; empty follows the catalog default.
   defaultGeneratorId: "",
+  // Vocals model new projects start on; empty follows the first that can run.
+  defaultVocalsGeneratorId: "",
   // Lists beta generators (drafting with the Inpaint model) in the model picker.
   fillInDrafts: false,
   // "Keep going" on the slow-separation offer: don't offer Fretformer 2 Lite again.
@@ -100,6 +102,7 @@ function normalizeSettings(settings = {}, defaults = {}) {
   // them on that revision's files after an update.
   delete next.assetBaseUrl;
   next.defaultGeneratorId = String(next.defaultGeneratorId || "").trim();
+  next.defaultVocalsGeneratorId = String(next.defaultVocalsGeneratorId || "").trim();
   next.fillInDrafts = next.fillInDrafts === true;
   next.liteOfferDeclined = next.liteOfferDeclined === true;
   next.keepStems = next.keepStems === true;

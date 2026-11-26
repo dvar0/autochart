@@ -1,4 +1,4 @@
-import { msg, t } from "../i18n/index.js";
+import { msg } from "../i18n/index.js";
 import { PART_IDS, PART_INFO } from "../../shared/partTracks.js";
 
 // How Settings and the model picker present the engine's generators. A family
@@ -9,8 +9,6 @@ export const MODEL_FAMILIES = Object.freeze([
     id: "fretformer-2",
     label: "Fretformer 2",
     badge: "2",
-    recommended: true,
-    get about() { return t("Writes charts. Comes with Inpaint."); },
     shortLabel: "Fretformer 2",
     generatorId: "autochart.fretformer.v2-onnx",
     inpaintGeneratorId: "autochart.fretformer.v2-inpaint-onnx",
@@ -22,7 +20,6 @@ export const MODEL_FAMILIES = Object.freeze([
     id: "fretformer-1",
     label: "Fretformer 1",
     badge: "1",
-    get about() { return t("The first model. Writes charts."); },
     shortLabel: "Fretformer 1",
     generatorId: "autochart.fretformer.v1-onnx",
     packId: "standard-onnx",
@@ -34,7 +31,7 @@ export const MODEL_FAMILIES = Object.freeze([
     label: "Fretformer 2 Lite",
     badge: "L",
     experimental: true,
-    get about() { return t("Skips stem separation, so it's faster but less accurate."); },
+    about: msg("Faster, less accurate."),
     shortLabel: "Lite",
     generatorId: "autochart.fretformer.v2-lite-onnx",
     inpaintGeneratorId: "autochart.fretformer.v2-lite-onnx",
@@ -52,9 +49,74 @@ export const BETA_MODELS = Object.freeze([
     label: "Inpaint",
     badge: "I",
     familyId: "fretformer-2",
-    get about() { return t("Redoes the parts you pick."); },
     shortLabel: "Inpaint",
     generatorId: "autochart.fretformer.v2-inpaint-onnx",
+  }),
+]);
+
+// Settings groups models by generation; a folded group shows its boxes only
+// on request. A box holds the model lines that go together: Fretformer 3 starts
+// guitar, bass and drums. Fretformer 3 and the vocals models have no download
+// pack, so they show only the status of the files already on the computer.
+const family = (id) => MODEL_FAMILIES.find((item) => item.id === id);
+// `name` is the text shown (translated where it's drawn); `label` the model's
+// full name for titles.
+const line = (id, name, badge, generatorId, extra = {}) => Object.freeze({
+  id, name, label: name, badge, generatorId, ...extra,
+});
+const f3 = (id, name, badge, generatorId, extra) =>
+  line(id, name, badge, generatorId, { label: `Fretformer 3 ${name}`, ...extra });
+
+export const MODEL_GENERATIONS = Object.freeze([
+  Object.freeze({
+    id: "fretformer-3",
+    label: "Fretformer 3",
+    info: msg("Drafts the whole song at once, then redraws the bars it's least sure of."),
+    recommended: true,
+    boxes: Object.freeze([Object.freeze({
+      id: "fretformer-3",
+      label: "Fretformer 3",
+      // Its parts sit side by side.
+      across: true,
+      lines: Object.freeze([
+        f3("fretformer-3-guitar", "Guitar", "G", "autochart.fretformer.v3-draft-onnx"),
+        // The only bass and drums models: nothing to pick.
+        f3("fretformer-3-bass", "Bass", "B", "autochart.fretformer.v3-bass-onnx", { fixed: true }),
+        f3("fretformer-3-drums", "Drums", "D", "autochart.fretformer.v3-drums-onnx", { fixed: true }),
+      ]),
+    })]),
+  }),
+  Object.freeze({
+    id: "fretformer-2",
+    label: "Fretformer 2",
+    info: msg("Writes charts note by note. Guitar only."),
+    folded: true,
+    boxes: Object.freeze([
+      Object.freeze({ id: "fretformer-2", lines: Object.freeze([family("fretformer-2")]) }),
+      Object.freeze({ id: "fretformer-2-fill-in", lines: Object.freeze([BETA_MODELS[0]]) }),
+      Object.freeze({ id: "fretformer-2-lite", lines: Object.freeze([family("fretformer-2-lite")]) }),
+    ]),
+  }),
+  Object.freeze({
+    id: "fretformer-1",
+    label: "Fretformer 1",
+    folded: true,
+    boxes: Object.freeze([Object.freeze({ id: "fretformer-1", lines: Object.freeze([family("fretformer-1")]) })]),
+  }),
+  // Its own pick, apart from the chart models.
+  Object.freeze({
+    id: "vocals",
+    label: "Vocals",
+    info: msg("Hears the singer and writes notes with words. Reads lyrics you paste."),
+    part: "vocals",
+    boxes: Object.freeze([Object.freeze({
+      id: "vocals",
+      across: true,
+      lines: Object.freeze([
+        line("vocals-large", msg("Large"), "L", "autochart.fretformer.v3-vocals-large-onnx", { label: "Vocals Large" }),
+        line("vocals-small", msg("Small"), "S", "autochart.fretformer.v3-vocals-small-onnx", { label: "Vocals Small" }),
+      ]),
+    })]),
   }),
 ]);
 
@@ -95,6 +157,10 @@ export function selectableGeneratorsFrom(generators = [], preferences = {}) {
 export function partCanInpaint(generators = [], part = "guitar") {
   return generators.some((generator) => generator.capabilities?.inpaint && generatorPart(generator) === part);
 }
+
+// Where a part's model pick is remembered in this browser. Picking a vocals
+// model in Settings clears it, so the new default applies.
+export const partPickKey = (part) => `autochart.partModel.${part}`;
 
 // The models a person can pick for another part ("drums", "bass", "vocals"):
 // every one that can run, or the first one when none can, so the part still

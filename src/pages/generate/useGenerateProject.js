@@ -1390,7 +1390,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const partGenerators = {
     drums: partGeneratorFrom(generators, "drums", partPicks.drums),
     bass: partGeneratorFrom(generators, "bass", partPicks.bass),
-    vocals: partGeneratorFrom(generators, "vocals", partPicks.vocals),
+    vocals: partGeneratorFrom(generators, "vocals", partPicks.vocals || generatorPreferences.defaultVocalsGeneratorId),
   };
   const partGeneratorChoicesFor = (part) => partGeneratorChoices(generators, part);
   const selectPartGenerator = (part, id) => {

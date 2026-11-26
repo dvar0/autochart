@@ -16,7 +16,7 @@ import {
   humanizeSupportLabel,
   normalizeHardwareMode,
 } from "../data/hardwareModes.js";
-import { BETA_MODELS, MODEL_FAMILIES, defaultGeneratorIdFrom, isBetaGenerator } from "../data/modelFamilies.js";
+import { CATALOG_DEFAULT_GENERATOR_ID, MODEL_FAMILIES, MODEL_GENERATIONS, defaultGeneratorIdFrom, isBetaGenerator, partGeneratorFrom, partPickKey } from "../data/modelFamilies.js";
 import {
   chooseCacheFolder,
   chooseCloneHeroLibraryFolder,
@@ -311,6 +311,7 @@ export default function Settings() {
   const [message, setMessage] = useState("");
   const [installProgress, setInstallProgress] = useState(null);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [openGroups, setOpenGroups] = useState({});
 
   // Each source fills in as soon as it answers; settings are instant, the
   // model scan is the slow one. Only an explicit rescan blocks the controls.
@@ -592,40 +593,166 @@ export default function Settings() {
     );
   };
 
-  // One row per model; picking a row makes it the model new projects start
-  // with. Beta models come with a family's download and can only be picked
-  // while "Write whole charts" is on. Experimental families come last.
-  const familyRow = (family) => ({
-    ...family,
-    action: familyAction(family),
-    pickable: isReady(family.generatorId),
-    reason: t("Download {model} first", { model: family.label }),
-  });
-  const families = MODEL_FAMILIES.filter((family) => !(web && family.desktopOnly));
-  const modelRows = [
-    ...families.filter((family) => !family.experimental).map(familyRow),
-    ...BETA_MODELS.map((model) => {
-      const family = MODEL_FAMILIES.find((item) => item.id === model.familyId);
-      const installed = isReady(model.generatorId);
-      const downloaded = web ? generatorsById.get(model.generatorId)?.setup?.downloaded : installed;
-      return {
-        ...model,
-        // In the browser it downloads the first time Inpaint runs.
-        action: downloaded
-          ? <StatusPill status="ready" />
-          : installed ? null : <span className="model-row-note">{t("With {model}", { model: family.label })}</span>,
-        pickable: installed && settings.fillInDrafts,
-        reason: installed ? t("Turn on Write whole charts first") : t("Download {model} first", { model: family.label }),
-      };
-    }),
-    ...families.filter((family) => family.experimental).map(familyRow),
-  ];
+  // Without a manifest to ask (loading, or no engine) every desktop model is listed.
+  const listedLine = (line) => !(web && line.desktopOnly)
+    && (generators.length ? generatorsById.has(line.generatorId) : !web);
+  const lineName = (line) => (line.name ? t(line.name) : line.shortLabel);
+  const vocalsGeneratorId = partGeneratorFrom(generators, "vocals", settings.defaultVocalsGeneratorId)?.id;
+
+  const lineAction = (line) => {
+    if (!isBetaGenerator(line.generatorId)) return familyAction(line);
+    const installed = isReady(line.generatorId);
+    const downloaded = web ? generatorsById.get(line.generatorId)?.setup?.downloaded : installed;
+    // In the browser it downloads the first time Inpaint runs.
+    if (downloaded) return <StatusPill status="ready" />;
+    if (installed) return null;
+    const parent = MODEL_FAMILIES.find((item) => item.id === line.familyId);
+    return <span className="model-row-note">{t("With {model}", { model: parent.label })}</span>;
+  };
+
+  // A model line is picked by clicking it: the chart models and the vocals
+  // models each have one pick. One that isn't ready (or Inpaint while "Write
+  // whole charts" is off) can't be picked yet.
+  // Picking keeps every group as it's shown: a folded group that opened for
+  // the old pick stays open instead of snapping shut under the pointer.
+  const pickChart = (generatorId) => {
+    const shown = Object.fromEntries(MODEL_GENERATIONS.filter((group) => group.folded).map((group) => [
+      group.id,
+      group.boxes.some((box) => box.lines.some((line) => line.generatorId === defaultGeneratorId)),
+    ]));
+    setOpenGroups((current) => ({ ...shown, ...current }));
+    return updateModelPreference({ defaultGeneratorId: generatorId });
+  };
+  const linePick = (line, group) => {
+    if (line.fixed) return null;
+    const enabled = isReady(line.generatorId) && (!isBetaGenerator(line.generatorId) || settings.fillInDrafts);
+    const reason = !isReady(line.generatorId)
+      ? t("Download {model} first", { model: line.label })
+      : enabled ? t("Start new projects with {model}", { model: line.label }) : t("Turn on Write whole charts first");
+    return {
+      enabled,
+      reason,
+      selected: (group.part ? vocalsGeneratorId : defaultGeneratorId) === line.generatorId,
+      pick: () => (group.part ? pickVocals(line.generatorId) : pickChart(line.generatorId)),
+    };
+  };
+  const pickVocals = (generatorId) => {
+    try { localStorage.removeItem(partPickKey("vocals")); } catch { /* nothing remembered */ }
+    return updateModelPreference({ defaultVocalsGeneratorId: generatorId });
+  };
+
+  const modelGroup = (group) => {
+    const boxes = group.boxes
+      .map((box) => ({ ...box, lines: box.lines.filter(listedLine) }))
+      .filter((box) => box.lines.length);
+    if (!boxes.length) return null;
+    // A folded group starts open while it holds the picked chart model.
+    const holdsPick = boxes.some((box) => box.lines.some((line) => line.generatorId === defaultGeneratorId));
+    const folded = group.folded && !(openGroups[group.id] ?? holdsPick);
+    const titleId = `settings-models-${group.id}`;
+    return (
+      <div className="model-gen" key={group.id}>
+        {/* A folded group's whole header toggles it; the button keeps it
+            reachable by keyboard and its clicks bubble up here. */}
+        <div
+          className={"model-gen-head" + (group.folded ? " folds" : "")}
+          onClick={group.folded ? (event) => {
+            if (!event.target.closest(".ms-info")) setOpenGroups((current) => ({ ...current, [group.id]: folded }));
+          } : undefined}
+        >
+          <b id={titleId}>{group.label}</b>
+          {group.info && (
+            <i className="ms-info" role="img" aria-label={t(group.info)} title={t(group.info)}>
+              <I.info />
+            </i>
+          )}
+          {group.recommended && <span className="model-tag recommended">{t("Recommended")}</span>}
+          {group.folded && (
+            <button
+              type="button"
+              className="model-fold"
+              aria-expanded={!folded}
+              aria-controls={`${titleId}-list`}
+            >
+              {folded ? t("Show") : t("Hide")} <I.chev aria-hidden="true" />
+            </button>
+          )}
+        </div>
+        <div
+          className="model-gen-list"
+          id={`${titleId}-list`}
+          hidden={folded}
+        >
+          {boxes.map((box) => (
+            <div className={"model-lines" + (box.across ? " across" : "")} key={box.id}>
+              {box.lines.map((line) => {
+                const pick = linePick(line, group);
+                return (
+                  <div className={"model-line" + (pick ? " pickable" : "") + (pick?.selected ? " selected" : "")} key={line.id}>
+                    {/* Covers the whole line so a click anywhere picks it; the
+                        line's own buttons sit above it. */}
+                    {pick && (
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={pick.selected}
+                        aria-label={line.label}
+                        className="model-pick"
+                        onClick={pick.pick}
+                        disabled={!pick.enabled}
+                        title={pick.reason}
+                      />
+                    )}
+                    <span className={`model-badge ${line.id}`} aria-hidden="true">{line.badge}</span>
+                      <div className="model-row-copy">
+                        <div className="model-row-name">
+                          <b>{lineName(line)}</b>
+                          {line.experimental && <span className="model-tag beta">{t("Experimental")}</span>}
+                        </div>
+                        {line.about && <small>{t(line.about)}</small>}
+                      </div>
+                      <div className="model-row-action">
+                        {isBetaGenerator(line.generatorId) && (
+                          <div className="model-row-option">
+                            <span id="settings-fill-in-drafts">{t("Write whole charts")}</span>
+                            <span className="model-tag beta">{t("Beta")}</span>
+                            <i
+                              className="ms-info"
+                              role="img"
+                              aria-label={t(FILL_IN_DRAFTS_HELP)}
+                              title={t(FILL_IN_DRAFTS_HELP)}
+                            >
+                              <I.info />
+                            </i>
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={settings.fillInDrafts}
+                              aria-labelledby="settings-fill-in-drafts"
+                              className={"model-switch" + (settings.fillInDrafts ? " on" : "")}
+                              onClick={() => setFillInDrafts(!settings.fillInDrafts)}
+                            >
+                              <span className="model-switch-knob" aria-hidden="true" />
+                            </button>
+                          </div>
+                        )}
+                        {lineAction(line)}
+                      </div>
+                    </div>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  };
 
   const setFillInDrafts = (on) => {
     const patch = { fillInDrafts: on };
     // Turning drafting off moves new projects back to the recommended model.
     if (!on && isBetaGenerator(defaultGeneratorId)) {
-      patch.defaultGeneratorId = MODEL_FAMILIES.find((family) => family.recommended)?.generatorId || "";
+      patch.defaultGeneratorId = CATALOG_DEFAULT_GENERATOR_ID;
     }
     void updateModelPreference(patch);
   };
@@ -665,72 +792,17 @@ export default function Settings() {
           <section className="settings-card settings-models" aria-labelledby="settings-models-title">
             <div className="settings-card-head">
               <h2 className="settings-card-title" id="settings-models-title">{t("Models")}</h2>
-              <span className="settings-card-hint" id="settings-models-pick">{t("Pick the one new projects start with")}</span>
+              <span className="settings-card-hint" id="settings-models-pick">{t("Pick the ones new projects start with")}</span>
             </div>
 
-            <div
-              className="model-list"
-              role="radiogroup"
-              aria-labelledby="settings-models-title"
-              aria-describedby="settings-models-pick"
-            >
-              {modelRows.map((row) => {
-                const selected = defaultGeneratorId === row.generatorId;
-                return (
-                  <div className={"model-row" + (selected ? " selected" : "")} key={row.id}>
-                    {/* Covers the whole row so a click anywhere picks it; the
-                        switch and the action sit above it. */}
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      aria-label={row.label}
-                      className="model-pick"
-                      onClick={() => updateModelPreference({ defaultGeneratorId: row.generatorId })}
-                      disabled={!row.pickable}
-                      title={row.pickable ? t("Start new projects with {model}", { model: row.label }) : row.reason}
-                    />
-                    <span className="model-radio" aria-hidden="true" />
-                    <span className={`model-badge ${row.id}`} aria-hidden="true">{row.badge}</span>
-                    <div className="model-row-copy">
-                      <div className="model-row-name">
-                        <b>{row.label}</b>
-                        {row.recommended && <span className="model-tag recommended">{t("Recommended")}</span>}
-                        {row.experimental && <span className="model-tag beta">{t("Experimental")}</span>}
-                      </div>
-                      <small>{row.about}</small>
-                    </div>
-                    <div className="model-row-action">
-                      {isBetaGenerator(row.generatorId) && (
-                        <div className="model-row-option">
-                          <span id="settings-fill-in-drafts">{t("Write whole charts")}</span>
-                          <span className="model-tag beta">{t("Beta")}</span>
-                          <i
-                            className="ms-info"
-                            role="img"
-                            aria-label={t(FILL_IN_DRAFTS_HELP)}
-                            title={t(FILL_IN_DRAFTS_HELP)}
-                          >
-                            <I.info />
-                          </i>
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={settings.fillInDrafts}
-                            aria-labelledby="settings-fill-in-drafts"
-                            className={"model-switch" + (settings.fillInDrafts ? " on" : "")}
-                            onClick={() => setFillInDrafts(!settings.fillInDrafts)}
-                          >
-                            <span className="model-switch-knob" aria-hidden="true" />
-                          </button>
-                        </div>
-                      )}
-                      {row.action}
-                    </div>
-                  </div>
-                );
-              })}
+            <div className="model-list" role="radiogroup" aria-labelledby="settings-models-title" aria-describedby="settings-models-pick">
+              {MODEL_GENERATIONS.filter((group) => !group.part).map(modelGroup)}
             </div>
+            {MODEL_GENERATIONS.filter((group) => group.part).map((group) => (
+              <div className="model-list model-list-part" role="radiogroup" aria-labelledby={`settings-models-${group.id}`} key={group.id}>
+                {modelGroup(group)}
+              </div>
+            ))}
 
             {(busy.startsWith("installing-") || installProgress) && <InstallProgress progress={installProgress} />}
 

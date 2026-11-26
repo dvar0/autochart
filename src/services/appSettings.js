@@ -16,6 +16,7 @@ const DEFAULT_SETTINGS = {
   language: "system",
   railCollapsed: false,
   defaultGeneratorId: "",
+  defaultVocalsGeneratorId: "",
   fillInDrafts: false,
   liteOfferDeclined: false,
   keepStems: false,
