@@ -30,6 +30,7 @@ import { loadStemMelGraphs } from "./stemMelGraphs.js";
 import StemLivePlayer, { decodeSongPcm } from "./stemLivePlayer.js";
 import { MIX_GRAPH_COLOR } from "../../data/notePalette.js";
 import { stemParts, stemRowsFor } from "./stemSets.js";
+import { isEditTab } from "./WorkTabs.jsx";
 
 function leadInSilenceSecondsFromVersion(version = null) {
   return (Number(version?.meta?.leadInSilenceMs) || 0) / 1000;
@@ -830,7 +831,7 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
   } = project;
   // Inpaint and Edit keep this stage, and its highway, mounted: the take
   // swaps for its editable draft in place, so the playhead never moves.
-  const editing = workTab !== "generate";
+  const editing = isEditTab(workTab);
   // Inpaint's compare uses this same compare stage, with the checked
   // versions of regenerated areas in the slots and the song map as transport.
   const regenCompare = editing && Boolean(ws?.comparing);

@@ -881,7 +881,9 @@ export default function TakesDeck({ project, parts = null }) {
         </dl>
         {!recipe && (
           <p className="take-recipe-none">
-            {v.source === "imported-chart" ? t("From the imported chart") : t("Made outside Autochart")}
+            {v.source === "imported-chart"
+              ? t("From the imported chart")
+              : v.vocals?.source === "lyrics" ? t("From lyrics with times, no model") : t("Made outside Autochart")}
           </p>
         )}
         <div className="take-foot">

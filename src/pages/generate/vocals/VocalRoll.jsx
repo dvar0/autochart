@@ -27,6 +27,9 @@ const LO = 36;
 const HI = 84;
 const ROW_H = 12;
 const VIEW_ROWS = 22;
+// The row words with no pitch (lyrics only: a notes.chart's, or a take made
+// from timed lyrics) sit on, in the middle of where the view opens.
+const WORDS_PITCH = 62;
 const NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 const BLACK = new Set([1, 3, 6, 8, 10]);
 
@@ -81,7 +84,9 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
   const rowH = ROW_H;
   const pitchH = span * rowH;
   const viewH = VIEW_ROWS * rowH;
-  const y = (pitch) => (range.hi - pitch + 0.5) * rowH;
+  const y = (pitch) => (range.hi - (pitch >= 0 ? pitch : WORDS_PITCH) + 0.5) * rowH;
+  // A take with words only: a note added to it has no pitch either.
+  const wordsOnly = useMemo(() => notes.length > 0 && notes.every((note) => !(note[2] >= 0)), [notes]);
   // How far down the pitches the view is scrolled, in pixels.
   const [pitchTop, setPitchTop] = useState(0);
   const clampTop = (top) => Math.max(0, Math.min(pitchH - viewH, top));
@@ -366,7 +371,7 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
     const box = pitchRef.current.getBoundingClientRect();
     return { lx: e.clientX - box.left, ly: e.clientY - box.top };
   };
-  const pitchAtY = (ly) => Math.max(LO, Math.min(HI, range.hi - Math.floor(ly / rowH)));
+  const pitchAtY = (ly) => (wordsOnly ? -1 : Math.max(LO, Math.min(HI, range.hi - Math.floor(ly / rowH))));
   const blobOf = (index) => {
     const note = leadNotes[index];
     const raw = notes[index];
@@ -542,7 +547,8 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
       group: groupMove ? ed.picked : null,
       index,
       mode,
-      axis: mode === "move" ? null : "x",
+      // A word with no pitch moves only in time.
+      axis: mode === "move" && raw[2] >= 0 ? null : "x",
       x0: e.clientX,
       y0: e.clientY,
       tick0: raw[0],
@@ -632,7 +638,7 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
     return leadNotes[index];
   };
   const pitchOf = (index) => {
-    if (!dragging(index) || drag.axis !== "y") return notes[index]?.[2];
+    if (!dragging(index) || drag.axis !== "y" || notes[index][2] < 0) return notes[index]?.[2];
     return drag.group ? Math.max(LO, Math.min(HI, notes[index][2] + drag.pitch - drag.pitch0)) : drag.pitch;
   };
 
@@ -811,7 +817,7 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
                     (drag?.index === index && drag.mode !== "move" ? " is-sizing" : "")
                   }
                   style={{ left, top: y(pitch) - height / 2, width: w, height }}
-                  title={`${lyric.slide ? t("Slide: type to give it its own word") : lyric.text || t("No word yet")} · ${pitchName(pitch)}`}
+                  title={`${lyric.slide ? t("Slide: type to give it its own word") : lyric.text || t("No word yet")}${pitch >= 0 ? ` · ${pitchName(pitch)}` : ""}`}
                   data-index={index}
                   onPointerDown={(e) => onNoteDown(e, index)}
                   onPointerMove={onNoteMove}

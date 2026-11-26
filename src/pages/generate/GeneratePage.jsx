@@ -14,6 +14,7 @@ import Console from "./Console.jsx";
 import MoreSettings from "./MoreSettings.jsx";
 import { LyricSetSheet } from "./vocals/LyricSets.jsx";
 import { LyricsFindSheet } from "./vocals/LyricsFind.jsx";
+import LyricsTakeRail from "./vocals/LyricsTake.jsx";
 import EditTimeline from "./edit/EditTimeline.jsx";
 import EditInspector from "./edit/EditInspector.jsx";
 import useEditWorkspace from "./edit/useEditWorkspace.js";
@@ -27,6 +28,8 @@ import LibraryFolderPrompt from "../../components/LibraryFolderPrompt.jsx";
 import UnsupportedGenerationState from "./UnsupportedGenerationState.jsx";
 import { targetLabel } from "../../data/supportedTargets.js";
 import { t } from "../../i18n/index.js";
+import { isEditTab } from "./WorkTabs.jsx";
+
 // Generate screen v3 — "Studio Deck". DAW mental model: monitor (stage) in the
 // middle, channel strip (console) on the right, takes at the bottom. This file
 // owns only the grid skeleton and hands the project state hook to each region.
@@ -43,7 +46,7 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
   const { editor, guitarKeys, stageEdit } = PART_BY_ID[parts.part];
   // Bass is edited by the guitar editor, over its own take: its session
   // stands in for the guitar's under the same tabs.
-  const rollEditing = active && editor === "roll" && project.workTab !== "generate";
+  const rollEditing = active && editor === "roll" && isEditTab(project.workTab);
   const rollEd = useRollPartEditor("bass", parts.bass, parts.editDifficulty, rollEditing);
   // A part's take plays on the song itself, with no lead-in, as on the stage.
   const editProject = editor === "roll"
@@ -52,7 +55,7 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
   const ws = useEditWorkspace(editProject, highwayRef, { visible: active, keys: guitarKeys, stage: stageEdit, songSections: parts.songSections });
   const vocalEditing = active && editor === "vocals" && project.workTab === "edit";
   const vocalEd = useVocalEditor(project, parts, highwayRef, vocalEditing);
-  const drumEditing = active && editor === "drums" && project.workTab !== "generate";
+  const drumEditing = active && editor === "drums" && isEditTab(project.workTab);
   const drumEd = useDrumEditor(project, parts, highwayRef, drumEditing);
 
   // The rail wears the song's color, as the Library's panel does. The color
@@ -117,7 +120,7 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
     );
   }
 
-  const editing = project.workTab !== "generate";
+  const editing = isEditTab(project.workTab);
   // A take outside the slot that gives the final chart its star power and
   // solos has its strips dimmed and labelled: the difficulty whose take they
   // come from.
@@ -157,7 +160,9 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
           ) : (
             <>
               {project.hasMedia && <TakesDeck project={project} parts={parts} />}
-              <Console project={project} parts={parts} />
+              {project.workTab === "lyrics" && editor === "vocals"
+                ? <LyricsTakeRail project={project} parts={parts} />
+                : <Console project={project} parts={parts} />}
               {project.hasMedia && project.advancedSettingsOpen && <MoreSettings project={project} />}
               {project.hasMedia && editor === "vocals" && parts.lyrics.editing && (
                 <LyricSetSheet key={parts.lyrics.editingId} lyrics={parts.lyrics} />

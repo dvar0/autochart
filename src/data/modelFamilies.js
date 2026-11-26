@@ -197,7 +197,8 @@ export function defaultGeneratorIdFrom(generators = [], preferences = {}) {
 // The parts of a song a person can chart. Each part has its own takes and
 // its own final slots; the song (audio, stems, beat map, export) is shared.
 // What varies by part is in PART_INFO (shared/partTracks.js); this adds the
-// wording. Vocals have no Inpaint; their Edit tab is the lyrics editor.
+// wording. Vocals have no Inpaint: their middle tab is Lyrics (a take from
+// timed lyrics), their Edit tab the lyrics editor.
 const PART_TEXT = {
   guitar: {
     label: msg("Guitar"),
@@ -227,7 +228,6 @@ const PART_TEXT = {
     generate: msg("Generate vocals"),
     noModel: msg("No vocals model"),
     noModelInstalled: msg("No vocals model is installed."),
-    noInpaint: msg("Vocals can't be inpainted yet"),
     emptyStage: msg("This song has no vocals. Import a song with a notes.mid to see them."),
     compareName: msg("Vocals · {take}"),
   },

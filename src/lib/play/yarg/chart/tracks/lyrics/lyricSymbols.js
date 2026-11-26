@@ -1,8 +1,9 @@
 // Ported from YARG.Core Chart/Tracks/Lyrics/LyricSymbols.cs
 // (https://github.com/YARC-Official/YARG.Core, LGPL-3.0).
-// Not ported: the rich text handling (RichTextUtils.StripRichTextTags / ReplaceColorNames / the tag
-// walk of StripForLyrics and StripForVocals' tag strip), so stripForLyrics only applies the symbol strip and
-// replacement tables to the whole text. Nothing in the play path reads lyric text.
+// Rich text is handled by utility/richTextUtils.js. The lyric events a chart loads keep their tags (stripForLyrics
+// leaves the ones Clone Hero allows); the words over vocal notes have all of them removed (stripForVocals).
+
+import { ALL_TAGS, RichTextTags, replaceColorNames, stripRichTextTags } from "../../../utility/richTextUtils.js";
 
 export const LyricSymbolFlags = Object.freeze({
     None: 0,
@@ -81,12 +82,54 @@ export function deferredLyricJoinWorkaround(lyrics, lyric, addHyphen, LyricEvent
     return lyric;
 }
 
-export function stripForLyrics(lyric) {
+// Rich text tags allowed by Clone Hero
+export const LYRICS_ALLOWED_TAGS = RichTextTags.Italics | RichTextTags.Bold |
+    RichTextTags.Strikethrough | RichTextTags.Underline | RichTextTags.Superscript | RichTextTags.Subscript |
+    RichTextTags.VerticalOffset | RichTextTags.Lowercase | RichTextTags.Uppercase | RichTextTags.SmallCaps |
+    RichTextTags.CharSpace | RichTextTags.Color | RichTextTags.Monospace | RichTextTags.LineBreak;
+
+const VOCALS_STRIP_SYMBOLS = [
+    PITCH_SLIDE_SYMBOL, NONPITCHED_SYMBOL, NONPITCHED_LENIENT_SYMBOL, NONPITCHED_UNKNOWN_SYMBOL,
+    RANGE_SHIFT_SYMBOL, STATIC_SHIFT_SYMBOL, HARMONY_HIDE_SYMBOL, '"',
+];
+
+const VOCALS_SYMBOL_REPLACEMENTS = [
+    [LYRIC_JOIN_HYPHEN_SYMBOL, "-"],
+    [JOINED_SYLLABLE_SYMBOL, "\u203F"],
+    [SPACE_ESCAPE_SYMBOL, " "],
+];
+
+function replaceSymbols(text, strip, replacements) {
     let out = "";
-    for (const ch of lyric) {
-        if (LYRICS_STRIP_SYMBOLS.includes(ch)) continue;
-        const rep = LYRICS_SYMBOL_REPLACEMENTS.find((r) => r[0] === ch);
+    for (const ch of text) {
+        if (strip.includes(ch)) continue;
+        const rep = replacements.find((r) => r[0] === ch);
         out += rep ? rep[1] : ch;
     }
     return out;
+}
+
+// The words over vocal notes: every tag removed, then the symbols.
+export function stripForVocals(lyric) {
+    return replaceSymbols(stripRichTextTags(lyric), VOCALS_STRIP_SYMBOLS, VOCALS_SYMBOL_REPLACEMENTS);
+}
+
+// The lyrics track: tags Clone Hero doesn't allow are removed, and the symbols are dealt with
+// around the tags that stay, so the "/" of "</b>" is left alone.
+export function stripForLyrics(lyric) {
+    lyric = stripRichTextTags(lyric, ~LYRICS_ALLOWED_TAGS & ALL_TAGS);
+    lyric = replaceColorNames(lyric);
+
+    let out = "";
+    let remaining = lyric;
+    for (;;) {
+        const tagIndex = remaining.indexOf("<");
+        if (tagIndex < 0) break;
+        const closeIndex = remaining.indexOf(">", tagIndex);
+        if (closeIndex < 0) break;
+        out += replaceSymbols(remaining.slice(0, tagIndex), LYRICS_STRIP_SYMBOLS, LYRICS_SYMBOL_REPLACEMENTS);
+        out += remaining.slice(tagIndex, closeIndex + 1);
+        remaining = remaining.slice(closeIndex + 1);
+    }
+    return out + replaceSymbols(remaining, LYRICS_STRIP_SYMBOLS, LYRICS_SYMBOL_REPLACEMENTS);
 }

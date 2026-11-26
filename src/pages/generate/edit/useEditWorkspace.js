@@ -21,6 +21,7 @@ import {
 } from "./editRegions.js";
 import { versionLeadInMs } from "../../../../shared/projectFile.js";
 import { MAX_COMPARE_CHARTS, MIN_COMPARE_CHARTS } from "../useGenerateProject.js";
+import { isEditTab } from "../WorkTabs.jsx";
 
 // Inpaint writes this many versions of each area (remembered per machine).
 export const TRIES_OPTIONS = [1, 2, 4, 8];
@@ -63,8 +64,8 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
     undoEditorChange,
     redoEditorChange,
   } = project;
-  const active = visible && workTab !== "generate";
-  const tab = workTab !== "generate" ? workTab : "regen";
+  const active = visible && isEditTab(workTab);
+  const tab = isEditTab(workTab) ? workTab : "regen";
   // A part whose model can't redo bars (bass) has no Inpaint tab to go to.
   const canInpaint = project.partInpaints(project.stemPart);
   const doc = editor.doc;

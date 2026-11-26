@@ -12,9 +12,11 @@ import {
   parseLyrics, guessLanguage, syllabify, lineSyllables, phraseRanges, fitLyrics, lyricsText,
   setLyric, pushWords, deleteNote, placeNote, splitWord, pullWords, mergeNext, splitNote, setHold, setTalky, setPitch, clearGuesses, lineIssues,
   setTiming, timingBounds, joinNext, placeStroke, strokeSegments, cutNote, fitRest, stretchNote, stretchBounds,
-  lineWords, fitLine, joinBack,
+  lineWords, fitLine, joinBack, timedLyricsVocals,
 } from "../src/lib/chart/lyrics.js";
-import { buildVocalTrack } from "../src/lib/chart/vocals.js";
+import { buildVocalTrack, plainLyric } from "../src/lib/chart/vocals.js";
+import { stripForLyrics, stripForVocals } from "../src/lib/play/yarg/chart/tracks/lyrics/lyricSymbols.js";
+import { stripRichTextTags, RichTextTags } from "../src/lib/play/yarg/utility/richTextUtils.js";
 import {
   readingSyllables, syllabifyRomaji, syllableToKana, convertLyricText, applyLyricScript, isJapaneseText,
 } from "../shared/jaLyrics.js";
@@ -279,6 +281,62 @@ eq(LM_PROMPT_LANGUAGE.ja, "Spanish", "japanese is prompted as Spanish");
   eq(words(timed.vocals)[6], "+", "slides stay when cleared");
   eq(words(timed.vocals)[8], "#", "talky notes lose their word but keep the mark");
   eq(timed.flagged, [1], "an unreached phrase is flagged");
+}
+
+// --- rich text tags: the games draw them, the app shows plain words ---------
+{
+  eq(stripForLyrics("<b>Don-na</b>"), "<b>Donna</b>", "stripForLyrics keeps an allowed tag and its slash");
+  eq(stripForLyrics("a/b<size=20>c"), "abc", "stripForLyrics removes a tag Clone Hero doesn't allow");
+  eq(stripForLyrics("<color=red>x-"), "<color=#ff0000>x", "color names become hex");
+  eq(stripForVocals("<i>Get-</i> <b>up/</b>"), "Get- up", "stripForVocals removes every tag and the vocals symbols");
+  eq(stripRichTextTags("<i>a</i>b<3"), "ab<3", "a stray < stays");
+  eq(stripRichTextTags("<i>a</i><b>b</b>", RichTextTags.Italics), "a<b>b</b>", "only the named tags go");
+  eq(plainLyric("<b>Donna watashi mo</b>"), "Donna watashi mo", "plainLyric drops tags, keeps the slash-free text");
+  eq(plainLyric("</b>"), "", "a closing tag alone is no word");
+  eq(plainLyric("<i>"), "", "an opening tag alone is no word");
+
+  const tagged = vocals(run(0, ["<i>Get-", "ting", "<color=#ff0000>up", "</b>", "<b>", "now</b>"]), [[0, 6 * 192]]);
+  const track = buildVocalTrack(tagged);
+  const lead = track.vocals.lead;
+  ok(lead.notes.every((n) => !/[<>]/.test(n.text)), "the stage's words have no tags");
+  eq(lead.notes.map((n) => n.text), ["Get", "ting", "up", "", "", "now"], "words as the stage reads them");
+  eq(lead.phrases[0].syllables.map((x) => x.text), ["Get", "ting", "up", "now"], "tag-only notes are no word");
+  eq(lead.phrases[0].syllables[0].joinNext, true, "a symbol after a tag still joins");
+  eq(lyricsText(tagged), "Getting up now", "lyricsText is plain and joins across the tag");
+  eq(lineWords(tagged, 0), "Get-ting up now", "lineWords is plain");
+  eq(words(tagged)[0], "<i>Get-", "the saved take keeps its tags");
+  ok(lineIssues(fitLyrics(tagged, "one two three four five six").vocals) !== undefined, "tagged takes fit new lyrics");
+}
+
+// --- timedLyricsVocals: a take from timed lyrics alone ---------------------
+{
+  const lrc = "[00:02.00] Esperando y\n[00:05.00] ya no estoy\n[00:30.00] fin\n";
+  eq(timedLyricsVocals("Esperando y\nya no estoy", { lang: "es" }), null, "lyrics without times make no take");
+  const made = timedLyricsVocals(lrc, { lang: "es", resolution: 480 });
+  const line = made.vocals.lines[0];
+  eq(made.lines, 3, "one phrase per timed line");
+  eq(line.notes.map((n) => n[3]), ["Es-", "pe-", "ran-", "do", "y", "ya", "no", "es-", "toy", "fin"], "the words, in syllables");
+  ok(line.notes.every((n) => n[2] === -1 && n[1] > 0), "words with no pitch, each with a length");
+  const track = buildVocalTrack(made.vocals);
+  const [first, second, third] = track.vocals.lead.phrases;
+  eq(Math.round(first.start * 100), 200, "a line starts at its time (120 BPM without a beat map)");
+  eq(Math.round(second.start * 100), 500, "the next line starts at its own time");
+  ok(first.end <= 5 - 0.1 && first.end > 4.5, "a line runs on until the next one");
+  ok(second.end < 8, "a line before a long break stops after its words, not at the next line");
+  eq(Math.round(third.start * 100), 3000, "a line after a break");
+  for (let i = 1; i < line.notes.length; i += 1) ok(line.notes[i][0] >= line.notes[i - 1][0] + line.notes[i - 1][1], "words don't overlap");
+  // On another beat map the times stay the same.
+  const slow = timedLyricsVocals(lrc, { lang: "es", sync: { bpms: [{ tick: 0, bpm: 90 }, { tick: 960, bpm: 150 }] }, resolution: 192 });
+  eq(buildVocalTrack(slow.vocals).vocals.lead.phrases.map((p) => Math.round(p.start * 10)), [20, 50, 300], "lines keep their times on the song's beat map");
+  const same = timedLyricsVocals("[00:01.00] uno\n[00:01.00] dos\n[00:03.00] tres", { lang: "es" });
+  eq(same.lines, 2, "lines stamped at the same time are one");
+  // A long line stamped just before the next one squeezes in before it.
+  const tight = timedLyricsVocals("[00:10.00] es-pe-ran-do y ya no es-toy a-qui con-ti-go\n[00:10.80] fin\n[00:11.00] sí", { lang: "es", resolution: 192 });
+  const tl = tight.vocals.lines[0];
+  for (let i = 1; i < tl.notes.length; i += 1) ok(tl.notes[i][0] >= tl.notes[i - 1][0] + tl.notes[i - 1][1], "squeezed words don't overlap");
+  for (let i = 1; i < tl.phrases.length; i += 1) ok(tl.phrases[i][0] >= tl.phrases[i - 1][0] + tl.phrases[i - 1][1], "a squeezed line ends before the next one starts");
+  eq(exportNotesFile(CHART_FOR_LYRICS, { parts: { vocals: { takes: [{ id: "t", vocals: made.vocals }], slots: { expert: "t" } } } }).name, "notes.chart",
+    "a take from timed lyrics exports as notes.chart lyrics");
 }
 
 // --- fitLyrics: LRC ------------------------------------------------------

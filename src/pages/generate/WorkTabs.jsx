@@ -2,11 +2,25 @@ import { I } from "../../icons.jsx";
 import { msg, t } from "../../i18n/index.js";
 import { PART_BY_ID } from "../../data/modelFamilies.js";
 
+const GENERATE_TAB = { id: "generate", label: msg("Generate"), icon: I.boltFill, title: msg("Make new takes") };
+const EDIT_TAB = { id: "edit", label: msg("Edit"), icon: I.pencil, title: msg("Edit the selected take's notes") };
 const TABS = [
-  { id: "generate", label: msg("Generate"), icon: I.boltFill, title: msg("Make new takes") },
+  GENERATE_TAB,
   { id: "regen", label: msg("Inpaint"), icon: I.spark, title: msg("Redo bars of the selected take") },
-  { id: "edit", label: msg("Edit"), icon: I.pencil, title: msg("Edit the selected take's notes") },
+  EDIT_TAB,
 ];
+// Vocals have no Inpaint: their middle tab makes a take from timed lyrics.
+const VOCAL_TABS = [
+  GENERATE_TAB,
+  { id: "lyrics", label: msg("Lyrics"), icon: I.list, title: msg("Make a take from lyrics with times") },
+  EDIT_TAB,
+];
+
+// Whether a tab opens a take in an editor (Inpaint, Edit). Generate and
+// Lyrics make takes and keep the takes deck.
+export function isEditTab(tab) {
+  return tab === "regen" || tab === "edit";
+}
 
 // The three jobs, at the top of the right rail. Inpaint and Edit open the
 // selected take; the stage keeps playing through a switch. The bar stays
@@ -22,11 +36,12 @@ export default function WorkTabs({ project, part = "guitar" }) {
   const inpaints = project.partInpaints(part);
   const noInpaint = PART_BY_ID[part].noInpaint;
   const locked = inpaints || !noInpaint ? {} : { regen: t(noInpaint) };
+  const tabs = part === "vocals" ? VOCAL_TABS : TABS;
   return (
     <div className="work-tabs-bar">
       <div className="work-tabs" role="tablist" aria-label={t("Mode")}>
-        {TABS.map(({ id, label, icon: Icon, title }) => {
-          const reason = locked[id] || (workTab === "generate" ? blockedReason : "");
+        {tabs.map(({ id, label, icon: Icon, title }) => {
+          const reason = locked[id] || (id === "lyrics" ? (hasMedia ? "" : t("Choose a media file first.")) : !isEditTab(workTab) ? blockedReason : "");
           const blocked = id !== "generate" && Boolean(reason);
           return (
             <button
@@ -37,7 +52,7 @@ export default function WorkTabs({ project, part = "guitar" }) {
               data-tab={id}
               onClick={() => void openWorkTab(id, { part })}
               disabled={blocked}
-              title={blocked ? reason : id === "generate" || !inpaints ? t(title) : t("{action} (Tab switches)", { action: t(title) })}
+              title={blocked ? reason : !isEditTab(id) || !inpaints ? t(title) : t("{action} (Tab switches)", { action: t(title) })}
             >
               <Icon /> {t(label)}
             </button>

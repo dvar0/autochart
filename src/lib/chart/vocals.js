@@ -11,6 +11,7 @@ import { parseChart } from "./parseChart.js";
 import { buildTempoMap } from "./tempoMap.js";
 import { computeBeatGrid } from "../../highway/beatGrid.js";
 import { getLyricFlags, LyricSymbolFlags, stripForLyrics } from "../play/yarg/chart/tracks/lyrics/lyricSymbols.js";
+import { stripRichTextTags } from "../play/yarg/utility/richTextUtils.js";
 
 export const VOCALS_FORMAT = 1;
 
@@ -134,10 +135,14 @@ export function readChartVocals(text) {
   };
 }
 
+// A syllable as plain words: every rich text tag removed (<i>, </b>, <color=...>),
+// then the lyric symbols. The app draws plain text; saved takes and exports keep the tags.
+export const plainLyric = (raw) => stripForLyrics(stripRichTextTags(String(raw ?? "")));
+
 // A syllable's text and what its symbols say (see lyricSymbols.js).
 function syllable(raw) {
   const flags = getLyricFlags(raw);
-  const text = stripForLyrics(raw).replace(/\s+/g, " ").trim();
+  const text = plainLyric(raw).replace(/\s+/g, " ").trim();
   // "+" alone carries the syllable before it on to a new pitch.
   const slide = Boolean(flags & LyricSymbolFlags.PitchSlide) && !text;
   return {

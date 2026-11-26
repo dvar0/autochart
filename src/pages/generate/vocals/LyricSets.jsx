@@ -223,16 +223,17 @@ export function useLyricSets(project, part, vocals) {
   };
 }
 
-function lineCount(text) {
-  const parsed = readLyrics(text);
-  return parsed.lines.length;
-}
-
 // The rail's Lyrics field on vocals: the language in its header, the song's
 // versions as one-line rows (one picked, "None" lets the model write what it
-// hears), and Add lyrics under them.
-export function LyricsField({ lyrics, disabled }) {
+// hears), and Add lyrics under them. `timed` is the Lyrics tab's list: a take
+// is made from the picked version's times, so there's no "None" and a
+// version without times can't be picked.
+export function LyricsField({ lyrics, disabled, timed = false }) {
   const { sets, pickedId, editingId } = lyrics;
+  const counts = useMemo(() => new Map(sets.map((set) => {
+    const parsed = readLyrics(set.text);
+    return [set.id, { lines: parsed.lines.length, timed: parsed.timed }];
+  })), [sets]);
   const guess = lyrics.guessedLanguage && !lyrics.language ? languageName(lyrics.guessedLanguage) : "";
   return (
     <div className="variant-field generation-field lyric-field">
@@ -267,6 +268,8 @@ export function LyricsField({ lyrics, disabled }) {
         <div className="lyric-list" role="radiogroup" aria-label={t("Lyrics")}>
           {sets.map((set) => {
             const active = pickedId === set.id;
+            const count = counts.get(set.id);
+            const untimed = timed && !count.timed;
             return (
               <div key={set.id} className={"lyric-row" + (active ? " active" : "") + (editingId === set.id ? " editing" : "")}>
                 <button
@@ -275,11 +278,16 @@ export function LyricsField({ lyrics, disabled }) {
                   role="radio"
                   aria-checked={active}
                   onClick={() => lyrics.pick(set.id)}
-                  disabled={disabled}
+                  disabled={disabled || untimed}
+                  title={untimed ? t("These lyrics have no times") : undefined}
                 >
                   <span className="lyric-dot" aria-hidden="true" />
                   <b>{set.name}</b>
-                  <small>{tn(lineCount(set.text), "{count} line", "{count} lines")}</small>
+                  <small>
+                    {timed
+                      ? count.timed ? tn(count.lines, "{count} line with times", "{count} lines with times") : t("No times")
+                      : tn(count.lines, "{count} line", "{count} lines")}
+                  </small>
                 </button>
                 <button
                   type="button"
@@ -294,7 +302,7 @@ export function LyricsField({ lyrics, disabled }) {
               </div>
             );
           })}
-          <div className={"lyric-row is-none" + (pickedId === "" ? " active" : "")}>
+          {!timed && <div className={"lyric-row is-none" + (pickedId === "" ? " active" : "")}>
             <button
               type="button"
               className="lyric-row-pick"
@@ -307,7 +315,7 @@ export function LyricsField({ lyrics, disabled }) {
               <b>{t("None")}</b>
               <small>{t("The model listens")}</small>
             </button>
-          </div>
+          </div>}
         </div>
       )}
       <div className={"lyric-actions" + (sets.length ? "" : " is-empty")}>
@@ -326,7 +334,7 @@ export function LyricsField({ lyrics, disabled }) {
           </span>
         </button>
       </div>
-      {!sets.length && <small className="lyric-optional">{t("Optional. Without them the model writes what it hears.")}</small>}
+      {!sets.length && !timed && <small className="lyric-optional">{t("Optional. Without them the model writes what it hears.")}</small>}
     </div>
   );
 }

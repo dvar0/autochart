@@ -13,6 +13,7 @@ import { newVersionId } from "../../services/songSchema.js";
 import { nextEditName } from "./edit/chartEditor.js";
 import { STEM_ICONS } from "./LiveScore.jsx";
 import { useLyricSets } from "./vocals/LyricSets.jsx";
+import { isEditTab } from "./WorkTabs.jsx";
 import {
   importedPartTakes,
   importedVocalTakes,
@@ -174,6 +175,15 @@ function usePartTakes(project, part, imported, importedLeadInMs = 0) {
     slots,
     selectedId,
     select: setSelectedId,
+    // A take made here rather than by a run (the vocals Lyrics tab): kept,
+    // put in the slots nothing fills yet, and shown.
+    addTake: (take) => {
+      save({
+        takes: [...generated, take],
+        slots: Object.fromEntries(Object.entries(slots).map(([key, value]) => [key, value || take.id])),
+      });
+      setSelectedId(take.id);
+    },
     // A take fills one slot; picking another moves it.
     setSlot: (difficulty, id) => {
       const next = Object.fromEntries(Object.entries(slots).map(([key, value]) => [key, value === id ? "" : value]));
@@ -305,12 +315,16 @@ export default function useParts(project) {
   useEffect(() => {
     if (!inpaints && workTab === "regen") void openWorkTab?.("edit");
   }, [inpaints, workTab, openWorkTab]);
+  // Only vocals have the Lyrics tab: another part goes back to Generate.
+  useEffect(() => {
+    if (part !== "vocals" && workTab === "lyrics") void openWorkTab?.("generate");
+  }, [part, workTab, openWorkTab]);
 
   // Switching parts keeps the tab. On Inpaint or Edit it also keeps the
   // difficulty: Expert guitar opens Expert drums, and back.
   const setPart = (id) => {
     if (id === part) return;
-    const editing = project.workTab !== "generate";
+    const editing = isEditTab(project.workTab);
     // A song with no guitar take has no guitar editor to go back to.
     if (editing && id === "guitar" && !project.hasEditorSession) void project.openWorkTab?.("generate");
     if (editing) {

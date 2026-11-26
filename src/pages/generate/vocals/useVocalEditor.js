@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { buildVocalTrack } from "../../../lib/chart/vocals.js";
+import { stripRichTextTags } from "../../../lib/play/yarg/utility/richTextUtils.js";
 import { applyLyricScript, isJapaneseText } from "../../../../shared/jaLyrics.js";
 import {
   clearGuesses,
@@ -38,7 +39,8 @@ import { loopMarkIndexAt } from "../edit/rollFrame.js";
 // What a lyric shows in the roll: the syllable without its symbols, and
 // what the symbols say.
 export function readLyric(raw = "") {
-  const text = String(raw);
+  // Tags are the game's to draw; the roll shows the plain word.
+  const text = stripRichTextTags(String(raw));
   const slide = text === "+" || text === "+-";
   let core = text;
   let talky = false;
@@ -68,6 +70,11 @@ export function readLyric(raw = "") {
 
 // The lead line's notes.
 const leadOf = (vocals) => vocals?.lines?.find((line) => line.id === "lead")?.notes || vocals?.lines?.[0]?.notes || [];
+// A note `delta` semitones up; a word with no pitch stays without one.
+const shiftPitch = (vocals, index, delta) => {
+  const pitch = leadOf(vocals)[index]?.[2];
+  return pitch == null || pitch < 0 ? vocals : setPitch(vocals, index, pitch + delta);
+};
 
 // The vocals Edit tab: the take's words and pitches, edited a step at a time
 // with undo. A change is saved at once (the first one makes an edited copy
@@ -536,10 +543,10 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
       }
       case "clear": return eachPicked((d, i) => setLyric(d, i, ""));
       case "remove": return removePicked();
-      case "up": return eachPicked((d, i) => setPitch(d, i, leadOf(d)[i][2] + 1));
-      case "down": return eachPicked((d, i) => setPitch(d, i, leadOf(d)[i][2] - 1));
-      case "octaveUp": return eachPicked((d, i) => setPitch(d, i, leadOf(d)[i][2] + 12));
-      case "octaveDown": return eachPicked((d, i) => setPitch(d, i, leadOf(d)[i][2] - 12));
+      case "up": return eachPicked((d, i) => shiftPitch(d, i, 1));
+      case "down": return eachPicked((d, i) => shiftPitch(d, i, -1));
+      case "octaveUp": return eachPicked((d, i) => shiftPitch(d, i, 12));
+      case "octaveDown": return eachPicked((d, i) => shiftPitch(d, i, -12));
       case "cut": return splitHere(index);
       default: break;
     }
@@ -568,7 +575,7 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
       const note = leadOf(acc)[i];
       if (!note) return acc;
       let next = dTick ? setTiming(acc, i, note[0] + dTick, note[1]) : acc;
-      if (dPitch) next = setPitch(next, i, leadOf(next)[i][2] + dPitch);
+      if (dPitch) next = shiftPitch(next, i, dPitch);
       return next;
     }, d));
   }, [apply]);

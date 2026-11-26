@@ -11,7 +11,8 @@
 // returns a new one; one that changes nothing returns the same object.
 
 import { buildTempoMap } from "./tempoMap.js";
-import { getLyricFlags, LyricSymbolFlags, stripForLyrics } from "../play/yarg/chart/tracks/lyrics/lyricSymbols.js";
+import { VOCALS_FORMAT, plainLyric } from "./vocals.js";
+import { getLyricFlags, LyricSymbolFlags } from "../play/yarg/chart/tracks/lyrics/lyricSymbols.js";
 import { isJapaneseText, syllabifyRomaji } from "../../../shared/jaLyrics.js";
 
 const PITCH_MIN = 36;
@@ -455,7 +456,7 @@ const lyricOf = (note) => String(note[3] ?? "");
 const isSlide = (lyric) => lyric.trim() === "+";
 const isFree = (lyric) => lyric.trim() === "" || lyric.trim() === "+";
 const isTalky = (lyric) => Boolean(getLyricFlags(lyric) & LyricSymbolFlags.NonPitched);
-const hasWord = (lyric) => stripForLyrics(lyric).replace(/\s+/g, "") !== "";
+const hasWord = (lyric) => plainLyric(lyric).replace(/\s+/g, "") !== "";
 
 function put(note, lyric, guess = false) {
   note[3] = lyric;
@@ -498,7 +499,7 @@ export function lyricsText(vocals) {
       for (const piece of raw.split("§")) {
         const flags = getLyricFlags(piece);
         if (flags & LyricSymbolFlags.HarmonyHidden) continue;
-        const text = stripForLyrics(piece).trim();
+        const text = plainLyric(piece).trim();
         if (!text) continue;
         s += text;
         if (!(flags & JOIN_FLAGS)) s += " ";
@@ -775,6 +776,90 @@ function fitOnto(vocals, notes, ranges, lyricLines, timed, keepSlide = null) {
   return flagged;
 }
 
+// A line made from timed lyrics lasts until the next one starts (less this
+// gap, in seconds), or until the time its file gives for its end, but no
+// longer than its syllables take sung slowly: a line before a break stops
+// instead of hanging over it.
+const TIMED_GAP = 0.12;
+const SLOW_SYLLABLE = 0.55;
+const MIN_LINE = 1.2;
+
+function syllableWeight(syllable, last) {
+  const letters = plainLyric(syllable).replace(/[^\p{L}\p{N}]/gu, "").length;
+  return (1 + 0.08 * letters) * (last ? 1.6 : 1);
+}
+
+/**
+ * A vocals take made from timed lyrics (LRC) alone, no model: each line is a
+ * phrase starting at its time, its syllables spread across it as words with
+ * no pitch (the games show them as lyrics; there's nothing to sing). Null
+ * when the lyrics have no times.
+ *
+ * @param {string} text the lyrics, as LRC
+ * @param {object} [options]
+ * @param {string} [options.lang] how words split into syllables ("" guesses)
+ * @param {object[]|null} [options.readings] a Japanese set's readings
+ * @param {object|null} [options.sync] the beat map to put it on ({ bpms }); 120 BPM without one
+ * @param {number} [options.resolution]
+ */
+export function timedLyricsVocals(text, { lang = "", readings = null, sync = null, resolution = 480 } = {}) {
+  const { timed, lang: useLang, lyricLines } = readLines(text, lang, readings);
+  if (!timed || !lyricLines.length) return null;
+  // Lines stamped at the same time are sung as one.
+  const lines = [];
+  for (const line of lyricLines) {
+    const last = lines[lines.length - 1];
+    if (last && line.time - last.time < 0.05) {
+      last.syl = [...last.syl, ...line.syl];
+      last.end = line.end ?? last.end;
+    } else {
+      lines.push({ time: line.time, end: line.end ?? null, syl: [...line.syl] });
+    }
+  }
+  const beats = sync?.bpms?.length ? sync : { bpms: [{ tick: 0, bpm: 120 }], timeSignatures: [] };
+  const tempoMap = buildTempoMap(beats, resolution);
+  const tickAt = (seconds) => Math.max(0, Math.round(tempoMap.secondsToTick(seconds)));
+  const shortest = Math.max(1, Math.round(resolution / 16));
+  const notes = [];
+  const phrases = [];
+  lines.forEach((line, k) => {
+    const start = Math.max(0, line.time);
+    const next = lines[k + 1]?.time ?? Infinity;
+    let end = Math.min(next - TIMED_GAP, start + Math.max(MIN_LINE, line.syl.length * SLOW_SYLLABLE));
+    if (line.end != null && line.end > start) end = Math.min(end, line.end);
+    // Room for every syllable, but never past the next line's start.
+    end = Math.max(end, start + 0.1 * line.syl.length);
+    if (end > next - TIMED_GAP) end = Math.max(start + (next - start) / 2, next - TIMED_GAP);
+    const weights = line.syl.map((syllable, i) => syllableWeight(syllable, i === line.syl.length - 1));
+    const total = weights.reduce((sum, weight) => sum + weight, 0);
+    const first = tickAt(start);
+    const span = tickAt(end) - first;
+    let at = 0;
+    line.syl.forEach((syllable, i) => {
+      const tick = first + Math.round((span * at) / total);
+      at += weights[i];
+      const until = first + Math.round((span * at) / total);
+      // A small gap after each word, so they read as separate notes; a
+      // squeezed word keeps what room it has.
+      const room = until - tick;
+      notes.push([tick, room > 0 ? Math.min(room, Math.max(shortest, Math.round(room * 0.9))) : 1, -1, syllable]);
+    });
+    phrases.push([first, Math.max(span, 1)]);
+  });
+  return {
+    vocals: {
+      format: VOCALS_FORMAT,
+      source: "lyrics",
+      resolution,
+      offset: 0,
+      sync: beats,
+      lines: [{ id: "lead", notes, percussion: [], phrases, star: [] }],
+    },
+    lang: useLang,
+    lines: lines.length,
+  };
+}
+
 // Fit pasted lyrics (plain or LRC) onto the take. `flagged` lists the phrases
 // that needed a guess, or whose note count didn't match.
 export function fitLyrics(vocals, text, { lang, readings = null } = {}) {
@@ -800,7 +885,7 @@ export function lineWords(vocals, phraseIndex) {
     for (const piece of raw.split("§")) {
       const flags = getLyricFlags(piece);
       if (flags & LyricSymbolFlags.HarmonyHidden) continue;
-      const text = stripForLyrics(piece).trim().replace(/-+$/, "");
+      const text = plainLyric(piece).trim().replace(/-+$/, "");
       if (!text) continue;
       out += text + (flags & JOIN_FLAGS ? "-" : " ");
     }
@@ -859,7 +944,7 @@ export function fitLine(vocals, phraseIndex, text, { lang } = {}) {
 }
 
 // Letters only, for matching what's on the notes against the lyrics.
-const plain = (s) => stripForLyrics(String(s)).toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+const plain = (s) => plainLyric(String(s)).toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 
 // How many of the lyrics' syllables the words in `done` (the notes so far,
 // as plain letters) used up. The last letters typed settle it, the nearest

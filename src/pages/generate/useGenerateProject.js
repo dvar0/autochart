@@ -109,6 +109,7 @@ import { finalPhraseTracks, openingPartFor } from "./partTakes.js";
 import { separationLeadInName } from "./separationNames.js";
 import { renderStemWav } from "./stemRender.js";
 import { stemParts, stemRowsFor } from "./stemSets.js";
+import { isEditTab } from "./WorkTabs.jsx";
 
 export { generatorStemSetId, hasSeparation, separationStemSet };
 
@@ -1908,6 +1909,9 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
           chart: { text: "" },
           versions: [],
           arrangements: [],
+          // Takes and lyrics made before the song was first saved (a timed
+          // lyrics take) go with it.
+          parts: songParts,
           sourceArtifacts: emptySourceArtifacts(),
           assets: {
             audio: "audio.bin",
@@ -2888,13 +2892,14 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const [partTabOpen, setPartTabOpen] = useState(false);
   const openWorkTab = async (tab, { part = "guitar" } = {}) => {
     if (tab === workTab) return;
-    if (tab === "generate") {
-      setWorkTab("generate");
+    // Generate and the vocals Lyrics tab make takes: no editor session.
+    if (!isEditTab(tab)) {
+      setWorkTab(tab);
       setPartTabOpen(false);
       if (editorDirty) void saveEditorDraft({ quiet: true });
       return;
     }
-    if (workTab !== "generate") {
+    if (isEditTab(workTab)) {
       setWorkTab(tab);
       return;
     }
@@ -2919,7 +2924,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     setLiveStageFocused(false);
     setWorkTab(tab);
   };
-  const activeWorkTab = workTab !== "generate" && (hasEditorSession || partTabOpen) ? workTab : "generate";
+  const activeWorkTab = !isEditTab(workTab) || hasEditorSession || partTabOpen ? workTab : "generate";
 
   const editorPreviewTrack = useMemo(
     () => (editorState.doc ? buildEditorPreviewTrack(editorState.doc) : null),
