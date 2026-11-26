@@ -998,13 +998,6 @@ function drawCaret(ctx, L, pos) {
   ctx.fill();
 }
 
-// When the board's last syllable glide ends (performance.now() time; 0 with
-// none): a run that ends mid-glide keeps its board until then.
-export function glideEndsAt(score) {
-  const glide = score?.glide;
-  return glide ? glide.at + GLIDE_SPREAD_MS + GLIDE_MS + POP_MS : 0;
-}
-
 export default function LiveScore({ map, score = null, writer = false, part = "guitar", leaving = false }) {
   const wrapRef = useRef(null);
   const canvasRef = useRef(null);

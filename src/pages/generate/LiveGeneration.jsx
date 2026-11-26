@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import HighwayPreview from "../../highway/HighwayPreview.jsx";
 import useSpaceToPlay from "../../hooks/useSpaceToPlay.js";
 import LiveNoteStrip from "./LiveNoteStrip.jsx";
-import LiveScore, { glideEndsAt } from "./LiveScore.jsx";
+import LiveScore from "./LiveScore.jsx";
 import { StageSignal } from "./StageAnimations.jsx";
 import { scoreStatus } from "./liveDiffusion.js";
 import { describeRunStage, runDownload, runHeadline, runProgressPercent, runIsStreaming, runIsSeparating } from "./GenerationProgress.jsx";
@@ -119,19 +119,10 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
   // highway; a writer's board stays until Play. A first download keeps its
   // own signal.
   const scoreOn = isLive && !download && (writer ? !livePlaying : phase !== "notes");
-  // A vocal run ends while its last syllables are still gliding to their
-  // notes: the board stays on the run's last state until they land.
+  // The run's last board state, kept drawing while the board fades out.
   const runScore = project.genRun?.score || null;
   const runPart = project.genRun?.part || "guitar";
-  const holdUntil = !scoreOn && writer && !livePlaying && project.busyAction !== "generating" && runPart === project.stemPart ? glideEndsAt(runScore) : 0;
-  const holding = holdUntil > performance.now();
-  const [, setHoldTick] = useState(0);
-  useEffect(() => {
-    if (!holding) return undefined;
-    const timer = setTimeout(() => setHoldTick((n) => n + 1), holdUntil - performance.now() + 20);
-    return () => clearTimeout(timer);
-  }, [holding, holdUntil]);
-  const boardOn = scoreOn || holding;
+  const boardOn = scoreOn;
   const [scoreShown, setScoreShown] = useState(boardOn);
   useEffect(() => {
     if (boardOn) {
@@ -299,7 +290,7 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
         ) : download ? (
           <StageSignal mode={signalMode(phase)} />
         ) : null}
-        {scoreShown && <LiveScore map={project.genRun?.map || null} score={holding ? runScore : score} writer={writer} part={runPart} leaving={!boardOn} />}
+        {scoreShown && <LiveScore map={project.genRun?.map || null} score={score || (writer ? runScore : null)} writer={writer} part={runPart} leaving={!boardOn} />}
         {isLive && (
           // The step and how far the whole run is, the same words and number
           // as the progress panel. The board lays its rows out below it.
