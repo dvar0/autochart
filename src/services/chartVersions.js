@@ -8,6 +8,7 @@ import { chartTimingKey } from "../../shared/timingSignature.js";
 import { TRACK_BY_DIFFICULTY, findSection, partBaseTake, phraseSourceDifficulty, sectionNameForDifficulty, withImportedChart, withPhrasesOf, withSongSections } from "../../shared/partTracks.js";
 import { isImportedGuitarTake } from "../../shared/finalSlots.js";
 import { versionLeadInMs } from "../../shared/projectFile.js";
+import { sortTrackLines } from "../../shared/chartWriter.js";
 
 function removeSection(text, sectionName) {
   const lines = text.split(/\r?\n/);
@@ -166,6 +167,9 @@ export function createFinalChartVersion({
     const written = phrasesFrom && phrasesFrom.difficulty !== difficulty ? withPhrasesOf(body, phrasesFrom.body, "guitar") : body;
     chartText = replaceOrAppendSection(chartText, sectionNameForDifficulty(difficulty), written);
   }
+
+  // Tracks some charts list out of tick order play in the games in order.
+  chartText = sortTrackLines(chartText);
 
   if (assigned.length && !assignedDifficulties.length) {
     throw new Error(t("The assigned takes have no playable chart sections."));

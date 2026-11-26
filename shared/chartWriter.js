@@ -208,7 +208,44 @@ function cleanStarPower(chartText, { dropEmpty = false } = {}) {
   return out.join("\n");
 }
 
+/**
+ * A chart with each track's lines in tick order (lines on one tick keep
+ * their order). Some charts list a track's solo markers before its notes,
+ * and YARG won't load a track whose ticks go back. Text already in order
+ * comes back unchanged, byte for byte.
+ *
+ * @param {string} chartText a .chart
+ * @returns {string}
+ */
+function sortTrackLines(chartText) {
+  const text = String(chartText ?? "");
+  const lines = text.split("\n");
+  let changed = false;
+  let start = -1;
+  const sortTrack = (end) => {
+    if (start < 0) return;
+    const at = [];
+    for (let i = start; i < end; i++) {
+      const match = lines[i].match(/^\s*(\d+)\s*=/);
+      if (match) at.push({ i, tick: Number(match[1]) });
+    }
+    if (at.every((item, k) => !k || at[k - 1].tick <= item.tick)) return;
+    const sorted = at.map((item, order) => ({ ...item, order, line: lines[item.i] }))
+      .sort((a, b) => a.tick - b.tick || a.order - b.order);
+    at.forEach((item, k) => { lines[item.i] = sorted[k].line; });
+    changed = true;
+  };
+  lines.forEach((line, i) => {
+    if (!SECTION_HEADER.test(line)) return;
+    sortTrack(i);
+    start = TRACK_HEADER.test(line) ? i + 1 : -1;
+  });
+  sortTrack(lines.length);
+  return changed ? lines.join("\n") : text;
+}
+
 export {
+  sortTrackLines,
   TRACK_SECTION_BY_DIFFICULTY,
   PART_TRACK_SUFFIX,
   partTrackSection,
