@@ -29,8 +29,8 @@ function recordingCanvas(width = 900, height = 600) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'autochart-highway-'));
   try {
     const outfile = path.join(dir, 'highway.cjs');
-    await build({ stdin: { contents: 'export { HighwayRenderer } from "./src/highway/HighwayRenderer.js"; export { GameEngine } from "./src/highway/GameEngine.js";', resolveDir: path.resolve(__dirname, '..') }, bundle: true, platform: 'node', format: 'cjs', outfile, logLevel: 'silent' });
-    const { HighwayRenderer, GameEngine } = require(outfile);
+    await build({ stdin: { contents: 'export { HighwayRenderer } from "./src/highway/HighwayRenderer.js"; export { GameEngine } from "./src/highway/GameEngine.js"; export { FramePacer } from "./src/highway/framePacer.js";', resolveDir: path.resolve(__dirname, '..') }, bundle: true, platform: 'node', format: 'cjs', outfile, logLevel: 'silent' });
+    const { HighwayRenderer, GameEngine, FramePacer } = require(outfile);
     global.window = { devicePixelRatio: 3 };
     global.document = { createElement: () => recordingCanvas() };
     global.requestAnimationFrame = () => 1;
@@ -300,6 +300,118 @@ function recordingCanvas(width = 900, height = 600) {
       delete performance.now;
       if (performance.now !== realNow) performance.now = realNow;
     }
+    // Frame pacing: fed rAF timestamps, it draws every frame unless a fast display keeps missing them.
+    {
+      let seed = 7;
+      const rand = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+      const run = (pacer, hz, ms, missRate, start = 0) => {
+        const vsync = 1000 / hz;
+        let ts = start;
+        const out = [];
+        while (ts - start < ms) {
+          ts += vsync * (rand() < missRate ? 2 : 1) + (rand() - 0.5) * 0.2;
+          out.push({ ts, draw: pacer.frame(ts), half: pacer.half, probing: pacer.probing });
+        }
+        return out;
+      };
+      const vsync240 = 1000 / 240;
+
+      // 240 Hz, no misses: every frame drawn.
+      let p = new FramePacer();
+      let f = run(p, 240, 10000, 0);
+      assert.ok(f.every((x) => x.draw), '240 Hz clean: every frame drawn');
+      assert.equal(p.engaged, 0, '240 Hz clean: never halves');
+      assert.ok(Math.abs(p.interval - vsync240) < 0.2, `240 Hz clean: refresh read as ${p.interval}`);
+
+      // 240 Hz with 17% misses: halves within about a second, draws at a steady half rate, probes fail.
+      p = new FramePacer();
+      f = run(p, 240, 20000, 0.17);
+      const firstHalf = f.findIndex((x) => x.half);
+      assert.ok(firstHalf >= 0 && f[firstHalf].ts < 1600, `240 Hz misses: halves after ${f[firstHalf]?.ts}ms`);
+      assert.ok(Math.abs(p.interval - vsync240) < 0.2, `240 Hz misses: refresh still read as 240 Hz (${p.interval})`);
+      const halfDraws = f.filter((x, i) => i > firstHalf && x.half && x.draw);
+      for (let i = 1; i < halfDraws.length; i++) {
+        const gap = halfDraws[i].ts - halfDraws[i - 1].ts;
+        assert.ok(gap >= 1.75 * vsync240 - 0.3, `half rate: draws ${gap.toFixed(2)}ms apart`);
+      }
+      const after = f.filter((x) => x.ts > 2000);
+      const fullFrames = after.filter((x) => !x.half).length;
+      assert.ok(fullFrames / after.length < 0.05, `240 Hz misses: probes stay short (${fullFrames}/${after.length} full-rate frames)`);
+      assert.ok(p.half, '240 Hz misses: still halved after failed probes');
+      assert.ok(p.state.probeStep >= 2, 'failed probes back off');
+      const drawn = after.filter((x) => x.draw).length / ((after.at(-1).ts - after[0].ts) / 1000);
+      assert.ok(drawn > 100 && drawn < 130, `240 Hz misses: ${drawn.toFixed(0)} draws a second`);
+
+      // A late vsync while halved draws at once, no 3-vsync gap.
+      p = new FramePacer();
+      run(p, 240, 3000, 0.17);
+      assert.ok(p.half);
+      let t = 100000;
+      p.restart();
+      assert.equal(p.frame(t), true, 'first frame after a restart draws');
+      assert.equal(p.frame(t += vsync240), false, 'halved: the next vsync is skipped');
+      assert.equal(p.frame(t += 2 * vsync240), true, 'halved: a late vsync draws');
+
+      // 60 Hz with misses never halves.
+      p = new FramePacer();
+      f = run(p, 60, 20000, 0.3);
+      assert.ok(f.every((x) => x.draw), '60 Hz: every frame drawn');
+      assert.equal(p.engaged, 0, '60 Hz: never halves');
+      p = new FramePacer();
+      f = run(p, 100, 10000, 0.3);
+      assert.equal(p.engaged, 0, '100 Hz: never halves');
+
+      // Load drops: the probe after 5 s finds clean frames and stays at full rate.
+      p = new FramePacer();
+      f = run(p, 240, 3000, 0.17);
+      assert.ok(p.half, 'recovery: halved under load');
+      const end = f.at(-1).ts;
+      f = run(p, 240, 12000, 0, end);
+      assert.ok(!p.half && !p.probing, 'recovery: back to full rate');
+      const back = f.findIndex((x) => !x.half);
+      assert.ok(f[back].ts - end < 6000, `recovery: probed after ${(f[back].ts - end).toFixed(0)}ms`);
+      assert.ok(f.slice(back).every((x) => x.draw), 'recovery: every frame drawn after the probe');
+
+      // A seek while halved: draws right away, keeps the half rate and the refresh, ignores the seek's hiccup.
+      p = new FramePacer();
+      f = run(p, 240, 3000, 0.17);
+      assert.ok(p.half);
+      const interval = p.interval;
+      const engaged = p.engaged;
+      t = f.at(-1).ts + 40;
+      p.restart();
+      assert.equal(p.frame(t), true, 'seek: first frame draws');
+      assert.equal(p.frame(t += 30), true, 'seek: a long hiccup frame still draws');
+      assert.equal(p.frame(t += vsync240), false, 'seek: half rate kept');
+      assert.ok(p.half && Math.abs(p.interval - interval) < 0.2 && p.engaged === engaged, 'seek: state kept');
+
+      // Full rate on a fast display: one big hitch is not enough, two in a second halve.
+      p = new FramePacer();
+      t = 0;
+      for (let i = 0; i < 300; i++) p.frame(t += vsync240);
+      p.frame(t += 4 * vsync240);
+      for (let i = 0; i < 20; i++) p.frame(t += vsync240);
+      assert.ok(!p.half, 'one hitch: stays at full rate');
+      p.frame(t += 4 * vsync240);
+      assert.ok(p.half, 'two hitches in a second: halves');
+
+      // GameEngine: onFrame runs every frame, the renderer only on drawn ones.
+      const draws = [];
+      const engine = new GameEngine({ draw: (time) => draws.push(time), flashLane() {}, clearEffects() {} });
+      let frames = 0;
+      engine.onFrame = () => { frames += 1; };
+      engine.running = true;
+      engine._updateClock = () => {};
+      engine.pacer = new FramePacer();
+      run(engine.pacer, 240, 3000, 0.17);
+      engine.pacer.restart();
+      t = 50000;
+      for (let i = 0; i < 40; i++) engine._tick(t += vsync240);
+      engine.running = false;
+      assert.equal(frames, 40, 'engine: onFrame every frame');
+      assert.ok(draws.length >= 19 && draws.length <= 21, `engine: ${draws.length} draws of 40 frames at half rate`);
+    }
+
     console.log('Highway geometry, streaming, cache, and playback regressions passed');
   } finally {
     await fs.rm(dir, { recursive: true, force: true });

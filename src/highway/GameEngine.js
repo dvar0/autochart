@@ -1,4 +1,5 @@
 import { bufferStream, stretchLead, stretchOpened } from "./timeStretch.js";
+import { FramePacer } from "./framePacer.js";
 
 // Owns the audio clock and visual highway animation. This transport is not a
 // playable instrument: it has no keyboard, guitar, HID, gamepad, score,
@@ -110,6 +111,7 @@ export class GameEngine {
     this.playMode = false;
     this.onFrame = null;
     this._lastProgressEmit = -1;
+    this.pacer = new FramePacer();
     this._tick = this._tick.bind(this);
   }
 
@@ -396,6 +398,7 @@ export class GameEngine {
       this.speed = next;
       return;
     }
+    this.pacer.restart();
     const ctx = this.audioCtx;
     const at = ctx.currentTime + SWAP_AHEAD_SECONDS;
     const offset = (at - this.startCtxTime) * this.speed + this.playOffset;
@@ -420,6 +423,7 @@ export class GameEngine {
     this._startSource(Math.min(this.pausedSongTime < 0 ? offset : Math.max(0, offset), this.duration));
     this.paused = false;
     this.running = true;
+    this.pacer.restart();
     this.rafId = requestAnimationFrame(this._tick);
   }
   pause() {
@@ -439,6 +443,7 @@ export class GameEngine {
     if (this.running) {
       this._stopSource();
       this._startSource(Math.min(Math.max(0, t - this._sync), this.duration));
+      this.pacer.restart();
     } else this.renderer.draw(t - this.chartTimeOffset);
     this._emitProgress(true);
   }
@@ -484,14 +489,15 @@ export class GameEngine {
       this.onProgress(t, this.duration);
     }
   }
-  _tick() {
+  // Every frame runs the clock, onFrame and the notes; the pacer may skip the draw.
+  _tick(ts) {
     if (!this.running) return;
     this._updateClock();
     const t = this.songTime;
     try {
       this.onFrame?.(this.chartTime);
       this._advanceVisualNotes(this.chartTime);
-      this.renderer.draw(this.chartTime);
+      if (this.pacer.frame(ts, typeof document !== "undefined" && document.hidden)) this.renderer.draw(this.chartTime);
       this._emitProgress(false);
     } catch (error) {
       if (!this._loopErrLogged) {

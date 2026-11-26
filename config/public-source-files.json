@@ -283,6 +283,7 @@
     "src/highway/beatGrid.js",
     "src/highway/createHighwayRenderer.js",
     "src/highway/drumPick.js",
+    "src/highway/framePacer.js",
     "src/highway/highwayCore.js",
     "src/highway/playBindings.js",
     "src/highway/playLook.js",

@@ -395,6 +395,7 @@ function JoinedHighwayCompare(
     const engine = new GameEngine(adapter);
     adapterRef.current = adapter;
     engineRef.current = engine;
+    if (import.meta.env.DEV) window.__highway = { engine, renderer: adapter };
     engine.setMuted(muted);
     engine.setVolume(volume);
     engine.setStream(audioStreamRef.current);
