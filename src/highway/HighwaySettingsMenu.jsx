@@ -1,5 +1,5 @@
 // The Highway button and its settings panel, shared by the single preview and
-// compare. Tilt, lyrics and the classic look are kept in this browser and shared by every
+// compare. Tilt, lyrics, kick dip and the classic look are kept in this browser and shared by every
 // highway on screen, so a change shows on all of them at once.
 import { useEffect, useRef, useState } from "react";
 import { t } from "../i18n/index.js";
@@ -14,6 +14,7 @@ import { readStored, writeStored } from "../services/appSettings.js";
 
 const TILT_KEY = "highway.tilt";
 const LYRICS_KEY = "highway.lyrics";
+const KICK_DIP_KEY = "highway.kickDip";
 const CLASSIC_KEY = "highway.classic";
 const VOLUME_KEY = "highway.volume";
 const DEFAULT_TILT = 1.75;
@@ -28,6 +29,10 @@ function readTilt() {
 function readLyrics() {
   const value = readStored(LYRICS_KEY);
   return value === null ? true : value === "true";
+}
+
+function readKickDip() {
+  return readStored(KICK_DIP_KEY) === "true";
 }
 
 function readClassic() {
@@ -45,7 +50,7 @@ export function saveHighwayVolume(value) {
   writeStored(VOLUME_KEY, String(value));
 }
 
-let current = { tilt: readTilt(), lyrics: readLyrics(), classic: readClassic() };
+let current = { tilt: readTilt(), lyrics: readLyrics(), kickDip: readKickDip(), classic: readClassic() };
 const listeners = new Set();
 function update(patch) {
   current = { ...current, ...patch };
@@ -64,6 +69,16 @@ export function toggleHighwayLyrics() {
   const lyrics = !current.lyrics;
   writeStored(LYRICS_KEY, String(lyrics));
   update({ lyrics });
+}
+
+// On, a kick dips the whole drum highway. Off, only the note bar does.
+export function highwayKickDip() {
+  return current.kickDip;
+}
+export function toggleHighwayKickDip() {
+  const kickDip = !current.kickDip;
+  writeStored(KICK_DIP_KEY, String(kickDip));
+  update({ kickDip });
 }
 
 // The classic highway is the canvas one: picked here, or the only one when
@@ -160,7 +175,7 @@ export default function HighwaySettingsMenu({ open: openProp, onOpenChange, acti
     if (next && STYLED_STEMS.some((row) => row.id === activeStem)) setStem(activeStem);
     setOpenState(next);
   };
-  const { tilt, lyrics } = useHighwaySettings();
+  const { tilt, lyrics, kickDip } = useHighwaySettings();
   const classic = highwayClassic();
   const canSwitch = webglHighwaySupported();
   const stemStyles = useStemStyles();
@@ -192,6 +207,15 @@ export default function HighwaySettingsMenu({ open: openProp, onOpenChange, acti
             </div>
             <button type="button" className={"visual-toggle" + (lyrics ? " on" : "")} onClick={toggleHighwayLyrics} aria-pressed={lyrics}>
               {lyrics ? t("On") : t("Off")}
+            </button>
+          </div>
+          <div className="settings-row">
+            <div>
+              <div className="settings-label">{t("Kick dip")}</div>
+              <div className="settings-hint">{t("The whole highway dips on a kick. The note bar always does.")}</div>
+            </div>
+            <button type="button" className={"visual-toggle" + (kickDip ? " on" : "")} onClick={toggleHighwayKickDip} aria-pressed={kickDip}>
+              {kickDip ? t("On") : t("Off")}
             </button>
           </div>
           <div className="settings-row">

@@ -16,7 +16,7 @@ import HighwayBackground from "./HighwayBackground.jsx";
 import { annotateNotes, markFillNotes, markStarNotes, resolveStarPhrases } from "./noteFlags.js";
 import { hasElectronLibrary } from "../services/runtimeBridge.js";
 import { stemStyleFor, useStemStyles } from "./stemStyle.js";
-import { highwayClassic, highwayTilt, useHighwaySettings } from "./HighwaySettingsMenu.jsx";
+import { highwayClassic, highwayKickDip, highwayTilt, useHighwaySettings } from "./HighwaySettingsMenu.jsx";
 
 function cloneRenderableNotes(track, starPhrases) {
   const notes = (track?.notes || []).map((note, index) => ({
@@ -88,6 +88,7 @@ function prepareRenderState(chart, node, index, surface = null) {
     ? createHighwayRenderer(null, { ...options, surface, element: node })
     : createHighwayRenderer(node, options);
   renderer.setInstrument(chart.track.instrument === "drums" ? "drums" : "guitar");
+  renderer.setKickDip(highwayKickDip());
   const starPhrases = resolveStarPhrases(chart.track.starPower, chart.track.tempoMap);
   const notes = cloneRenderableNotes(chart.track, starPhrases);
   const lastTime = notes.length ? notes[notes.length - 1].endTime : 0;
@@ -225,7 +226,7 @@ function JoinedHighwayCompare(
 
   const stemStyles = useStemStyles();
   const stemStyle = stemStyleFor(stemStyles, stemGraph?.ids);
-  const { tilt } = useHighwaySettings();
+  const { tilt, kickDip } = useHighwaySettings();
   const look = highwayClassic() ? "classic" : "webgl";
   const [sharedFailed, setSharedFailed] = useState(false);
   const audioBufferRef = useRef(audioBuffer);
@@ -634,6 +635,10 @@ function JoinedHighwayCompare(
     for (const state of statesRef.current) if (!state.vocal) state.renderer.setPerspective(tilt);
     if (!engineRef.current?.running) adapterRef.current?.draw(engineRef.current?.chartTime || 0);
   }, [tilt, ready]);
+  useEffect(() => {
+    for (const state of statesRef.current) if (!state.vocal) state.renderer.setKickDip(kickDip);
+    if (!engineRef.current?.running) adapterRef.current?.draw(engineRef.current?.chartTime || 0);
+  }, [kickDip, ready]);
 
   useEffect(() => {
     const node = stageRef.current;

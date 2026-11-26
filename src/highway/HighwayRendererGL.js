@@ -1371,6 +1371,10 @@ export class HighwayRendererGL extends HighwayCore {
     this._drawDrumRolls(songTime);
     const kickAt = this.hitFlash.get("kick");
     this._kickSince = this.instrument === "drums" && kickAt !== undefined ? songTime - kickAt : -1;
+    // The drum bar always dips. The rest of the highway dips only with kick dip on.
+    const punch = Math.round(this._kickPunch() * this._dpr) / this._dpr;
+    this._barDy = this._kickDip ? 0 : punch;
+    this._shift = this._kickDip ? punch : 0;
     this._drawStrikePlate(songTime);
     if (this._kickSince >= 0) this._drawKickWave();
     const count = this._collectVisibleNotes(songTime);
@@ -1389,8 +1393,7 @@ export class HighwayRendererGL extends HighwayCore {
     this._drawParticles(songTime);
 
     this._atlas.upload();
-    // A kick punch dips the whole view for a moment.
-    this._shift = Math.round(this._kickPunch() * this._dpr) / this._dpr;
+    // Kick dip shifts the whole view. Otherwise only the drum bar moved, above.
     const shiftPx = Math.round(this._shift * this._dpr);
     if (this._surface) {
       gl.enable(gl.SCISSOR_TEST);
@@ -1625,7 +1628,8 @@ export class HighwayRendererGL extends HighwayCore {
   // back edge and a front face, so it reads as a solid piece with depth.
   _drawStrikePlate(songTime) {
     const p = this.proj;
-    const { scale, y } = p.project(0);
+    const { scale, y: strikeY } = p.project(0);
+    const y = strikeY + this._barDy;
     const r = p.gemRadiusNear * scale;
     const half = p.halfWidthNear * scale;
     const pool = [140 / 255, 175 / 255, 1];
@@ -1801,7 +1805,8 @@ export class HighwayRendererGL extends HighwayCore {
 
   _drawStrikeZone(songTime) {
     const p = this.proj;
-    const { scale, y } = p.project(0);
+    const { scale, y: strikeY } = p.project(0);
+    const y = strikeY + this._barDy;
     const r = p.gemRadiusNear * scale;
     const FLASH = HIT_FLASH_LIFE;
     if (this.instrument === "drums") this._drawDrumBar(songTime, y, r, scale);
@@ -1881,7 +1886,8 @@ export class HighwayRendererGL extends HighwayCore {
     }, "add");
   }
 
-  // How far a kick punch has dipped the whole view, in CSS pixels.
+  // How far a kick punch has dipped, in CSS pixels. The drum bar always
+  // moves by this. The rest of the highway does only when kick dip is on.
   _kickPunch() {
     if (this.reduceMotion || !(this._kickSince >= 0)) return 0;
     const p = this.proj;
@@ -1939,7 +1945,7 @@ export class HighwayRendererGL extends HighwayCore {
     const p = this.proj;
     const { scale, y: sy } = p.project(0);
     const r = p.gemRadiusNear * scale;
-    const y = sy + r * 0.6;
+    const y = sy + this._barDy + r * 0.6;
     const half = p.halfWidthNear * scale * (1 + RAIL) + r * 0.6;
     const kc = rgb(KICK_COLOR);
     const white = shadeRgb(kc, 0.75);
@@ -1959,7 +1965,8 @@ export class HighwayRendererGL extends HighwayCore {
     const f = kickFlash(e, 0.2) * 0.65 * this._kickPower;
     if (f <= 0) return;
     const p = this.proj;
-    const { scale, y } = p.project(0);
+    const { scale, y: sy } = p.project(0);
+    const y = sy + this._barDy;
     const r = p.gemRadiusNear * scale;
     const grow = this.reduceMotion ? 0.3 : 1 - Math.pow(1 - Math.min(1, e / 0.14), 3);
     const half = p.halfWidthNear * scale * (0.97 + 0.06 * grow);
@@ -2385,7 +2392,8 @@ export class HighwayRendererGL extends HighwayCore {
   _drawFlames(songTime) {
     const p = this.proj;
     const fx = this.effectProfile;
-    const { scale, y: strikeY } = p.project(0);
+    const { scale, y: strikeAt } = p.project(0);
+    const strikeY = strikeAt + this._barDy;
     const r = p.gemRadiusNear * scale;
     const baseY = strikeY - r * 0.12;
     const list = this._flames;

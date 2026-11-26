@@ -984,6 +984,8 @@ export default {
   "Preview position": "Posição da prévia",
   "Restart from the beginning": "Voltar ao começo",
   "Show lyric events from the chart.": "Mostra a letra que vem no chart.",
+  "Kick dip": "Queda do bumbo",
+  "The whole highway dips on a kick. The note bar always does.": "A highway inteira desce a cada bumbo. A barra de notas sempre desce.",
   "Classic highway": "Highway clássico",
   "The original look. It can stutter on slower computers.": "O visual original. Pode travar em computadores mais lentos.",
   "This browser can only show the original look.": "Este navegador só consegue mostrar o visual original.",

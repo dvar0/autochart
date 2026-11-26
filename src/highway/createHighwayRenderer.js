@@ -32,6 +32,7 @@ export function replaceHighwayRenderer(old, canvas, options) {
     return next;
   }
   next.setInstrument(old.instrument);
+  if (next.setKickDip) next.setKickDip(old._kickDip);
   if (old.playMode) next.setPlayMode(true, old._playHeld);
   next.setNotes(old.notes || []);
   next._drumMarks = old._drumMarks;

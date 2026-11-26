@@ -179,6 +179,10 @@ export class HighwayCore {
     this._overAt = -1e9;
     // How hard the last kick lands, 0..1: kicks close together land softer.
     this._kickPower = 1;
+    // Kick dip (highway settings): the whole highway dips with a kick. Off,
+    // only the drum bar does. The WebGL highway reads both each frame.
+    this._kickDip = false;
+    this._barDy = 0;
     this._cymbalHit = [];
     this._archK = 0;
     this._flameLifeScale = 1;
@@ -224,6 +228,11 @@ export class HighwayCore {
   setPerspective(zMax) {
     this.zMax = Math.max(0.5, zMax);
     this.resize();
+  }
+
+  // Whether a kick dips the whole highway. The drum bar dips either way.
+  setKickDip(on) {
+    this._kickDip = !!on;
   }
 
   setInstrument(instrument) {

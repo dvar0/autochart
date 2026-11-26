@@ -26,7 +26,7 @@ import { I } from "../icons.jsx";
 import { useOwnedFullscreen } from "../hooks/useOwnedFullscreen.js";
 import { hasElectronLibrary } from "../services/runtimeBridge.js";
 import { stemStyleFor, useStemStyles } from "./stemStyle.js";
-import HighwaySettingsMenu, { highwayClassic, highwayTilt, loadHighwayVolume, saveHighwayVolume, useHighwaySettings } from "./HighwaySettingsMenu.jsx";
+import HighwaySettingsMenu, { highwayClassic, highwayKickDip, highwayTilt, loadHighwayVolume, saveHighwayVolume, useHighwaySettings } from "./HighwaySettingsMenu.jsx";
 import { createPlaySession, DRUM_PULSE_SECONDS } from "../lib/play/session.js";
 import { createPlayClock } from "../lib/play/clock.js";
 import { createInputHub } from "../lib/play/input/inputHub.js";
@@ -130,7 +130,7 @@ function HighwayPreview(
   const [progress, setProgress] = useState({ time: 0, duration: 0 });
   const [lyricPhrases, setLyricPhrases] = useState([]);
   const [error, setError] = useState(null);
-  const { tilt, lyrics: lyricsEnabled } = useHighwaySettings();
+  const { tilt, lyrics: lyricsEnabled, kickDip } = useHighwaySettings();
   // A canvas keeps the kind of drawing it started with, so a look change
   // gets a fresh one (keyed below) and the renderer moves onto it.
   // Vocals get their own stage in place of the fret board.
@@ -234,6 +234,7 @@ function HighwayPreview(
     if (!canvasRef.current) return undefined;
     const inElectron = hasElectronLibrary();
     const renderer = createHighwayRenderer(canvasRef.current, { zMax: highwayTilt(), effectProfile: inElectron ? "rich" : "lite", kind: lookRef.current });
+    renderer.setKickDip?.(highwayKickDip());
     const engine = new GameEngine(renderer);
     const motionMq = window.matchMedia("(prefers-reduced-motion: reduce)");
     renderer.setReduceMotion(motionMq.matches);
@@ -843,7 +844,7 @@ function HighwayPreview(
     saveHighwayVolume(nextVolume);
     engineRef.current?.setVolume(nextVolume);
   }, [localMuted, volume, volumeProp]);
-  // Tilt is shared by every highway on screen (HighwaySettingsMenu).
+  // Tilt and kick dip are shared by every highway on screen (HighwaySettingsMenu).
   useEffect(() => {
     const renderer = rendererRef.current;
     if (!renderer) return;
@@ -851,6 +852,13 @@ function HighwayPreview(
     const engine = engineRef.current;
     if (!engine?.running) renderer.draw(engine?.chartTime || 0);
   }, [tilt]);
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!renderer?.setKickDip) return;
+    renderer.setKickDip(kickDip);
+    const engine = engineRef.current;
+    if (!engine?.running) renderer.draw(engine?.chartTime || 0);
+  }, [kickDip]);
   const handleFullscreenToggle = useCallback(() => {
     setHighwayPanel(false);
     toggleFullscreen();
