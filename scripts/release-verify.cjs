@@ -5,7 +5,8 @@ const fs = require("fs/promises");
 const fsSync = require("fs");
 const crypto = require("crypto");
 const path = require("path");
-const { spawn } = require("child_process");
+const { spawn, spawnSync } = require("child_process");
+const os = require("os");
 const { assertPackageContents } = require("./assert-package-contents.cjs");
 const { assertPublicSourceState } = require("./create-source-release.cjs");
 const { inspectFfmpegSourceArchive } = require("./ffmpeg-source-gate.cjs");
@@ -158,6 +159,33 @@ function run(label, command, args, options = {}) {
 
 function runNode(label, relativeScript, args = []) {
   return run(label, process.execPath, [path.join(ROOT, relativeScript), ...args]);
+}
+
+// These load exports in real YARG.Core builds, which need .NET: the scanner
+// check its pinned checkout (AUTOCHART_YARG_CORE_PATH, see
+// docs/yarg-compatibility.md), the notes.mid and engine checks the one the
+// engine harness is built against (AUTOCHART_YARG_ENGINE_CORE_PATH, else its
+// default location; scripts/yarg-engine/FORMAT.md). A public release can't go
+// without them; a local run warns and moves on.
+async function runYargCoreGates(options) {
+  const engineCore = process.env.AUTOCHART_YARG_ENGINE_CORE_PATH ||
+    path.join(os.homedir(), ".local", "share", "autochart-tools", "YARG.Core-nightly");
+  const missing = [
+    spawnSync("dotnet", ["--version"], { stdio: "ignore" }).status !== 0 && ".NET (dotnet)",
+    !process.env.AUTOCHART_YARG_CORE_PATH && "AUTOCHART_YARG_CORE_PATH",
+    !fsSync.existsSync(engineCore) && `a YARG.Core checkout at ${engineCore} (or AUTOCHART_YARG_ENGINE_CORE_PATH)`,
+  ].filter(Boolean);
+  if (missing.length) {
+    const message = `No ${missing.join(", ")}: the YARG.Core export, notes.mid and engine checks were not run.`;
+    if (options.publicRelease) throw new Error(message);
+    console.warn(`[release] ${message}`);
+    return;
+  }
+  await runNode("YARG scanner and chart loader", "scripts/test-yarg-export.cjs");
+  const engineEnv = { env: { AUTOCHART_YARG_CORE_PATH: engineCore } };
+  await run("notes.mid export read by YARG.Core", process.execPath, [path.join(ROOT, "scripts/test-midi-export.mjs")], engineEnv);
+  await run("notes.mid import read by YARG.Core", process.execPath, [path.join(ROOT, "scripts/test-midi-import.mjs")], engineEnv);
+  await run("YARG engine parity", process.execPath, [path.join(ROOT, "scripts/test-yarg-engine.cjs")], engineEnv);
 }
 
 function electronHarnessCommand(relativeScript, switches = []) {
@@ -547,6 +575,13 @@ async function main() {
     await runNode("Public download staging", "scripts/test-public-release-staging.cjs");
     await runNode("Notice path safety", "scripts/test-notice-paths.cjs");
     await runNode("Package allowlist regressions", "scripts/test-package-allowlist.cjs");
+    await runNode("Translations", "scripts/test-i18n.cjs");
+    await runNode("Drums Edit data", "scripts/test-drum-edit.mjs");
+    await runNode("Vocals lyrics and editing", "scripts/test-vocal-lyrics.mjs");
+    await runNode("Live score song map", "scripts/test-live-score.cjs");
+    await runNode("Browser audio formats", "scripts/test-web-audio.cjs");
+    await runNode("Play session", "scripts/test-play-session.mjs");
+    await runYargCoreGates(options);
     await run("Production renderer build", NPM, ["run", "build"]);
     const mediaElectron = electronHarnessCommand("scripts/test-media-protocol-electron.cjs", ["--no-sandbox"]);
     await run(

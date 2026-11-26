@@ -48,6 +48,11 @@ git -C /tmp/autochart-yarg-core checkout --detach 3beb94e526558134145bcd3e409428
 AUTOCHART_YARG_CORE_PATH=/tmp/autochart-yarg-core npm run test:yarg-export
 ```
 
+`npm run release:verify` runs this check with that checkout, and the notes.mid
+export and import checks and the engine parity test with the YARG.Core the
+engine harness is built against (`AUTOCHART_YARG_ENGINE_CORE_PATH`, else its
+default location; see `scripts/yarg-engine/FORMAT.md`).
+
 The test uses Autochart's real exporter and final-chart assembler, then runs
 YARG's `CacheHandler.RunScan` and each entry's `LoadChart`. All eight cases
 passed on Linux x64: Easy/Medium/Hard/Expert, a combined final chart, 480-PPQ

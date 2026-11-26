@@ -14,6 +14,7 @@
 // - Fretformer 2 Lite is listed but never the default while it isn't downloaded.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
+const fsSync = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
@@ -43,6 +44,13 @@ if (!SIX_STEM?.capabilities?.structureMarkers?.includes("solos")) {
 }
 // The Fretformer 2 download: missing at first, ready after.
 const DOWNLOADED_LATER = new Set(KEPT_IDS);
+
+// The renderer's saved picks (localStorage) live in userData: a fresh one
+// each run, so one run's picks don't carry into the next.
+const userData = fsSync.mkdtempSync(path.join(os.tmpdir(), "autochart-picker-user-data-"));
+app.setPath("userData", userData);
+// Electron writes there until it exits.
+process.on("exit", () => fsSync.rmSync(userData, { recursive: true, force: true }));
 
 function escapeRegExp(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
