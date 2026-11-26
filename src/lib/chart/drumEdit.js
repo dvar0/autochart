@@ -716,20 +716,28 @@ export function quantize(doc, ids, step) {
 }
 
 /**
- * Whether a new hit on yellow, blue or green at `tick` should be a cymbal:
- * what the nearest earlier hit in that lane is, so a hi-hat pattern goes on as
- * cymbals. Red and kick, and a lane with nothing before, give false.
+ * Pastes copies of hits (each `{tick, lane, cymbal, double, dynamic}`) with
+ * fresh ids; a copy replaces whatever is at its place. Gives the new doc and
+ * the copies' ids.
  */
-export function defaultCymbal(doc, lane, tick) {
-  if (lane === "kick" || !(lane > 0)) return false;
-  const hits = doc.hits;
-  let lo = 0;
-  let hi = hits.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (hits[mid].tick < tick) lo = mid + 1;
-    else hi = mid;
+export function pasteHits(doc, copies) {
+  let nextId = doc.nextId ?? doc.hits.length;
+  const made = new Map();
+  for (const copy of copies) {
+    if (!isLane(copy.lane)) continue;
+    const tick = cleanTick(copy.tick);
+    const pad = copy.lane !== "kick";
+    made.set(slotKey(tick, copy.lane), {
+      id: `h${nextId++}`,
+      tick,
+      lane: copy.lane,
+      cymbal: pad && copy.lane > 0 && !!copy.cymbal,
+      double: !pad && !!copy.double,
+      dynamic: pad ? copy.dynamic || null : null,
+    });
   }
-  for (let i = lo - 1; i >= 0; i--) if (hits[i].lane === lane) return hits[i].cymbal;
-  return false;
+  if (!made.size) return { doc, ids: [] };
+  const kept = doc.hits.filter((hit) => !made.has(slotKey(hit.tick, hit.lane)));
+  const hits = [...made.values()];
+  return { doc: { ...withHits(doc, [...kept, ...hits]), nextId }, ids: hits.map((hit) => hit.id) };
 }

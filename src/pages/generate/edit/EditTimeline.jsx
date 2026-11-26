@@ -55,6 +55,7 @@ export default function EditTimeline({ project, ws, empty = null, phrasesFrom = 
             onSection={ws.pickSection}
           />
         )}
+        grid={{ value: ws.snap, onChange: ws.setSnap, resolution: ws.doc?.resolution || 192, title: t("New and moved notes snap to this grid"), disabled: regen }}
         zoom={{
           out: () => ws.rollApiRef.current?.zoom(0.8),
           in: () => ws.rollApiRef.current?.zoom(1.25),
@@ -109,6 +110,9 @@ export default function EditTimeline({ project, ws, empty = null, phrasesFrom = 
           playing={ws.playing}
           onSeek={ws.seekTime}
           phrasesFrom={phrasesFrom}
+          noteKinds={ws.noteKindMap}
+          newType={ws.newType}
+          newNoteKind={ws.newNoteKind}
         />
       </div>
     </section>

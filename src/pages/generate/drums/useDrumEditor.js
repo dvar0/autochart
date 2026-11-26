@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   addHit,
-  defaultCymbal,
   hitAt,
   hitCount,
   moveHits,
+  pasteHits,
   quantize,
   readDrumDoc,
   removeHits,
@@ -15,12 +15,12 @@ import {
   writeDrumDoc,
 } from "../../../lib/chart/drumEdit.js";
 import { pickPartTake } from "../partTakes.js";
-import { snapTicks } from "../edit/chartEditor.js";
+import { duplicateOffset, snapTicks } from "../edit/chartEditor.js";
 import useStagePlacing from "../useStagePlacing.js";
 import { barEndTick, barIndexAt, buildBarGrid, loopSpanAt, sectionEventsFor, sectionsFromDoc } from "../edit/editRegions.js";
 import { versionLeadInMs } from "../../../../shared/projectFile.js";
 import { loopMarkIndexAt } from "../edit/rollFrame.js";
-import { pushHistory, travelHistory } from "../edit/editFrame.jsx";
+import { fitGrid, editShortcut, pushHistory, travelHistory } from "../edit/editFrame.jsx";
 
 // The drum rows, top to bottom: the highway's pads left to right turned on
 // their side (red on top, green at the bottom), then the kick. A pad's lane is
@@ -103,7 +103,11 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
   const selectedSet = useMemo(() => new Set(selected), [selected]);
   const selectedHits = useMemo(() => hits.filter((hit) => selectedSet.has(hit.id)), [hits, selectedSet]);
 
-  const [snap, setSnap] = useState("1/16");
+  const [snapPick, setSnap] = useState("1/16");
+  const snap = fitGrid(resolution, snapPick);
+  // What a click adds: a tom or a cymbal on yellow, blue and green, a 1x or
+  // 2x kick.
+  const [newHit, setNewHit] = useState({ cymbal: false, double: false });
 
   const durationSec = take?.meta?.durationSec || 0;
   const songEndTick = useMemo(() => {
@@ -192,15 +196,13 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
   }, []);
   const clearSelection = useCallback(() => setSelected([]), []);
 
-  // A hit added by a click: a tom or a cymbal, the kick's weight.
-  // `other` asks for the kind a plain click doesn't give.
+  // A hit added by a click, as New hit says; `other` (Alt) asks for the
+  // other kind for that one click.
   const kindAt = useCallback((lane, tick, other = false) => {
-    if (!doc) return { cymbal: false, double: false };
-    if (lane === "kick") return { cymbal: false, double: other };
+    if (lane === "kick") return { cymbal: false, double: other ? !newHit.double : newHit.double };
     if (!canCymbal(lane)) return { cymbal: false, double: false };
-    const cymbal = Boolean(defaultCymbal(doc, lane, tick));
-    return { cymbal: other ? !cymbal : cymbal, double: false };
-  }, [doc]);
+    return { cymbal: other ? !newHit.cymbal : newHit.cymbal, double: false };
+  }, [newHit]);
 
   const add = useCallback((tick, lane, other = false) => apply((d) => {
     const kind = kindAt(lane, tick, other);
@@ -215,6 +217,52 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
 
   const remove = useCallback((ids) => apply((d) => removeHits(d, ids)), [apply]);
   const move = useCallback((ids, deltaTick, deltaLane) => apply((d) => moveHits(d, ids, deltaTick, deltaLane)), [apply]);
+
+  // Copy and paste: the copied hits keep their spacing and land from the
+  // playhead, on the grid, as the new selection.
+  const clipRef = useRef([]);
+  const copy = useCallback(() => {
+    if (!selectedHits.length) return false;
+    const first = selectedHits[0].tick;
+    clipRef.current = selectedHits.map((hit) => ({ ...hit, tick: hit.tick - first }));
+    return true;
+  }, [selectedHits]);
+  const paste = useCallback(() => {
+    if (!clipRef.current.length || !doc) return false;
+    const at = snapTick(doc.tempoMap.secondsToTick(highwayRef.current?.getTime?.() ?? 0));
+    let ids = [];
+    const done = apply((d) => {
+      const result = pasteHits(d, clipRef.current.map((hit) => ({ ...hit, tick: hit.tick + at })));
+      ids = result.ids;
+      return result.doc;
+    });
+    if (done) setSelected(ids);
+    return done;
+  }, [doc, snapTick, highwayRef, apply]);
+  // Duplicate: a copy of the picked hits right after them (their span plus a
+  // grid step, on the grid), picked in their place. One undo step.
+  const duplicate = useCallback(() => {
+    if (!selectedHits.length || !doc) return false;
+    const ticks = selectedHits.map((hit) => hit.tick);
+    const first = Math.min(...ticks);
+    const offset = duplicateOffset(Math.max(...ticks) - first, snapTicks(resolution, snap), resolution);
+    let ids = [];
+    const done = apply((d) => {
+      const result = pasteHits(d, selectedHits.map((hit) => ({ ...hit, tick: hit.tick + offset })));
+      ids = result.ids;
+      return result.doc;
+    });
+    if (done) setSelected(ids);
+    return done;
+  }, [selectedHits, doc, resolution, snap, apply]);
+  // The arrows: left and right a grid step, up and down a pad row (a kick
+  // stays the kick).
+  const nudge = useCallback((dir) => {
+    if (!selected.length) return false;
+    const step = snapStep() || Math.max(1, Math.round(resolution / 16));
+    if (dir === "left" || dir === "right") return move(selected, dir === "left" ? -step : step, 0);
+    return move(selected, 0, dir === "up" ? -1 : 1);
+  }, [selected, snapStep, resolution, move]);
   const flip = useCallback((id) => {
     const hit = doc?.hits.find((item) => item.id === id);
     if (!hit) return false;
@@ -261,6 +309,33 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     if (kind) return { ok: true, on: selectedHits.every((hit) => inRange(hit, kind)) };
     return { ok: true, on: false };
   }, [selectedHits, inRange]);
+
+  // The rail's Pads (tom or cymbal) and Kick (1x or 2x) rows: with hits
+  // picked they show and change those hits (none lit when they differ, off
+  // when none of the picked hits is on that row); with none, what a click
+  // adds.
+  const kindState = useCallback((row) => {
+    if (!selectedHits.length) {
+      return { ok: true, value: row === "pads" ? (newHit.cymbal ? "cymbal" : "tom") : (newHit.double ? "double" : "single") };
+    }
+    const pads = row === "pads";
+    const some = selectedHits.filter((hit) => (pads ? canCymbal(hit.lane) : hit.lane === "kick"));
+    if (!some.length) return { ok: false, value: null };
+    const on = some.map((hit) => (pads ? hit.cymbal : hit.double));
+    const value = on.every(Boolean) ? (pads ? "cymbal" : "double") : on.some(Boolean) ? null : (pads ? "tom" : "single");
+    return { ok: true, value };
+  }, [selectedHits, newHit]);
+  const setKind = useCallback((row, value) => {
+    const pads = row === "pads";
+    const on = value === (pads ? "cymbal" : "double");
+    if (!selectedHits.length) {
+      setNewHit((now) => (pads ? { ...now, cymbal: on } : { ...now, double: on }));
+      return true;
+    }
+    const ids = selectedHits.filter((hit) => (pads ? canCymbal(hit.lane) : hit.lane === "kick")).map((hit) => hit.id);
+    if (!ids.length) return false;
+    return apply((d) => (pads ? setCymbal(d, ids, on) : setDouble(d, ids, on)));
+  }, [selectedHits, apply]);
 
   const tool = useCallback((id) => {
     const state = toolState(id);
@@ -443,6 +518,7 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     sustain: 0,
   }), [seconds]);
   useStagePlacing(highwayRef, active, {
+    selected: selected.length > 0,
     lanes: 4,
     barLane: "kick",
     tempoMap: doc?.tempoMap || null,
@@ -458,11 +534,16 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
       add(tick, lane, mods.other);
       setSelected([]);
     },
+    picked: (found) => {
+      const hit = hitOf(found);
+      return Boolean(hit && selectedSet.has(hit.id));
+    },
     pick: (found, mode) => {
       const hit = hitOf(found);
       if (!hit) return;
       if (mode === "toggle") select([hit.id], true);
-      else if (mode === "only" || !selectedSet.has(hit.id)) select([hit.id]);
+      else if (mode === "click" && selected.length === 1 && selected[0] === hit.id) setSelected([]);
+      else if (mode === "only" || mode === "click" || !selectedSet.has(hit.id)) select([hit.id]);
       rollApiRef.current?.reveal(hit.tick);
     },
     moveGhost: (found, dTick, dLane) => {
@@ -506,6 +587,18 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
       travel(false);
       return;
     }
+    const shortcut = editShortcut(e);
+    if (shortcut && editable) {
+      e.preventDefault();
+      if (shortcut === "selectAll") setSelected(hits.map((hit) => hit.id));
+      else if (shortcut === "copy") copy();
+      else if (shortcut === "cut") {
+        if (copy()) tool("delete");
+      } else if (shortcut === "paste") paste();
+      else if (shortcut === "duplicate") duplicate();
+      else nudge(shortcut);
+      return;
+    }
     if (mod || e.altKey) return;
     if (e.key === " ") {
       e.preventDefault();
@@ -528,8 +621,14 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
       if (e.key === "Delete" || e.key === "Backspace") {
         e.preventDefault();
         tool("delete");
-      } else if (key === "c") tool("cymbal");
-      else if (key === "k") tool("double");
+      } else if (key === "c") {
+        // With nothing picked, C and K change what a click adds.
+        if (selected.length) tool("cymbal");
+        else setNewHit((now) => ({ ...now, cymbal: !now.cymbal }));
+      } else if (key === "k") {
+        if (selected.length) tool("double");
+        else setNewHit((now) => ({ ...now, double: !now.double }));
+      }
       else if (key === "s") tool("starPower");
       else if (key === "f") tool("fills");
       else if (key === "r") tool("rolls");
@@ -584,6 +683,8 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     snap,
     setSnap,
     snapTick,
+    newHit,
+    setNewHit,
     kindAt,
     add,
     remove,
@@ -594,6 +695,8 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     erase,
     toolState,
     tool,
+    kindState,
+    setKind,
     seconds,
     tickAtTime,
     seek,

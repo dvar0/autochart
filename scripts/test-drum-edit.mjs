@@ -12,8 +12,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   readDrumDoc, writeDrumDoc, drumTrackFromDoc, addHit, removeHits, moveHits, setCymbal, setDouble, setDynamic,
-  toggleRange, quantize, defaultCymbal, hitCount, noteCount, hitAt,
+  toggleRange, quantize, pasteHits, hitCount, noteCount, hitAt,
 } from "../src/lib/chart/drumEdit.js";
+import { duplicateOffset } from "../src/pages/generate/edit/chartEditor.js";
 import { parseChart } from "../src/lib/chart/parseChart.js";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -448,17 +449,31 @@ eq(readDrumDoc(chartWith(["0 = S 2 96", "0 = E solo"]), "expert"), null, "ranges
   same(hitAt(next, 96, 0).id, hitAt(unpicked, 100, 0).id, "…and keeps its own id");
   eq(hitAt(quantize(docOf(["100 = N 2 0", "100 = N 66 0"]), ["h0"], 96), 96, 1).cymbal, true, "quantize keeps cymbals");
 
-  // defaultCymbal
-  const hat = docOf(["0 = N 2 0", "0 = N 66 0", "96 = N 2 0", "96 = N 66 0", "192 = N 3 0", "288 = N 2 0"]);
-  same(defaultCymbal(hat, 1, 100), true, "continues a cymbal pattern");
-  same(defaultCymbal(hat, 1, 96), true, "the nearest earlier hit, not one at the same tick");
-  same(defaultCymbal(hat, 1, 400), false, "the nearest earlier hit is a tom");
-  same(defaultCymbal(hat, 1, 50), true, "between hits");
-  same(defaultCymbal(hat, 1, 0), false, "nothing earlier");
-  same(defaultCymbal(hat, 2, 400), false, "a lane with a tom");
-  same(defaultCymbal(hat, 3, 400), false, "a lane with nothing");
-  same(defaultCymbal(hat, 0, 400), false, "red is never a cymbal");
-  same(defaultCymbal(hat, "kick", 400), false, "the kick neither");
+  // pasteHits
+  const pasteBase = docOf(["0 = N 1 0", "96 = N 2 0", "96 = N 66 0"]);
+  const pasted = pasteHits(pasteBase, [
+    { tick: 96, lane: 1, cymbal: false },
+    { tick: 192, lane: 0, cymbal: true, dynamic: "accent" },
+    { tick: 192, lane: "kick", double: true, dynamic: "ghost" },
+  ]);
+  eq(summary(pasted.doc), ["0:0", "96:1", "192:kickd", "192:0a"], "pasted hits go in");
+  same(hitAt(pasted.doc, 96, 1).cymbal, false, "…a copy replaces the hit at its place");
+  same(hitAt(pasted.doc, 192, 0).cymbal, false, "…red is never a cymbal");
+  same(hitAt(pasted.doc, 192, 0).dynamic, "accent", "…pads keep their mark");
+  same(hitAt(pasted.doc, 192, "kick").double, true, "…a kick keeps 2x");
+  same(hitAt(pasted.doc, 192, "kick").dynamic, null, "…and has no mark");
+  same(pasted.ids.length, 3, "…their ids come back");
+  same(new Set(pasted.doc.hits.map((h) => h.id)).size, 4, "…ids stay unique");
+  same(pasteHits(pasteBase, []).doc, pasteBase, "nothing to paste changes nothing");
+
+  // duplicate: the picked hits pasted a span plus a grid step on
+  const dupBase = docOf(["0 = N 2 0", "96 = N 66 0", "96 = N 5 0", "192 = N 0 0"]);
+  const dupSpan = 192;
+  const dupAt = duplicateOffset(dupSpan, 48, 192);
+  same(dupAt, 192 + 48, "a drum selection goes a span plus a grid step on");
+  const dup = pasteHits(dupBase, dupBase.hits.map((h) => ({ ...h, tick: h.tick + dupAt })));
+  eq(summary(dup.doc), [...summary(dupBase), ...summary(dupBase).map((line) => { const [tick, rest] = line.split(":"); return `${Number(tick) + dupAt}:${rest}`; })].sort((x, y) => Number.parseInt(x) - Number.parseInt(y) || (x < y ? -1 : 1)), "the copies keep cymbals and kicks");
+  same(pasteHits(dupBase, dupBase.hits.map((h) => ({ ...h, tick: h.tick + 96 }))).doc.hits.filter((h) => h.tick === 192).length, 2, "a copy on a hit replaces it, as paste does");
 
   // ranges
   const rdoc = docOf(["0 = N 0 0", "96 = S 2 192", "480 = S 2 96", "672 = S 2 96", "768 = E solo", "960 = E soloend", "1152 = S 64 96", "1920 = N 1 0"]);

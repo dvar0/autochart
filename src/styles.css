@@ -1031,11 +1031,6 @@ a.brand-row, a.rail-item { text-decoration: none; }
   white-space: nowrap;
 }
 .snapshot-diff.filled .snapshot-diff-value { color: var(--text); }
-.snapshot-diff-check {
-  color: var(--text-faint);
-  font-weight: 700;
-}
-.snapshot-diff-check.warn { color: var(--amber-fg); }
 
 /* keep a long/garbage value (e.g. a malformed charter) inside the panel */
 
@@ -5708,6 +5703,7 @@ button.take-card.placeholder:disabled { opacity: .55; cursor: not-allowed; }
 .edit-view-controls { flex: none; display: flex; align-items: center; gap: 10px; }
 .edit-snap { display: inline-flex; align-items: center; gap: 6px; color: var(--text-faint); }
 .edit-snap svg { width: 14px; height: 14px; }
+.edit-snap.is-off { opacity: .45; }
 .edit-snap select {
   min-height: 32px; padding: 0 8px;
   border: var(--bw) solid var(--border-soft); border-radius: var(--r-box);
@@ -5758,6 +5754,12 @@ button.take-card.placeholder:disabled { opacity: .55; cursor: not-allowed; }
   border-radius: 50%;
   background: var(--lane);
   box-shadow: inset 0 -3px 0 rgba(0,0,0,.22), 0 0 0 3px color-mix(in srgb, var(--lane) 22%, transparent);
+}
+/* A bar row: the drums' kick, guitar's open notes. */
+.pr-lane-label.is-bar span {
+  width: 20px; height: 8px;
+  border-radius: 4px;
+  box-shadow: inset 0 -2px 0 rgba(0,0,0,.22), 0 0 0 3px color-mix(in srgb, var(--lane) 22%, transparent);
 }
 .pr-strip-label {
   display: grid; place-items: center;
@@ -5853,6 +5855,8 @@ button.take-card.placeholder:disabled { opacity: .55; cursor: not-allowed; }
 .insp-target:not(.empty) .insp-target-row > span:first-child { color: var(--purple); }
 .insp-target-row > .insp-target-meta { margin-left: auto; font: 600 var(--fs-xs) var(--font-mono); color: var(--text-dim); }
 .insp-target.empty .insp-target-row > span { color: var(--text-faint); }
+/* Nothing picked: the card acts on the notes a click adds. */
+.insp-target.is-new .insp-target-row > span { color: var(--text-dim); }
 .insp-redo-buttons, .insp-running { display: flex; flex-direction: column; gap: 6px; min-height: 48px; }
 .insp-running { justify-content: center; gap: 10px; }
 .insp-running-row { display: flex; justify-content: space-between; align-items: center; font-size: var(--fs-sm); color: var(--text-dim); }
@@ -7430,8 +7434,6 @@ html.is-dragging-take * { cursor: grabbing !important; }
 .takes-row > .take-stack.drop-before:first-child > .take-card:first-child::before { left: 3px; }
 
 .insp-note-grid button:disabled { opacity: .5; cursor: default; background: var(--surface-2); color: var(--text); }
-.insp-note-grid button[data-tone="cymbal"] svg { color: var(--amber-solid); }
-.insp-note-grid button[data-tone="kick"] svg { color: #ff8a2a; }
 
 /* ---- play mode: the toggle, the HUD and the Controls sheet ---- */
 .stage-play-wrap {
@@ -8074,17 +8076,25 @@ html.is-dragging-take * { cursor: grabbing !important; }
 .vedit-hear button { min-height: 28px; padding: 0 12px; }
 .vedit-hear button:disabled { opacity: .5; cursor: default; }
 
-/* The rail. */
-.vedit-modes { display: flex; margin-bottom: 8px; }
-.vedit-modes button { flex: 1; justify-content: center; gap: 5px; min-height: 28px; padding: 0 8px; }
-.vedit-modes svg { width: 14px; height: 14px; flex: none; }
-.vroll-pitch.is-draw { cursor: crosshair; }
-.vroll-pitch.is-cut .vnote {
-  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23111' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='6' cy='6' r='2.5' fill='%23fff'/%3E%3Ccircle cx='6' cy='18' r='2.5' fill='%23fff'/%3E%3Cpath d='M8.2 7.4L20 2M8.2 16.6L20 22'/%3E%3C/svg%3E") 12 12, crosshair;
-}
-.vroll-pitch.is-cut .vnote-edge { pointer-events: none; }
-/* The stroke being drawn, and where the scissors would cut. */
+/* The stroke being drawn, the note a click would add, the box being
+   dragged, notes a right-drag will delete, and where Alt+click would cut. */
 .vstroke { pointer-events: none; opacity: .65; z-index: 3; }
+.vnote.vghost {
+  pointer-events: none;
+  z-index: 3;
+  background: color-mix(in srgb, var(--vnote) 32%, transparent);
+  box-shadow: inset 0 0 0 2px var(--vnote);
+}
+.vroll-box {
+  position: absolute;
+  border: 1px solid var(--purple);
+  background: color-mix(in srgb, var(--purple) 14%, transparent);
+  border-radius: 2px;
+  pointer-events: none;
+  z-index: 6;
+}
+.vnote.is-erase { opacity: .3; }
+.vroll-pitch.is-erasing { cursor: not-allowed; }
 .vroll-cut {
   position: absolute;
   width: 2px;
@@ -8094,14 +8104,12 @@ html.is-dragging-take * { cursor: grabbing !important; }
   pointer-events: none;
   z-index: 5;
 }
-.vedit-tools button.is-on { background: var(--purple-bg); color: var(--purple); }
 .insp-note-grid button[data-tone="merge"] svg { color: #36c5f0; }
 .insp-note-grid button[data-tone="hold"] svg { color: #3a8ee6; }
 .insp-note-grid button[data-tone="talky"] svg { color: var(--amber-solid); }
 .insp-note-grid button[data-tone="join"] svg { color: var(--green-solid); }
 .vedit-tools .insp-note-delete { grid-column: auto; }
-.vedit-tools .vedit-remove { grid-column: 1 / -1; }
-.vedit-rest-btn { width: 100%; justify-content: center; margin-top: 6px; }
+.vedit-rest-btn { width: 100%; justify-content: center; }
 .vedit-rest-btn svg { width: 14px; height: 14px; }
 .vedit-lyrics-row { display: flex; align-items: center; gap: 12px; }
 .vedit-lyrics-count { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
@@ -8115,7 +8123,7 @@ html.is-dragging-take * { cursor: grabbing !important; }
   overflow: hidden;
 }
 .vedit-meter i { display: block; height: 100%; border-radius: 4px; background: #3a8ee6; transition: width .3s ease; }
-.vedit-lyrics-btn { width: 100%; justify-content: center; }
+.vedit-lyrics-btn { width: 100%; justify-content: center; padding: 9px; margin-bottom: 0; }
 .vedit-lyrics-btn svg { width: 15px; height: 15px; }
 .vedit-check .insp-eyebrow { gap: 6px; }
 .vedit-check-count {
@@ -8216,7 +8224,7 @@ html.is-dragging-take * { cursor: grabbing !important; }
   outline: none;
 }
 .vedit-sheet-text:focus { border-color: var(--purple-bd); }
-.vedit-line-text { min-height: 84px; width: 100%; resize: vertical; box-sizing: border-box; }
+.vedit-line-text { min-height: 52px; width: 100%; resize: vertical; box-sizing: border-box; }
 .vedit-line-text:disabled { opacity: 0.5; cursor: not-allowed; }
 .vedit-sheet-text.is-half { min-height: 120px; }
 .lyric-sheet-caption { font-size: var(--fs-xs); color: var(--text-dim); }
@@ -8498,11 +8506,6 @@ html.is-dragging-take * { cursor: grabbing !important; }
 }
 
 /* ---- drums Edit tab ---- */
-.pr-lane-label.is-kick span {
-  width: 20px; height: 8px;
-  border-radius: 4px;
-  box-shadow: inset 0 -2px 0 rgba(0,0,0,.22), 0 0 0 3px color-mix(in srgb, var(--lane) 22%, transparent);
-}
 .drum-edit-roll { position: relative; }
 .drum-edit-empty {
   grid-area: 1 / 1;
@@ -8515,12 +8518,13 @@ html.is-dragging-take * { cursor: grabbing !important; }
 }
 .drum-edit-empty b { display: block; color: var(--text); font-weight: 700; }
 .drum-map-empty { height: 36px; flex: 1; border-radius: var(--r-box); background: var(--surface-2); }
-.drum-edit-rail .insp-note-grid button.is-on { background: var(--purple-bg); color: var(--purple); }
 .insp-note-grid button[data-tone="fill"] svg { color: #ff5fa2; }
 .insp-note-grid button[data-tone="roll"] svg { color: #f5a524; }
 .insp-note-grid button[data-tone="swell"] svg { color: #2fc9a0; }
-.drum-volume { display: grid; grid-template-columns: repeat(3, auto); }
-.drum-volume button { min-height: 26px; padding: 0 var(--sp-2); font-size: var(--fs-xs); }
+/* The rails' shared parts: a lit tool and a segmented pick. */
+.insp-note-grid button.is-on { background: var(--purple-bg); color: var(--purple); }
+.insp-segments { display: grid; grid-auto-flow: column; grid-auto-columns: auto; }
+.insp-segments button { min-height: 26px; padding: 0 var(--sp-2); font-size: var(--fs-xs); }
 
 /* The stage's speed, left of the stems' pill and drawn like it: a dark key
    with the speed that opens into the others. Lit below full speed. */

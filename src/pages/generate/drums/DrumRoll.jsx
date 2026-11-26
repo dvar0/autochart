@@ -5,7 +5,7 @@ import { DIFF } from "../../../data/difficultyMetadata.js";
 import { t } from "../../../i18n/index.js";
 import { stemStyleFor, useStemStyles } from "../../../highway/stemStyle.js";
 import { alpha, drawRoundRect, drawStemWave } from "../../../highway/stemDraw.js";
-import { GHOST_NOTE, ACCENT_NOTE } from "../../../highway/drumPick.js";
+import { GHOST_ALPHA, GHOST_NOTE, ACCENT_NOTE } from "../../../highway/drumPick.js";
 import { snapTicks } from "../edit/chartEditor.js";
 import {
   BAR_ROW_H, BOX_SELECT_MIN_DRAG, EDGE_GRAB, SCROLLBAR_H, SECTION_ROW_H, isLoopMarkDrag, laneHeightFor, loopMarkDragFor, loopMarkDragMove,
@@ -641,7 +641,7 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom 
     const hover = hoverRef.current;
     if (!drag && hover?.ghost) {
       const { tick, lane, cymbal, double } = hover.ghost;
-      drawHit({ tick, lane, cymbal, double }, 0.38, false);
+      drawHit({ tick, lane, cymbal, double }, GHOST_ALPHA, false);
     }
 
     // Box select.
@@ -678,18 +678,19 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom 
   // plays; paused, it goes to it when the time moves out of sight (song map,
   // keys, wheel), so a click in the roll never slides it, and scrolling by
   // hand doesn't pull it back.
+  // Kept across edits: a new doc (every edit makes one) isn't the time moving.
+  const followedTimeRef = useRef(NaN);
   useEffect(() => {
     if (!active || !doc) return undefined;
     let raf = 0;
-    let last = NaN;
     const frame = () => {
       raf = requestAnimationFrame(frame);
       const h = highwayRef.current;
       const time = h?.getTime?.() ?? 0;
       // drawnTimeRef can already hold the new time (another redraw), so the
       // follow keeps its own last time.
-      const moved = time !== last;
-      last = time;
+      const moved = time !== followedTimeRef.current;
+      followedTimeRef.current = time;
       if (time === drawnTimeRef.current && !moved) return;
       const container = containerRef.current;
       const playing = h?.isPlaying?.();
@@ -707,13 +708,17 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom 
   }, [active, doc, highwayRef, draw]);
 
   // ---- pointer interactions ----
-  const hitAtPoint = (x, y) => {
+  // `placing`: a click may add a hit, so on a grid whose step is narrower than
+  // the hit a hit only counts when the pointer's grid spot is its own.
+  const hitAtPoint = (x, y, placing = false) => {
     const e = edRef.current;
     const region = regionAtY(layoutRef.current, y);
     if (region.type !== "note") return null;
     const centerY = rowCenterY(layoutRef.current, region.row);
     const ppt = pxPerBeatRef.current / (e.doc?.resolution || 192);
     const around = (x + scrollLeftRef.current) / ppt;
+    const step = placing && e.snap !== "off" ? snapTicks(e.doc?.resolution || 192, e.snap) : 0;
+    const pointerSpot = step ? e.snapTick(around) : 0;
     // The row's own hit first; else a kick, whose bar runs through every row.
     const nearest = (lane) => {
       let best = null;
@@ -725,6 +730,7 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom 
         const { hw, hh } = extents(hit, hit.cymbal);
         const dx = Math.abs(x - tickToX(hit.tick));
         if (dx > hw + 2) continue;
+        if (step && step * ppt < hw * 2 && e.snapTick(hit.tick) !== pointerSpot) continue;
         if (lane !== "kick" && Math.abs(y - centerY) > Math.max(hh, layoutRef.current.rowH / 2 - 3)) continue;
         if (dx < bestDx) {
           bestDx = dx;
@@ -734,7 +740,7 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom 
       return best;
     };
     const lane = laneOfRow(region.row);
-    return nearest(lane) || (lane === "kick" ? null : nearest("kick"));
+    return nearest(lane);
   };
 
   const rangeAt = (x, y) => {
@@ -823,7 +829,7 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom 
     }
     else if (!e.editable) cursor = "default";
     else if (region.type === "note") {
-      const hit = hitAtPoint(x, y);
+      const hit = hitAtPoint(x, y, true);
       if (hit) {
         cursor = "grab";
         // A kick's bar keeps its own look; the pads lift under the pointer.
@@ -944,7 +950,7 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom 
       return;
     }
 
-    const hit = hitAtPoint(x, y);
+    const hit = hitAtPoint(x, y, true);
     if (hit) {
       const already = ed.selectedSet.has(hit.id);
       if (e.shiftKey) {
@@ -1067,8 +1073,11 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom 
       if (drag.moved) {
         const { shift, across } = movePlan(drag, ed.hits);
         if (shift || across) ed.move(drag.ids, shift, across);
-      } else if (drag.wasSelected && ed.selected.length > 1) {
-        ed.select([drag.grabId]);
+      } else if (drag.wasSelected) {
+        // A click on one hit of a picked group picks it alone; a click on
+        // the only picked hit unpicks it.
+        if (ed.selected.length > 1) ed.select([drag.grabId]);
+        else ed.clearSelection();
       }
     } else if (drag.kind === "emptyPress") {
       if (ed.selected.length) ed.clearSelection();
@@ -1092,8 +1101,11 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom 
     const ed = edRef.current;
     if (!ed.editable) return;
     const { x, y } = toLocal(e);
-    const hit = hitAtPoint(x, y);
-    if (hit) ed.flip(hit.id);
+    const hit = hitAtPoint(x, y, true);
+    if (!hit) return;
+    ed.flip(hit.id);
+    // The double-click's second press unpicked it; it ends picked.
+    ed.select([hit.id]);
   };
 
   if (!ed.take || !doc) {
@@ -1111,7 +1123,7 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom 
       <div className="piano-roll-side" aria-hidden="true">
         <div className="pr-ruler-spacer" style={{ height: layout.rulerH }} />
         {DRUM_ROWS.map((lane) => (
-          <div key={lane} className={"pr-lane-label" + (lane === "kick" ? " is-kick" : "")} style={{ height: layout.rowH, "--lane": rowColor(lane) }}>
+          <div key={lane} className={"pr-lane-label" + (lane === "kick" ? " is-bar" : "")} style={{ height: layout.rowH, "--lane": rowColor(lane) }}>
             <span />
           </div>
         ))}

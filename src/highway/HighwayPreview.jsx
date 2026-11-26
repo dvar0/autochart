@@ -394,11 +394,12 @@ function HighwayPreview(
     renderer.setDrumFills(drums ? nextTrack.fills : null);
     renderer.resize();
     const startAt = preserveTime ? Math.max(0, Math.min(previousTime, engine.duration || 0)) : Math.max(0, Math.min(Number(time) || 0, engine.duration || 0));
-    if (!preserveTime || startAt !== previousTime) {
-      engine.seek(startAt);
-      setProgress({ time: startAt, duration: engine.duration });
-      onProgressRef.current?.(startAt, engine.duration);
-    } else if (!engine.running) renderer.draw(engine.chartTime);
+    if (!preserveTime || startAt !== previousTime) engine.seek(startAt);
+    else if (!engine.running) renderer.draw(engine.chartTime);
+    // Even without a seek: audio that loaded before the first take (a take
+    // still being made) left the timeline without the song's length.
+    setProgress({ time: startAt, duration: engine.duration });
+    onProgressRef.current?.(startAt, engine.duration);
     if (preserveTime && wasRunning && !engine.running) engine.play().then(() => syncVideo(engine.songTime, true)).catch(() => {});
     if (session) rearmSession();
   }, [syncVideo, ensureSession, rearmSession]);
@@ -840,12 +841,15 @@ function HighwayPreview(
     },
     // Edit tabs: the note (its time and lane) under a point, and the notes
     // to ring.
-    noteAt: (clientX, clientY) => {
+    // `barOnly` { time, tol }: only a kick or open bar within `tol` seconds
+    // of `time`, wherever the point is across. `accept(time, lane)` can turn
+    // a note down.
+    noteAt: (clientX, clientY, barOnly = null, accept = null) => {
       const canvas = canvasRef.current;
       const renderer = rendererRef.current;
       if (!canvas || !renderer?.hitTestNotes) return null;
       const box = canvas.getBoundingClientRect();
-      return renderer.hitTestNotes(clientX - box.left, clientY - box.top);
+      return renderer.hitTestNotes(clientX - box.left, clientY - box.top, barOnly, accept);
     },
     markNotes: (list) => {
       const renderer = rendererRef.current;

@@ -32,12 +32,15 @@ export default function EditHelp({ tab, canInpaint = true, part = "guitar" }) {
           <dt>{t("Right-drag the ruler")}</dt><dd>{t("Unmark bars")}</dd>
           <dt>{t("[ ] on the timeline")}</dt><dd>{t("What the roll shows")}</dd>
           <dt><Kbd>Alt</Kbd> + {t("drag the timeline")}</dt><dd>{t("Don't snap to sections")}</dd>
-          <dt>{t("Click empty space")}</dt><dd>{t("Add a note")}</dd>
+          <dt>{t("Click empty space")}</dt><dd>{t("Add a note, or clear the selection")}</dd>
+          <dt>{t("Click the Open row")}</dt><dd>{t("Add an open note")}</dd>
+          <dt>{t("Click a note")}</dt><dd>{t("Pick it, or unpick it")}</dd>
           <dt>{t("Drag")}</dt><dd>{t("Select notes")}</dd>
           <dt><Kbd>Shift</Kbd> + {t("click")}</dt><dd>{t("Add to the selection")}</dd>
           <dt>{t("Drag a note")}</dt><dd>{t("Move it")}</dd>
-          <dt>{t("Drag a note's end")}</dt><dd>{t("Sustain")}</dd>
+          <dt>{t("Drag the handle after a note")}</dt><dd>{t("Sustain")}</dd>
           <dt>{t("Right-click")}</dt><dd>{t("Delete")}</dd>
+          <dt>{t("Right-click one fret of a chord")}</dt><dd>{t("Take only that fret out")}</dd>
           <dt>{t("Wheel")}</dt><dd>{t("Scroll the roll")}</dd>
           <dt><Kbd>Ctrl</Kbd> + {t("wheel")}</dt><dd>{t("Zoom")}</dd>
         </dl>
@@ -46,9 +49,11 @@ export default function EditHelp({ tab, canInpaint = true, part = "guitar" }) {
       <dl className="insp-keys">
         {tab !== "regen" && (
           <>
-            <dt>{t("Click")}</dt><dd>{t("Add a note")}</dd>
-            <dt><Kbd>Ctrl</Kbd> + {t("click")}</dt><dd>{t("Add an open note")}</dd>
-            <dt>{t("Click or drag a note")}</dt><dd>{t("Pick or move it")}</dd>
+            <dt>{t("Click")}</dt><dd>{t("Add a note, or clear the selection")}</dd>
+            <dt>{t("Click beside the highway")}</dt><dd>{t("Add or pick an open note")}</dd>
+            <dt><Kbd>Ctrl</Kbd> + {t("click")}</dt><dd>{t("Add or pick an open note")}</dd>
+            <dt>{t("Click a note")}</dt><dd>{t("Pick it, or unpick it")}</dd>
+            <dt>{t("Drag a note")}</dt><dd>{t("Move it")}</dd>
             <dt>{t("Right-click a note")}</dt><dd>{t("Delete")}</dd>
           </>
         )}
@@ -64,8 +69,13 @@ export default function EditHelp({ tab, canInpaint = true, part = "guitar" }) {
           <><dt><Kbd>R</Kbd></dt><dd>{t("Inpaint the selection")}</dd></>
         ) : (
           <>
-            <dt><Kbd>T</Kbd> <Kbd>H</Kbd> <Kbd>S</Kbd> <Kbd>Q</Kbd></dt><dd>{t("Tap, HOPO, star power, snap")}</dd>
-            <dt><Kbd>{t("Del")}</Kbd></dt><dd>{t("Delete notes")}</dd>
+            <dt><Kbd>N</Kbd> <Kbd>H</Kbd> <Kbd>T</Kbd></dt><dd>{t("Strum, HOPO, tap: the picked notes, or new ones")}</dd>
+            <dt><Kbd>S</Kbd> <Kbd>Q</Kbd></dt><dd>{t("Star power, snap")}</dd>
+            <dt><Kbd>←</Kbd> <Kbd>→</Kbd></dt><dd>{t("Move the selection one grid step")}</dd>
+            <dt><Kbd>↑</Kbd> <Kbd>↓</Kbd></dt><dd>{t("Move the selection across the lanes")}</dd>
+            <dt><Kbd>Ctrl</Kbd> <Kbd>A</Kbd> <Kbd>C</Kbd> <Kbd>X</Kbd> <Kbd>V</Kbd></dt><dd>{t("Select all, copy, cut, paste at the playhead")}</dd>
+            <dt><Kbd>Ctrl</Kbd> <Kbd>D</Kbd></dt><dd>{t("Duplicate the selection after itself")}</dd>
+            <dt><Kbd>{t("Del")}</Kbd></dt><dd>{t("Delete the selection")}</dd>
           </>
         )}
         <dt><Kbd>Ctrl</Kbd> <Kbd>Z</Kbd></dt><dd>{t("Undo")}</dd>

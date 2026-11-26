@@ -5,10 +5,9 @@ import { msg, t, tn } from "../../../i18n/index.js";
 import { barNumberLabel } from "../edit/editRegions.js";
 import EditOverview from "../edit/EditOverview.jsx";
 import { loopMarkIndexAt } from "../edit/rollFrame.js";
-import { SNAP_OPTIONS } from "../edit/EditInspector.jsx";
 import WorkTabs from "../WorkTabs.jsx";
 import DrumRoll from "./DrumRoll.jsx";
-import { EditToolbar, useHighwayClock, useNudge } from "../edit/editFrame.jsx";
+import { EditToolbar, RailSegments, useHighwayClock } from "../edit/editFrame.jsx";
 
 // The drums Edit tab: the guitar editor's layout (toolbar and roll under the
 // stage, tools in the rail) with a row for each pad and the kick, and tools
@@ -73,6 +72,7 @@ export function DrumEditTimeline({ project, ed, highwayRef, active, phrasesFrom 
         ) : (
           <div className="song-map drum-map-empty" aria-hidden="true" />
         )}
+        grid={{ value: ed.snap, onChange: ed.setSnap, resolution: ed.doc?.resolution || 192, title: t("New and moved hits snap to this grid") }}
         zoom={{
           out: () => ed.rollApiRef.current?.zoom(0.8),
           in: () => ed.rollApiRef.current?.zoom(1.25),
@@ -101,10 +101,12 @@ function DrumHelp() {
         <dt>{t("Click or drag the timeline")}</dt><dd>{t("Move the playhead")}</dd>
         <dt>{t("Drag the ruler")}</dt><dd>{t("Mark bars to loop")}</dd>
         <dt>{t("Right-drag the ruler")}</dt><dd>{t("Unmark bars")}</dd>
-        <dt>{t("Click empty space")}</dt><dd>{t("Add a hit")}</dd>
+        <dt>{t("Click empty space")}</dt><dd>{t("Add a hit, or clear the selection")}</dd>
         <dt><Kbd>Alt</Kbd> + {t("click")}</dt><dd>{t("Add the other kind")}</dd>
+        <dt>{t("Click the kick row")}</dt><dd>{t("Add, pick or move a kick")}</dd>
         <dt>{t("Drag")}</dt><dd>{t("Select hits")}</dd>
         <dt><Kbd>Shift</Kbd> + {t("click")}</dt><dd>{t("Add to the selection")}</dd>
+        <dt>{t("Click a hit")}</dt><dd>{t("Pick it, or unpick it")}</dd>
         <dt>{t("Drag a hit")}</dt><dd>{t("Move it")}</dd>
         <dt>{t("Double-click a hit")}</dt><dd>{t("Tom or cymbal, 1x or 2x kick")}</dd>
         <dt>{t("Drag a strip")}</dt><dd>{t("Star power, fill, roll, swell or solo")}</dd>
@@ -114,10 +116,12 @@ function DrumHelp() {
       </dl>
       <div className="insp-eyebrow">{t("HIGHWAY")}</div>
       <dl className="insp-keys">
-        <dt>{t("Click")}</dt><dd>{t("Add a hit")}</dd>
+        <dt>{t("Click")}</dt><dd>{t("Add a hit, or clear the selection")}</dd>
         <dt><Kbd>Alt</Kbd> + {t("click")}</dt><dd>{t("Add the other kind")}</dd>
-        <dt><Kbd>Ctrl</Kbd> + {t("click")}</dt><dd>{t("Add a kick")}</dd>
-        <dt>{t("Click or drag a hit")}</dt><dd>{t("Pick or move it")}</dd>
+        <dt>{t("Click beside the highway")}</dt><dd>{t("Add or pick a kick")}</dd>
+        <dt><Kbd>Ctrl</Kbd> + {t("click")}</dt><dd>{t("Add or pick a kick")}</dd>
+        <dt>{t("Click a hit")}</dt><dd>{t("Pick it, or unpick it")}</dd>
+        <dt>{t("Drag a hit")}</dt><dd>{t("Move it")}</dd>
         <dt>{t("Right-click a hit")}</dt><dd>{t("Delete")}</dd>
         <dt>{t("Wheel")}</dt><dd>{t("Step through the song")}</dd>
       </dl>
@@ -126,10 +130,14 @@ function DrumHelp() {
         <dt><Kbd>{t("Space")}</Kbd></dt><dd>{t("Play / pause")}</dd>
         <dt><Kbd>[</Kbd> <Kbd>]</Kbd></dt><dd>{t("Previous / next section")}</dd>
         <dt><Kbd>L</Kbd></dt><dd>{t("Loop")}</dd>
-        <dt><Kbd>C</Kbd> <Kbd>K</Kbd></dt><dd>{t("Cymbal, 2x kick")}</dd>
+        <dt><Kbd>C</Kbd> <Kbd>K</Kbd></dt><dd>{t("Tom or cymbal, 1x or 2x kick: the picked hits, or new ones")}</dd>
         <dt><Kbd>N</Kbd> <Kbd>G</Kbd> <Kbd>A</Kbd></dt><dd>{t("Normal, ghost note, accent")}</dd>
         <dt><Kbd>S</Kbd> <Kbd>F</Kbd> <Kbd>R</Kbd> <Kbd>W</Kbd></dt><dd>{t("Star power, fill, roll, swell")}</dd>
         <dt><Kbd>Q</Kbd></dt><dd>{t("Snap to the grid")}</dd>
+        <dt><Kbd>←</Kbd> <Kbd>→</Kbd></dt><dd>{t("Move the selection one grid step")}</dd>
+        <dt><Kbd>↑</Kbd> <Kbd>↓</Kbd></dt><dd>{t("Move the selection across the lanes")}</dd>
+        <dt><Kbd>Ctrl</Kbd> <Kbd>A</Kbd> <Kbd>C</Kbd> <Kbd>X</Kbd> <Kbd>V</Kbd></dt><dd>{t("Select all, copy, cut, paste at the playhead")}</dd>
+        <dt><Kbd>Ctrl</Kbd> <Kbd>D</Kbd></dt><dd>{t("Duplicate the selection after itself")}</dd>
         <dt><Kbd>{t("Del")}</Kbd></dt><dd>{t("Delete hits")}</dd>
         <dt><Kbd>Ctrl</Kbd> <Kbd>Z</Kbd></dt><dd>{t("Undo")}</dd>
         <dt><Kbd>Esc</Kbd></dt><dd>{t("Clear the selection")}</dd>
@@ -139,23 +147,7 @@ function DrumHelp() {
   );
 }
 
-// Small marks for the drum tools: a cymbal (flat hexagon) and a double kick.
-function CymbalMark() {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M1.5 8 4.5 4.5h7L14.5 8l-3 3.5h-7Z" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
-    </svg>
-  );
-}
-function KickMark() {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <rect x="1.5" y="4" width="13" height="3" rx="1.5" fill="currentColor" />
-      <rect x="1.5" y="9" width="13" height="3" rx="1.5" fill="currentColor" opacity=".55" />
-    </svg>
-  );
-}
-
+// Small marks for the drum tools: a roll and a swell.
 function RollMark() {
   return (
     <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -172,8 +164,6 @@ function SwellMark() {
 }
 
 const TOOLS = [
-  { id: "cymbal", label: msg("Cymbal"), key: "C", icon: CymbalMark, tone: "cymbal" },
-  { id: "double", label: msg("2x kick"), key: "K", icon: KickMark, tone: "kick" },
   { id: "starPower", label: msg("Star power"), key: "S", icon: I.starOutline, tone: "sp" },
   { id: "fills", label: msg("Drum fill"), key: "F", icon: I.bolt, tone: "fill" },
   { id: "rolls", label: msg("Roll"), key: "R", icon: RollMark, tone: "roll" },
@@ -183,8 +173,6 @@ const TOOLS = [
 ];
 
 const TOOL_TIPS = {
-  cymbal: msg("Make the yellow, blue and green hits cymbals, or toms again"),
-  double: msg("Make the kicks 2x kicks, or single again"),
   starPower: msg("Star power over these hits"),
   fills: msg("A drum fill over these hits"),
   rolls: msg("A roll over these hits, on one pad"),
@@ -205,8 +193,12 @@ const DYNAMIC_TIPS = {
   accent: msg("Make the pad hits accents, played hard"),
 };
 
+// The rail's one card: its head names what it acts on, the picked hits or,
+// with nothing picked, the hits a click adds. Pads and Kick show and set the
+// picked hits' kind (none lit when they differ, off when no picked hit is on
+// that row), or with nothing picked what a click adds. The tools under them
+// need a selection.
 export function DrumEditRail({ project, ed }) {
-  const [nudge, needsSelection] = useNudge();
   const count = ed.selectedHits.length;
   const span = count
     ? barNumberLabel(ed.bars, {
@@ -214,33 +206,54 @@ export function DrumEditRail({ project, ed }) {
       endTick: ed.selectedHits[count - 1].tick + 1,
     })
     : "";
+  const volume = DYNAMIC_SEGMENTS.find((segment) => ed.toolState(segment.id).on)?.id || null;
+  const padsPicked = ed.toolState("normal").ok;
+  const pads = ed.kindState("pads");
+  const kick = ed.kindState("kick");
 
   return (
     <aside className="console-rail edit-inspector drum-edit-rail">
       <WorkTabs project={project} part="drums" />
       <section className="insp-card">
-        <div
-          key={nudge}
-          className={"insp-target" + (count ? "" : " empty") + (nudge ? " nudge" : "")}
-          title={count ? undefined : t("Click to add a hit, drag to select")}
-        >
+        <div className={"insp-target" + (count ? "" : " empty is-new")}>
           <div className="insp-target-row">
-            <span>{count ? tn(count, "{count} hit", "{count} hits") : t("Nothing selected")}</span>
+            <span>{count ? tn(count, "{count} hit", "{count} hits") : t("New hits")}</span>
             <span className="insp-target-meta">{count ? span : ""}</span>
           </div>
         </div>
+        <RailSegments
+          label={t("Pads")}
+          items={[
+            { id: "tom", label: t("Tom"), title: count ? t("Yellow, blue and green hits as toms (C)") : t("Add toms on yellow, blue and green (Alt+click adds a cymbal)") },
+            { id: "cymbal", label: t("Cymbal"), title: count ? t("Yellow, blue and green hits as cymbals (C)") : t("Add cymbals on yellow, blue and green (Alt+click adds a tom)") },
+          ]}
+          value={pads.value}
+          disabled={!ed.editable || !pads.ok}
+          onPick={(id) => ed.setKind("pads", id)}
+        />
+        <RailSegments
+          label={t("Kick")}
+          items={[
+            { id: "single", label: "1x", title: count ? t("Kicks as single kicks (K)") : t("Add single kicks (Alt+click adds a 2x kick)") },
+            { id: "double", label: "2x", title: count ? t("Kicks as 2x kicks (K)") : t("Add 2x kicks (Alt+click adds a single)") },
+          ]}
+          value={kick.value}
+          disabled={!ed.editable || !kick.ok}
+          onPick={(id) => ed.setKind("kick", id)}
+        />
         <div className="insp-note-grid">
           {TOOLS.map((tool) => {
             const Icon = tool.icon;
             const state = ed.toolState(tool.id);
-            const on = tool.id !== "quantize" && state.on;
+            const on = tool.id !== "quantize" && state.ok && state.on;
             return (
               <button
                 key={tool.id}
                 data-tone={tool.tone}
                 className={on ? "is-on" : ""}
                 aria-pressed={tool.id === "quantize" ? undefined : on}
-                onClick={needsSelection(state.ok, () => ed.tool(tool.id))}
+                disabled={!ed.editable || !state.ok}
+                onClick={() => ed.tool(tool.id)}
                 title={`${t(TOOL_TIPS[tool.id])}${tool.key ? ` (${tool.key})` : ""}`}
               >
                 <Icon /> {t(tool.label)}
@@ -250,43 +263,24 @@ export function DrumEditRail({ project, ed }) {
           <button
             className="insp-note-delete"
             data-tone="danger"
-            onClick={needsSelection(count > 0, () => ed.tool("delete"))}
+            disabled={!ed.editable || !count}
+            onClick={() => ed.tool("delete")}
             title={t("Delete (Del)")}
           >
             <I.trash /> {t("Delete")}
           </button>
         </div>
-        <div className="insp-knob">
-          <span>{t("Volume")}</span>
-          <div className="segmented drum-volume" role="radiogroup" aria-label={t("Volume")}>
-            {DYNAMIC_SEGMENTS.map((segment) => {
-              const state = ed.toolState(segment.id);
-              return (
-                <button
-                  key={segment.id}
-                  role="radio"
-                  className={state.on ? "active" : ""}
-                  aria-checked={state.on}
-                  onClick={needsSelection(state.ok, () => ed.tool(segment.id))}
-                  title={`${t(DYNAMIC_TIPS[segment.id])} (${segment.key})`}
-                >
-                  {t(segment.label)}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-        <div className="insp-knob">
-          <span>{t("Grid")}</span>
-          <label className="edit-snap" title={t("New and moved hits snap to this grid")}>
-            <I.grid />
-            <select value={ed.snap} onChange={(e) => ed.setSnap(e.target.value)} aria-label={t("Grid")}>
-              {SNAP_OPTIONS.map((option) => (
-                <option key={option} value={option}>{option === "off" ? t("Free") : option}</option>
-              ))}
-            </select>
-          </label>
-        </div>
+        <RailSegments
+          label={t("Volume")}
+          items={DYNAMIC_SEGMENTS.map((segment) => ({
+            id: segment.id,
+            label: t(segment.label),
+            title: `${t(DYNAMIC_TIPS[segment.id])} (${segment.key})`,
+          }))}
+          value={volume}
+          disabled={!ed.editable || !padsPicked}
+          onPick={(id) => ed.tool(id)}
+        />
       </section>
     </aside>
   );

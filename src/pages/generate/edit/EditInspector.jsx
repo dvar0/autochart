@@ -5,27 +5,41 @@ import WorkTabs from "../WorkTabs.jsx";
 import { barNumberLabel, inpaintRuns, redoLabel, regionsCover, tryName } from "./editRegions.js";
 import { TRIES_OPTIONS } from "./useEditWorkspace.js";
 import { formatDate, msg, t, tn } from "../../../i18n/index.js";
+import { RailSegments } from "./editFrame.jsx";
 import { fmtTime } from "../useGenerateProject.js";
 
 // The right rail on the Inpaint (pick bars, make new takes of them) and
 // Edit (change single notes) tabs. The tab also sets what the piano roll
-// does. Inside a tab the layout never changes, and its buttons keep their
-// colors whether or not anything is selected: pressing one with nothing to
-// act on shakes the selection box instead. A running regenerate shows its
-// progress in place of its button.
+// does. Inside a tab the layout never changes. On Inpaint, pressing a button
+// with nothing to act on shakes the selection box; on Edit, tools that can't
+// apply to the selection are dimmed. A running regenerate shows its progress
+// in place of its button.
 
 const triesInfo = () => t("Each area gets this many tries. Inpaint keeps the one that fits best, and you can flip through the rest. More tries take longer.");
 
 const NOTE_ACTIONS = [
-  { id: "tap", label: msg("Tap"), key: "T", icon: I.bolt, tone: "tap" },
-  { id: "force", label: msg("HOPO"), key: "H", icon: I.chevsRight, tone: "force" },
-  { id: "starPower", label: msg("Star power"), key: "S", icon: I.starOutline, tone: "sp" },
-  { id: "solo", label: msg("Solo"), icon: I.spark, tone: "solo" },
+  { id: "starPower", label: msg("Star power"), key: "S", icon: I.starOutline, tone: "sp", toggles: true },
+  { id: "solo", label: msg("Solo"), icon: I.spark, tone: "solo", toggles: true },
   { id: "quantize", label: msg("Snap to grid"), key: "Q", icon: I.grid },
-  { id: "split", label: msg("Split chord"), icon: I.cut, needsChord: true },
+  { id: "split", label: msg("Split chord"), icon: I.cut },
 ];
 
-export const SNAP_OPTIONS = ["off", "1/4", "1/8", "1/12", "1/16", "1/24", "1/32"];
+const NOTE_TIPS = {
+  starPower: msg("Star power over these notes, or take it off"),
+  solo: msg("A solo over these notes, or take it off"),
+  quantize: msg("Move these notes onto the grid"),
+  split: msg("Spread the chords out into single notes"),
+};
+
+// How a note plays: picked, held down to strum; a HOPO, hammered on or pulled
+// off; a tap, played without strumming even after a strum.
+const NOTE_TYPES = [
+  { id: "strum", label: msg("Strum"), key: "N", tip: msg("Strummed") },
+  { id: "hopo", label: msg("HOPO"), key: "H", tip: msg("Hammer-on or pull-off, no strum") },
+  { id: "tap", label: msg("Tap"), key: "T", tip: msg("Tapped, no strum even after a strum") },
+];
+
+const RANGE_NAMES = { starPower: msg("Star power"), solo: msg("Solo") };
 
 // When a press of Inpaint ran: the time today, else the date and time.
 function runTime(at) {
@@ -82,13 +96,7 @@ export default function EditInspector({ project, ws, part = "guitar" }) {
           onMark={ws.toggleCompareMark}
         />
       ) : (
-        <NotesTab
-          bars={ws.bars}
-          selectedNotes={ws.selectedNotes}
-          snap={ws.snap}
-          onSnap={ws.setSnap}
-          onNoteAction={ws.noteAction}
-        />
+        <NotesTab ws={ws} />
       )}
       {toast && busyAction !== "generating" && <div className="rail-toast">{toast}</div>}
     </aside>
@@ -376,38 +384,55 @@ function RegenTab({
   );
 }
 
-function NotesTab({ bars, selectedNotes, snap, onSnap, onNoteAction }) {
-  const [nudge, needsSelection] = useNudge();
-  const count = selectedNotes.length;
-  const hasChord = selectedNotes.some((note) => !note.open && note.lanes.length > 1);
-  const span = count
-    ? barNumberLabel(bars, {
-      startTick: Math.min(...selectedNotes.map((note) => note.tick)),
-      endTick: Math.max(...selectedNotes.map((note) => note.tick)) + 1,
-    })
+// One card for the Edit tab: its head names what it acts on, the picked
+// notes or, with nothing picked, the notes a click adds. Type shows and sets
+// the picked notes' type (none lit when they differ), or with nothing picked
+// the type new notes get. The tools under it need a selection.
+function NotesTab({ ws }) {
+  const notes = ws.selectedNotes;
+  const ranges = ws.selectedRanges;
+  const editable = Boolean(ws.doc);
+  const ticks = [...notes.map((note) => note.tick), ...ranges.flatMap((range) => [range.startTick, range.endTick - 1])];
+  const span = ticks.length
+    ? barNumberLabel(ws.bars, { startTick: Math.min(...ticks), endTick: Math.max(...ticks) + 1 })
     : "";
+  const label = notes.length ? tn(notes.length, "{count} note", "{count} notes")
+    : ranges.length === 1 ? t(RANGE_NAMES[ranges[0].kind])
+      : ranges.length ? tn(ranges.length, "{count} block", "{count} blocks")
+        : t("New notes");
+  const type = notes.length
+    ? NOTE_TYPES.find((item) => ws.noteToolState(item.id).on)?.id || null
+    : ranges.length ? null : ws.newType;
 
   return (
     <section className="insp-card">
-      <div
-        key={nudge}
-        className={"insp-target" + (count ? "" : " empty") + (nudge ? " nudge" : "")}
-        title={count ? undefined : t("Click to add a note, drag to select")}
-      >
+      <div className={"insp-target" + (ticks.length ? "" : " empty is-new")}>
         <div className="insp-target-row">
-          <span>{count ? tn(count, "{count} note", "{count} notes") : t("Nothing selected")}</span>
-          <span className="insp-target-meta">{count ? span : ""}</span>
+          <span>{label}</span>
+          <span className="insp-target-meta">{span}</span>
         </div>
       </div>
+      <RailSegments
+        label={t("Type")}
+        items={NOTE_TYPES.map((item) => ({ id: item.id, label: t(item.label), title: `${t(item.tip)} (${item.key})` }))}
+        value={type}
+        disabled={!editable || (!notes.length && ranges.length > 0)}
+        onPick={(id) => ws.noteAction(id)}
+      />
       <div className="insp-note-grid">
         {NOTE_ACTIONS.map((action) => {
           const Icon = action.icon;
+          const state = ws.noteToolState(action.id);
+          const on = action.toggles && state.ok && state.on;
           return (
             <button
               key={action.id}
               data-tone={action.tone}
-              onClick={needsSelection(count && (!action.needsChord || hasChord), () => onNoteAction(action.id))}
-              title={action.key ? `${t(action.label)} (${action.key})` : t(action.label)}
+              className={on ? "is-on" : ""}
+              aria-pressed={action.toggles ? on : undefined}
+              disabled={!editable || !state.ok}
+              onClick={() => ws.noteAction(action.id)}
+              title={action.key ? `${t(NOTE_TIPS[action.id])} (${action.key})` : t(NOTE_TIPS[action.id])}
             >
               <Icon /> {t(action.label)}
             </button>
@@ -416,22 +441,12 @@ function NotesTab({ bars, selectedNotes, snap, onSnap, onNoteAction }) {
         <button
           className="insp-note-delete"
           data-tone="danger"
-          onClick={needsSelection(count, () => onNoteAction("delete"))}
+          disabled={!editable || !ws.noteToolState("delete").ok}
+          onClick={() => ws.noteAction("delete")}
           title={t("Delete (Del)")}
         >
           <I.trash /> {t("Delete")}
         </button>
-      </div>
-      <div className="insp-knob">
-        <span>{t("Grid")}</span>
-        <label className="edit-snap" title={t("New and moved notes snap to this grid")}>
-          <I.grid />
-          <select value={snap} onChange={(e) => onSnap(e.target.value)} aria-label={t("Grid")}>
-            {SNAP_OPTIONS.map((option) => (
-              <option key={option} value={option}>{option === "off" ? t("Free") : option}</option>
-            ))}
-          </select>
-        </label>
       </div>
     </section>
   );

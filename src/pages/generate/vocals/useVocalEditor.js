@@ -30,7 +30,8 @@ import {
 } from "../../../lib/chart/lyrics.js";
 import { t } from "../../../i18n/index.js";
 import { lyricSetPatch } from "./LyricSets.jsx";
-import { pushHistory, travelHistory } from "../edit/editFrame.jsx";
+import { editShortcut, fitGrid, pushHistory, travelHistory } from "../edit/editFrame.jsx";
+import { duplicateOffset, snapTicks } from "../edit/chartEditor.js";
 import { loopSpanAt } from "../edit/editRegions.js";
 import { loopMarkIndexAt } from "../edit/rollFrame.js";
 
@@ -65,6 +66,9 @@ export function readLyric(raw = "") {
   };
 }
 
+// The lead line's notes.
+const leadOf = (vocals) => vocals?.lines?.find((line) => line.id === "lead")?.notes || vocals?.lines?.[0]?.notes || [];
+
 // The vocals Edit tab: the take's words and pitches, edited a step at a time
 // with undo. A change is saved at once (the first one makes an edited copy
 // of the take, as guitar edits do), so the stage always shows what's here.
@@ -72,7 +76,14 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
   const vocals = parts.vocals;
   const take = vocals.takes.find((item) => item.id === vocals.selectedId) || null;
   const [session, setSession] = useState({ key: "", doc: null, past: [], future: [] });
-  const [selected, setSelected] = useState(null);
+  // The selection: `selected` is the note clicked last (the one the word
+  // tools and typing work on), `group` the others picked with it.
+  const [selected, setPrimary] = useState(null);
+  const [group, setGroup] = useState([]);
+  const setSelected = useCallback((index) => {
+    setPrimary(index);
+    setGroup([]);
+  }, []);
   const [typing, setTyping] = useState(null); // { index, text, fresh }
   const [loopOn, setLoopOn] = useState(false);
   // The loop mark: a span of bars dragged on the roll's ruler, played
@@ -81,8 +92,8 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
   const [lyricsOpen, setLyricsOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [zoom, setZoom] = useState(1.5);
-  // The roll's pointer: select (move notes), draw (pen) or cut (scissors).
-  const [mode, setMode] = useState("select");
+  // New notes and drags snap to this grid.
+  const [snapPick, setSnap] = useState("1/16");
   // The roll zooms around a point it knows; the toolbar's buttons use it.
   const zoomAtRef = useRef(null);
   const sessionRef = useRef(session);
@@ -102,6 +113,7 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
   }, [take]);
 
   const doc = session.key === take?.id ? session.doc : take?.vocals || null;
+  const snap = fitGrid(doc?.resolution || 192, snapPick);
   const savedPart = project.songParts?.vocals;
   const pickedReadings = savedPart?.lyricSets?.find?.((set) => set.id === savedPart.lyricsPick);
   const japanese = savedPart?.lyricsLang === "ja" || isJapaneseText(pickedReadings?.original || "");
@@ -135,6 +147,9 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     if (!current.doc || !take) return false;
     const next = op(current.doc);
     if (!next || next === current.doc) return false;
+    // Notes added or taken out move the indices after them: a group pick
+    // would point at other notes.
+    if (leadOf(next).length !== leadOf(current.doc).length) setGroup([]);
     const id = saveVocals(take, next, extra);
     const updated = pushHistory(current, next, id || current.key);
     sessionRef.current = updated;
@@ -271,7 +286,35 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     setSelected(index);
     if (index == null || !reveal) return;
     seek(seconds(notes[index]?.[0] ?? 0) - 0.6);
-  }, [notes, seconds, seek]);
+  }, [notes, seconds, seek, setSelected]);
+  // Every picked note, in order.
+  const picked = useMemo(() => {
+    if (selected == null) return [];
+    return [...new Set([...group, selected])].filter((index) => notes[index]).sort((a, b) => a - b);
+  }, [group, selected, notes]);
+  const pickedSet = useMemo(() => new Set(picked), [picked]);
+  // A box's notes picked (added to the picks with Shift), or Shift+click's
+  // one note in or out.
+  const pickMany = useCallback((indices, additive = false) => {
+    const all = additive ? [...new Set([...picked, ...indices])] : [...indices];
+    if (!all.length) {
+      if (!additive) setSelected(null);
+      return;
+    }
+    all.sort((a, b) => a - b);
+    setPrimary(indices.length ? indices[0] : all[0]);
+    setGroup(all);
+  }, [picked, setSelected]);
+  const togglePick = useCallback((index) => {
+    if (!pickedSet.has(index)) {
+      setGroup(picked);
+      setPrimary(index);
+      return;
+    }
+    const rest = picked.filter((item) => item !== index);
+    setPrimary(rest.length ? rest[rest.length - 1] : null);
+    setGroup(rest);
+  }, [picked, pickedSet]);
 
   // Paused, the playhead goes with the picked note, so the stage shows the
   // note being edited and Play starts there.
@@ -423,44 +466,176 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
   }, [typing, commitTyping]);
 
   // ── tools ───────────────────────────────────────────────────────────
+  // What a tool would do with the selection, for the rail: whether it
+  // applies. The word tools work on one note; pitch, slide, spoken, clear
+  // and delete on every picked note.
+  const shortest = doc ? Math.max(1, Math.round((doc.resolution || 192) / 16)) : 1;
+  const toolOk = useCallback((id) => {
+    if (selected == null || !notes[selected]) return false;
+    const one = picked.length <= 1;
+    const note = notes[selected];
+    const lyric = readLyric(note[3]);
+    const phrase = phraseOf(selected);
+    const lastInLine = !phrase || selected >= phrase.last;
+    switch (id) {
+      case "pull": case "push": return one;
+      case "merge": case "join": return one && !lastInLine;
+      case "split": return one && !lastInLine && String(note[3] ?? "").includes("§");
+      case "cut": return one && (lyric.slide || note[1] >= shortest * 2);
+      case "clear": return picked.some((index) => String(notes[index][3] ?? "").trim() !== "");
+      default: return true;
+    }
+  }, [selected, notes, picked, phraseOf, shortest]);
+  // Whether every picked note is a slide, or spoken.
+  const pickedAre = useCallback((what) => picked.length > 0 && picked.every((index) => readLyric(notes[index]?.[3])[what]), [picked, notes]);
+
+  // Each picked note through `op` (pitch and the marks), in one step.
+  const eachPicked = useCallback((op) => apply((d) => picked.reduce((acc, index) => op(acc, index), d)), [apply, picked]);
+  // Notes taken out, last first so the indices hold. One picked note
+  // gone leaves the pick on the note after it.
+  const removeNotes = useCallback((indices) => {
+    const list = [...new Set(indices)].filter((index) => notes[index]).sort((a, b) => b - a);
+    if (!list.length) return false;
+    const ok = apply((d) => list.reduce((acc, index) => deleteNote(acc, index), d));
+    if (!ok) return false;
+    setTyping(null);
+    if (list.length === 1 && selected === list[0] && notes.length > 1) setSelected(Math.min(list[0], notes.length - 2));
+    else setSelected(null);
+    return true;
+  }, [apply, notes, selected, setSelected]);
+  const removePicked = useCallback(() => removeNotes(picked), [removeNotes, picked]);
+
+  // Cut the note at the playhead when it's inside it, else in its middle.
+  const splitHere = useCallback((index) => {
+    const note = notes[index];
+    if (!note) return false;
+    const now = ticks(highwayRef.current?.getTime?.() ?? 0);
+    const inside = now - note[0] >= shortest && note[0] + note[1] - now >= shortest;
+    const tick = inside ? now : note[0] + Math.round(note[1] / 2);
+    let cut = null;
+    const ok = apply((d) => {
+      cut = cutNote(d, index, tick);
+      return cut.vocals;
+    });
+    if (ok && cut.index >= 0) setSelected(cut.index);
+    return ok;
+  }, [notes, ticks, highwayRef, shortest, apply, setSelected]);
+
   const tool = useCallback((id) => {
-    if (selected == null) return false;
+    if (!toolOk(id)) return false;
     const index = selected;
-    const lyric = readLyric(notes[index]?.[3]);
+    switch (id) {
+      case "hold": {
+        const on = !pickedAre("slide");
+        return eachPicked((d, i) => setHold(d, i, on));
+      }
+      case "talky": {
+        const on = !pickedAre("talky");
+        return eachPicked((d, i) => setTalky(d, i, on));
+      }
+      case "clear": return eachPicked((d, i) => setLyric(d, i, ""));
+      case "remove": return removePicked();
+      case "up": return eachPicked((d, i) => setPitch(d, i, leadOf(d)[i][2] + 1));
+      case "down": return eachPicked((d, i) => setPitch(d, i, leadOf(d)[i][2] - 1));
+      case "octaveUp": return eachPicked((d, i) => setPitch(d, i, leadOf(d)[i][2] + 12));
+      case "octaveDown": return eachPicked((d, i) => setPitch(d, i, leadOf(d)[i][2] - 12));
+      case "cut": return splitHere(index);
+      default: break;
+    }
     switch (id) {
       case "push": return apply((d) => pushWords(d, index)) && (setSelected(Math.min(index + 1, notes.length - 1)), true);
       case "pull": return apply((d) => pullWords(d, index)) && (setSelected(Math.max(index - 1, 0)), true);
       case "merge": return apply((d) => mergeNext(d, index));
       case "split": return apply((d) => splitNote(d, index));
       case "join": return apply((d) => joinNext(d, index));
-      case "hold": return apply((d) => setHold(d, index, !lyric.slide));
-      case "talky": return apply((d) => setTalky(d, index, !lyric.talky));
-      case "clear": return apply((d) => setLyric(d, index, ""));
-      case "remove": return apply((d) => deleteNote(d, index)) && (setSelected(notes.length > 1 ? Math.min(index, notes.length - 2) : null), true);
-      case "up": return apply((d) => setPitch(d, index, notes[index][2] + 1));
-      case "down": return apply((d) => setPitch(d, index, notes[index][2] - 1));
-      case "octaveUp": return apply((d) => setPitch(d, index, notes[index][2] + 12));
-      case "octaveDown": return apply((d) => setPitch(d, index, notes[index][2] - 12));
       default: return false;
     }
-  }, [selected, notes, apply]);
+  }, [toolOk, selected, notes.length, apply, pickedAre, eachPicked, removePicked, splitHere, setSelected]);
 
+  // The grid in ticks; `fine` (Shift) is a 64th, "Free" a tick.
+  const gridStep = useCallback((fine = false) => {
+    const resolution = doc?.resolution || 192;
+    if (fine) return resolution / 16;
+    return snapTicks(resolution, snap) || 1;
+  }, [doc, snap]);
+  // The picked notes `dTick` later (each kept between the notes beside it,
+  // the ones in front first) and `dPitch` up, in one step.
+  const moveNotes = useCallback((indices, dTick, dPitch = 0) => {
+    if (!indices.length || (!dTick && !dPitch)) return false;
+    const order = dTick > 0 ? [...indices].sort((a, b) => b - a) : [...indices].sort((a, b) => a - b);
+    return apply((d) => order.reduce((acc, i) => {
+      const note = leadOf(acc)[i];
+      if (!note) return acc;
+      let next = dTick ? setTiming(acc, i, note[0] + dTick, note[1]) : acc;
+      if (dPitch) next = setPitch(next, i, leadOf(next)[i][2] + dPitch);
+      return next;
+    }, d));
+  }, [apply]);
   const movePitch = useCallback((index, pitch) => apply((d) => setPitch(d, index, pitch)), [apply]);
   const moveNote = useCallback((index, tick, length) => apply((d) => setTiming(d, index, tick, length)), [apply]);
   const stretch = useCallback((index, tick, length) => apply((d) => stretchNote(d, index, tick, length)), [apply]);
-  // Alt+arrows: the note a 16th (Shift: a 64th) earlier or later.
-  const nudge = useCallback((index, dir, fine) => {
-    const note = notes[index];
-    if (!note) return false;
-    const step = (doc?.resolution || 192) / (fine ? 16 : 4);
-    return apply((d) => setTiming(d, index, note[0] + dir * step, note[1]));
-  }, [notes, doc, apply]);
-  // A new note where the roll was double-clicked: an eighth long (or up to
-  // the next note), on the grid, typed on straight away.
+  // Alt+arrows: the picked notes a grid step (Shift: a 64th) earlier or later.
+  const nudge = useCallback((dir, fine) => moveNotes(picked, dir * gridStep(fine)), [moveNotes, picked, gridStep]);
+
+  // Copy and paste: the copied notes keep their spacing and words and land
+  // from the playhead, on the grid, as the new selection.
+  const clipRef = useRef([]);
+  const copyPicked = useCallback(() => {
+    if (!picked.length) return false;
+    const first = notes[picked[0]][0];
+    clipRef.current = picked.map((index) => {
+      const [tick, length, pitch, lyric] = notes[index];
+      return { tick: tick - first, length, pitch, lyric: String(lyric ?? "") };
+    });
+    return true;
+  }, [picked, notes]);
+  const pasteClip = useCallback((clip, at) => {
+    if (!clip.length || !doc) return false;
+    const end = at + Math.max(...clip.map((copy) => copy.tick + copy.length));
+    // The notes under the pasted ones go, their words with them (cleared
+    // first so they don't move on to the notes after).
+    const under = notes.map((note, index) => (note[0] < end && note[0] + note[1] > at ? index : -1)).filter((index) => index >= 0).reverse();
+    const made = [];
+    const ok = apply((d) => {
+      const cleared = under.reduce((acc, index) => deleteNote(setLyric(acc, index, ""), index), d);
+      return clip.reduce((acc, copy) => {
+        const placed = placeNote(acc, at + copy.tick, copy.length, copy.pitch);
+        if (placed.index < 0) return acc;
+        made.push(placed.index);
+        return copy.lyric ? setLyric(placed.vocals, placed.index, copy.lyric) : placed.vocals;
+      }, cleared);
+    });
+    if (ok && made.length) {
+      setTyping(null);
+      setPrimary(made[0]);
+      setGroup(made);
+    }
+    return ok;
+  }, [doc, notes, apply]);
+  const paste = useCallback(() => {
+    if (!clipRef.current.length || !doc) return false;
+    const step = gridStep();
+    const at = Math.max(0, Math.round(ticks(highwayRef.current?.getTime?.() ?? 0) / step) * step);
+    return pasteClip(clipRef.current, at);
+  }, [doc, gridStep, ticks, highwayRef, pasteClip]);
+  // Duplicate: a copy of the picked notes right after them (their span plus a
+  // grid step, on the grid), picked in their place.
+  const duplicate = useCallback(() => {
+    if (!picked.length || !doc) return false;
+    const chosen = picked.map((index) => notes[index]);
+    const first = Math.min(...chosen.map((note) => note[0]));
+    const span = Math.max(...chosen.map((note) => note[0] + note[1])) - first;
+    const resolution = doc.resolution || 192;
+    const clip = chosen.map(([tick, length, pitch, lyric]) => ({ tick: tick - first, length, pitch, lyric: String(lyric ?? "") }));
+    return pasteClip(clip, first + duplicateOffset(span, snapTicks(resolution, snap), resolution));
+  }, [picked, notes, doc, snap, pasteClip]);
+
+  // A new note where the roll was clicked: an eighth long (or up to the next
+  // note), on the grid, typed on straight away.
   const addNote = useCallback((time, pitch, { fine = false } = {}) => {
     if (!doc) return;
     const resolution = doc.resolution || 192;
-    const grid = resolution / (fine ? 16 : 4);
+    const grid = gridStep(fine);
     const tick = Math.floor(ticks(time) / grid) * grid;
     let placed = null;
     const ok = apply((d) => {
@@ -470,7 +645,7 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     if (!ok || placed.index < 0) return;
     setSelected(placed.index);
     setTyping({ index: placed.index, text: "", fresh: true });
-  }, [doc, ticks, apply]);
+  }, [doc, ticks, apply, gridStep, setSelected]);
   // A stroke drawn on the roll: one syllable, typed on straight away.
   const drawStroke = useCallback((segments) => {
     let placed = null;
@@ -512,8 +687,8 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
 
   // The lyrics last fitted, or else the version picked for the vocals model.
   const savedVocals = project.songParts?.vocals;
-  const pickedSet = savedVocals?.lyricSets?.find?.((set) => set.id === savedVocals.lyricsPick);
-  const songLyrics = savedVocals?.lyrics || pickedSet?.text || "";
+  const pickedLyrics = savedVocals?.lyricSets?.find?.((set) => set.id === savedVocals.lyricsPick);
+  const songLyrics = savedVocals?.lyrics || pickedLyrics?.text || "";
   const lyricsSource = songLyrics || (doc ? lyricsText(doc) : "");
   // The slides the model made (on the take this one was edited from); the
   // ones edits left behind get words again.
@@ -552,6 +727,21 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     select(issue.first, { reveal: true });
   }, [issues, selected, select]);
 
+  // [ and ] go to the previous or next line; a press just after a line
+  // starts goes back past it, like a music player's back.
+  const jumpLine = useCallback((dir) => {
+    if (!phrases.length) return;
+    const now = highwayRef.current?.getTime?.() ?? 0;
+    const starts = phrases.map((phrase) => seconds(phrase.startTick));
+    const at = dir > 0
+      ? starts.findIndex((start) => start > now + 0.7)
+      : starts.findLastIndex((start) => start < now - 1.5);
+    const target = at >= 0 ? at : dir > 0 ? -1 : 0;
+    if (target < 0) return;
+    setSelected(null);
+    seek(starts[target] - 0.6);
+  }, [phrases, highwayRef, seconds, seek, setSelected]);
+
   // ── keys ────────────────────────────────────────────────────────────
   const keyHandler = useRef(null);
   keyHandler.current = (e) => {
@@ -571,12 +761,23 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     }
     if (e.altKey && !mod && selected != null && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
       e.preventDefault();
-      nudge(selected, e.key === "ArrowLeft" ? -1 : 1, e.shiftKey);
+      nudge(e.key === "ArrowLeft" ? -1 : 1, e.shiftKey);
       return;
     }
     if (mod && !e.altKey && selected != null && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
       e.preventDefault();
       tool(e.key === "ArrowLeft" ? "pull" : "push");
+      return;
+    }
+    const shortcut = mod ? editShortcut(e) : null;
+    if (shortcut) {
+      e.preventDefault();
+      if (shortcut === "selectAll") pickMany(notes.map((_, index) => index));
+      else if (shortcut === "copy") copyPicked();
+      else if (shortcut === "cut") {
+        if (copyPicked()) removePicked();
+      } else if (shortcut === "paste") paste();
+      else if (shortcut === "duplicate") duplicate();
       return;
     }
     if (mod || e.altKey) return;
@@ -596,6 +797,25 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
       setSelected(null);
       return;
     }
+    const key = e.key.toLowerCase();
+    if (key === "l") {
+      toggleLoop();
+      return;
+    }
+    if (e.key === "[" || e.key === "]") {
+      e.preventDefault();
+      jumpLine(e.key === "]" ? 1 : -1);
+      return;
+    }
+    // + is Slide on a picked note; with nothing picked, + and - zoom.
+    if (e.key === "=" || (e.key === "+" && selected == null)) {
+      zoomAtRef.current?.(1.25);
+      return;
+    }
+    if (e.key === "-") {
+      zoomAtRef.current?.(0.8);
+      return;
+    }
     // Tab (it flips tabs on guitar) and the arrows walk the notes.
     const walk = { Tab: e.shiftKey ? -1 : 1, ArrowLeft: -1, ArrowRight: 1 }[e.key];
     if (walk) {
@@ -608,8 +828,10 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     const keys = {
       ArrowUp: e.shiftKey ? "octaveUp" : "up",
       ArrowDown: e.shiftKey ? "octaveDown" : "down",
-      Delete: e.shiftKey ? "remove" : "clear",
-      Backspace: e.shiftKey ? "remove" : "clear",
+      Delete: "remove",
+      Backspace: "remove",
+      "+": "hold",
+      "#": "talky",
     };
     if (keys[e.key]) {
       e.preventDefault();
@@ -622,7 +844,7 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
       return;
     }
     // Any letter starts typing over the selected note's word.
-    if (e.key.length === 1 && /[\p{L}\p{N}'’+#¿¡(]/u.test(e.key)) {
+    if (e.key.length === 1 && /[\p{L}\p{N}'’¿¡(]/u.test(e.key)) {
       e.preventDefault();
       startTyping(selected, e.key);
     }
@@ -656,6 +878,20 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     playheadLine,
     selected,
     select,
+    picked,
+    pickedSet,
+    pickMany,
+    togglePick,
+    toolOk,
+    pickedAre,
+    moveNotes,
+    removeNotes,
+    copyPicked,
+    paste,
+    duplicate,
+    snap,
+    setSnap,
+    gridStep,
     typing,
     splitTyping,
     setTyping,
@@ -667,8 +903,6 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     movePitch,
     moveNote,
     addNote,
-    mode,
-    setMode,
     drawStroke,
     cutAt,
     stretch,

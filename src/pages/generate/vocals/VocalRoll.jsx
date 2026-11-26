@@ -10,7 +10,9 @@ import { readLyric } from "./useVocalEditor.js";
 // right, pitch bottom to top, every note a blob with its syllable in it. The
 // lines (phrases) sit in a band on top, the ones to check in amber. Click a
 // blob and type; drag it up or down to change its pitch, sideways to move it
-// in time, or by an end to make it longer or shorter. The voice's waveform
+// in time, or by an end to make it longer or shorter. Click an empty spot to
+// add a note (or clear the selection), drag there to pick notes in a box,
+// Shift+drag to draw one, right-click or right-drag to delete. The voice's waveform
 // (or the stem picked on the stage) runs behind the notes, to line them up
 // with the singing.
 
@@ -56,8 +58,15 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
   // A stroke being drawn: the pitch under the pointer at each grid step.
   // { start, grid, cells: [pitch] }
   const [stroke, setStroke] = useState(null);
-  // Where the scissors would cut: { index, tick }
+  // Where Alt+click would cut: { index, tick }
   const [cutHover, setCutHover] = useState(null);
+  // A press on an empty spot, a click until it moves and then a box:
+  // { x0, y0, x1, y1, box, additive }. A right-drag's notes to delete. The
+  // note a click would add: { tick, pitch }.
+  const [press, setPress] = useState(null);
+  const [erase, setErase] = useState(null);
+  const [ghost, setGhost] = useState(null);
+  const pitchRef = useRef(null);
   const [width, setWidth] = useState(800);
   const leadNotes = ed.track?.vocals?.lead?.notes || [];
   const notes = ed.notes;
@@ -159,11 +168,12 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
 
   // The playhead, and the note being sung, follow the stage every frame
   // without re-rendering the roll.
+  // Kept across edits and zooms: new notes aren't the time moving.
+  const followedTimeRef = useRef(NaN);
   useEffect(() => {
     if (!active) return undefined;
     let raf = 0;
     let lit = -1;
-    let last = NaN;
     const frame = () => {
       raf = requestAnimationFrame(frame);
       const h = highwayRef.current;
@@ -176,12 +186,12 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
       // key, the stage's wheel), so a click in the roll never slides it, and
       // scrolling by hand doesn't pull it back.
       const playing = h?.isPlaying?.();
-      if (node && (playing || time !== last)) {
+      if (node && (playing || time !== followedTimeRef.current)) {
         const view = node.clientWidth;
         const far = playing ? 0.82 : 1;
         if (px > node.scrollLeft + view * far || px < node.scrollLeft) node.scrollLeft = px - view * 0.22;
       }
-      last = time;
+      followedTimeRef.current = time;
       let now = -1;
       for (let i = 0; i < leadNotes.length; i += 1) {
         if (leadNotes[i].time > time) break;
@@ -346,11 +356,45 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
     setMarkDrag(null);
   };
 
-  // The grid point under the pointer: 16ths, Shift for 64ths.
-  const gridTick = (e) => {
-    const resolution = ed.doc?.resolution || 192;
-    const grid = resolution / (e.shiftKey ? 16 : 4);
+  // The grid point under the pointer (the rail's grid; Alt+Shift for 64ths).
+  const gridTick = (e, fine = false) => {
+    const grid = ed.gridStep(fine);
     return { grid, tick: Math.round(ed.ticks(timeAt(e.clientX)) / grid) * grid };
+  };
+  // A point in the pitch area, and the note there.
+  const localOf = (e) => {
+    const box = pitchRef.current.getBoundingClientRect();
+    return { lx: e.clientX - box.left, ly: e.clientY - box.top };
+  };
+  const pitchAtY = (ly) => Math.max(LO, Math.min(HI, range.hi - Math.floor(ly / rowH)));
+  const blobOf = (index) => {
+    const note = leadNotes[index];
+    const raw = notes[index];
+    if (!note || !raw) return null;
+    const height = readLyric(raw[3]).slide ? 24 : BLOB_H;
+    const left = x(note.time);
+    return { left, right: left + Math.max(8, x(note.end) - left - 2), top: y(raw[2]) - height / 2, bottom: y(raw[2]) + height / 2 };
+  };
+  const noteAtPoint = (lx, ly) => {
+    for (let i = 0; i < leadNotes.length; i += 1) {
+      const b = blobOf(i);
+      if (b && lx >= b.left && lx <= b.right && ly >= b.top && ly <= b.bottom) return i;
+    }
+    return -1;
+  };
+  const notesInBox = ({ x0, y0, x1, y1 }) => {
+    const [l, r, top, bottom] = [Math.min(x0, x1), Math.max(x0, x1), Math.min(y0, y1), Math.max(y0, y1)];
+    const out = [];
+    for (let i = 0; i < leadNotes.length; i += 1) {
+      const b = blobOf(i);
+      if (b && b.right >= l && b.left <= r && b.bottom >= top && b.top <= bottom) out.push(i);
+    }
+    return out;
+  };
+  const startErase = (e, first = -1) => {
+    pitchRef.current.setPointerCapture?.(e.pointerId);
+    setGhost(null);
+    setErase(new Set(first >= 0 ? [first] : []));
   };
   // Where a click on a note would cut it, or null when it can't be cut there.
   // A slide is made its own syllable, so it is cut at its start.
@@ -358,7 +402,7 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
     const raw = notes[index];
     if (!raw) return null;
     if (readLyric(raw[3]).slide) return { index, tick: raw[0] };
-    const { tick } = gridTick(e);
+    const { tick } = gridTick(e, e.shiftKey);
     const shortest = minNoteTicks(ed.doc);
     if (tick - raw[0] < shortest || raw[0] + raw[1] - tick < shortest) return null;
     return { index, tick };
@@ -366,15 +410,12 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
 
   // Drawing: the stroke follows the pointer on the grid. Pitches held become
   // notes, pitches swept through the glide between them (strokeSegments).
-  const pitchAt = (e) => {
-    const box = e.currentTarget.getBoundingClientRect();
-    return Math.max(LO, Math.min(HI, range.hi - Math.floor((e.clientY - box.top) / rowH)));
-  };
+  const pitchAt = (e) => pitchAtY(localOf(e).ly);
   const onDrawDown = (e) => {
     const { grid } = gridTick(e);
     const start = Math.floor(ed.ticks(timeAt(e.clientX)) / grid) * grid;
     setStroke({ start, grid, cells: [] });
-    e.currentTarget.setPointerCapture?.(e.pointerId);
+    pitchRef.current.setPointerCapture?.(e.pointerId);
   };
   const onDrawMove = (e) => {
     if (!stroke) return;
@@ -392,6 +433,75 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
     if (strokeNotes.length) ed.drawStroke(strokeNotes);
   };
 
+  // The empty spots: click, box, Shift+draw and right-drag.
+  const onEmptyDown = (e) => {
+    if (e.button === 2) {
+      startErase(e);
+      return;
+    }
+    if (e.button !== 0) return;
+    setGhost(null);
+    if (e.shiftKey) {
+      onDrawDown(e);
+      return;
+    }
+    const { lx, ly } = localOf(e);
+    pitchRef.current.setPointerCapture?.(e.pointerId);
+    setPress({ x0: lx, y0: ly, x1: lx, y1: ly, box: false, clientX: e.clientX });
+  };
+  const onEmptyMove = (e) => {
+    if (stroke) {
+      onDrawMove(e);
+      return;
+    }
+    const { lx, ly } = localOf(e);
+    if (erase) {
+      const index = noteAtPoint(lx, ly);
+      if (index >= 0 && !erase.has(index)) setErase(new Set([...erase, index]));
+      return;
+    }
+    if (press) {
+      const box = press.box || Math.hypot(lx - press.x0, ly - press.y0) >= 4;
+      if (box) setPress({ ...press, x1: lx, y1: ly, box: true });
+      return;
+    }
+    // The note a click would add, while nothing is picked.
+    if (drag || ed.selected != null || ed.typing || e.target.closest?.(".vnote")) {
+      if (ghost) setGhost(null);
+      return;
+    }
+    const { tick } = gridTick(e);
+    const grid = ed.gridStep();
+    const at = Math.floor(ed.ticks(timeAt(e.clientX)) / grid) * grid;
+    const pitch = pitchAtY(ly);
+    if (ghost?.tick !== at || ghost?.pitch !== pitch) setGhost({ tick: at, pitch, near: tick });
+  };
+  const onEmptyUp = (e) => {
+    if (stroke) {
+      onDrawUp();
+      return;
+    }
+    if (erase) {
+      if (erase.size) ed.removeNotes([...erase]);
+      setErase(null);
+      return;
+    }
+    if (!press) return;
+    setPress(null);
+    if (press.box) {
+      ed.pickMany(notesInBox(press));
+      return;
+    }
+    // A click: clear the selection, or add a note with none.
+    if (ed.selected != null) ed.select(null);
+    else ed.addNote(timeAt(press.clientX), pitchAtY(press.y0));
+  };
+  const onEmptyCancel = () => {
+    setStroke(null);
+    setPress(null);
+    setErase(null);
+  };
+
   // A grab near either end of a blob stretches that end; anywhere else moves
   // the note: sideways in time or up and down in pitch, whichever way the
   // drag starts.
@@ -399,21 +509,37 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
   const EDGE = 7;
   const edgesOutside = (w) => w < 24;
   const onNoteDown = (e, index) => {
+    if (e.button === 2) {
+      e.stopPropagation();
+      startErase(e, index);
+      return;
+    }
     if (e.button !== 0) return;
     e.stopPropagation();
-    if (ed.mode === "cut") {
+    setGhost(null);
+    // Alt+click cuts the note where the line shows; Shift+click picks it
+    // in or out of the selection.
+    if (e.altKey) {
       const hover = cutPoint(e, index);
       if (hover) ed.cutAt(index, hover.tick);
+      return;
+    }
+    if (e.shiftKey) {
+      ed.togglePick(index);
       return;
     }
     if (ed.typing && ed.typing.index !== index) {
       skipBlur.current = false;
     }
-    ed.select(index);
-    const raw = notes[index];
     const grip = e.target.closest?.(".vnote-edge");
+    // A note in a picked group moves the group; its ends stretch it alone.
+    const inGroup = ed.pickedSet.has(index) && ed.picked.length > 1;
+    const groupMove = inGroup && !grip;
+    if (!groupMove) ed.select(index);
+    const raw = notes[index];
     const mode = grip ? (grip.classList.contains("is-start") ? "start" : "end") : "move";
     setDrag({
+      group: groupMove ? ed.picked : null,
       index,
       mode,
       axis: mode === "move" ? null : "x",
@@ -427,18 +553,17 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
       tick: raw[0],
       len: raw[1],
       pitch: raw[2],
-      bounds: mode === "move" ? timingBounds(ed.doc, index) : stretchBounds(ed.doc, index),
+      bounds: groupMove ? null : mode === "move" ? timingBounds(ed.doc, index) : stretchBounds(ed.doc, index),
       moved: false,
     });
     e.currentTarget.setPointerCapture?.(e.pointerId);
   };
   const onNoteMove = (e) => {
-    if (ed.mode === "cut") {
-      const hover = cutPoint(e, Number(e.currentTarget.dataset.index));
+    if (!drag) {
+      const hover = e.altKey ? cutPoint(e, Number(e.currentTarget.dataset.index)) : null;
       setCutHover((was) => (was?.tick === hover?.tick && was?.index === hover?.index ? was : hover));
       return;
     }
-    if (!drag) return;
     const dx = e.clientX - drag.x0;
     const dy = e.clientY - drag.y0;
     if (!drag.moved && Math.hypot(dx, dy) < 4) return;
@@ -457,9 +582,8 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
       if (top !== pitchTop) setPitchTop(top);
       pitch = Math.max(LO, Math.min(HI, range.hi - Math.floor((at + top - (stray ? 0 : drag.grab)) / rowH)));
     } else {
-      // On the 16th-note grid; Shift for 64ths.
-      const resolution = ed.doc?.resolution || 192;
-      const grid = resolution / (e.shiftKey ? 16 : 4);
+      // On the rail's grid; Shift for 64ths.
+      const grid = ed.gridStep(e.shiftKey);
       const at = (from) => Math.round(ed.ticks(ed.seconds(from) + dx / pps) / grid) * grid;
       const { min, max } = drag.bounds || { min: 0, max: Infinity };
       const shortest = minNoteTicks(ed.doc);
@@ -479,6 +603,14 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
   };
   const onNoteUp = () => {
     if (!drag) return;
+    if (drag.group) {
+      // A click on one note of the group picks it alone.
+      if (!drag.moved) ed.select(drag.index);
+      else if (drag.axis === "y") ed.moveNotes(drag.group, 0, drag.pitch - drag.pitch0);
+      else if (drag.axis === "x") ed.moveNotes(drag.group, drag.tick - drag.tick0, 0);
+      setDrag(null);
+      return;
+    }
     if (drag.moved) {
       if (drag.axis === "y" && drag.pitch !== drag.pitch0) ed.movePitch(drag.index, drag.pitch);
       else if (drag.axis === "x" && (drag.tick !== drag.tick0 || drag.len !== drag.len0)) {
@@ -488,13 +620,21 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
     }
     setDrag(null);
   };
-  const dragging = (index) => drag?.moved && drag.index === index;
+  const dragging = (index) => drag?.moved && (drag.group ? drag.group.includes(index) : drag.index === index);
   // A note's place on screen, where a drag has it.
   const spanOf = (index) => {
-    if (dragging(index) && drag.axis === "x") return { time: ed.seconds(drag.tick), end: ed.seconds(drag.tick + drag.len) };
+    if (dragging(index) && drag.axis === "x") {
+      if (!drag.group) return { time: ed.seconds(drag.tick), end: ed.seconds(drag.tick + drag.len) };
+      const [tick, len] = notes[index];
+      const shift = drag.tick - drag.tick0;
+      return { time: ed.seconds(Math.max(0, tick + shift)), end: ed.seconds(Math.max(0, tick + shift) + len) };
+    }
     return leadNotes[index];
   };
-  const pitchOf = (index) => (dragging(index) && drag.axis === "y" ? drag.pitch : notes[index]?.[2]);
+  const pitchOf = (index) => {
+    if (!dragging(index) || drag.axis !== "y") return notes[index]?.[2];
+    return drag.group ? Math.max(LO, Math.min(HI, notes[index][2] + drag.pitch - drag.pitch0)) : drag.pitch;
+  };
 
   // Connecting lines inside a phrase, as on the stage: thin between notes,
   // full width into a slide.
@@ -618,25 +758,18 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
           <div className="vroll-view" ref={viewRef} style={{ height: viewH }}>
           <canvas ref={waveRef} className="vroll-wave" aria-hidden="true" />
           <div
-            className={"vroll-pitch" + (ed.mode === "draw" ? " is-draw" : "") + (ed.mode === "cut" ? " is-cut" : "")}
+            ref={pitchRef}
+            className={"vroll-pitch" + (erase ? " is-erasing" : "")}
             style={{ height: pitchH, "--row": `${rowH}px`, transform: `translateY(${-pitchTop}px)` }}
-            onPointerDown={(e) => {
-              if (e.button !== 0) return;
-              ed.select(null);
-              if (ed.mode === "draw") onDrawDown(e);
-              else ed.seek(timeAt(e.clientX));
+            onPointerDown={onEmptyDown}
+            onPointerMove={onEmptyMove}
+            onPointerUp={onEmptyUp}
+            onPointerCancel={onEmptyCancel}
+            onPointerLeave={() => {
+              setCutHover(null);
+              setGhost(null);
             }}
-            onPointerMove={ed.mode === "draw" ? onDrawMove : undefined}
-            onPointerUp={ed.mode === "draw" ? onDrawUp : undefined}
-            onPointerCancel={ed.mode === "draw" ? () => setStroke(null) : undefined}
-            onPointerLeave={() => setCutHover(null)}
-            // Double-click an empty spot: a new note there, to type on.
-            onDoubleClick={(e) => {
-              if (ed.mode === "draw") return;
-              const box = e.currentTarget.getBoundingClientRect();
-              const pitch = range.hi - Math.floor((e.clientY - box.top) / rowH);
-              ed.addNote(timeAt(e.clientX), pitch, { fine: e.shiftKey });
-            }}
+            onContextMenu={(e) => e.preventDefault()}
           >
             {Array.from({ length: span }, (_, k) => {
               const pitch = range.hi - k;
@@ -672,7 +805,8 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
                     (empty ? " is-empty" : "") +
                     (outside ? " is-out" : "") +
                     (raw[4] ? " is-guess" : "") +
-                    (ed.selected === index ? " is-sel" : "") +
+                    (ed.pickedSet.has(index) ? " is-sel" : "") +
+                    (erase?.has(index) ? " is-erase" : "") +
                     (dragging(index) ? " is-drag" : "") +
                     (drag?.index === index && drag.mode !== "move" ? " is-sizing" : "")
                   }
@@ -708,7 +842,32 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
                 aria-hidden="true"
               />
             ))}
-            {ed.mode === "cut" && cutHover && notes[cutHover.index] && (
+            {ghost && !stroke && !press && (
+              <div
+                className="vnote vghost is-empty"
+                style={{
+                  left: x(ed.seconds(ghost.tick)),
+                  top: y(ghost.pitch) - BLOB_H / 2,
+                  width: Math.max(8, x(ed.seconds(ghost.tick + (ed.doc?.resolution || 192) / 2)) - x(ed.seconds(ghost.tick)) - 2),
+                  height: BLOB_H,
+                }}
+                aria-hidden="true"
+              />
+            )}
+            {press?.box && (
+              <i
+                className="vroll-box"
+                style={{
+                  left: Math.min(press.x0, press.x1),
+                  top: Math.min(press.y0, press.y1),
+                  width: Math.abs(press.x1 - press.x0),
+                  height: Math.abs(press.y1 - press.y0),
+                  right: "auto",
+                }}
+                aria-hidden="true"
+              />
+            )}
+            {cutHover && notes[cutHover.index] && (
               <i
                 className="vroll-cut"
                 style={{ left: x(ed.seconds(cutHover.tick)), top: y(notes[cutHover.index][2]) - BLOB_H / 2 - 4, height: BLOB_H + 8 }}

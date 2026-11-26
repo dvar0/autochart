@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { I } from "../../../icons.jsx";
 import { t } from "../../../i18n/index.js";
+import { fitSnap, snapFits } from "./chartEditor.js";
 import { fmtTime } from "../useGenerateProject.js";
 
 const HISTORY_CAP = 100;
@@ -45,18 +46,72 @@ export function useHighwayClock(highwayRef, active, step = 0.02) {
   return clock;
 }
 
-// A rail action that needs a selection nudges its target when there is none.
-export function useNudge() {
-  const [nudge, setNudge] = useState(0);
-  const needs = (ready, run) => () => (ready ? run() : setNudge((n) => n + 1));
-  return [nudge, needs];
+export const SNAP_OPTIONS = ["off", "1/4", "1/8", "1/12", "1/16", "1/24", "1/32", "1/48", "1/64", "1/96", "1/128", "1/192", "1/256"];
+
+// The grid in use: the picked one, or the nearest coarser that the chart's
+// resolution can place exactly.
+export const fitGrid = (resolution, snap) => fitSnap(resolution, snap, SNAP_OPTIONS);
+
+// The editing keys every part shares, by name: Ctrl+A, C, X and V, and the
+// Ctrl+D (a copy right after the selection), and the arrows (Left/Right step the selection along the grid, Up/Down across the
+// lanes). Null for any other key.
+export function editShortcut(e) {
+  const mod = e.ctrlKey || e.metaKey;
+  if (e.altKey) return null;
+  if (mod && !e.shiftKey) {
+    const named = { a: "selectAll", c: "copy", x: "cut", v: "paste", d: "duplicate" }[e.key.toLowerCase()];
+    if (named) return named;
+  }
+  if (mod) return null;
+  return { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" }[e.key] || null;
+}
+
+// A row of the rail: a name and a segmented pick. `items` are
+// { id, label, title }; `value` the lit one (none lit for a mixed selection);
+// `disabled` dims the whole control.
+export function RailSegments({ label, items, value, onPick, disabled = false, className = "" }) {
+  return (
+    <div className="insp-knob">
+      <span>{label}</span>
+      <div className={"segmented insp-segments " + className} role="radiogroup" aria-label={label}>
+        {items.map((item) => (
+          <button
+            key={item.id}
+            role="radio"
+            className={value === item.id ? "active" : ""}
+            aria-checked={value === item.id}
+            disabled={disabled}
+            onClick={() => onPick(item.id)}
+            title={item.title}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// The grid new and moved notes snap to, in the toolbar of every part.
+export function GridPick({ value, onChange, title, resolution = 192, disabled = false }) {
+  return (
+    <label className={"edit-snap" + (disabled ? " is-off" : "")} title={title}>
+      <I.grid />
+      <select value={value} onChange={(e) => onChange(e.target.value)} disabled={disabled} aria-label={t("Grid")}>
+        {SNAP_OPTIONS.map((option) => (
+          <option key={option} value={option} disabled={!snapFits(resolution, option)}>{option === "off" ? t("Free") : option}</option>
+        ))}
+      </select>
+    </label>
+  );
 }
 
 // The bar above an editor's roll, the same in every part: transport, song
 // map, view controls and history. `loop`, `zoom` and `help` carry each
-// editor's own titles and handlers; `before` and `children` add controls at
-// the start and end of the view controls, `afterLoop` one beside Loop.
-export function EditToolbar({ playing, onPlay, playDisabled, loop, afterLoop, time, map, duration, before, zoom, help, history, children }) {
+// editor's own titles and handlers; `grid` is { value, onChange, title }
+// for the snap grid; `before` and `children` add controls at the start and
+// end of the view controls, `afterLoop` one beside Loop.
+export function EditToolbar({ playing, onPlay, playDisabled, loop, afterLoop, time, map, duration, before, grid, zoom, help, history, children }) {
   return (
     <div className="edit-toolbar">
       <div className="edit-transport">
@@ -81,6 +136,7 @@ export function EditToolbar({ playing, onPlay, playDisabled, loop, afterLoop, ti
       </div>
       <div className="edit-view-controls">
         {before}
+        {grid && <GridPick {...grid} />}
         <div className="edit-zoom">
           <button onClick={zoom.out} disabled={zoom.disabled} aria-label={t("Zoom out")} title={zoom.outTitle}><I.minus /></button>
           <button onClick={zoom.in} disabled={zoom.disabled} aria-label={t("Zoom in")} title={zoom.inTitle}><I.plus /></button>

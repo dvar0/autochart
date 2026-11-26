@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { alikeRegenPicks, mostAlikeRecordPicks } from "./alike.js";
-import { buildEditorPreviewTrack } from "./chartEditor.js";
-import { handEditedRegions } from "./editorReducer.js";
+import { buildEditorPreviewTrack, duplicateOffset, snapTicks } from "./chartEditor.js";
+import { handEditedRegions, noteKinds } from "./editorReducer.js";
+import { fitGrid, editShortcut } from "./editFrame.jsx";
 import useStagePlacing from "../useStagePlacing.js";
 import { loopMarkIndexAt } from "./rollFrame.js";
 import {
@@ -67,7 +68,10 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
   // A part whose model can't redo bars (bass) has no Inpaint tab to go to.
   const canInpaint = project.partInpaints(project.stemPart);
   const doc = editor.doc;
-  const [snap, setSnap] = useState("1/16");
+  const [snapPick, setSnap] = useState("1/16");
+  const snap = fitGrid(doc?.resolution || 192, snapPick);
+  // The type a click adds: "strum", "hopo" or "tap".
+  const [newType, setNewType] = useState("strum");
   const [playing, setPlaying] = useState(false);
   const [duration, setDuration] = useState(0);
   const playhead = useMemo(() => {
@@ -143,6 +147,13 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
     const ids = new Set(editor.selectedNoteIds);
     return doc.notes.filter((note) => ids.has(note.id));
   }, [doc, editor.selectedNoteIds]);
+  const selectedRanges = useMemo(() => {
+    if (!doc || !editor.selectedRangeIds.length) return [];
+    const ids = new Set(editor.selectedRangeIds);
+    return doc.ranges.filter((range) => ids.has(range.id));
+  }, [doc, editor.selectedRangeIds]);
+  // Each note's type as it plays (strum, HOPO or tap), by id.
+  const noteKindMap = useMemo(() => (doc ? noteKinds(doc.notes, doc.resolution) : new Map()), [doc]);
   // While a regenerate runs, the highway plays the take with the areas being
   // written showing only the notes streamed so far, like the roll.
   const previewTrack = useMemo(() => {
@@ -553,15 +564,16 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
     if (!note) return null;
     return found.lane === "open" ? (note.open ? note : null) : note.lanes.includes(found.lane) ? note : null;
   };
-  const ghostChord = (tick, lanes, open) => ({
+  const ghostChord = (tick, lanes, open, kind = "strum") => ({
     time: doc.tempoMap.tickToSeconds(tick),
     frets: open ? [] : lanes,
     open,
-    kind: "strum",
+    kind,
     sustain: 0,
   });
   const selectedIdSet = useMemo(() => new Set(editor.selectedNoteIds), [editor.selectedNoteIds]);
   useStagePlacing(highwayRef, stageEditing, {
+    selected: editor.selectedNoteIds.length > 0 || editor.selectedRangeIds.length > 0,
     lanes: 5,
     barLane: "open",
     tempoMap: doc?.tempoMap || null,
@@ -571,23 +583,26 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
       if (!doc) return null;
       const there = doc.notes.find((note) => note.tick === tick);
       if (there && (lane === "open" ? there.open : there.lanes.includes(lane))) return null;
-      return ghostChord(tick, lane === "open" ? [] : [lane], lane === "open");
+      return ghostChord(tick, lane === "open" ? [] : [lane], lane === "open", newNoteKind(tick, lane));
     },
-    add: (tick, lane) => {
-      applyEditorChange({ type: "addNote", tick, lane, sustain: 0 });
-      if (editor.selectedNoteIds.length) applyEditorChange({ type: "clearSelection" });
+    add: (tick, lane) => applyEditorChange({ type: "addNote", tick, lane, sustain: 0, kind: newType }),
+    picked: (found) => {
+      const note = noteOf(found);
+      return Boolean(note && selectedIdSet.has(note.id));
     },
     pick: (found, mode) => {
       const note = noteOf(found);
       if (!note) return;
+      const only = editor.selectedNoteIds.length === 1 && editor.selectedNoteIds[0] === note.id;
       if (mode === "toggle") applyEditorChange({ type: "select", noteIds: [note.id], additive: true });
-      else if (mode === "only" || !selectedIdSet.has(note.id)) applyEditorChange({ type: "select", noteIds: [note.id] });
+      else if (mode === "click" && only) applyEditorChange({ type: "clearSelection" });
+      else if (mode === "only" || mode === "click" || !selectedIdSet.has(note.id)) applyEditorChange({ type: "select", noteIds: [note.id] });
     },
     moveGhost: (found, dTick, dLane) => {
       const note = noteOf(found);
       if (!note) return null;
       const lanes = [...new Set(note.lanes.map((lane) => Math.max(0, Math.min(4, lane + dLane))))];
-      return ghostChord(Math.max(0, note.tick + dTick), lanes, note.open);
+      return ghostChord(Math.max(0, note.tick + dTick), lanes, note.open, noteKindMap.get(note.id)?.kind);
     },
     move: (found, dTick, dLane) => {
       const note = noteOf(found);
@@ -621,26 +636,113 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
   const boxSelect = (noteIds, additive) => applyEditorChange({ type: "select", noteIds, additive });
 
   // ---- note actions ----
+  // The type a note added at `tick` would play as, for the ghost: a fret
+  // added to a note joins its chord and takes its type.
+  const newNoteKind = useCallback((tick) => {
+    const there = doc?.notes.find((note) => note.tick === tick);
+    return there ? noteKindMap.get(there.id)?.kind || newType : newType;
+  }, [doc, newType, noteKindMap]);
+
+  // The picked notes' span, as the rail's Star power and Solo cover it.
+  const selectionSpan = useMemo(() => {
+    if (!doc || !selectedNotes.length) return null;
+    const startTick = selectedNotes[0].tick;
+    const endTick = Math.max(...selectedNotes.map((n) => n.tick + Math.max(0, ...Object.values(n.sustainsByLane), 0))) + Math.round(doc.resolution / 8);
+    return { startTick, endTick };
+  }, [doc, selectedNotes]);
+  const covered = useCallback((kind) => selectedNotes.length > 0 && selectedNotes.every((note) => (
+    doc.ranges.some((range) => range.kind === kind && note.tick >= range.startTick && note.tick < range.endTick)
+  )), [doc, selectedNotes]);
+
+  // What a tool would do to the selection, for the rail: whether it applies
+  // and whether it's already on.
+  const noteToolState = useCallback((action) => {
+    const count = selectedNotes.length;
+    if (action === "delete") return { ok: count > 0 || selectedRanges.length > 0, on: false };
+    if (!count) return { ok: false, on: false };
+    if (action === "strum" || action === "hopo" || action === "tap") {
+      return { ok: true, on: selectedNotes.every((note) => noteKindMap.get(note.id)?.kind === action) };
+    }
+    if (action === "starPower" || action === "solo") return { ok: true, on: covered(action) };
+    if (action === "split") return { ok: selectedNotes.some((note) => !note.open && note.lanes.length > 1), on: false };
+    return { ok: true, on: false };
+  }, [selectedNotes, selectedRanges.length, noteKindMap, covered]);
+
   const noteAction = useCallback((action) => {
+    // With nothing picked, a type is what the next new notes get.
+    if ((action === "strum" || action === "hopo" || action === "tap") && !selectedNotes.length) {
+      if (!selectedRanges.length) setNewType(action);
+      return;
+    }
+    if (!doc || !noteToolState(action).ok) return;
     const ids = editor.selectedNoteIds;
-    if (!ids.length || !doc) return;
-    if (action === "tap") applyEditorChange({ type: "toggleTap", ids });
-    else if (action === "force") applyEditorChange({ type: "toggleForce", ids });
+    if (action === "delete") applyEditorChange({ type: "deleteSelection" });
+    else if (action === "strum" || action === "hopo" || action === "tap") applyEditorChange({ type: "setNoteType", ids, kind: action });
     else if (action === "quantize") applyEditorChange({ type: "quantizeSelection", ids, snap: snap === "off" ? "1/16" : snap });
     else if (action === "split") applyEditorChange({ type: "splitChords", ids, snap });
-    else if (action === "delete") applyEditorChange({ type: "deleteSelection" });
     else if (action === "starPower" || action === "solo") {
-      const picked = doc.notes.filter((note) => ids.includes(note.id));
-      if (!picked.length) return;
-      const startTick = Math.min(...picked.map((n) => n.tick));
-      const endTick = Math.max(...picked.map((n) => n.tick + Math.max(0, ...Object.values(n.sustainsByLane), 0))) + Math.round(doc.resolution / 8);
-      applyEditorChange({ type: "addRange", kind: action, startTick, endTick });
+      // Covered already, the span comes out; otherwise it goes in.
+      const { startTick, endTick } = selectionSpan;
+      if (covered(action)) applyEditorChange({ type: "removeRangeSpan", kind: action, startTick, endTick });
+      else applyEditorChange({ type: "addRange", kind: action, startTick, endTick, keepSelection: true });
     }
-  }, [applyEditorChange, doc, editor.selectedNoteIds, snap]);
+  }, [applyEditorChange, doc, editor.selectedNoteIds, selectedNotes.length, selectedRanges.length, snap, noteToolState, selectionSpan, covered]);
+
+  // Copy and paste: the copied notes keep their spacing and their types and
+  // land from the playhead, on the grid, as the new selection.
+  const clipRef = useRef([]);
+  const copyNotes = useCallback(() => {
+    if (!selectedNotes.length) return false;
+    const first = selectedNotes[0].tick;
+    clipRef.current = selectedNotes.map((note) => ({ ...note, tick: note.tick - first, kind: noteKindMap.get(note.id)?.kind }));
+    return true;
+  }, [selectedNotes, noteKindMap]);
+  const pasteNotes = useCallback(() => {
+    if (!doc || !clipRef.current.length) return;
+    const step = snapTicks(doc.resolution, snap);
+    const raw = doc.tempoMap.secondsToTick(highwayRef.current?.getTime?.() ?? 0);
+    const at = step ? Math.round(raw / step) * step : Math.round(raw);
+    applyEditorChange({ type: "pasteNotes", notes: clipRef.current, at: Math.max(0, at) });
+  }, [doc, snap, highwayRef, applyEditorChange]);
+  // Duplicate: a copy of the picked notes right after them (their span plus
+  // a grid step, on the grid), picked in their place. One undo step.
+  const duplicateNotes = useCallback(() => {
+    if (!doc || !selectedNotes.length) return;
+    const ticks = selectedNotes.map((note) => note.tick);
+    const first = Math.min(...ticks);
+    const offset = duplicateOffset(Math.max(...ticks) - first, snapTicks(doc.resolution, snap), doc.resolution);
+    const notes = selectedNotes.map((note) => ({ ...note, tick: note.tick - first, kind: noteKindMap.get(note.id)?.kind }));
+    applyEditorChange({ type: "pasteNotes", notes, at: first + offset });
+  }, [doc, snap, selectedNotes, noteKindMap, applyEditorChange]);
+  // The arrows: left and right a grid step, up and down a fret (open notes
+  // stay open; nothing moves past the edge frets).
+  const nudgeNotes = useCallback((dir) => {
+    if (!doc || !selectedNotes.length) return;
+    const ids = editor.selectedNoteIds;
+    if (dir === "left" || dir === "right") {
+      const step = snapTicks(doc.resolution, snap) || Math.max(1, Math.round(doc.resolution / 16));
+      const deltaTick = dir === "left" ? -Math.min(step, selectedNotes[0].tick) : step;
+      if (deltaTick) applyEditorChange({ type: "moveNotes", ids, deltaTick });
+      return;
+    }
+    const lanes = selectedNotes.flatMap((note) => note.lanes);
+    const deltaLane = dir === "up" ? -1 : 1;
+    if (!lanes.length || Math.min(...lanes) + deltaLane < 0 || Math.max(...lanes) + deltaLane > 4) return;
+    applyEditorChange({ type: "moveNotes", ids, deltaLane });
+  }, [doc, selectedNotes, editor.selectedNoteIds, snap, applyEditorChange]);
+  const editKey = useCallback((name) => {
+    if (name === "selectAll") applyEditorChange({ type: "select", noteIds: doc ? doc.notes.map((note) => note.id) : [] });
+    else if (name === "copy") copyNotes();
+    else if (name === "cut") {
+      if (copyNotes()) applyEditorChange({ type: "deleteNotes", ids: editor.selectedNoteIds });
+    } else if (name === "paste") pasteNotes();
+    else if (name === "duplicate") duplicateNotes();
+    else nudgeNotes(name);
+  }, [applyEditorChange, doc, copyNotes, pasteNotes, duplicateNotes, nudgeNotes, editor.selectedNoteIds]);
 
   // ---- keyboard ----
   const keyActions = useRef({});
-  keyActions.current = { tab, canInpaint, togglePlay, noteAction, redoSelection, regions, pending, canLoop, clearSelection, loopMarks, setLoopMarks, toggleLoop, jumpSection, confirm, confirmOverwrite, cancelOverwrite, openWorkTab };
+  keyActions.current = { tab, canInpaint, togglePlay, noteAction, editKey, redoSelection, regions, pending, canLoop, clearSelection, loopMarks, setLoopMarks, toggleLoop, jumpSection, confirm, confirmOverwrite, cancelOverwrite, openWorkTab };
   useEffect(() => {
     // Another part's editor (drums) has its own keys on the same tabs.
     if (!active || !keysOn) return undefined;
@@ -654,6 +756,12 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
         else if (e.key === "Enter") a.confirmOverwrite();
         else return;
         e.preventDefault();
+        return;
+      }
+      const shortcut = a.tab === "edit" ? editShortcut(e) : null;
+      if (shortcut) {
+        e.preventDefault();
+        a.editKey(shortcut);
         return;
       }
       if (mod && key === "z") {
@@ -686,7 +794,8 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
         e.preventDefault();
         a.noteAction("delete");
       } else if (key === "t") a.noteAction("tap");
-      else if (key === "h") a.noteAction("force");
+      else if (key === "h") a.noteAction("hopo");
+      else if (key === "n") a.noteAction("strum");
       else if (key === "s") a.noteAction("starPower");
       else if (key === "q") a.noteAction("quantize");
       if (e.key === "=" || e.key === "+") rollApiRef.current?.zoom(1.25);
@@ -718,6 +827,8 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
     regions,
     redos,
     selectedNotes,
+    selectedRanges,
+    noteKindMap,
     previewTrack,
     songEndTick,
     pending,
@@ -754,6 +865,9 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
     cancelOverwrite,
     snap,
     setSnap,
+    newType,
+    setNewType,
+    newNoteKind,
     playing,
     setPlaying,
     playhead,
@@ -769,6 +883,7 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
     boxSelect,
     clearSelection,
     noteAction,
+    noteToolState,
     redoSelection,
     pickRedoTake,
     canPickMostAlike: alikePicks.length > 0,

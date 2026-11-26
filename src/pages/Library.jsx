@@ -75,34 +75,9 @@ function latestVersion(versions) {
   return versions.reduce((latest, version) => (versionDate(version) > versionDate(latest) ? version : latest), null);
 }
 
-function countValidationWarnings(value) {
-  if (!value) return 0;
-  if (Array.isArray(value)) return value.length;
-  if (typeof value !== "object") return 0;
-  let count = 0;
-  if (Array.isArray(value.warnings)) count += value.warnings.length;
-  if (Array.isArray(value.errors)) count += value.errors.length;
-  if (value.ok === false || value.valid === false) count += 1;
-  return count;
-}
-
-function hasValidation(value) {
-  return Boolean(value && typeof value === "object");
-}
-
 function versionNoteLabel(version) {
   const count = Number(version?.meta?.noteCount ?? version?.noteCount);
   return Number.isFinite(count) && count > 0 ? tn(Math.round(count), "{count} note", "{count} notes") : "-";
-}
-
-function versionValidationState(version) {
-  const chartValidation = version?.metrics?.chartValidation;
-  const packageValidation = version?.metrics?.packageValidation;
-  if (!hasValidation(chartValidation) && !hasValidation(packageValidation)) {
-    return null;
-  }
-  const warningCount = countValidationWarnings(chartValidation) + countValidationWarnings(packageValidation);
-  return warningCount ? { label: tn(warningCount, "{count} warning", "{count} warnings") } : null;
 }
 
 function buildProjectSummary(record) {
@@ -305,7 +280,6 @@ function DetailPanel({
             {FINAL_SLOT_DISPLAY_ORDER.map((difficulty) => {
               const assigned = summary.finalSlotVersions[difficulty];
               const diff = DIFF[difficulty];
-              const validation = versionValidationState(assigned);
               return (
                 <div
                   key={difficulty}
@@ -319,10 +293,7 @@ function DetailPanel({
                   </span>
                   <span className="snapshot-diff-value">
                     {assigned ? (
-                      <>
-                        <span>{versionNoteLabel(assigned)}</span>
-                        {validation && <span className="snapshot-diff-check warn">{validation.label}</span>}
-                      </>
+                      <span>{versionNoteLabel(assigned)}</span>
                     ) : (
                       <span>{t("Empty")}</span>
                     )}

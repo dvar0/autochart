@@ -294,8 +294,8 @@ export class HighwayCore {
   }
 
   // Edit tabs: the note under a point, and the notes to ring.
-  hitTestNotes(x, y) {
-    return pickDrumGem(this, x, y);
+  hitTestNotes(x, y, barOnly = null, accept = null) {
+    return pickDrumGem(this, x, y, barOnly, accept);
   }
 
   setMarkedNotes(list) {

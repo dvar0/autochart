@@ -12,7 +12,7 @@ export const DRUM_MARK_RGBA = (alpha) => [MARK_RGB[0] / 255, MARK_RGB[1] / 255, 
 export const ON_LINE = 0.0005;
 
 // How strongly a note to be added (the pointer's preview) shows.
-export const GHOST_ALPHA = 0.38;
+export const GHOST_ALPHA = 0.62;
 
 // How a ghost and an accent draw, the same on both renderers and in the Edit
 // roll. A ghost is smaller and hushed (no silver, no gloss: a plain dull
@@ -57,8 +57,11 @@ const settleAt = (d) => {
 };
 
 // The nearest gem (or kick bar, or open note) under (x, y), as { time, lane }.
-// Pads win over the bar they sit on.
-export function pickDrumGem(renderer, x, y) {
+// Pads win over the bar they sit on. With `barOnly`, { time, tol }, only a
+// bar counts: the nearest within `tol` seconds of `time`, wherever x is (the
+// empty space beside the board). `accept(time, lane)`, when given, can turn
+// a note down (the grid says the pointer is over a different spot).
+export function pickDrumGem(renderer, x, y, barOnly = null, accept = null) {
   const p = renderer.proj;
   const notes = renderer._visNotes;
   const depths = renderer._visDepths;
@@ -66,10 +69,12 @@ export function pickDrumGem(renderer, x, y) {
   let pad = null;
   let padDist = Infinity;
   let kick = null;
+  let kickGap = Infinity;
   for (let i = 0; i < notes.length; i += 1) {
     const note = notes[i];
     const d = depths[i];
-    for (const lane of note.frets || []) {
+    if (!barOnly) for (const lane of note.frets || []) {
+      if (accept && !accept(note.time, lane)) continue;
       const { x: gx, y: gy0, scale } = p.place(lane, d);
       if (!(scale > 0)) continue;
       const gy = gy0 + (renderer._archAt ? renderer._archAt(gx) * settleAt(d) : 0);
@@ -80,7 +85,14 @@ export function pickDrumGem(renderer, x, y) {
         padDist = dist;
       }
     }
-    if ((note.kick || note.open) && !pad) {
+    if ((note.kick || note.open) && accept && !accept(note.time, note.kick ? "kick" : "open")) continue;
+    if (barOnly) {
+      const gap = Math.abs(note.time - barOnly.time);
+      if ((note.kick || note.open) && gap <= barOnly.tol && gap < kickGap) {
+        kick = { time: note.time, lane: note.kick ? "kick" : "open" };
+        kickGap = gap;
+      }
+    } else if ((note.kick || note.open) && !pad) {
       const { scale, y: ky } = p.project(d);
       if (!(scale > 0)) continue;
       const r = p.gemRadiusNear * scale;

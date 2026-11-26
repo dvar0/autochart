@@ -10,7 +10,7 @@ import { VOCAL_LANGUAGES } from "./LyricSets.jsx";
 import { isJapaneseText } from "../../../../shared/jaLyrics.js";
 import { toRomajiLyrics } from "../../../services/jaReadings.js";
 import { readLyric } from "./useVocalEditor.js";
-import { EditToolbar, useHighwayClock, useNudge } from "../edit/editFrame.jsx";
+import { EditToolbar, useHighwayClock } from "../edit/editFrame.jsx";
 
 // The vocals Edit tab: the guitar editor's layout (toolbar and roll under the
 // stage, tools in the rail) with tools for words. A take's words come from
@@ -19,11 +19,11 @@ import { EditToolbar, useHighwayClock, useNudge } from "../edit/editFrame.jsx";
 
 // The whole song in the toolbar: each line a block (amber to check), with
 // the playhead. Click or drag to move it.
-function LineMap({ ed, highwayRef, active }) {
+function LineMap({ ed, highwayRef, active, songLength }) {
   const ref = useRef(null);
   const headRef = useRef(null);
   const [tip, setTip] = useState(null);
-  const duration = Math.max(1, ed.track?.duration || 1);
+  const duration = Math.max(1, songLength || ed.track?.duration || 1);
   const flagged = new Set(ed.issues.map((issue) => issue.phrase));
   useEffect(() => {
     if (!active) return undefined;
@@ -107,8 +107,8 @@ export function VocalEditTimeline({ project, ed, highwayRef, active }) {
         }}
         afterLoop={<LinesMenu ed={ed} />}
         time={clock.time}
-        duration={ed.track?.duration}
-        map={<LineMap ed={ed} highwayRef={highwayRef} active={active} />}
+        duration={clock.duration || ed.track?.duration}
+        map={<LineMap ed={ed} highwayRef={highwayRef} active={active} songLength={clock.duration} />}
         before={(
           <div className="segmented vedit-hear" role="group" aria-label={t("Hear")}>
             <button
@@ -131,6 +131,7 @@ export function VocalEditTimeline({ project, ed, highwayRef, active }) {
             </button>
           </div>
         )}
+        grid={{ value: ed.snap, onChange: ed.setSnap, resolution: ed.doc?.resolution || 192, title: t("Where clicks, drags and new notes land (Shift: finer)") }}
         zoom={{
           out: () => ed.zoomAtRef.current?.(0.8),
           in: () => ed.zoomAtRef.current?.(1.25),
@@ -160,17 +161,19 @@ function VocalHelp({ onClose }) {
     <div className="edit-menu edit-help vedit-help">
       <div className="insp-eyebrow">{t("MOUSE")}</div>
       <dl className="insp-keys">
+        <dt>{t("Click an empty spot")}</dt><dd>{t("Add a note, or clear the selection")}</dd>
+        <dt>{t("Drag on an empty spot")}</dt><dd>{t("Pick the notes in a box")}</dd>
+        <dt><Kbd>Shift</Kbd> + {t("drag on an empty spot")}</dt><dd>{t("Draw a note; change pitch to slide")}</dd>
         <dt>{t("Click a note")}</dt><dd>{t("Select it")}</dd>
+        <dt><Kbd>Shift</Kbd> + {t("click a note")}</dt><dd>{t("Add it to the selection, or take it out")}</dd>
         <dt>{t("Double-click a note")}</dt><dd>{t("Type its syllable")}</dd>
-        <dt>{t("Double-click an empty spot")}</dt><dd>{t("Add a note there")}</dd>
-        <dt>{t("Draw: drag on the roll")}</dt><dd>{t("Draw a note; change pitch to slide")}</dd>
-        <dt>{t("Cut: click a note")}</dt><dd>{t("Cut it in two")}</dd>
+        <dt><Kbd>Alt</Kbd> + {t("click a note")}</dt><dd>{t("Cut it in two")}</dd>
+        <dt>{t("Right-click or right-drag")}</dt><dd>{t("Delete notes")}</dd>
         <dt>{t("Drag a note up or down")}</dt><dd>{t("Change its pitch")}</dd>
         <dt>{t("Drag a note sideways")}</dt><dd>{t("Move it in time")}</dd>
         <dt>{t("Drag a note's end")}</dt><dd>{t("Make it longer or shorter")}</dd>
-        <dt><Kbd>Shift</Kbd> + {t("drag")}</dt><dd>{t("Finer steps")}</dd>
-        <dt>{t("Click a line")}</dt><dd>{t("Jump to it")}</dd>
-        <dt>{t("Click the roll or the ruler")}</dt><dd>{t("Move the playhead")}</dd>
+        <dt><Kbd>Shift</Kbd> + {t("drag a note")}</dt><dd>{t("Finer steps")}</dd>
+        <dt>{t("Click the ruler or the song map")}</dt><dd>{t("Move the playhead")}</dd>
         <dt>{t("Drag the ruler")}</dt><dd>{t("Mark bars to loop")}</dd>
         <dt>{t("Right-drag the ruler")}</dt><dd>{t("Unmark bars")}</dd>
         <dt><Kbd>Ctrl</Kbd> + {t("wheel")}</dt><dd>{t("Zoom")}</dd>
@@ -183,18 +186,23 @@ function VocalHelp({ onClose }) {
         <dt><Kbd>{t("Space")}</Kbd></dt><dd>{t("End the word, go to the next note")}</dd>
         <dt><Kbd>-</Kbd></dt><dd>{t("End the syllable, the word goes on")}</dd>
         <dt>{t("- inside a word")}</dt><dd>{t("Cut it there, the rest goes to the next note")}</dd>
-        <dt><Kbd>+</Kbd></dt><dd>{t("Hold the syllable before it")}</dd>
+        <dt><Kbd>+</Kbd></dt><dd>{t("Slide from the syllable before it")}</dd>
         <dt><Kbd>Enter</Kbd> <Kbd>Tab</Kbd></dt><dd>{t("Next note")}</dd>
         <dt><Kbd>Esc</Kbd></dt><dd>{t("Done")}</dd>
       </dl>
       <div className="insp-eyebrow">{t("KEYS")}</div>
       <dl className="insp-keys">
         <dt><Kbd>←</Kbd> <Kbd>→</Kbd> <Kbd>Tab</Kbd></dt><dd>{t("Previous or next note")}</dd>
-        <dt><Kbd>Ctrl</Kbd> <Kbd>←</Kbd> <Kbd>→</Kbd></dt><dd>{t("Move the words from here on, one note")}</dd>
-        <dt><Kbd>Alt</Kbd> <Kbd>←</Kbd> <Kbd>→</Kbd></dt><dd>{t("Move the note in time (Shift: finer)")}</dd>
+        <dt><Kbd>[</Kbd> <Kbd>]</Kbd></dt><dd>{t("Previous or next line")}</dd>
+        <dt><Kbd>Ctrl</Kbd> <Kbd>←</Kbd> <Kbd>→</Kbd></dt><dd>{t("Shift the words from here on, one note")}</dd>
+        <dt><Kbd>Alt</Kbd> <Kbd>←</Kbd> <Kbd>→</Kbd></dt><dd>{t("Move the selected notes in time (Shift: finer)")}</dd>
         <dt><Kbd>↑</Kbd> <Kbd>↓</Kbd></dt><dd>{t("Pitch up or down (Shift: an octave)")}</dd>
-        <dt><Kbd>{t("Del")}</Kbd></dt><dd>{t("Clear the word")}</dd>
-        <dt><Kbd>Shift</Kbd> <Kbd>{t("Del")}</Kbd></dt><dd>{t("Delete the note, its word moves on")}</dd>
+        <dt><Kbd>+</Kbd> <Kbd>#</Kbd></dt><dd>{t("Slide or Spoken on the selected notes")}</dd>
+        <dt><Kbd>{t("Del")}</Kbd></dt><dd>{t("Delete the selected notes; their words move on")}</dd>
+        <dt><Kbd>Ctrl</Kbd> <Kbd>A</Kbd> <Kbd>C</Kbd> <Kbd>X</Kbd> <Kbd>V</Kbd></dt><dd>{t("Select all, copy, cut, paste at the playhead")}</dd>
+        <dt><Kbd>Ctrl</Kbd> <Kbd>D</Kbd></dt><dd>{t("Duplicate the selection after itself")}</dd>
+        <dt><Kbd>L</Kbd></dt><dd>{t("Loop")}</dd>
+        <dt><Kbd>+</Kbd> <Kbd>-</Kbd></dt><dd>{t("Zoom (nothing selected)")}</dd>
         <dt><Kbd>{t("Space")}</Kbd></dt><dd>{t("Play / pause")}</dd>
         <dt><Kbd>Ctrl</Kbd> <Kbd>Z</Kbd></dt><dd>{t("Undo")}</dd>
         <dt><Kbd>Esc</Kbd></dt><dd>{t("Clear the selection")}</dd>
@@ -204,13 +212,14 @@ function VocalHelp({ onClose }) {
 }
 
 const TOOLS = [
-  { id: "pull", label: msg("Words back"), key: "Ctrl+←", icon: I.chevLeft },
-  { id: "push", label: msg("Words on"), key: "Ctrl+→", icon: I.chevRight },
-  { id: "merge", label: msg("Two on one"), icon: Merge, tone: "merge" },
-  { id: "split", label: msg("Split"), icon: Split },
-  { id: "hold", label: msg("Hold"), key: "+", icon: Hold, tone: "hold" },
+  { id: "pull", label: msg("Shift words ←"), key: "Ctrl+←", icon: I.chevLeft },
+  { id: "push", label: msg("Shift words →"), key: "Ctrl+→", icon: I.chevRight },
+  { id: "merge", label: msg("Merge words"), icon: Merge, tone: "merge" },
+  { id: "split", label: msg("Split words"), icon: Split },
+  { id: "hold", label: msg("Slide"), key: "+", icon: Hold, tone: "hold" },
   { id: "talky", label: msg("Spoken"), key: "#", icon: Spoken, tone: "talky" },
   { id: "join", label: msg("Join notes"), icon: Join, tone: "join" },
+  { id: "cut", label: msg("Split note"), key: "Alt+click", icon: I.cut },
 ];
 
 const TOOL_TIPS = {
@@ -221,21 +230,8 @@ const TOOL_TIPS = {
   hold: msg("This note holds the syllable before it"),
   talky: msg("Spoken, not sung: the pitch isn't scored"),
   join: msg("Join this note and the next one: one note, or a slide when the pitch changes"),
+  cut: msg("Cut this note in two at the playhead, or in the middle"),
 };
-
-const MODES = [
-  { id: "select", label: msg("Select"), icon: Pointer, tip: msg("Click notes to pick, move and stretch them") },
-  { id: "draw", label: msg("Draw"), icon: I.pencil, tip: msg("Drag on the roll to draw a note; change pitch while dragging to slide") },
-  { id: "cut", label: msg("Cut"), icon: I.cut, tip: msg("Click a note to cut it in two where the line shows") },
-];
-
-function Pointer() {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M4 2.5l8 5.2-3.4.9 2 3.6-1.6.9-2-3.6-2.5 2.4z" fill="currentColor" stroke="currentColor" strokeWidth="1" strokeLinejoin="round" />
-    </svg>
-  );
-}
 
 function Split() {
   return (
@@ -276,8 +272,8 @@ function Spoken() {
 }
 
 export function VocalEditRail({ project, ed }) {
-  const [nudge, needsSelection] = useNudge();
   const note = ed.selected != null ? ed.notes[ed.selected] : null;
+  const count = ed.picked.length;
   const lyric = note ? readLyric(note[3]) : null;
   const phrase = ed.selected != null ? ed.phraseOf(ed.selected) : null;
   const total = ed.phrases.length;
@@ -286,47 +282,31 @@ export function VocalEditRail({ project, ed }) {
     <aside className="console-rail edit-inspector vedit-rail">
       <WorkTabs project={project} part="vocals" />
       <section className="insp-card">
-        <div
-          key={nudge}
-          className={"insp-target" + (note ? "" : " empty") + (nudge ? " nudge" : "")}
-          title={note ? undefined : t("Click a note, then type")}
-        >
+        <div className={"insp-target" + (note ? "" : " empty")} title={note ? undefined : t("Click a note, then type")}>
           <div className="insp-target-row">
             <span>
-              {note
+              {count > 1
+                ? tn(count, "{count} note", "{count} notes")
+                : note
                 ? lyric.slide ? t("Slide: type to give it its own word") : lyric.text ? `“${lyric.text}${lyric.joins && !lyric.hyphen ? "-" : ""}”` : t("No word yet")
                 : t("Nothing selected")}
             </span>
             <span className="insp-target-meta">{phrase ? t("Line {n}", { n: phrase.index + 1 }) : ""}</span>
           </div>
         </div>
-        <div className="segmented vedit-modes" role="group" aria-label={t("Pointer")}>
-          {MODES.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.id}
-                className={ed.mode === item.id ? "active" : ""}
-                aria-pressed={ed.mode === item.id}
-                onClick={() => ed.setMode(item.id)}
-                title={t(item.tip)}
-              >
-                <Icon /> {t(item.label)}
-              </button>
-            );
-          })}
-        </div>
         <div className="insp-note-grid vedit-tools">
           {TOOLS.map((tool) => {
             const Icon = tool.icon;
-            const on = (tool.id === "hold" && lyric?.slide) || (tool.id === "talky" && lyric?.talky);
+            const ok = ed.toolOk(tool.id);
+            const on = ok && ((tool.id === "hold" && ed.pickedAre("slide")) || (tool.id === "talky" && ed.pickedAre("talky")));
             return (
               <button
                 key={tool.id}
                 data-tone={tool.tone}
                 className={on ? "is-on" : ""}
                 aria-pressed={tool.id === "hold" || tool.id === "talky" ? Boolean(on) : undefined}
-                onClick={needsSelection(note != null, () => ed.tool(tool.id))}
+                disabled={!ok}
+                onClick={() => ed.tool(tool.id)}
                 title={`${t(TOOL_TIPS[tool.id])}${tool.key ? ` (${tool.key})` : ""}`}
               >
                 <Icon /> {t(tool.label)}
@@ -336,16 +316,18 @@ export function VocalEditRail({ project, ed }) {
           <button
             className="insp-note-delete"
             data-tone="danger"
-            onClick={needsSelection(note != null, () => ed.tool("clear"))}
-            title={t("Clear the word (Del)")}
+            disabled={!ed.toolOk("clear")}
+            onClick={() => ed.tool("clear")}
+            title={t("Clear the word")}
           >
             <I.close /> {t("Clear word")}
           </button>
           <button
             className="insp-note-delete vedit-remove"
             data-tone="danger"
-            onClick={needsSelection(note != null, () => ed.tool("remove"))}
-            title={t("Delete this note; its word moves on to the next note (Shift+Del)")}
+            disabled={note == null}
+            onClick={() => ed.tool("remove")}
+            title={t("Delete the selected notes; their words move on (Del)")}
           >
             <I.trash /> {t("Delete note")}
           </button>
@@ -374,8 +356,8 @@ export function VocalEditRail({ project, ed }) {
         </button>
         <button
           className="settings-secondary vedit-rest-btn"
-          onClick={needsSelection(note != null, ed.fitFromHere)}
-          disabled={!ed.canFitRest}
+          onClick={ed.fitFromHere}
+          disabled={!ed.canFitRest || note == null}
           title={t("Keep the words before the selected note and fit the rest of the lyrics from it on")}
         >
           <I.chevRight aria-hidden="true" /> {t("Fit the rest from here")}
@@ -417,6 +399,7 @@ function LineField({ ed, line }) {
       <div className="insp-eyebrow">{t("THIS LINE")}</div>
       <textarea
         className="vedit-sheet-text vedit-line-text"
+        rows={2}
         value={draft}
         disabled={index < 0}
         spellCheck={false}

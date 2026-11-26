@@ -88,6 +88,89 @@ const chartWriter = require("../shared/chartWriter.js");
   }
   assert.deepEqual(starLines(writeEditableChart(fine, state.doc)).filter((line) => /S 2/.test(line)), ["0 = S 2 100", "600 = S 2 24"], "ranges that aren't numbers add nothing");
 
+  // Every note keeps the type it shows: an edit near a note never flips it
+  // between strum and HOPO, and undo puts back exactly what was there.
+  {
+    const { noteKinds } = await import("../src/pages/generate/edit/editorReducer.js");
+    const open = (lines) => createEditorState(parseEditableChart(track(lines)));
+    const kindAt = (st, tick) => {
+      const note = st.doc.notes.find((n) => n.tick === tick);
+      return noteKinds(st.doc.notes, st.doc.resolution).get(note.id).kind;
+    };
+    const idAt = (st, tick) => st.doc.notes.find((n) => n.tick === tick).id;
+    // 0 green, 96 red (strum), 144 yellow forced to a strum (a HOPO unforced).
+    const run = ["  0 = N 0 0", "  96 = N 1 0", "  144 = N 2 0", "  144 = N 5 0"];
+    let st = open(run);
+    assert.deepEqual([0, 96, 144].map((tick) => kindAt(st, tick)), ["strum", "strum", "strum"], "the forced note opens as the strum it plays");
+    assert.equal(st.doc.notes.find((n) => n.tick === 0).force, false, "opening rewrites no flags");
+
+    const moved = editorReducer(st, { type: "moveNotes", ids: [idAt(st, 144)], deltaTick: 256 });
+    assert.equal(kindAt(moved, 400), "strum", "a forced strum moved away stays a strum");
+    assert.equal(editorReducer(moved, { type: "undo" }).doc, st.doc, "undo puts back the same doc");
+
+    const cut = editorReducer(st, { type: "deleteNotes", ids: [idAt(st, 96)] });
+    assert.equal(kindAt(cut, 144), "strum", "deleting the note before it keeps it a strum");
+
+    const before = open(["  0 = N 0 0", "  200 = N 1 0"]);
+    const added = editorReducer(before, { type: "addNote", tick: 150, lane: 2, kind: "strum" });
+    assert.equal(kindAt(added, 200), "strum", "a note added just before a strum keeps it a strum");
+    assert.equal(kindAt(added, 150), "strum", "the new note is the type asked for");
+    const tapped = editorReducer(before, { type: "addNote", tick: 400, lane: 3, kind: "tap" });
+    assert.equal(kindAt(tapped, 400), "tap", "a new tap is a tap");
+    const hopo = editorReducer(before, { type: "addNote", tick: 1000, lane: 3, kind: "hopo" });
+    assert.equal(kindAt(hopo, 1000), "hopo", "a lone new HOPO is forced to one");
+
+    // 0 green, 40 red: a HOPO without flags. A fret added makes a chord that
+    // stays a HOPO; a note moved onto it joins it and it keeps its type.
+    const pair = open(["  0 = N 0 0", "  40 = N 1 0"]);
+    assert.equal(kindAt(pair, 40), "hopo");
+    const chord = editorReducer(pair, { type: "addNote", tick: 40, lane: 3, kind: "strum" });
+    assert.deepEqual(chord.doc.notes.find((n) => n.tick === 40).lanes, [1, 3]);
+    assert.equal(kindAt(chord, 40), "hopo", "a chord made from a HOPO stays a HOPO");
+    const third = open(["  0 = N 0 0", "  40 = N 1 0", "  300 = N 4 0"]);
+    const merged = editorReducer(third, { type: "moveNotes", ids: [idAt(third, 300)], deltaTick: -260 });
+    assert.equal(merged.doc.notes.length, 2, "the moved note joins the one there");
+    assert.equal(kindAt(merged, 40), "hopo", "the note already there keeps its type");
+
+    // Pasted notes play as they did when copied, wherever they land.
+    const pasted = editorReducer(before, { type: "pasteNotes", at: 2000, notes: [{ ...pair.doc.notes[1], tick: 0, kind: "hopo" }] });
+    assert.equal(kindAt(pasted, 2000), "hopo", "a pasted HOPO stays a HOPO far from other notes");
+    const onto = editorReducer(pair, { type: "pasteNotes", at: 40, notes: [{ ...pair.doc.notes[0], lanes: [4], sustainsByLane: { 4: 0 }, tick: 0, kind: "strum" }] });
+    assert.equal(kindAt(onto, 40), "hopo", "a paste onto a note leaves that note's type");
+
+    // Duplicate: the span plus a grid step, on the grid; types and sustains
+    // ride along, and one undo takes it back.
+    const { duplicateOffset } = await import("../src/pages/generate/edit/chartEditor.js");
+    assert.equal(duplicateOffset(0, 12, 192), 12, "one note goes a grid step on");
+    assert.equal(duplicateOffset(144, 48, 192), 192, "a trill repeats after itself");
+    assert.equal(duplicateOffset(100, 48, 192), 192, "an off-grid span rounds up to the grid");
+    assert.equal(duplicateOffset(0, 0, 192), 24, "grid off steps a 1/32 note");
+    const trill = open(["  0 = N 0 0", "  48 = N 1 0", "  96 = N 0 0", "  144 = N 1 192"]);
+    const dupAt = (st, ids, offset) => {
+      const picked = st.doc.notes.filter((n) => ids.includes(n.id));
+      const first = Math.min(...picked.map((n) => n.tick));
+      return editorReducer(st, { type: "pasteNotes", at: first + offset, notes: picked.map((n) => ({ ...n, tick: n.tick - first, kind: noteKinds(st.doc.notes, 192).get(n.id).kind })) });
+    };
+    const all = trill.doc.notes.map((n) => n.id);
+    const twice = dupAt(dupAt(trill, all, duplicateOffset(144, 48, 192)), all, 0).doc;
+    assert.equal(dupAt(trill, all, duplicateOffset(144, 48, 192)).doc.notes.length, 8, "the trill is copied after itself");
+    const once = dupAt(trill, all, duplicateOffset(144, 48, 192));
+    assert.deepEqual(once.doc.notes.slice(4).map((n) => n.tick), [192, 240, 288, 336], "…at the same spacing");
+    assert.equal(once.doc.notes[7].sustainsByLane[1], 192, "…with its sustain");
+    assert.equal(once.selectedNoteIds.length, 4, "…and the copy is picked");
+    assert.equal(editorReducer(once, { type: "undo" }).doc, trill.doc, "one undo takes the copy back");
+    void twice;
+
+    // Split chords keep the chord's type; snapping keeps each note's.
+    const chords = open(["  0 = N 0 0", "  0 = N 1 0", "  500 = N 2 0"]);
+    const split = editorReducer(chords, { type: "splitChords", ids: [idAt(chords, 0)], snap: "1/16" });
+    assert.deepEqual(split.doc.notes.map((n) => noteKinds(split.doc.notes, 192).get(n.id).kind), ["strum", "strum", "strum"], "a split chord's notes stay strums");
+    const loose = open(["  0 = N 0 0", "  200 = N 1 0", "  250 = N 2 0"]);
+    assert.equal(kindAt(loose, 250), "hopo");
+    const snapped = editorReducer(loose, { type: "quantizeSelection", ids: [idAt(loose, 250)], snap: "1/8" });
+    assert.equal(kindAt(snapped, 288), "hopo", "a HOPO snapped further from the note before stays a HOPO");
+  }
+
   // The export writes the same star power for the .chart and the .mid.
   const { exportNotesFile } = await import("../shared/vocalsExport.js");
   const exported = exportNotesFile(messy, {}, 0, { midi: false });
@@ -226,7 +309,7 @@ const chartWriter = require("../shared/chartWriter.js");
     assert.match(mixedSlots, /\[ExpertKeyboard\]/, "and its other tracks");
   }
 
-  console.log("chart interoperability fixtures passed (raw metadata, no C-style escapes, back-to-back solos, star power, kept parts)");
+  console.log("chart interoperability fixtures passed (raw metadata, no C-style escapes, back-to-back solos, star power, note types kept, kept parts)");
 })().catch((error) => {
   console.error(error.stack || error.message || error);
   process.exitCode = 1;

@@ -5,7 +5,7 @@ import { snapTicks } from "./chartEditor.js";
 import { usePlayhead } from "./useEditWorkspace.js";
 import {
   BAR_ROW_H, BOX_SELECT_MIN_DRAG, EDGE_GRAB, SCROLLBAR_H, SECTION_ROW_H, isLoopMarkDrag, laneHeightFor, loopMarkDragFor, loopMarkDragMove, loopMarkEdgeAt,
-  loopMarkIndexAt, loopMarkPreview, markNumberColor, paintBackdrop, paintBarNumbers, paintBoxSelect, paintGrid, paintLoopBracket, paintPickBlock, paintPickGrips, paintPlayhead, paintRulerBase, sameSpan,
+  loopMarkIndexAt, loopMarkPreview, markNumberColor, paintBackdrop, paintBarNumbers, paintBoxSelect, paintGrid, rowGemWidths, paintLoopBracket, paintPickBlock, paintPickGrips, paintPlayhead, paintRulerBase, sameSpan,
   paintSections, paintStripNote, readRollColors, sizeRollCanvas, startBarNumbers, useRollFrame,
 } from "./rollFrame.js";
 import {
@@ -27,6 +27,7 @@ import { DIFF } from "../../../data/difficultyMetadata.js";
 import { useStageStems } from "../StageStems.jsx";
 import { alpha, drawRoundRect, drawStemWave, mixWithWhite } from "../../../highway/stemDraw.js";
 import { stemStyleFor, useStemStyles } from "../../../highway/stemStyle.js";
+import { GHOST_ALPHA } from "../../../highway/drumPick.js";
 
 const NO_MARKS = [];
 
@@ -43,17 +44,46 @@ const NO_MARKS = [];
 // section name is handled by the screen. Past each area's end sits an arrow
 // that stretches it to the end of the song (hover shows how far). Notes
 // can't be touched. "edit":
-// click empty space to add a note (a ghost shows where), drag empty space to
-// select notes, drag a note to move it, drag its right end to stretch a
-// sustain, right-click or right-drag to delete; a click on the bar row seeks,
+// click empty space to add a note (a ghost shows where; with something
+// selected the click clears it instead), drag empty space to select notes,
+// drag a note to move it, drag the handle past its right end to stretch a
+// sustain, right-click or right-drag to delete (one fret of a chord at a
+// time). Open notes live in their own row under the frets, their bar drawn
+// through the frets as in game. A click on the bar row seeks,
 // a drag along it marks bars to loop (purple blocks with grips, moved,
 // stretched and right-drag removed like Inpaint's picks).
 
 const SP_H = 20;
 const SOLO_H = 20;
 const SUSTAIN_GRAB = 7;
+
+// Each gem's drawn width, by "id:lane" ("open" for an open note): the full
+// width, narrowed in a tight run (rowGemWidths). Kept until the notes, zoom
+// or size change.
+function gemWidths(cache, notes, ppt, full) {
+  const c = cache.current;
+  if (c && c.notes === notes && c.ppt === ppt && c.full === full) return c.map;
+  const rows = new Map();
+  for (const note of notes) {
+    for (const lane of note.open ? ["open"] : note.lanes) {
+      if (!rows.has(lane)) rows.set(lane, []);
+      rows.get(lane).push(note);
+    }
+  }
+  const map = new Map();
+  for (const [lane, list] of rows) {
+    list.sort((a, b) => a.tick - b.tick);
+    const widths = rowGemWidths(list.map((note) => note.tick), ppt, full);
+    list.forEach((note, i) => map.set(`${note.id}:${lane}`, widths[i]));
+  }
+  cache.current = { notes, ppt, full, map };
+  return map;
+}
 const SELECTION_GRAB = 6;
 const REGION_MIN_DRAG = 4;
+// A press on a note only moves it past this many pixels, so a click with a
+// shaky hand stays a click.
+const MOVE_MIN_DRAG = 3;
 // The "to the end" arrow just past a picked area's end, in the bar row.
 const EXTEND_GAP = 8;
 const EXTEND_W = 22;
@@ -62,13 +92,16 @@ const LANE_COLORS = FRET_COLORS;
 const OPEN_COLOR = OPEN_NOTE_COLOR;
 const SP_COLOR = "#36c5f0";
 const SOLO_COLOR = "#9a6bff";
-const FORCE_OUTLINE = "rgba(255,255,255,0.96)";
+// The rows: five frets, then the open notes.
+const OPEN_ROW = 5;
+const ROWS = 6;
+const rowOf = (lane) => (lane === "open" ? OPEN_ROW : lane);
 
 // Lanes stay compact: height adds no information, width does, so the roll
 // spends the screen on bars instead of taller rows.
 function layoutFor(laneH) {
   const rulerH = SECTION_ROW_H + BAR_ROW_H;
-  const noteAreaH = laneH * 5;
+  const noteAreaH = laneH * ROWS;
   const spY = rulerH + noteAreaH;
   const soloY = spY + SP_H;
   return {
@@ -90,11 +123,13 @@ function layoutFor(laneH) {
 // outline, a lit stripe along the top, and the selected look (a white ring
 // with a purple hairline). `trace` adds the note's outline to the path (a
 // pill for guitar, other shapes for drums); `box` is where it sits. Tap and
-// force are guitar's own marks. `stripe: false` leaves out the lit stripe
-// (the purple hairline then follows the outline) for shapes too small to carry one.
-export function paintNoteBody(ctx, trace, box, color, { selected = false, tap = false, force = false, dark = false, purple = "#4a4585", stripe = true } = {}) {
+// HOPO are guitar's own marks: a tap is hollow with a cyan edge, a HOPO has
+// a white dot, like the cap of the highway's HOPO gem. `stripe: false`
+// leaves out the lit stripe (the purple hairline then follows the outline)
+// for shapes too small to carry one.
+export function paintNoteBody(ctx, trace, box, color, { selected = false, tap = false, hopo = false, dark = false, purple = "#4a4585", stripe = true } = {}) {
   const { x, y, w, h } = box;
-  const fillColor = force && !tap ? mixWithWhite(color, 0.38) : color;
+  const fillColor = color;
   const tapOutline = dark ? "#8af3ff" : "#0f92b3";
   const grad = ctx.createLinearGradient(0, y, 0, y + h);
   grad.addColorStop(0, alpha(fillColor, tap ? 0.68 : 0.98));
@@ -103,9 +138,15 @@ export function paintNoteBody(ctx, trace, box, color, { selected = false, tap = 
   ctx.beginPath();
   trace(ctx);
   ctx.fill();
-  ctx.strokeStyle = selected ? "#ffffff" : tap ? tapOutline : force ? FORCE_OUTLINE : "rgba(0,0,0,0.28)";
-  ctx.lineWidth = selected ? 2.5 : tap || force ? 2.2 : 1;
+  ctx.strokeStyle = selected ? "#ffffff" : tap ? tapOutline : "rgba(0,0,0,0.28)";
+  ctx.lineWidth = selected ? 2.5 : tap ? 2.2 : 1;
   ctx.stroke();
+  if (hopo) {
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(x + w / 2, y + h / 2 + 1, Math.max(2.5, Math.min(w, h) * 0.24), 0, Math.PI * 2);
+    ctx.fill();
+  }
   if (!stripe) {
     // No stripe to carry the purple hairline: it goes along the outline itself.
     if (selected) {
@@ -115,7 +156,7 @@ export function paintNoteBody(ctx, trace, box, color, { selected = false, tap = 
     }
     return;
   }
-  ctx.fillStyle = tap ? "rgba(255,255,255,0.12)" : force ? "rgba(255,255,255,0.34)" : "rgba(255,255,255,0.22)";
+  ctx.fillStyle = tap ? "rgba(255,255,255,0.12)" : "rgba(255,255,255,0.22)";
   drawRoundRect(ctx, x + 3, y + 3, w - 6, 3, 3);
   if (selected) {
     ctx.strokeStyle = alpha(purple, dark ? 0.95 : 0.85);
@@ -127,7 +168,10 @@ export function paintNoteBody(ctx, trace, box, color, { selected = false, tap = 
 function regionAtY(L, y) {
   if (y < SECTION_ROW_H) return { type: "sections" };
   if (y < SECTION_ROW_H + BAR_ROW_H) return { type: "bars" };
-  if (y < L.spY) return { type: "note", lane: Math.max(0, Math.min(4, Math.floor((y - L.rulerH) / L.laneH))) };
+  if (y < L.spY) {
+    const row = Math.max(0, Math.min(OPEN_ROW, Math.floor((y - L.rulerH) / L.laneH)));
+    return { type: "note", lane: row === OPEN_ROW ? "open" : row };
+  }
   if (y < L.soloY) return { type: "sp" };
   return { type: "solo" };
 }
@@ -158,7 +202,7 @@ function selectionPreview(drag, bars, regions) {
 }
 
 function laneCenterY(L, lane) {
-  return L.rulerH + lane * L.laneH + L.laneH / 2;
+  return L.rulerH + rowOf(lane) * L.laneH + L.laneH / 2;
 }
 
 export default function PianoRollEditor({
@@ -185,6 +229,9 @@ export default function PianoRollEditor({
   playing,
   onSeek,
   phrasesFrom = "",
+  noteKinds = null,
+  newType = "strum",
+  newNoteKind = null,
 }) {
   const { editor, applyEditorChange } = project;
   // The star power and solo strips stay editable but dim, with a note on
@@ -212,13 +259,14 @@ export default function PianoRollEditor({
 
   // Fresh-prop refs so the once-bound pointer handlers never read stale state.
   const editorRef = useRef(editor);
-  const viewRef = useRef({ mode, bars, sections, regions, pending, loops, activeLoop, loopMarks, songEnd: 0 });
+  const viewRef = useRef({ mode, bars, sections, regions, pending, loops, activeLoop, loopMarks, songEnd: 0, noteKinds, newType, newNoteKind });
   const snapRef = useRef(snap);
+  const gemCacheRef = useRef(null);
   const playheadRef = useRef(playhead);
   editorRef.current = editor;
   snapRef.current = snap;
   playheadRef.current = playhead;
-  viewRef.current = { mode, bars, sections, regions, pending, loops, activeLoop, loopMarks, songEnd: songEndBarTick(bars, songEndTick) };
+  viewRef.current = { mode, bars, sections, regions, pending, loops, activeLoop, loopMarks, songEnd: songEndBarTick(bars, songEndTick), noteKinds, newType, newNoteKind };
 
   // The stem picked on the stage, drawn faintly behind the lanes.
   const stems = useStageStems(project, {
@@ -302,7 +350,7 @@ export default function PianoRollEditor({
     const pendingJob = view.pending;
     const inPending = (tick) => pendingJob?.regions.some((r) => tick >= r.startTick && tick < r.endTick);
 
-    paintBackdrop(ctx, c, viewW, L, L.laneH);
+    paintBackdrop(ctx, c, viewW, L, L.laneH, ROWS);
 
     drawStemWave(ctx, stemRef.current, stemStyleRef.current, activeDoc.tempoMap, tickToX, startTick, endTick, L.rulerH, 5 * L.laneH, dark);
 
@@ -421,16 +469,33 @@ export default function PianoRollEditor({
     const moveDelta = drag?.kind === "move" ? { tick: drag.deltaTick, lane: drag.deltaLane } : null;
     const sustainOverride = drag?.kind === "sustain" ? { id: drag.noteId, sustain: drag.sustain } : null;
     const eraseOverride = drag?.kind === "erase" ? drag : null;
-    const drawNoteHead = (x, y, color, selected, tap, force) => {
+    const gems = gemWidths(gemCacheRef, activeDoc.notes, ppt, L.noteW);
+    const drawNoteHead = (x, y, color, selected, kind, w = L.noteW) => {
       const h = L.headH;
       paintNoteBody(
         ctx,
-        (c) => c.roundRect(x - L.noteW / 2, y - h / 2, L.noteW, h, 6),
-        { x: x - L.noteW / 2, y: y - h / 2, w: L.noteW, h },
+        (c) => c.roundRect(x - w / 2, y - h / 2, w, h, Math.min(6, w / 2)),
+        { x: x - w / 2, y: y - h / 2, w, h },
         color,
-        { selected, tap, force, dark, purple },
+        { selected, tap: kind === "tap", hopo: kind === "hopo", dark, purple },
       );
     };
+    // The open note: a slim bar down through the frets into its own row.
+    const drawOpenBar = (x, selected, kind, w) => {
+      const barW = Math.max(6, Math.round(L.noteW * 0.5));
+      ctx.fillStyle = alpha(OPEN_COLOR, 0.9);
+      ctx.strokeStyle = selected ? "#fff" : kind === "tap" ? (dark ? "#8af3ff" : "#0f92b3") : "rgba(0,0,0,0.3)";
+      ctx.lineWidth = selected ? 2.5 : kind === "tap" ? 2.2 : 1;
+      drawRoundRect(ctx, x - barW / 2, L.rulerH + 4, barW, L.noteAreaH - 8, barW / 2);
+      ctx.stroke();
+      drawNoteHead(x, laneCenterY(L, "open"), OPEN_COLOR, selected, kind, w);
+    };
+    // The sustain handle: a grip just past a note's right end.
+    const drawHandle = (x, cy) => {
+      ctx.fillStyle = dark ? "#ffffff" : "#2b2f4d";
+      drawRoundRect(ctx, x + 2, cy - L.headH / 2 + 3, 4, L.headH - 6, 2);
+    };
+    const kindOf = (note) => view.noteKinds?.get(note.id)?.kind || (note.tap ? "tap" : "strum");
     const sustainFor = (note, lane) => {
       if (eraseOverride?.sustainCuts?.has(note.id)) return eraseOverride.sustainCuts.get(note.id);
       if (sustainOverride?.id === note.id) return sustainOverride.sustain;
@@ -443,23 +508,20 @@ export default function PianoRollEditor({
       const headX = tickToX(baseTick);
       if (headX < -200 || headX > viewW + 200) return;
       const selected = sel.has(note.id);
+      const kind = kindOf(note);
       if (note.open) {
-        // A slim bar across all five lanes, like the open-note bar in game.
         const sustain = sustainFor(note, "open");
-        const barW = Math.max(6, Math.round(L.noteW * 0.5));
         if (sustain > 0) {
           ctx.fillStyle = alpha(OPEN_COLOR, 0.22);
           drawRoundRect(ctx, headX, L.rulerH + 4, sustain * ppt, L.noteAreaH - 8, 4);
         }
-        ctx.fillStyle = alpha(OPEN_COLOR, 0.9);
-        ctx.strokeStyle = selected ? "#fff" : "rgba(0,0,0,0.3)";
-        ctx.lineWidth = selected ? 2.5 : 1;
-        drawRoundRect(ctx, headX - barW / 2, L.rulerH + 4, barW, L.noteAreaH - 8, barW / 2);
-        ctx.stroke();
-        ctx.globalAlpha = 1;
+        drawOpenBar(headX, selected, kind, gems.get(`${note.id}:open`));
+        if (selected) drawHandle(Math.max(headX + (gems.get(`${note.id}:open`) ?? L.noteW) / 2, headX + sustain * ppt), laneCenterY(L, "open"));
         return;
       }
+      const cut = eraseOverride?.laneCuts?.get(note.id);
       for (const lane of note.lanes) {
+        if (cut?.has(lane)) continue;
         const drawLane = moved ? Math.max(0, Math.min(4, lane + moveDelta.lane)) : lane;
         const cy = laneCenterY(L, drawLane);
         const sustain = sustainFor(note, lane);
@@ -470,9 +532,9 @@ export default function PianoRollEditor({
           ctx.fillStyle = tailGrad;
           drawRoundRect(ctx, headX, cy - L.tailH / 2, sustain * ppt, L.tailH, L.tailH / 2);
         }
-        drawNoteHead(headX, cy, LANE_COLORS[drawLane], selected, note.tap, note.force);
+        drawNoteHead(headX, cy, LANE_COLORS[drawLane], selected, kind, gems.get(`${note.id}:${lane}`));
+        if (selected && !moved) drawHandle(Math.max(headX + (gems.get(`${note.id}:${lane}`) ?? L.noteW) / 2, headX + sustain * ppt), cy);
       }
-      ctx.globalAlpha = 1;
     };
     // Areas being regenerated show only the notes streaming in.
     for (const note of activeDoc.notes) if (!(pendingJob && inPending(note.tick))) drawNote(note);
@@ -481,18 +543,16 @@ export default function PianoRollEditor({
     // Ghost note under the pointer: where a click would add one.
     const hover = hoverRef.current;
     if (!drag && hover?.ghost) {
-      const x = tickToX(hover.ghost.tick);
-      const cy = laneCenterY(L, hover.ghost.lane);
-      ctx.globalAlpha = 0.38;
-      drawNoteHead(x, cy, LANE_COLORS[hover.ghost.lane], false, false, false);
+      const { tick, lane } = hover.ghost;
+      const x = tickToX(tick);
+      const kind = view.newNoteKind ? view.newNoteKind(tick, lane) : "strum";
+      ctx.globalAlpha = GHOST_ALPHA;
+      if (lane === "open") drawOpenBar(x, false, kind);
+      else drawNoteHead(x, laneCenterY(L, lane), LANE_COLORS[lane], false, kind);
       ctx.globalAlpha = 1;
     }
-    // Stretch handle on the hovered note's right end.
-    if (!drag && hover?.handle) {
-      const { x, cy } = hover.handle;
-      ctx.fillStyle = dark ? "#ffffff" : "#2b2f4d";
-      drawRoundRect(ctx, x - 2, cy - L.headH / 2 + 3, 4, L.headH - 6, 2);
-    }
+    // The sustain handle on the hovered note's right end.
+    if (!drag && hover?.handle) drawHandle(hover.handle.x, hover.handle.cy);
 
     // Pending range preview.
     if (drag?.kind === "range") {
@@ -597,7 +657,7 @@ export default function PianoRollEditor({
   const theme = useAppTheme();
   useEffect(() => {
     scheduleDraw();
-  }, [stems.stemGraph, stemStyle, doc, editor.revision, editor.selectedNoteIds, editor.selectedRangeIds, playhead, snap, pxPerBeat, layout, mode, bars, sections, regions, pending, loops, activeLoop, loopMarks, theme, spNote, soloNote, scheduleDraw]);
+  }, [stems.stemGraph, stemStyle, doc, editor.revision, editor.selectedNoteIds, editor.selectedRangeIds, playhead, snap, pxPerBeat, layout, mode, bars, sections, regions, pending, loops, activeLoop, loopMarks, theme, spNote, soloNote, noteKinds, newType, scheduleDraw]);
 
   // Keep the sweep animating while a redo is in flight.
   useEffect(() => {
@@ -636,7 +696,9 @@ export default function PianoRollEditor({
   const xOfTick = (tick) => tick * pxPerTick - scrollLeftRef.current;
   const timeAtTick = (tick) => doc.tempoMap.tickToSeconds(tick);
 
-  const hitTest = (localX, localY) => {
+  // `placing`: a click may add a note, so on a grid whose step is narrower
+  // than the gem a note only counts when the pointer's grid spot is its own.
+  const hitTest = (localX, localY, placing = false) => {
     const activeDoc = docRef.current;
     const L = layoutRef.current;
     const ppt = pxPerBeatRef.current / (activeDoc.resolution || 192);
@@ -658,22 +720,42 @@ export default function PianoRollEditor({
       return null;
     }
     if (region.type !== "note") return null;
+    const gems = gemWidths(gemCacheRef, activeDoc.notes, ppt, L.noteW);
+    const step = placing ? snapTicks(activeDoc.resolution || 192, snapRef.current) : 0;
+    const pointerSpot = step ? snapTick(xToTick(localX)) : 0;
+    let tailHit = null;
+    // Open notes are picked in their own row only, like the drums' kick.
     for (const note of activeDoc.notes) {
       const headX = tickToX(note.tick);
-      const lanes = note.open ? [0, 1, 2, 3, 4] : note.lanes;
+      if (headX < localX - L.noteW - SUSTAIN_GRAB - 8 && !Object.values(note.sustainsByLane).some((len) => len > 0)) continue;
+      const lanes = note.open ? ["open"] : note.lanes;
       for (const lane of lanes) {
         const cy = laneCenterY(L, lane);
         if (Math.abs(localY - cy) > L.laneH / 2 - 2) continue;
-        const sustain = note.open ? note.sustainsByLane.open || 0 : note.sustainsByLane[lane] || 0;
+        const sustain = note.sustainsByLane[lane] || 0;
+        const gemW = gems.get(`${note.id}:${lane}`) ?? L.noteW;
+        const headRight = headX + gemW / 2;
+        // Crowded: the grid's step is within the gem's (or its handle's) reach.
+        const other = step > 0 && pointerSpot !== snapTick(note.tick);
+        const spotIsOther = other && step * ppt < gemW + 2;
+        const handleCrowded = other && step * ppt < gemW + 2 * SUSTAIN_GRAB;
         const tailEndX = (note.tick + sustain) * ppt - scrollLeftRef.current;
-        const endX = Math.max(headX + L.noteW / 2, tailEndX);
-        // The note's right end is the stretch handle, sustain or not.
-        if (localX >= endX - 3 && localX <= endX + SUSTAIN_GRAB) return { note, part: "tail", lane, endX, cy };
-        if (Math.abs(localX - headX) <= L.noteW / 2 + 2) return { note, part: "head", lane };
-        if (sustain > 0 && localX > headX && localX <= tailEndX + 4) return { note, part: "tail", lane, endX, cy };
+        const endX = Math.max(headRight, tailEndX);
+        // The head moves the note; the handle just past its right end (or
+        // the sustain's) stretches it, outside the head so it never steals
+        // a move.
+        if (Math.abs(localX - headX) <= gemW / 2 + 1) {
+          if (spotIsOther) continue;
+          return { note, part: "head", lane, endX, cy };
+        }
+        // On a fine grid a note without a sustain has no handle over the
+        // spots near it, so the spot just behind it takes a new note.
+        const grab = handleCrowded && sustain <= 0 ? 0 : SUSTAIN_GRAB;
+        // A head anywhere under the pointer beats a handle.
+        if (!tailHit && localX > headRight && localX <= endX + grab) tailHit = { note, part: "tail", lane, endX, cy };
       }
     }
-    return null;
+    return tailHit;
   };
 
   const noteIdsInBox = (drag) => {
@@ -692,11 +774,7 @@ export default function PianoRollEditor({
     for (const note of activeDoc.notes) {
       const x = tickToX(note.tick);
       if (x + L.noteW / 2 < left || x - L.noteW / 2 > right) continue;
-      if (note.open) {
-        if (bottom >= L.rulerH && top <= L.spY) ids.push(note.id);
-        continue;
-      }
-      const hitLane = note.lanes.some((lane) => {
+      const hitLane = (note.open ? ["open"] : note.lanes).some((lane) => {
         const cy = laneCenterY(L, lane);
         const headTop = cy - L.headH / 2;
         const headBottom = cy + L.headH / 2;
@@ -754,6 +832,18 @@ export default function PianoRollEditor({
       return false;
     }
     if (drag.noteIds.has(hit.note.id)) return false;
+    // A chord loses only the fret under the pointer; its last fret takes it.
+    if (!hit.note.open && hit.note.lanes.length > 1) {
+      const cut = drag.laneCuts.get(hit.note.id) || new Set();
+      if (cut.has(hit.lane)) return false;
+      cut.add(hit.lane);
+      if (cut.size < hit.note.lanes.length) {
+        drag.laneCuts.set(hit.note.id, cut);
+        drag.changed = true;
+        return true;
+      }
+      drag.laneCuts.delete(hit.note.id);
+    }
     drag.noteIds.add(hit.note.id);
     drag.sustainCuts.delete(hit.note.id);
     drag.changed = true;
@@ -776,7 +866,7 @@ export default function PianoRollEditor({
     if (changed) scheduleDraw();
   };
 
-  const newEraseDrag = (x, y) => ({ kind: "erase", noteIds: new Set(), rangeIds: new Set(), sustainCuts: new Map(), rangeCuts: new Map(), lastX: x, lastY: y, changed: false });
+  const newEraseDrag = (x, y) => ({ kind: "erase", noteIds: new Set(), laneCuts: new Map(), rangeIds: new Set(), sustainCuts: new Map(), rangeCuts: new Map(), lastX: x, lastY: y, changed: false });
 
   // Grip of a selected span under the pointer (in the bar row); dragging it
   // stretches or shrinks the span to another bar line.
@@ -831,11 +921,12 @@ export default function PianoRollEditor({
         cursor = "crosshair";
       }
     } else if (region.type === "note") {
-      const hit = hitTest(x, y);
+      const hit = hitTest(x, y, true);
       if (hit?.part === "tail") {
         next = { handle: { x: hit.endX, cy: hit.cy } };
         cursor = "ew-resize";
       } else if (hit?.note) {
+        next = { handle: { x: hit.endX, cy: hit.cy } };
         cursor = "grab";
       } else {
         const ed = editorRef.current;
@@ -952,7 +1043,7 @@ export default function PianoRollEditor({
       return;
     }
 
-    const hit = hitTest(x, y);
+    const hit = hitTest(x, y, !erasing);
 
     // Right button erases whatever the pointer sweeps over.
     if (erasing) {
@@ -988,7 +1079,7 @@ export default function PianoRollEditor({
         dragRef.current = { kind: "sustain", noteId: hit.note.id, headTick: hit.note.tick, sustain: hit.note.sustainsByLane[hit.lane] ?? hit.note.sustainsByLane.open ?? 0 };
       } else {
         const ids = alreadySelected ? editor.selectedNoteIds : [hit.note.id];
-        dragRef.current = { kind: "move", ids, startTick: tick, startLane: region.lane, deltaTick: 0, deltaLane: 0, moved: false };
+        dragRef.current = { kind: "move", ids, grabId: hit.note.id, wasSelected: alreadySelected && !e.shiftKey, startX: x, startY: y, startTick: tick, startLane: region.lane, deltaTick: 0, deltaLane: 0, moved: false };
       }
       return;
     }
@@ -1041,9 +1132,12 @@ export default function PianoRollEditor({
       return;
     }
     if (drag.kind === "move") {
+      if (!drag.moved && Math.hypot(x - drag.startX, y - drag.startY) < MOVE_MIN_DRAG) return;
       const region = regionAtY(layoutRef.current, y);
       drag.deltaTick = snapTick(tick) - snapTick(drag.startTick);
-      drag.deltaLane = region.type === "note" ? region.lane - drag.startLane : drag.deltaLane;
+      // Frets move across the fret rows; an open note stays open.
+      const across = region.type === "note" && region.lane !== "open" && drag.startLane !== "open";
+      drag.deltaLane = across ? region.lane - drag.startLane : drag.deltaLane;
       drag.moved = true;
       scheduleDraw();
       return;
@@ -1102,6 +1196,13 @@ export default function PianoRollEditor({
       }
     } else if (drag.kind === "move" && drag.moved && (drag.deltaTick || drag.deltaLane)) {
       applyEditorChange({ type: "moveNotes", ids: drag.ids, deltaTick: drag.deltaTick, deltaLane: drag.deltaLane });
+    } else if (drag.kind === "move") {
+      // A click on one note of a picked group picks that note alone; a click
+      // on the only picked note unpicks it.
+      if (drag.wasSelected) {
+        const many = editorRef.current.selectedNoteIds.length > 1;
+        applyEditorChange({ type: "select", noteIds: many ? [drag.grabId] : [] });
+      }
     } else if (drag.kind === "sustain") {
       applyEditorChange({ type: "setSustain", id: drag.noteId, sustain: drag.sustain });
     } else if (drag.kind === "emptyPress") {
@@ -1109,13 +1210,14 @@ export default function PianoRollEditor({
       if (ed.selectedNoteIds.length || ed.selectedRangeIds.length || regions.length) {
         onClearSelection?.();
       } else {
-        applyEditorChange({ type: "addNote", tick: drag.tick, lane: drag.lane, sustain: 0 });
+        applyEditorChange({ type: "addNote", tick: drag.tick, lane: drag.lane, sustain: 0, kind: viewRef.current.newType });
       }
     } else if (drag.kind === "erase") {
       if (drag.changed) {
         applyEditorChange({
           type: "eraseGesture",
           ids: [...drag.noteIds],
+          laneCuts: [...drag.laneCuts].map(([id, lanes]) => ({ id, lanes: [...lanes] })),
           rangeIds: [...drag.rangeIds],
           sustainCuts: [...drag.sustainCuts].map(([id, sustain]) => ({ id, sustain })),
           rangeCuts: [...drag.rangeCuts].map(([id, endTick]) => ({ id, endTick })),
@@ -1155,6 +1257,9 @@ export default function PianoRollEditor({
             <span />
           </div>
         ))}
+        <div className="pr-lane-label is-bar" style={{ height: layout.laneH, "--lane": OPEN_COLOR }} title={t("Open notes")}>
+          <span />
+        </div>
         <div className={"pr-strip-label" + (spNote ? " is-dim" : "")} style={{ height: SP_H, color: SP_COLOR }}>SP</div>
         <div className={"pr-strip-label" + (soloNote ? " is-dim" : "")} style={{ height: SOLO_H, color: SOLO_COLOR }}>SOLO</div>
       </div>

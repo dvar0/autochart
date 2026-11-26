@@ -283,6 +283,32 @@ export function snapTicks(resolution, snap) {
   return Math.max(1, Math.round((resolution * 4) / denominator));
 }
 
+// Whether a grid ("1/64"...) falls on whole ticks at this resolution ("off"
+// always does).
+export function snapFits(resolution, snap) {
+  if (!snap || snap === "off") return true;
+  const denominator = Number(String(snap).split("/")[1]) || 0;
+  return denominator > 0 && Number.isInteger((resolution * 4) / denominator);
+}
+
+// The grid to use for `snap` at this resolution: itself when it fits, else
+// the nearest coarser one that does (options run from coarse to fine).
+export function fitSnap(resolution, snap, options) {
+  if (snapFits(resolution, snap)) return snap;
+  const at = options.indexOf(snap);
+  for (let i = at - 1; i >= 0; i -= 1) if (options[i] !== "off" && snapFits(resolution, options[i])) return options[i];
+  return "off";
+}
+
+// How far Duplicate puts a copy of a selection that spans `span` ticks (first
+// note to last): past the selection by one grid step, on the grid. With the
+// grid off the step is a 1/32 note.
+export function duplicateOffset(span, step, resolution) {
+  const unit = step || Math.max(1, Math.round(resolution / 8));
+  const total = Math.max(0, span) + unit;
+  return step ? Math.ceil(total / step) * step : total;
+}
+
 export function quantizeTick(tick, resolution, snap) {
   const step = snapTicks(resolution, snap);
   if (!step) return Math.max(0, Math.round(tick));

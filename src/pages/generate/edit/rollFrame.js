@@ -268,14 +268,14 @@ export function sizeRollCanvas(canvas, viewW, totalH, scrollLeft) {
 }
 
 // The panel and its five rows (L: totalH, editorH, rulerH).
-export function paintBackdrop(ctx, c, viewW, L, rowH) {
+export function paintBackdrop(ctx, c, viewW, L, rowH, rows = 5) {
   ctx.clearRect(0, 0, viewW, L.totalH);
   const bgGrad = ctx.createLinearGradient(0, 0, 0, L.editorH);
   bgGrad.addColorStop(0, c.dark ? "#252d40" : c.surface);
   bgGrad.addColorStop(1, c.surface2);
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, viewW, L.editorH);
-  for (let row = 0; row < 5; row += 1) {
+  for (let row = 0; row < rows; row += 1) {
     const y = L.rulerH + row * rowH;
     ctx.fillStyle = row % 2 === 0
       ? (c.dark ? "rgba(255,255,255,0.018)" : "rgba(255,255,255,0.22)")
@@ -304,9 +304,24 @@ function gridLines(ctx, toX, startTick, endTick, ppt, step, color, rulerH, edito
   ctx.stroke();
 }
 
-// Snap subdivisions, beats and bars down through the rows.
+// The finest line spacing, in ticks, that is the grid's step or a whole
+// multiple of it which divides the beat evenly, and still lands at least
+// MIN_LINE_PX apart. 0 when even a beat is too close.
+const MIN_LINE_PX = 5;
+export function visibleGridStep(snapStep, resolution, ppt) {
+  if (!snapStep || snapStep >= resolution) return 0;
+  const per = resolution / snapStep;
+  if (!Number.isInteger(per)) return snapStep * ppt >= MIN_LINE_PX ? snapStep : 0;
+  for (let m = 1; m < per; m += 1) {
+    if (per % m !== 0) continue;
+    if (snapStep * m * ppt >= MIN_LINE_PX) return snapStep * m;
+  }
+  return 0;
+}
+
 export function paintGrid(ctx, c, toX, startTick, endTick, ppt, resolution, snapStep, bars, rulerH, editorH) {
-  if (snapStep && snapStep < resolution) gridLines(ctx, toX, startTick, endTick, ppt, snapStep, c.dark ? "rgba(255,255,255,0.035)" : "rgba(74,69,133,0.035)", rulerH, editorH);
+  const lineStep = visibleGridStep(snapStep, resolution, ppt);
+  if (lineStep) gridLines(ctx, toX, startTick, endTick, ppt, lineStep, c.dark ? "rgba(255,255,255,0.035)" : "rgba(74,69,133,0.035)", rulerH, editorH);
   gridLines(ctx, toX, startTick, endTick, ppt, resolution, c.dark ? "rgba(255,255,255,0.075)" : "rgba(74,69,133,0.065)", rulerH, editorH);
   ctx.strokeStyle = alpha(c.purple, c.dark ? 0.42 : 0.28);
   ctx.lineWidth = 1.5;
@@ -318,6 +333,21 @@ export function paintGrid(ctx, c, toX, startTick, endTick, ppt, resolution, snap
     ctx.lineTo(x, editorH);
   }
   ctx.stroke();
+}
+
+// How wide each gem in a row is drawn: `full`, narrowed to the room to its
+// nearest neighbor (less a 1.5 px gap, at least 5 px) so a fast run reads as
+// separate notes. `ticks` is the row's note ticks, sorted; returns widths in
+// the same order.
+export function rowGemWidths(ticks, ppt, full) {
+  const out = new Array(ticks.length);
+  for (let i = 0; i < ticks.length; i += 1) {
+    const before = i > 0 ? (ticks[i] - ticks[i - 1]) * ppt : Infinity;
+    const after = i < ticks.length - 1 ? (ticks[i + 1] - ticks[i]) * ppt : Infinity;
+    const room = Math.min(before, after);
+    out[i] = room >= full + 1.5 ? full : Math.max(Math.min(5, full), Math.min(full, room - 1.5));
+  }
+  return out;
 }
 
 // The dashed box a drag over empty space draws.
