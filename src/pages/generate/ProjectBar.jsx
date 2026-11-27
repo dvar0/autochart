@@ -4,6 +4,7 @@ import { I } from "../../icons.jsx";
 import ProgressRing from "../../components/ProgressRing.jsx";
 import RichText from "../../components/RichText.jsx";
 import useCoverArt from "../../hooks/useCoverArt.js";
+import useDismiss from "../../hooks/useDismiss.js";
 import { coverArtSeed } from "../../lib/coverArt/render.js";
 import { runProgressPercent } from "./GenerationProgress.jsx";
 import { PartIcon, PartSlotDots, partSlotTitle } from "./parts.jsx";
@@ -41,21 +42,7 @@ function usePopover() {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef(null);
 
-  useEffect(() => {
-    if (!open) return undefined;
-    const onPointerDown = (e) => {
-      if (!wrapRef.current?.contains(e.target)) setOpen(false);
-    };
-    const onKeyDown = (e) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open]);
+  useDismiss(open, wrapRef, () => setOpen(false));
   return { open, setOpen, wrapRef };
 }
 

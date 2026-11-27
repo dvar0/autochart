@@ -8,6 +8,7 @@ import { stemLookWavePending, onStemLookWavePending } from "../pages/generate/st
 import StemIcon from "./StemIcon.jsx";
 import { drawStemStylePreview } from "./stemStylePreview.js";
 import { I } from "../icons.jsx";
+import useDismiss from "../hooks/useDismiss.js";
 import { webglHighwaySupported } from "./HighwayRendererGL.js";
 import { playBindings, usePlayBindings } from "./playBindings.js";
 import { readStored, writeStored } from "../services/appSettings.js";
@@ -175,6 +176,8 @@ export default function HighwaySettingsMenu({ open: openProp, onOpenChange, acti
     if (next && STYLED_STEMS.some((row) => row.id === activeStem)) setStem(activeStem);
     setOpenState(next);
   };
+  const menuRef = useRef(null);
+  useDismiss(open, menuRef, () => setOpenState(false));
   const { tilt, lyrics, kickDip } = useHighwaySettings();
   const classic = highwayClassic();
   const canSwitch = webglHighwaySupported();
@@ -182,7 +185,7 @@ export default function HighwaySettingsMenu({ open: openProp, onOpenChange, acti
   const currentStyle = stemStyles[picked.id];
   const wavePending = useStemWavePending(picked.id);
   return (
-    <div className="highway-menu">
+    <div className="highway-menu" ref={menuRef}>
       <button type="button" className="transport-btn ghost highway-toggle" onClick={() => setOpen(!open)} title={t("Adjust visual highway settings")} aria-expanded={open}>
         {t("Highway")}
       </button>

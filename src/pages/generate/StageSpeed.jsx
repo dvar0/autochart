@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
+import useDismiss from "../../hooks/useDismiss.js";
 import { I } from "../../icons.jsx";
 import { t } from "../../i18n/index.js";
 
@@ -24,17 +25,7 @@ export function useStageSpeed() {
 export default function StageSpeed({ speed, onChange }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef(null);
-  useEffect(() => {
-    if (!open) return undefined;
-    const away = (event) => { if (!rootRef.current?.contains(event.target)) setOpen(false); };
-    const key = (event) => { if (event.key === "Escape") setOpen(false); };
-    document.addEventListener("pointerdown", away);
-    document.addEventListener("keydown", key);
-    return () => {
-      document.removeEventListener("pointerdown", away);
-      document.removeEventListener("keydown", key);
-    };
-  }, [open]);
+  useDismiss(open, rootRef, () => setOpen(false));
   const slow = speed !== 1;
   return (
     <div className={"stage-speed" + (open ? " is-open" : "") + (slow ? " is-slow" : "")} ref={rootRef} role="group" aria-label={t("Speed")}>
