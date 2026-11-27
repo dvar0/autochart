@@ -70,10 +70,12 @@ import {
   cancelGeneration,
   canInpaint,
   generateChart,
+  holdProjectTurn,
   inpaintChart,
   listGenerators,
   prepareDemucs,
   queueSongRunning,
+  releaseProjectTurn,
   requiresPathBackedAudio,
   readEngineCacheFile,
   saveChartToCloneHeroLibrary,
@@ -95,7 +97,8 @@ import {
 } from "../../services/songLibrary.js";
 import { DEFAULT_DEMUCS_ID, newSongId } from "../../services/songSchema.js";
 import { registerPendingSave } from "../../services/pendingSaves.js";
-import { queueJobFor, queueJobIdFor, queueRunByJob, stopQueue, subscribeQueue } from "../../services/generationQueue.js";
+import { withLyrics } from "../../services/runInput.js";
+import { queueJobFor, queueJobIdFor, queueRunByJob, stopQueue, subscribeQueue, subscribeQueueRecords } from "../../services/generationQueue.js";
 import {
   generatorDifficultyIds,
   generatorStemSetId,
@@ -674,7 +677,11 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const [engineError, setEngineError] = useState(cachedGeneratorState.engineError);
   const [busyAction, setBusyAction] = useState("");
   const generationInFlightRef = useRef(false);
-  const cpuRetryRef = useRef(null);
+  // A GPU failure's CPU retry, kept with its part: later queued runs don't
+  // take the offer away, and the queue never stops for it. One offer per
+  // part; a new failure of the same part replaces it.
+  const [cpuRetries, setCpuRetries] = useState([]);
+  const takenRetriesRef = useRef(new WeakSet());
   const [statusMsg, setStatusMsg] = useState("");
   // Bumped on each successful library save so the deck button can flash a
   // confirmation. A timestamp (not a bool) lets repeat saves re-trigger it.
@@ -683,6 +690,19 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   // missing library folder, then resumes the save.
   const libraryFolderGate = useLibraryFolderGate();
   const [genRun, setGenRun] = useState(null);
+  const [startingPart, setStartingPart] = useState("");
+  // Parts queued behind the run on screen: "Add to queue" while another part
+  // generates, and they run back to back in the order they were added, one
+  // waiting run per part. Each entry carries the settings (and, for vocals,
+  // the lyrics) as they stood when it was queued; things earlier runs produce
+  // (stems, the song record, the part's slots) are resolved when the run
+  // starts. Memory only: closing the app clears it.
+  const [partQueue, setPartQueue] = useState([]);
+  // Each part's final slots as shown, for a queued run to read when its turn
+  // comes (parts.jsx keeps this current).
+  const partSlotsRef = useRef({});
+  // This project instance's key for the engine-turn hold.
+  const turnKeyRef = useRef(`parts:${Math.random().toString(36).slice(2)}`);
   // Switching a slow run to Fretformer 2 Lite: { phase: "stopping" |
   // "downloading" | "starting" | "failed", percent, error }.
   const [liteSwitch, setLiteSwitch] = useState(null);
@@ -885,11 +905,12 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
 
   // A take the queue finishes for this open project joins its takes and final
   // chart without touching what's on screen, unless the run was being watched.
+  // The other parts come back as the queue saved them (their takes, slots and
+  // lyrics), so a later save here doesn't drop what the queue added.
   useEffect(() => {
     if (!songId) return undefined;
-    return subscribeGenerationEvents(async (event) => {
-      if (event?.type !== "project_saved" || event.projectId !== songId || !queueSongRunning()) return;
-      const watched = watchedJobRef.current === event.jobId;
+    const reload = async (jobId = "") => {
+      const watched = Boolean(jobId) && watchedJobRef.current === jobId;
       try {
         const record = await getSongRecord(songId);
         if (!record) return;
@@ -897,6 +918,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         setLocalVersions((current) => [...current, ...versions.filter((version) => !current.some((item) => item.id === version.id))]);
         setFinalSlots(finalSlotsFromRecord(record, versions));
         setSourceArtifacts(normalizeSourceArtifactsState(record.sourceArtifacts));
+        setSongParts(record.parts || {});
         const newest = versions.filter((version) => version.source === "generated").at(-1);
         if (newest && watched) {
           if (!previewPlayingRef.current && previewModeRef.current !== "compare") setSingleVersion(newest.id);
@@ -905,7 +927,17 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       } catch (error) {
         console.warn("[generation] Could not add the queue's take:", error);
       }
+    };
+    const offEvents = subscribeGenerationEvents((event) => {
+      if (event?.type === "project_saved" && event.projectId === songId && queueSongRunning()) reload(event.jobId);
     });
+    const offRecords = subscribeQueueRecords((id) => {
+      if (id === songId) reload();
+    });
+    return () => {
+      offEvents();
+      offRecords();
+    };
   }, [songId]);
 
   // While the queue charts this project, the page shows that run as its own:
@@ -915,6 +947,10 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   useEffect(() => {
     if (watchedJobId) {
       if (genRun?.jobId === watchedJobId) return;
+      // The song's own runs (a project run or a queued part) keep the stage
+      // until they're done; a Library queue run for this song waits for them.
+      const ownRun = genRun && !genRun.watching && !genRun.finishedAt;
+      if (ownRun || partQueue.length || generationInFlightRef.current) return;
       if (busyAction && !watchedJobRef.current) return;
       const job = queueJobFor(songId);
       if (!job) return;
@@ -922,6 +958,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       setGenRun(job.events.reduce(runAfterEvent, {
         songId,
         jobId: job.jobId,
+        part: job.part || "guitar",
         watching: true,
         startedAt: job.startedAt,
         finishedAt: 0,
@@ -966,7 +1003,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
           error: ended?.status === "failed" ? ended.error : "",
         }
       : run));
-  }, [watchedJobId, songId, genRun?.jobId, busyAction]);
+  }, [watchedJobId, songId, genRun?.jobId, busyAction, partQueue]);
 
   // Drop a stale progress report when the user moves to a different song.
   // The run's songId is updated when a fresh generation saves a new record,
@@ -1206,6 +1243,8 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     const transaction = songId ? beginExclusiveMediaTransaction(mediaTransactionRef) : null;
     if (songId && !transaction) return;
     const request = beginMediaRequest(mediaRequestRef);
+    // New media invalidates what queued runs would have made.
+    setPartQueue([]);
     setStatusMsg(t("Reading media metadata…"));
     if (saveNow) setBusyAction("replacing-source");
     try {
@@ -1319,14 +1358,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     }
   }, [songId, onSaved]);
 
-  // A vocals model that reads lyrics gets the picked words and their language
-  // with the run's settings (a CPU retry reuses them).
-  const withLyrics = (settings, runGenerator, lyrics) => {
-    if (!runGenerator?.capabilities?.lyrics || !lyrics) return settings;
-    const resolved = { ...settings.generation.resolved, lyrics: lyrics.text || "", lyricsLanguage: lyrics.language || "" };
-    return { ...settings, generation: { ...settings.generation, resolved } };
-  };
-
   const buildRunSettings = (activeId = null, runGenerator = null) => {
     const selectedRunGenerator = runGenerator || effectiveGenerator(generators, generatorId, generatorPreferences);
     // A part's model with one difficulty (vocals) makes that one, whatever
@@ -1377,23 +1408,24 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     ...localVersions.filter((version) => version.source === "generated").map(sourceTransformFromVersion),
   ];
   const demucsArtifacts = demucsArtifactsFromSource(normalizedSourceArtifacts, knownSourceTransforms);
-  const compatibleDemucsArtifacts = demucsArtifacts.filter(
-    (artifact) => sourceVariantKeyFromArtifact(artifact) === currentSourceTransform.key
-  );
-  const defaultCurrentDemucsId = defaultDemucsIdForSourceVariant(currentSourceTransform.key);
-  const preferredDemucsId =
-    normalizedSourceArtifacts.demucs.activeBySourceVariant?.[currentSourceTransform.key] ||
-    (currentSourceTransform.key === "lead-in:0" ? normalizedSourceArtifacts.demucs.activeId : "") ||
-    defaultCurrentDemucsId;
+  // The picked separation for a lead-in: the active one for that lead-in that
+  // holds the model's stems, else the default to fill by the next run. A
+  // queued run looks its snapshot's lead-in up here, so it keeps the
+  // separation its recipe was added with.
+  const preferredDemucsIdFor = (key) =>
+    normalizedSourceArtifacts.demucs.activeBySourceVariant?.[key]
+    || (key === "lead-in:0" ? normalizedSourceArtifacts.demucs.activeId : "")
+    || defaultDemucsIdForSourceVariant(key);
+  const demucsArtifactForKey = (key, stemSetId) => separationForLeadIn(
+    demucsArtifacts.filter((artifact) => sourceVariantKeyFromArtifact(artifact) === key),
+    [preferredDemucsIdFor(key), defaultDemucsIdForSourceVariant(key)],
+    stemSetId
+  ) || defaultDemucsArtifact(null, sourceTransformFromKey(key));
   // New charts use this lead-in's separation. Separating again gives the same
   // stems, so one per lead-in is enough; of older duplicates, the picked one
   // wins unless only another holds the selected model's stems.
   const chartStemSetId = generatorStemSetId(effectiveGenerator(generators, generatorId, generatorPreferences));
-  const activeDemucsArtifact = separationForLeadIn(
-    compatibleDemucsArtifacts,
-    [preferredDemucsId, defaultCurrentDemucsId],
-    chartStemSetId
-  ) || defaultDemucsArtifact(null, currentSourceTransform);
+  const activeDemucsArtifact = demucsArtifactForKey(currentSourceTransform.key, chartStemSetId);
   const activeDemucsId = activeDemucsArtifact.id;
   // The other parts' models (drums, bass) and their separation for this lead-in.
   const partGenerators = {
@@ -1407,11 +1439,10 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     setPartPicks((current) => ({ ...current, [part]: id }));
     try { localStorage.setItem(partPickKey(part), id); } catch { /* the pick just isn't remembered */ }
   };
-  const partDemucsArtifactFor = (part) => separationForLeadIn(
-    compatibleDemucsArtifacts,
-    [preferredDemucsId, defaultCurrentDemucsId],
+  const partDemucsArtifactFor = (part) => demucsArtifactForKey(
+    currentSourceTransform.key,
     generatorStemSetId(partGenerators[part])
-  ) || defaultDemucsArtifact(null, currentSourceTransform);
+  );
 
   const versionOptions = localVersions.length
     ? localVersions
@@ -1840,35 +1871,53 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   // part; partSlots are the part's slots as shown, saved first when the song
   // has none yet, so a new take doesn't push an imported one out.
   // lyrics: { text, language } for a vocals model that reads them.
+  // Returns false only when another run is already in flight and this one was
+  // refused. Every other outcome — started, failed, stopped — took the run,
+  // so a queued entry can come off the list once this resolves.
   const handleGenerate = async ({ hardwareMode, settingsSnapshot, sourceSnapshot, part = "guitar", partSlots = null, lyrics = null } = {}) => {
-    if (generationInFlightRef.current) return;
+    if (generationInFlightRef.current) return false;
     const partRun = Boolean(PART_BY_ID[part].ownTakes);
     const runPartGenerator = partRun ? partGenerators[part] : null;
-    const runGenerator = partRun ? runPartGenerator : selectedGenerator;
-    const runGeneratorLabel = partRun ? runPartGenerator?.label || part : selectedGeneratorLabel;
-    if (partRun && !runPartGenerator) {
+    // A queued run keeps the model it was added with, even if the part's menu
+    // changed while it waited.
+    const snapshotGenerator = settingsSnapshot
+      ? generators.find((item) => item.id === settingsSnapshot.generation?.generatorId) || null
+      : null;
+    const runGenerator = snapshotGenerator || (partRun ? runPartGenerator : selectedGenerator);
+    const runGeneratorLabel = snapshotGenerator
+      ? snapshotGenerator.label || part
+      : partRun ? runPartGenerator?.label || part : selectedGeneratorLabel;
+    if (partRun && !runGenerator) {
       setStatusMsg(t(PART_BY_ID[part].noModelInstalled));
-      return;
+      return true;
     }
     const runAudioFile = pendingAudioFile || importedSong?.audioFile || null;
     if (!runAudioFile) {
       setStatusMsg(t("Choose a media file before generating a chart."));
-      return;
+      return true;
     }
     const generatorSetup = runGenerator?.setup;
     if (generatorSetup && !generatorSetup.ready) {
       setStatusMsg(generatorSetup.message || t("Chart generation needs setup before this model can run."));
-      return;
+      return true;
     }
-    const runDemucsArtifact = partRun ? partDemucsArtifactFor(part) : activeDemucsArtifact;
+    // A snapshot keeps the recipe it was added with, vocals lyrics included;
+    // without one, the console as it stands. Its lead-in picks the
+    // separation, not whatever the console shows now.
+    let runSettings = settingsSnapshot || withLyrics(buildRunSettings(null, runPartGenerator), runPartGenerator, lyrics);
+    const runDemucsArtifact = settingsSnapshot
+      ? demucsArtifactForKey(runSettings.sourceTransform?.key || currentSourceTransform.key, generatorStemSetId(runGenerator))
+      : partRun ? partDemucsArtifactFor(part) : activeDemucsArtifact;
     if ((runDemucsArtifact?.engineId || runDemucsArtifact?.id) !== DEFAULT_DEMUCS_ID && !runDemucsArtifact?.cache?.workspace) {
       setDeckTab("demucs");
       setStatusMsg(t("Separate the song again, or pick another separation, before generating a chart."));
-      return;
+      return true;
     }
     generationInFlightRef.current = true;
-    cpuRetryRef.current = null;
+    setCpuRetries((current) => current.filter((item) => item.part !== part));
     setGenRun(null);
+    // Until the run has its genRun, this says which part is starting.
+    setStartingPart(partRun ? part : "guitar");
     setBusyAction("generating");
     // Surface the live board only when it doesn't interrupt anything: never
     // yank the stage away from an open compare view or a take that's audibly
@@ -1876,14 +1925,12 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     // and focuses the board on click.
     setLiveStageFocused(previewMode !== "compare" && !previewPlayingRef.current);
     setStatusMsg("");
-    let runSettings;
     let retrySource;
     try {
-      runSettings = settingsSnapshot || withLyrics(buildRunSettings(null, runPartGenerator), runPartGenerator, lyrics);
       const runUsesSourceChartSync = runSettings.generation.resolved.timingDetector === SOURCE_CHART_TIMING_DETECTOR_ID;
       if (runUsesSourceChartSync && !sourceChartPayload?.text) {
         setStatusMsg(t("Imported chart sync needs the song's notes.chart."));
-        return;
+        return true;
       }
       const runSeed = runSettings.generation.resolved.seed;
       const runTimingDetector = runSettings.generation.controls.timingDetector;
@@ -2170,10 +2217,26 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       // the console stops saying it will.
       if (generatorSetup?.downloaded === false) refreshGenerators().catch(() => {});
     } catch (err) {
-      // Retain this render's song, media, metadata, and options, even if the
-      // controls change before retry. The retry receives a fresh job ID.
+      // Retain this run's song, media, metadata, and options, even if the
+      // controls change before retry. The retry receives a fresh job ID, and
+      // the offer stays with its part while the queue carries on.
       if (runSettings && retrySource && hardwareMode !== "cpu" && err?.code !== "storage_full") {
-        cpuRetryRef.current = () => handleGenerate({ hardwareMode: "cpu", settingsSnapshot: runSettings, sourceSnapshot: retrySource, part, partSlots });
+        setCpuRetries((current) => [
+          ...current.filter((item) => item.part !== part),
+          {
+            part,
+            songId: retrySource.songId,
+            args: { hardwareMode: "cpu", settingsSnapshot: runSettings, sourceSnapshot: retrySource, part, partSlots },
+            run: {
+              finishedAt: 1,
+              ok: false,
+              canceled: false,
+              hardwareMode: hardwareMode === "cpu" ? "cpu" : genRunRef.current?.hardwareMode || "auto",
+              runtimeFallback: genRunRef.current?.runtimeFallback || null,
+              error: err?.message || "",
+            },
+          },
+        ]);
       }
       setStatusMsg(err.message || t("Generation failed"));
       setGenRun((run) =>
@@ -2427,6 +2490,8 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const switchToLite = async () => {
     if (liteSwitch && liteSwitch.phase !== "failed") return;
     countUsage("lite_switched");
+    // The rerun is the guitar run, so a queued guitar entry would be stale.
+    setPartQueue((current) => current.filter((item) => item.part !== "guitar"));
     const jobId = genRun && !genRun.finishedAt ? genRun.jobId : "";
     setLiteSwitch({ phase: "stopping" });
     try {
@@ -2463,6 +2528,73 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     setLiteSwitch(null);
     void handleGenerate();
   });
+
+  // ----- the parts queue -----
+
+  // The part the active run charts: "guitar" for a guitar run or a Library
+  // queue job, or the part a part run saves into. "" when nothing generates.
+  const runningPart = busyAction === "generating" ? (genRun?.part || startingPart || "guitar") : "";
+  // A part's console locks while its own run is on. Every other part stays
+  // editable, and the non-generation jobs (separating, saving, exporting)
+  // keep locking the whole song.
+  const partLocked = (part) => Boolean(busyAction)
+    && (busyAction !== "generating" || runningPart === part);
+
+  // Puts a part in the queue with its settings as they stand — the run keeps
+  // this recipe whatever the console shows when its turn comes. A vocals
+  // model that reads lyrics carries them too. One waiting run per part.
+  const queuePartRun = (part, lyrics = null) => {
+    if (partQueue.some((item) => item.part === part) || runningPart === part) return;
+    const settings = part === "guitar"
+      ? buildRunSettings()
+      : withLyrics(buildRunSettings(null, partGenerators[part]), partGenerators[part], lyrics);
+    setPartQueue((current) => current.some((item) => item.part === part)
+      ? current
+      : [...current, { id: crypto.randomUUID(), part, settings, addedAt: Date.now() }]);
+  };
+
+  const removeFromPartQueue = (part) => {
+    setPartQueue((current) => current.filter((item) => item.part !== part));
+  };
+
+  // The part's place in the queue, 1-based, or 0 when it isn't waiting.
+  const partQueuePlace = (part) => {
+    const place = partQueue.findIndex((item) => item.part === part);
+    return place < 0 ? 0 : place + 1;
+  };
+
+  // While parts wait, or one of this song's runs is in flight, the song
+  // holds the engine turn between its runs, so the Library's queue can't
+  // slip a song in while the project count is briefly at zero. The hold
+  // lets go once the queue is empty and nothing of the song's is running,
+  // and with the project.
+  useEffect(() => {
+    if (partQueue.length || generationInFlightRef.current) holdProjectTurn(turnKeyRef.current);
+    else releaseProjectTurn(turnKeyRef.current);
+  }, [partQueue, busyAction]);
+  useEffect(() => () => releaseProjectTurn(turnKeyRef.current), []);
+
+  // The next queued run starts here, from an effect, so it launches with the
+  // current render's handleGenerate: stems an earlier run separated, the song
+  // record a first run created, and the part's slots are read as they stand
+  // now, not as they were when the run was queued. The head comes off the
+  // list as it's taken, so a run that can't start (its model went away, its
+  // lead-in needs separating) drops and the rest carry on; the failure shows
+  // in the status line as it does today.
+  useEffect(() => {
+    if (!partQueue.length || busyAction || (liteSwitch && liteSwitch.phase !== "failed")) return;
+    if (generationInFlightRef.current) return;
+    const head = partQueue[0];
+    setPartQueue((current) => current.filter((item) => item.id !== head.id));
+    void handleGenerate({
+      part: head.part,
+      settingsSnapshot: head.settings,
+      hardwareMode: head.hardwareMode,
+      sourceSnapshot: head.sourceSnapshot || null,
+      partSlots: PART_BY_ID[head.part].ownTakes ? partSlotsRef.current?.[head.part] || null : null,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [partQueue, busyAction, liteSwitch]);
 
   // "Use settings": load a generated take's whole recipe back into the console
   // (model, difficulty, sampling, knobs, structure, timing, lead-in, separation)
@@ -3190,10 +3322,42 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     setLiveStageFocused,
     reportPreviewPlaying,
     handleGenerate,
-    canRetryUsingCpu: !busy && genRun?.songId === (songId || pendingSeedSongIdRef.current) && Boolean(cpuRetryRef.current) && canRetryUsingCpu(genRun),
-    handleRetryUsingCpu: () => {
-      if (!busy && canRetryUsingCpu(genRun)) cpuRetryRef.current?.();
+    // A part's CPU-retry offer: it stays with its part while the queue runs,
+    // and clicking it when the engine is busy queues the retry instead.
+    canRetryUsingCpu: (part) => {
+      const entry = cpuRetries.find((item) => item.part === part && item.songId === (songId || pendingSeedSongIdRef.current));
+      return Boolean(entry) && canRetryUsingCpu(entry.run);
     },
+    handleRetryUsingCpu: (part) => {
+      const entry = cpuRetries.find((item) => item.part === part && item.songId === (songId || pendingSeedSongIdRef.current));
+      // Each offer is taken once: a second click before the page catches up
+      // would queue the same retry again.
+      if (!entry || takenRetriesRef.current.has(entry)) return;
+      takenRetriesRef.current.add(entry);
+      setCpuRetries((current) => current.filter((item) => item !== entry));
+      if (busyAction || generationInFlightRef.current) {
+        setPartQueue((current) => current.some((item) => item.part === part)
+          ? current
+          : [...current, {
+              id: crypto.randomUUID(),
+              part,
+              settings: entry.args.settingsSnapshot,
+              hardwareMode: "cpu",
+              sourceSnapshot: entry.args.sourceSnapshot,
+              addedAt: Date.now(),
+            }]);
+        return;
+      }
+      void handleGenerate(entry.args);
+    },
+    // the parts queue
+    runningPart,
+    partsQueued: partQueue.length > 0,
+    partQueuePlace,
+    queuePartRun,
+    removeFromPartQueue,
+    partLocked,
+    partSlotsRef,
     handleStopGenerate,
     liteOffer,
     liteSwitch,

@@ -97,7 +97,6 @@ function Row({ label, hint, info, children, disabled }) {
 // closes it.
 export default function MoreSettings({ project }) {
   const {
-    busy,
     generationControls: c,
     setGenerationControls,
     updateGenerationControl,
@@ -111,6 +110,9 @@ export default function MoreSettings({ project }) {
     stemPart,
   } = project;
   const onPart = Boolean(stemPart && stemPart !== "guitar");
+  // These settings lock while the shown part's own run is on; other parts
+  // stay editable. Separating and the other jobs lock the whole song.
+  const lock = Boolean(project.partLocked?.(stemPart || "guitar"));
   const panelRef = useRef(null);
 
   const close = () => setAdvancedSettingsOpen(false);
@@ -163,7 +165,7 @@ export default function MoreSettings({ project }) {
     <section ref={panelRef} className="more-settings" role="dialog" aria-label={t("More settings")}>
       <header className="ms-head">
         <h2>{t("More settings")}</h2>
-        <button type="button" className="ms-reset" onClick={resetAll} disabled={busy || !changed.length}>
+        <button type="button" className="ms-reset" onClick={resetAll} disabled={lock || !changed.length}>
           {t("Reset")}
         </button>
         <button type="button" className="ms-close" onClick={close} aria-label={t("Close more settings")} title={t("Close (Esc)")}>
@@ -178,7 +180,7 @@ export default function MoreSettings({ project }) {
             <select
               value={c.timingDetector}
               onChange={(e) => updateGenerationControl("timingDetector", e.target.value)}
-              disabled={busy || timingOptions.length < 2}
+              disabled={lock || timingOptions.length < 2}
             >
               {timingOptions.map((option) => (
                 <option key={option.id} value={option.id}>{t(option.name)}</option>
@@ -203,7 +205,7 @@ export default function MoreSettings({ project }) {
                   className={beatFinder === finder.id ? "active" : ""}
                   aria-checked={beatFinder === finder.id}
                   onClick={() => updateGenerationControl("beatFinder", finder.id)}
-                  disabled={busy || !hasMd || usesSourceChartSync}
+                  disabled={lock || !hasMd || usesSourceChartSync}
                 >
                   {t(finder.name)}
                 </button>
@@ -218,7 +220,7 @@ export default function MoreSettings({ project }) {
             <Toggle
               on={smoothingOn && !usesSourceChartSync}
               onClick={() => updateGenerationControl("timingSmoothing", !smoothingOn)}
-              disabled={busy || usesSourceChartSync}
+              disabled={lock || usesSourceChartSync}
             />
           </Row>
         </div>
@@ -234,7 +236,7 @@ export default function MoreSettings({ project }) {
               <Toggle
                 on={marksSolos && c.solos !== false}
                 onClick={() => updateGenerationControl("solos", c.solos === false)}
-                disabled={busy || !marksSolos}
+                disabled={lock || !marksSolos}
               />
             </Row>
             <Row
@@ -246,7 +248,7 @@ export default function MoreSettings({ project }) {
               <Toggle
                 on={marksSolos && c.solos !== false && Boolean(c.forceSolo)}
                 onClick={() => updateGenerationControl("forceSolo", !c.forceSolo)}
-                disabled={busy || !marksSolos || c.solos === false}
+                disabled={lock || !marksSolos || c.solos === false}
               />
             </Row>
           </div>
@@ -258,7 +260,7 @@ export default function MoreSettings({ project }) {
             <input
               inputMode="decimal"
               value={c.temperature}
-              disabled={busy}
+              disabled={lock}
               onChange={(e) => updateAdvancedNumberControl("temperature", e.target.value)}
               aria-label={t("Temperature")}
             />
@@ -267,7 +269,7 @@ export default function MoreSettings({ project }) {
             <input
               inputMode="decimal"
               value={c.topP}
-              disabled={busy}
+              disabled={lock}
               onChange={(e) => updateAdvancedNumberControl("topP", e.target.value)}
               aria-label="Top-p"
             />
@@ -281,7 +283,7 @@ export default function MoreSettings({ project }) {
               <input
                 inputMode="decimal"
                 value={c.guidanceScale}
-                disabled={busy || !knobsSet}
+                disabled={lock || !knobsSet}
                 onChange={(e) => updateAdvancedNumberControl("guidanceScale", e.target.value)}
                 aria-label={t("Style strength")}
               />

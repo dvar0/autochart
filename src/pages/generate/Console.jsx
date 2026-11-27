@@ -145,7 +145,6 @@ export default function Console({ project, parts = null }) {
   const noPartModel = onPart ? t(partText.noModel) : "";
   const {
     hasMedia,
-    busy,
     busyAction,
     statusMsg,
     engineError,
@@ -183,7 +182,14 @@ export default function Console({ project, parts = null }) {
 
   const generating = busyAction === "generating";
   const stopping = Boolean(genRun?.stopping);
-  const runActive = generating && genRun && !genRun.finishedAt;
+  // This part's run on the stage, its turn in the queue, another part's run.
+  const runningHere = generating && genRun && !genRun.finishedAt && project.runningPart === part;
+  const queued = Boolean(project.partQueuePlace?.(part));
+  const anotherRunning = generating && !runningHere;
+  // A part's settings lock while its own run is on; other parts' consoles
+  // stay usable. Separating, saving and the other jobs lock everything.
+  const lock = Boolean(project.partLocked?.(part));
+  const busyElsewhere = Boolean(busyAction) && busyAction !== "generating";
 
   const difficultyIds = onPart ? generatorDifficultyIds(partGenerator) : supportedDifficultyIds;
   const visibleDifficulties = GENERATION_DIFFICULTIES.filter((option) =>
@@ -209,25 +215,30 @@ export default function Console({ project, parts = null }) {
   // ...and when it won't fit on this device, says that instead and holds
   // Generate until there's room (Settings can remove models).
   const spaceShort = selectedGeneratorSetup?.spaceShort || null;
-  const generateDisabledReason = runActive
+  // What keeps this part from running at all, whatever the queue is doing.
+  const generateReason = !sourceAudioFile
+    ? t("Choose a media file first.")
+    : !generatorId
+      ? onPart
+        ? t(partText.noModelInstalled)
+        : t("The chart generation engine is unavailable.")
+      : selectedGeneratorSetup?.ready === false
+        ? selectedGeneratorSetup.message || t("Download the model in Settings.")
+        : spaceShort
+          ? t("Not enough space on this device: the model needs {needed} MB, about {free} MB is free.", { needed: spaceShort.neededMb, free: spaceShort.freeMb })
+          : "";
+  const generateDisabledReason = runningHere
     ? stopping
       ? t("Stopping the current generation.")
       : t("Stop the current generation.")
-    : busy
-      ? t("Wait for the current generation operation to finish.")
-      : modelDownload
-        ? modelDownload.waiting ? t("Another model is downloading.") : ""
-      : !sourceAudioFile
-        ? t("Choose a media file first.")
-        : !generatorId
-          ? onPart
-            ? t(partText.noModelInstalled)
-            : t("The chart generation engine is unavailable.")
-          : selectedGeneratorSetup?.ready === false
-            ? selectedGeneratorSetup.message || t("Download the model in Settings.")
-            : spaceShort
-              ? t("Not enough space on this device: the model needs {needed} MB, about {free} MB is free.", { needed: spaceShort.neededMb, free: spaceShort.freeMb })
-              : "";
+    : queued
+      ? ""
+      : busyElsewhere
+        ? t("Wait for the current generation operation to finish.")
+        : modelDownload
+          ? modelDownload.waiting ? t("Another model is downloading.") : ""
+          : generateReason;
+  const queuePart = () => project.queuePartRun(part, onVocals ? parts.lyrics.forModel : null);
 
   return (
     <aside className="console-rail">
@@ -268,7 +279,7 @@ export default function Console({ project, parts = null }) {
                         className="model-plate-name"
                         value={partGenerator?.id || ""}
                         onChange={(e) => project.selectPartGenerator(part, e.target.value)}
-                        disabled={busy}
+                        disabled={lock}
                         aria-label={t("{part} model", { part: t(partText.label) })}
                       >
                         {partChoices.map((generator) => (
@@ -286,7 +297,7 @@ export default function Console({ project, parts = null }) {
                       className="model-plate-name"
                       value={selectedGenerator?.id || ""}
                       onChange={(e) => selectGenerator(e.target.value)}
-                      disabled={busy}
+                      disabled={lock}
                       aria-label={t("Chart model")}
                     >
                       {generatorChoices.map((generator) => (
@@ -307,7 +318,7 @@ export default function Console({ project, parts = null }) {
             </div>
 
             {onVocals && (
-              <LyricsField lyrics={parts.lyrics} disabled={busy} />
+              <LyricsField lyrics={parts.lyrics} disabled={lock} />
             )}
 
             {showDifficulty && (
@@ -325,7 +336,7 @@ export default function Console({ project, parts = null }) {
                         (generationControls.difficulty === option.id ? " active" : "")
                       }
                       onClick={() => updateGenerationControl("difficulty", option.id)}
-                      disabled={busy}
+                      disabled={lock}
                       role="radio"
                       aria-checked={generationControls.difficulty === option.id}
                     >
@@ -348,7 +359,7 @@ export default function Console({ project, parts = null }) {
                       key={preset.id}
                       className={generationControls.presetId === preset.id ? "active" : ""}
                       onClick={() => applyGenerationPreset(preset.id)}
-                      disabled={busy}
+                      disabled={lock}
                     >
                       <b>{t(preset.name)}</b>
                     </button>
@@ -371,7 +382,7 @@ export default function Console({ project, parts = null }) {
                           ...Object.fromEntries(styleKnobs.map((knob) => [knob.key, "auto"])),
                         }))
                       }
-                      disabled={busy || allKnobsAuto}
+                      disabled={lock || allKnobsAuto}
                     >
                       {t("All auto")}
                     </button>
@@ -386,7 +397,7 @@ export default function Console({ project, parts = null }) {
                       knob={knob}
                       color={KNOB_COLORS[index % KNOB_COLORS.length]}
                       raw={hasKnobs ? generationControls[knob.key] ?? "auto" : "auto"}
-                      disabled={busy || !hasKnobs}
+                      disabled={lock || !hasKnobs}
                       onChange={(value) => updateGenerationControl(knob.key, value)}
                     />
                   ))}
@@ -399,7 +410,7 @@ export default function Console({ project, parts = null }) {
                 generator={selectedGenerator}
                 value={generationControls.nps}
                 difficulty={generationControls.difficulty}
-                disabled={busy}
+                disabled={lock}
                 onChange={(value) => updateGenerationControl("nps", value)}
               />
             )}
@@ -407,7 +418,7 @@ export default function Console({ project, parts = null }) {
             {showDrumFlags && (
               <DrumFlagField
                 values={generationControls}
-                disabled={busy}
+                disabled={lock}
                 onChange={(key, value) => updateGenerationControl(key, value)}
               />
             )}
@@ -422,7 +433,7 @@ export default function Console({ project, parts = null }) {
                     <button
                       className={generationControls.seedMode === "random" ? "active" : ""}
                       onClick={() => setGenerationControls((current) => ({ ...current, seedMode: "random", seed: "" }))}
-                      disabled={busy}
+                      disabled={lock}
                     >
                       {t("Random")}
                     </button>
@@ -435,7 +446,7 @@ export default function Console({ project, parts = null }) {
                           seed: current.seed || randomSeedValue(),
                         }))
                       }
-                      disabled={busy}
+                      disabled={lock}
                     >
                       {t("Fixed")}
                     </button>
@@ -444,7 +455,7 @@ export default function Console({ project, parts = null }) {
                     inputMode="numeric"
                     value={generationControls.seed}
                     placeholder={generationControls.seedMode === "random" ? t("random") : t("Seed")}
-                    disabled={busy || generationControls.seedMode === "random"}
+                    disabled={lock || generationControls.seedMode === "random"}
                     onChange={(e) => updateGenerationControl("seed", e.target.value.replace(/[^\d-]/g, ""))}
                     aria-label={t("Variation seed")}
                   />
@@ -457,7 +468,7 @@ export default function Console({ project, parts = null }) {
                         seed: randomSeedValue(),
                       }))
                     }
-                    disabled={busy}
+                    disabled={lock}
                     title={t("Pick fixed seed")}
                     aria-label={t("Pick fixed seed")}
                   >
@@ -481,7 +492,7 @@ export default function Console({ project, parts = null }) {
                   step="0.5"
                   value={generationControls.leadInSilenceSeconds ?? "0"}
                   placeholder="0"
-                  disabled={busy || usesSourceChartSync}
+                  disabled={lock || usesSourceChartSync}
                   onChange={(e) => updateAdvancedNumberControl("leadInSilenceSeconds", e.target.value)}
                   aria-label={t("Lead-in silence seconds")}
                 />
@@ -507,47 +518,67 @@ export default function Console({ project, parts = null }) {
               <button
                 className={
                   "gen-cta" +
-                  (!sourceAudioFile && !runActive && !modelDownload ? " needs-input" : "") +
-                  (runActive ? " is-stop" : "")
+                  (!sourceAudioFile && !runningHere && !queued && !modelDownload ? " needs-input" : "") +
+                  (runningHere ? " is-stop" : "")
                 }
                 onClick={
-                  runActive
+                  runningHere
                     ? handleStopGenerate
-                    : modelDownload
-                      ? downloadSelectedModel
-                      : onPart
-                        ? () => handleGenerate({ part, partSlots: parts.slotsByPart[part], lyrics: onVocals ? parts.lyrics.forModel : null })
-                        : () => handleGenerate()
+                    : queued
+                      ? () => project.removeFromPartQueue(part)
+                      : modelDownload
+                        ? downloadSelectedModel
+                        : anotherRunning
+                          ? queuePart
+                          : onPart
+                            ? () => handleGenerate({ part, partSlots: parts.slotsByPart[part], lyrics: onVocals ? parts.lyrics.forModel : null })
+                            : () => handleGenerate()
                 }
                 disabled={
-                  runActive
+                  runningHere
                     ? stopping
-                    : modelDownload
-                      ? busy || modelDownload.installing || modelDownload.waiting
-                      : busy || !sourceAudioFile || !generatorId || selectedGeneratorSetup?.ready === false || Boolean(spaceShort)
+                    : queued
+                      ? false
+                      : modelDownload
+                        ? busyElsewhere || modelDownload.installing || modelDownload.waiting
+                        : busyElsewhere || Boolean(generateReason)
                 }
                 aria-describedby="generate-cta-reason"
-                title={generateDisabledReason || (modelDownload ? modelDownload.action : t("Generate a chart"))}
+                title={generateDisabledReason
+                  || (modelDownload ? modelDownload.action
+                    : queued ? t("Remove from the queue")
+                    : anotherRunning ? t("Add to the queue")
+                    : t("Generate a chart"))}
               >
-                {!generatorId && !runActive ? (
+                {!generatorId && !runningHere && !queued ? (
                   onPart ? noPartModel : t("Engine unavailable")
-                ) : modelDownload?.installing && !runActive ? (
+                ) : modelDownload?.installing && !runningHere && !queued ? (
                   <>
                     <ProgressRing value={modelDownload.percent} /> {modelDownload.percent != null ? t("Downloading {percent}%", { percent: modelDownload.percent }) : t("Downloading…")}
                   </>
-                ) : modelDownload && !runActive ? (
+                ) : modelDownload && !runningHere && !queued ? (
                   <>
                     <I.download /> {modelDownload.action}{modelDownload.size ? ` · ${modelDownload.size}` : ""}
                   </>
-                ) : selectedGeneratorSetup?.ready === false && !runActive ? (
-                  t("Setup required")
-                ) : stopping ? (
+                ) : runningHere ? (
+                  stopping ? (
+                    <>
+                      <span className="cta-spinner" aria-hidden="true" /> {t("Stopping…")}
+                    </>
+                  ) : (
+                    <>
+                      <I.close /> {t("Stop")}
+                    </>
+                  )
+                ) : queued ? (
                   <>
-                    <span className="cta-spinner" aria-hidden="true" /> {t("Stopping…")}
+                    <I.close /> {t("Remove from the queue")}
                   </>
-                ) : runActive ? (
+                ) : selectedGeneratorSetup?.ready === false ? (
+                  t("Setup required")
+                ) : anotherRunning ? (
                   <>
-                    <I.close /> {t("Stop")}
+                    <I.plus /> {t("Add to the queue")}
                   </>
                 ) : pendingDownloadMb != null ? (
                   <>
@@ -561,7 +592,7 @@ export default function Console({ project, parts = null }) {
               </button>
               <span id="generate-cta-reason" className="sr-only">{generateDisabledReason}</span>
               <div className={"reused-line" + (reusedFrom || spaceShort ? "" : " is-empty")} aria-live="polite">
-                {!reusedFrom && spaceShort && !runActive && (
+                {!reusedFrom && spaceShort && !runningHere && !queued && (
                   <span className="reused-name is-warn" title={generateDisabledReason}>
                     <I.download /> {t("Needs {needed} MB, about {free} MB free. Remove models in Settings.", { needed: spaceShort.neededMb, free: spaceShort.freeMb })}
                   </span>
@@ -591,10 +622,10 @@ export default function Console({ project, parts = null }) {
             onSwitchToLite={switchToLite}
             onKeepSeparating={keepSeparating}
           />
-          {project.canRetryUsingCpu && (
+          {project.canRetryUsingCpu?.(part) && (
             <div className="rail-toast" role="alert">
               <p>{t("Hardware acceleration failed. Try the same song and options using CPU.")}</p>
-              <button type="button" className="btn" onClick={project.handleRetryUsingCpu}>{t("Retry using CPU")}</button>
+              <button type="button" className="btn" onClick={() => project.handleRetryUsingCpu(part)}>{t("Retry using CPU")}</button>
             </div>
           )}
         </section>

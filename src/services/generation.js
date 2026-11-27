@@ -114,6 +114,26 @@ async function projectTurn(jobId, run) {
   }
 }
 
+const turnHolds = new Set();
+
+// A song with parts still queued holds the project turn between its runs, so
+// the Library's queue doesn't slip a song in while the count is briefly at
+// zero. The key is the caller's; holds are idempotent.
+export function holdProjectTurn(key) {
+  if (turnHolds.has(key)) return;
+  turnHolds.add(key);
+  projectRuns += 1;
+}
+
+export function releaseProjectTurn(key) {
+  if (!turnHolds.delete(key)) return;
+  projectRuns -= 1;
+  if (!projectRuns) {
+    projectsIdle.forEach((resolve) => resolve());
+    projectsIdle = [];
+  }
+}
+
 export function subscribeGenerationEvents(callback) {
   if (!hasElectronEngine() || !electronEngine()?.onJobEvent) return () => {};
   return electronEngine().onJobEvent(callback);

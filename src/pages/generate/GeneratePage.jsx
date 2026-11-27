@@ -79,9 +79,12 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
     onSongTitle?.(workspaceKey, songTitle);
   }, [workspaceKey, songTitle, onSongTitle]);
 
+  // The project stays mounted while a run is on, and while parts are still
+  // queued for it: the queue lives in the page and carries on in the
+  // background.
   useEffect(() => {
-    onBusyChange?.(workspaceKey, project.busy);
-  }, [workspaceKey, project.busy, onBusyChange, active]);
+    onBusyChange?.(workspaceKey, project.busy || project.partsQueued);
+  }, [workspaceKey, project.busy, project.partsQueued, onBusyChange, active]);
 
   // Keep the project and its job subscription alive while away. Unmount the
   // playback surfaces so hidden projects don't keep playing audio or rendering.

@@ -306,6 +306,9 @@ export default function useParts(project) {
     () => ({ guitar: project.cleanedFinalSlots || emptyFinalSlots(), drums: drumSlots, bass: bassSlots, vocals: vocalSlots }),
     [project.cleanedFinalSlots, drumSlots, bassSlots, vocalSlots]
   );
+  // Queued runs read these when their turn starts, so a run gets the slots
+  // as they stand then, not as they were when it was queued.
+  if (project.partSlotsRef) project.partSlotsRef.current = slotsByPart;
 
   // A part whose model can't redo bars has no Inpaint: there that tab goes
   // to Edit.

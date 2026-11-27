@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MEDIA_ACCEPT } from "../../services/mediaMetadata.js";
 import { I } from "../../icons.jsx";
+import ProgressRing from "../../components/ProgressRing.jsx";
 import RichText from "../../components/RichText.jsx";
 import useCoverArt from "../../hooks/useCoverArt.js";
 import { coverArtSeed } from "../../lib/coverArt/render.js";
+import { runProgressPercent } from "./GenerationProgress.jsx";
 import { PartIcon, PartSlotDots, partSlotTitle } from "./parts.jsx";
 import { PARTS } from "../../data/modelFamilies.js";
 import { t } from "../../i18n/index.js";
@@ -120,15 +122,31 @@ function CoverMenu({ artUrl, children }) {
 }
 
 // The song's parts. Each pill carries its final slots as four dots, so what
-// the song still needs reads at a glance. When the title would get less than
-// TITLE_ROOM, the pills drop their names (still in the tooltip).
+// the song still needs reads at a glance, plus its queue state: while its run
+// charts, a ring around its icon fills with the run; while it waits, a badge
+// on the icon's corner says its place in the queue. Both stay on the icon, so
+// the pill keeps its size. When the title would
+// get less than TITLE_ROOM, the pills drop their names (still in the tooltip).
 const TITLE_ROOM = 260;
 
-function PartSwitch({ parts, disabled, compact }) {
+function PartSwitch({ parts, project, disabled, compact }) {
+  // A waiting pill's place in the queue.
+  const placeLabels = { 1: t("1st"), 2: t("2nd"), 3: t("3rd"), 4: t("4th") };
+  // Until the run's first stage reports, the ring turns with no number.
+  const runPercent = project?.runningPart ? runProgressPercent(project.genRun) : 0;
+  const runValue = runPercent > 1 ? runPercent : null;
   return (
     <div className={"part-switch" + (compact ? " compact" : "")} role="tablist" aria-label={t("Part")}>
       {PARTS.map((item) => {
         const slots = parts.slotsByPart[item.id] || {};
+        const running = project?.runningPart === item.id;
+        const place = project ? project.partQueuePlace?.(item.id) || 0 : 0;
+        const placeLabel = placeLabels[place] || String(place);
+        const queueNote = running
+          ? t("Generating now")
+          : place
+            ? t("Waiting to generate ({place})", { place: placeLabel })
+            : "";
         return (
           <button
             key={item.id}
@@ -138,9 +156,13 @@ function PartSwitch({ parts, disabled, compact }) {
             className={"part-pill" + (parts.part === item.id ? " active" : "")}
             onClick={() => parts.setPart(item.id)}
             disabled={disabled}
-            title={partSlotTitle(t(item.label), slots)}
+            title={[partSlotTitle(t(item.label), slots), queueNote].filter(Boolean).join(" · ")}
           >
-            <PartIcon part={item.id} />
+            <span className={"part-glyph" + (running ? " is-run" : "")}>
+              {running && <ProgressRing value={runValue} className="part-ring" />}
+              <PartIcon part={item.id} />
+              {!running && place > 0 && <span className="part-mark is-wait" aria-hidden="true">{place}</span>}
+            </span>
             <span className="part-name">{t(item.label)}</span>
             <PartSlotDots filled={slots} />
           </button>
@@ -226,6 +248,9 @@ export default function ProjectBar({ project, parts }) {
   const coverProps = { hasOwnCover: Boolean(albumUrl), busy, onPick: pickAlbumArt, onClear: clearAlbumArt };
   const barRef = useRef(null);
   const compactParts = useCompactParts(barRef, details.title, details.artist);
+  // The song's media can't change while a run is on, or while runs are still
+  // queued for it: everything after the swap would chart the wrong audio.
+  const mediaLocked = busy || Boolean(project.partsQueued);
 
   return (
     <header className="project-bar" ref={barRef}>
@@ -250,7 +275,7 @@ export default function ProjectBar({ project, parts }) {
         />
       </div>
 
-      {parts && <PartSwitch parts={parts} compact={compactParts} disabled={!project.hasMedia} />}
+      {parts && <PartSwitch parts={parts} project={project} compact={compactParts} disabled={!project.hasMedia} />}
 
       <div className="project-bar-actions">
         <BarPopover icon={<I.music />} label={t("Song")} isSet={Boolean(sourceAudioFile)} className="song-pop">
@@ -265,12 +290,12 @@ export default function ProjectBar({ project, parts }) {
             )}
           </div>
           <label
-            className={"bar-pop-btn" + (sourceAudioFile ? " is-set" : "") + (busy ? " disabled" : "")}
-            aria-disabled={busy}
+            className={"bar-pop-btn" + (sourceAudioFile ? " is-set" : "") + (mediaLocked ? " disabled" : "")}
+            aria-disabled={mediaLocked}
           >
             <I.upload />
             <span>{sourceAudioFile ? t("Start new project with this media") : t("Add media")}</span>
-            <input type="file" accept={MEDIA_ACCEPT} onChange={pickAudio} disabled={busy} />
+            <input type="file" accept={MEDIA_ACCEPT} onChange={pickAudio} disabled={mediaLocked} />
           </label>
 
           <section className="song-pop-section">
