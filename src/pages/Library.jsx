@@ -226,7 +226,9 @@ function reuseUnchangedCards(next, prev = []) {
 function DetailPanel({
   song,
   record,
+  inQueue,
   onOpen,
+  onQueue,
   onToggleFavorite,
   onDeleteProject,
   onExportFinal,
@@ -319,6 +321,14 @@ function DetailPanel({
           onClick={() => onOpen(song.id)}
         >
           <I.open /> {t("Open project")}
+        </button>
+        <button
+          type="button"
+          className="act slim ghost"
+          onClick={() => onQueue(song.id)}
+          title={inQueue ? t("Open the queue") : t("Add this song to the queue")}
+        >
+          <I.queue /> <span>{inQueue ? t("View in queue") : t("Add to queue")}</span>
         </button>
         <div className="detail-action-row">
           <button
@@ -690,22 +700,43 @@ export default function Library({
   const pickAnchor = useRef("");
   const handlePick = useCallback((songId, event) => {
     const { records: allRecords, filtered: shown, queueOpen: picking } = pickRef.current;
-    if (!picking) {
-      setSelId(songId);
-      return;
-    }
     const recordFor = (id) => allRecords.find((record) => record.id === id);
     const from = shown.findIndex((song) => song.id === pickAnchor.current);
     const to = shown.findIndex((song) => song.id === songId);
-    if (event?.shiftKey && from >= 0 && to >= 0) {
+    const addRange = () =>
       addToQueue(shown.slice(Math.min(from, to), Math.max(from, to) + 1).map((song) => recordFor(song.id)));
-    } else {
-      toggleInQueue(recordFor(songId));
+    if (!picking) {
+      // Shift-click starts picking songs for the queue.
+      if (event?.shiftKey) {
+        addToQueue([recordFor(songId)]);
+        setQueueOpen(true);
+        pickAnchor.current = songId;
+      } else {
+        setSelId(songId);
+      }
+      return;
     }
+    // Shift-click takes a queued song back out, or adds every song up to one
+    // that isn't queued.
+    const queued = getQueue().items.some((item) => item.songId === songId);
+    if (event?.shiftKey && queued) {
+      removeFromQueue([songId]);
+      pickAnchor.current = "";
+      // Shift-clicking the last song back out puts the queue away again.
+      if (!getQueue().items.length) setQueueOpen(false);
+      return;
+    }
+    if (event?.shiftKey && from >= 0 && to >= 0) addRange();
+    else toggleInQueue(recordFor(songId));
     pickAnchor.current = songId;
   }, []);
   const addAllShown = () => addToQueue(filtered.map((song) => records.find((record) => record.id === song.id)));
   const selectedRecord = records.find((r) => r.id === selected?.id) || null;
+  const queueSong = (songId) => {
+    const record = records.find((r) => r.id === songId);
+    if (record) addToQueue([record]);
+    setQueueOpen(true);
+  };
 
   const openImportedSong = async (songId) => {
     const rec = await getSongRecord(songId);
@@ -852,7 +883,7 @@ export default function Library({
             className={"btn-quiet queue-toggle-btn" + (queueOpen ? " is-open" : "")}
             onClick={() => setQueueOpen(!queueOpen)}
             aria-pressed={queueOpen}
-            title={queueOpen ? t("Back to the library. The queue keeps its songs and keeps running.") : t("Chart several songs, one after another")}
+            title={queueOpen ? t("Back to the library. The queue keeps its songs and keeps running.") : t("Chart several songs, one after another. Shift-click a song to add it.")}
           >
             {queueOpen ? <I.close /> : queue.running ? <ProgressRing value={queueSummary(queue).percent} /> : <I.queue />}
             <span>{queueOpen ? t("Close queue") : t("Queue")}</span>
@@ -950,14 +981,17 @@ export default function Library({
           onOpen={handleOpen}
           onAddAll={addAllShown}
           canAddAll={filtered.some((song) => !marks.has(song.id))}
+          theme={theme}
         />
       ) : selected && (
         <DetailPanel
           song={selected}
           record={selectedRecord}
+          inQueue={queue.items.some((item) => item.songId === selected.id)}
           key={selected.id}
           theme={theme}
           onOpen={handleOpen}
+          onQueue={queueSong}
           onToggleFavorite={handleToggleFavorite}
           onDeleteProject={handleDeleteProject}
           onExportFinal={handleExportFinal}
