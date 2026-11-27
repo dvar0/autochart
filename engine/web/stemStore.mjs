@@ -144,6 +144,36 @@ export async function saveSongMap(key, map) {
   }
 }
 
+// A song's beat maps, one file per timing setting, so every model that runs
+// on the same audio and lead-in reuses its beats, as the desktop's timing
+// cache does. They're kept with the separations (a few KB each).
+const BEATS_PREFIX = "beats-";
+
+export function beatsKey({ audioSha256, sourceVariantKey = "lead-in:0" }) {
+  return [audioSha256, sourceVariantKey, "timing"].map(safePart).join("__");
+}
+
+export async function loadBeats(key, timingKey) {
+  const dir = await folder(key);
+  if (!dir) return null;
+  try {
+    return JSON.parse(new TextDecoder().decode(await readFile(dir, `${BEATS_PREFIX}${safePart(timingKey)}.json`)));
+  } catch {
+    return null;
+  }
+}
+
+export async function saveBeats(key, timingKey, beats) {
+  const dir = await folder(key, true);
+  if (!dir) return false;
+  try {
+    await writeFile(dir, `${BEATS_PREFIX}${safePart(timingKey)}.json`, JSON.stringify(beats));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function hasMelTables(key) {
   const dir = await folder(key);
   if (!dir) return false;
@@ -263,11 +293,14 @@ export async function storedStemBytes() {
   }
 }
 
-// Deletes a separation folder's stems, keeping its mel tables and song map.
+// Deletes a separation folder's stems, keeping its mel tables, song map and
+// beat maps.
 async function removeStemFiles(root, name) {
   const dir = await root.getDirectoryHandle(name);
   const files = [];
-  for await (const file of dir.keys()) if (file !== MEL_TABLES_FILE && file !== MAP_FILE) files.push(file);
+  for await (const file of dir.keys()) {
+    if (file !== MEL_TABLES_FILE && file !== MAP_FILE && !file.startsWith(BEATS_PREFIX)) files.push(file);
+  }
   for (const file of files) await dir.removeEntry(file, { recursive: true });
 }
 
