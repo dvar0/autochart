@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { alpha, drawRoundRect } from "../../../highway/stemDraw.js";
 import { barIndexAt, moveRegion, nearestBarLine, paintRegions, regionsCover, resizeRegion } from "./editRegions.js";
 
@@ -82,6 +82,24 @@ export function useRollFrame({ doc, unitFor, layoutFor, fit, apiRef, extraApi, o
     setPxPerBeat(fit(container.clientWidth));
   });
 
+  // A zoom keeps the moment 30% into the view where it was, where the rolls
+  // put the playhead (so the fit above doesn't lose the one the roll opened
+  // at), and a view at the song's start stays there; a wheel zoom then moves
+  // its anchor to the pointer. The scroll is read while rendering, before a
+  // narrower roll is laid out and the browser pulls the scroll in.
+  const zoomedFromRef = useRef(pxPerBeat);
+  const zoomScrollRef = useRef(0);
+  if (zoomedFromRef.current !== pxPerBeat) zoomScrollRef.current = containerRef.current?.scrollLeft || 0;
+  useLayoutEffect(() => {
+    const from = zoomedFromRef.current;
+    zoomedFromRef.current = pxPerBeat;
+    const container = containerRef.current;
+    if (!container || from === pxPerBeat) return;
+    const before = zoomScrollRef.current;
+    const offsetX = container.clientWidth * 0.3;
+    container.scrollLeft = before > 0 ? Math.max(0, (before + offsetX) * (pxPerBeat / from) - offsetX) : 0;
+  }, [pxPerBeat]);
+
   // Scrolling the roll only moves the view; the playhead stays where it is.
   const onScroll = useCallback(() => {
     scrollLeftRef.current = containerRef.current?.scrollLeft || 0;
@@ -127,6 +145,8 @@ export function useRollFrame({ doc, unitFor, layoutFor, fit, apiRef, extraApi, o
       const res = docRef.current?.resolution || 192;
       const anchorTick = (container.scrollLeft + offsetX) / (pxPerBeatRef.current / res);
       const next = clampBeat(pxPerBeatRef.current * (e.deltaY < 0 ? 1.15 : 1 / 1.15));
+      // This zoom keeps its own anchor (the pointer), not the 30% one.
+      zoomedFromRef.current = next;
       setPxPerBeat(next);
       requestAnimationFrame(() => {
         container.scrollLeft = Math.max(0, anchorTick * (next / res) - offsetX);

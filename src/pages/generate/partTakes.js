@@ -167,13 +167,16 @@ export function finalPhraseTracks(takes, slots, part, leadInOf = versionLeadInMs
   const source = sourceId ? takes.find((take) => take.id === sourceId) : null;
   if (!source?.chart?.text) return tracks;
   const slotted = new Set(Object.values(slots).filter(Boolean));
-  const from = { text: source.chart.text, difficulty: source.difficulty, leadInMs: leadInOf(source) };
+  // A part's takes carry their difficulty; a guitar take only in its settings.
+  const difficultyOf = (take) => take.difficulty || getVersionDifficulty(take);
+  const from = { text: source.chart.text, difficulty: difficultyOf(source), leadInMs: leadInOf(source) };
   for (const take of takes) {
     if (take.id === sourceId || !slotted.has(take.id) || !take.chart?.text) continue;
-    const text = chartWithPhrasesOf({ text: take.chart.text, difficulty: take.difficulty, leadInMs: leadInOf(take) }, from, part);
+    const difficulty = difficultyOf(take);
+    const text = chartWithPhrasesOf({ text: take.chart.text, difficulty, leadInMs: leadInOf(take) }, from, part);
     if (text === take.chart.text) continue;
     try {
-      tracks.set(take.id, buildPlayablePartTrack(parseChart(text), part, take.difficulty));
+      tracks.set(take.id, buildPlayablePartTrack(parseChart(text), part, difficulty));
     } catch {
       // The take keeps its own track.
     }
