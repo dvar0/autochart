@@ -1,6 +1,6 @@
 // Run with: npx electron scripts/test-generation-queue.cjs
-// Real React UI, preload IPC, and filesystem library; generation is held at
-// deterministic checkpoints so the queue's order and races are repeatable.
+// Real React UI, preload IPC, and filesystem library; generation and LRCLIB
+// lookups are held at deterministic checkpoints so order and races are repeatable.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const fsSync = require("node:fs");
@@ -22,6 +22,18 @@ let testWindow;
 const chartFor = (difficulty) => chartWriter.writeChartText([[0, 0, 0], [192, 1, 0], [384, 2, 0]], {
   title: "Queue fixture", difficulty, resolution: 192, syncLines: ["0 = B 120000"],
 }).text;
+
+const drumsChartFor = (difficulty) => {
+  const cap = difficulty[0].toUpperCase() + difficulty.slice(1);
+  return `[Song]\n{\n  Name = "Queue fixture"\n  Resolution = 192\n}\n[SyncTrack]\n{\n  0 = TS 4\n  0 = B 120000\n}\n[Events]\n{\n}\n[${cap}Drums]\n{\n  0 = N 0 0\n  192 = N 1 0\n  384 = N 2 0\n}\n`;
+};
+
+const sampleVocals = () => ({
+  resolution: 192,
+  offset: 0,
+  sync: { bpms: [{ tick: 0, bpm: 120 }], timeSignatures: [{ tick: 0, numerator: 4, denominator: 4 }] },
+  lines: [{ phrases: [[0, 768]], notes: [[0, 192, 60, "Hel-"], [192, 192, 62, "lo"]] }],
+});
 
 async function main() {
   const context = { userDataPath: temp, projectsFolder: path.join(temp, "projects") };
@@ -53,12 +65,6 @@ async function main() {
     });
     await seedSong("bravo", "Bravo");
     await seedSong("charlie", "Charlie", { source: "imported-chart", status: "charted", chart: { text: expertChart } });
-    await seedSong("delta", "Delta", {
-      sourceArtifacts: { demucs: { activeId: "demucs_default", activeBySourceVariant: {}, items: [{
-        id: "demucs_default", engineId: "demucs_default", status: "ready", sourceVariantKey: "lead-in:0",
-        stemSets: { htdemucs_6s: { melTables: { path: "mel" } } },
-      }] } },
-    });
 
     ipcMain.handle("settings:get", () => ({ setupComplete: true, cloneHeroLibraryFolder: songsFolder }));
     ipcMain.handle("library:listSongs", () => library.listSongSummaries(context));
@@ -81,16 +87,64 @@ async function main() {
     });
     ipcMain.handle("library:exportSongToChosenFolder", (_event, { songId, versionId }) =>
       library.exportSongIntoFolder(context, songId, exportFolder, exportTaken, { versionId }));
+
+    // Deterministic LRCLIB fixture responses.
+    ipcMain.handle("lyrics:request", (_event, name, params) => {
+      const q = String(params?.track_name || params?.q || "").toLowerCase();
+      if (q.includes("alpha")) {
+        const rec = {
+          id: 101, trackName: "Alpha", artistName: "Test", albumName: "Demo", duration: 30,
+          syncedLyrics: "[00:01.00] Hello world\n[00:04.00] Second line",
+          plainLyrics: "Hello world\nSecond line",
+        };
+        return { ok: true, data: name === "get" ? rec : [rec] };
+      }
+      if (q.includes("bravo")) {
+        if (name === "get") return { ok: true, data: null };
+        return {
+          ok: true,
+          data: [
+            { id: 201, trackName: "Bravo (Live)", artistName: "Test", duration: 40, syncedLyrics: "[00:02.00] Bravo live line", plainLyrics: "Bravo live line" },
+            { id: 202, trackName: "Bravo", artistName: "Test", duration: 45, plainLyrics: "Bravo studio plain words" },
+          ],
+        };
+      }
+      return { ok: true, data: name === "get" ? null : [] };
+    });
+
     ipcMain.handle("engine:getManifest", () => ({
       available: true,
       preferences: {},
-      generators: [{
-        id: "autochart.fretformer.v2-onnx",
-        label: "Fretformer 2",
-        setup: { ready: true },
-        separation: { cacheSubdir: "htdemucs_6s", stemSet: "htdemucs_6s" },
-        capabilities: { difficulties: ["easy", "medium", "hard", "expert"], descriptorKnobs: ["speed", "chords", "hopos", "taps", "movement"] },
-      }],
+      generators: [
+        {
+          id: "autochart.fretformer.v2-onnx",
+          label: "Fretformer 2",
+          setup: { ready: true },
+          separation: { cacheSubdir: "htdemucs_6s", stemSet: "htdemucs_6s" },
+          capabilities: { difficulties: ["easy", "medium", "hard", "expert"], descriptorKnobs: ["speed", "chords", "hopos", "taps", "movement"] },
+        },
+        {
+          id: "autochart.fretformer.v3-drums-onnx",
+          label: "Fretformer 3 Drums",
+          setup: { ready: true },
+          separation: { cacheSubdir: "stems_mel_student", stemSet: "mel_student" },
+          capabilities: { instrument: "drums", difficulties: ["easy", "medium", "hard", "expert"], usesStemCache: true },
+        },
+        {
+          id: "autochart.fretformer.v3-bass-onnx",
+          label: "Fretformer 3 Bass",
+          setup: { ready: false, status: "missing" },
+          separation: { cacheSubdir: "stems_mel_student", stemSet: "mel_student" },
+          capabilities: { instrument: "bass", difficulties: ["easy", "medium", "hard", "expert"], usesStemCache: true },
+        },
+        {
+          id: "autochart.fretformer.v3-vocals-large-onnx",
+          label: "Vocals (large)",
+          setup: { ready: true },
+          separation: { cacheSubdir: "stems_mel_student", stemSet: "mel_student" },
+          capabilities: { instrument: "vocals", difficulties: ["expert"], usesStemCache: true, lyrics: true, sampling: false },
+        },
+      ],
     }));
     ipcMain.handle("engine:keepAwake", (_event, on) => {
       awake.push(on);
@@ -139,323 +193,246 @@ async function main() {
       await waitFor(() => evaluate(`Boolean(${buttonNamed(text)}) && !${buttonNamed(text)}.disabled`), `button ${text}`);
       await evaluate(`(() => { ${buttonNamed(text)}.click(); return true; })()`);
     };
-    const pick = (title, shift = false) => evaluate(`(() => {
-      document.querySelector('.tile-select[aria-label^=${JSON.stringify(title)}]')
-        .dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: ${shift} }));
-      return true;
+    const pageText = () => evaluate(`document.querySelector(".queue-panel")?.innerText || ""`);
+    // A popover sits inside the queue panel and the window.
+    const popFits = (selector) => evaluate(`(() => {
+      const pop = document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect();
+      const panel = document.querySelector(".queue-panel").getBoundingClientRect();
+      if (!pop || !pop.width) return "missing";
+      const inside = pop.left >= panel.left && pop.right <= panel.right && pop.top >= panel.top && pop.bottom <= panel.bottom
+        && pop.right <= window.innerWidth && pop.bottom <= window.innerHeight;
+      return inside ? "fits" : JSON.stringify({ pop, panel });
     })()`);
-    const badge = (title) => evaluate(`document.querySelector('.tile-select[aria-label^=${JSON.stringify(title)}] .queue-badge')?.className || ""`);
-    const percent = () => evaluate(`Number(document.querySelector(".queue-percent").textContent.replace("%", ""))`);
-    const tileOrder = () => evaluate('[...document.querySelectorAll(".tile-select")].map(b => b.getAttribute("aria-label").split(" by ")[0])');
-    const panelText = () => evaluate(`document.querySelector(".queue-panel").innerText`);
     const song = (id) => library.getSong(context, id);
-    // As the engine's result: it names the generator the take came from.
-    const finish = (job) => job.resolve({ jobId: job.payload.jobId, status: "completed", chartText: chartFor(job.payload.difficulty),
-      generatorId: "autochart.fretformer.v2-onnx", generatorLabel: "Fretformer 2" });
+    const finish = (job) => {
+      const part = job.payload.part || "guitar";
+      if (part === "vocals") {
+        return job.resolve({
+          jobId: job.payload.jobId, status: "completed", chartText: expertChart,
+          generatorId: "autochart.fretformer.v3-vocals-large-onnx", generatorLabel: "Vocals (large)",
+          report: { vocals: sampleVocals(), lyrics: { given: Boolean(job.payload.generation?.resolved?.lyrics), language: "en" } },
+        });
+      }
+      if (part === "drums") {
+        return job.resolve({
+          jobId: job.payload.jobId, status: "completed", chartText: drumsChartFor(job.payload.difficulty),
+          generatorId: "autochart.fretformer.v3-drums-onnx", generatorLabel: "Fretformer 3 Drums",
+        });
+      }
+      return job.resolve({
+        jobId: job.payload.jobId, status: "completed", chartText: chartFor(job.payload.difficulty),
+        generatorId: "autochart.fretformer.v2-onnx", generatorLabel: "Fretformer 2",
+      });
+    };
     const send = (job, event) => job.sender.send("engine:jobEvent", { jobId: job.payload.jobId, ...event });
     const expectJobs = (count, label) => waitFor(() => jobs.length === count, label);
 
-    // Picking keeps the Library on screen; the right panel becomes the queue.
-    await waitFor(() => hasButton("Queue"), "Queue button");
-    // The button shows before the songs load; wait for them on slow machines.
-    await waitFor(() => evaluate('Boolean(document.querySelector(".tile-select"))'), "library songs");
-    await click("Queue");
-    await waitFor(() => evaluate('Boolean(document.querySelector(".queue-panel"))'), "queue panel");
-    assert.equal(await evaluate('Boolean(document.querySelector(".tile-select"))'), true, "library left the screen");
-    assert.equal(await evaluate('document.querySelector(".queue-panel .gen-cta").disabled'), true, "Generate on with an empty queue");
-    await waitFor(() => evaluate('document.querySelectorAll(".tile-select").length === 4'), "tiles");
-    const order = await evaluate('[...document.querySelectorAll(".tile-select")].map(b => b.getAttribute("aria-label").split(" by ")[0])');
-    await pick(order[0]);
-    await waitFor(async () => (await badge(order[0])).includes("is-waiting"), "first pick marked");
-    await pick(order[0]);
-    await waitFor(async () => (await badge(order[0])).includes("is-add"), "second click removes");
-    await click("Add all");
-    await waitFor(async () => (await panelText()).includes("0 of 4 charts"), "Add all adds what's shown");
-    assert.equal(await evaluate(`${buttonNamed("Add all")}.disabled`), true, "Add all on with everything added");
-    await click("Clear");
-    await waitFor(async () => (await badge(order[0])).includes("is-add"), "Clear empties the queue");
-    await pick(order[0]);
-    await pick(order[3], true);
-    await waitFor(async () => (await panelText()).includes("0 of 4 charts"), "shift-click adds the range");
-    await pick("Delta");
-    await waitFor(async () => (await panelText()).includes("0 of 3 charts"), "removed Delta");
-    await waitFor(() => hasButton("Generate 3 charts"), "Generate 3 charts");
-    console.log("picking: toggle and shift range passed");
+    // 1. Open the queue panel from the Library, verify the parts and the
+    // disabled unavailable part (Bass).
+    const partSwitch = (part) => `document.querySelector('.q-part[data-part="${part}"] [role=switch]')`;
+    await waitFor(() => evaluate('Boolean(document.querySelector(".queue-toggle-btn"))'), "Library Queue button");
+    await waitFor(() => evaluate('document.querySelectorAll(".tile").length === 3'), "Library tiles");
+    await evaluate('document.querySelector(".queue-toggle-btn").click()');
+    await waitFor(() => evaluate('Boolean(document.querySelector(".queue-panel"))'), "queue panel open");
+    await waitFor(() => evaluate('document.querySelectorAll(".q-part").length === 4'), "4 part rows");
+    await waitFor(() => evaluate(`${partSwitch("bass")}.disabled`), "uninstalled Bass disabled");
+    assert.equal(await evaluate('Boolean(document.querySelector(".q-part[data-part=bass] .q-part-name"))'), true, "Bass row should stay, disabled");
+    assert.equal(await evaluate('document.querySelector(".q-start-btn").disabled'), true, "Start disabled when empty");
+    assert.equal(await evaluate('document.querySelectorAll(".q-part[data-part=guitar] .q-diffs button").length'), 4, "guitar difficulties");
+    // Each part picks its model where its name shows; vocals can also go
+    // without one, and have no settings gear.
+    const modelOptions = (part) => evaluate(`[...document.querySelectorAll('.q-part[data-part="${part}"] .q-model select option')].map(o => o.value)`);
+    assert.deepEqual(await modelOptions("guitar"), ["autochart.fretformer.v2-onnx"], "guitar model menu");
+    assert.deepEqual(await modelOptions("vocals"), ["autochart.fretformer.v3-vocals-large-onnx", "timed"], "vocals model menu");
+    assert.equal(await evaluate('document.querySelector(".q-part[data-part=vocals] .q-model span").textContent.trim()'), "Vocals (large)", "vocals model shown");
+    assert.equal(await evaluate('Boolean(document.querySelector(".q-part[data-part=vocals] .q-part-gear"))'), false, "vocals settings gear");
+    // No model means timed lyrics; picking the model back makes it sing.
+    const pickVocals = (value) => evaluate(`(() => { const el = document.querySelector('.q-part[data-part="vocals"] .q-model select'); el.value = ${JSON.stringify(value)}; el.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`);
+    await pickVocals("timed");
+    await waitFor(() => evaluate('document.querySelector(".q-part[data-part=vocals] .q-model span").textContent.trim() === "No model · timed lyrics"'), "vocals with no model");
+    await pickVocals("autochart.fretformer.v3-vocals-large-onnx");
+    await waitFor(() => evaluate('document.querySelector(".q-part[data-part=vocals] .q-model span").textContent.trim() === "Vocals (large)"'), "vocals model picked back");
 
-    // Style knobs set in the queue go to every job; the rest stay auto.
-    const knobValue = (name) => evaluate(`document.querySelector('.queue-panel .style-fader-track[aria-label=${JSON.stringify(name)}]').getAttribute("aria-valuetext")`);
+    // Turn Drums and Vocals on.
+    await evaluate(`${partSwitch("drums")}.click()`);
+    await evaluate(`${partSwitch("vocals")}.click()`);
+    await waitFor(() => evaluate('document.querySelectorAll(".q-part.on").length === 3'), "Guitar, Drums and Vocals enabled");
+
+    // 2. Click songs in the Library to add them, Add all for the rest, and
+    // verify background lyrics lookup.
+    await evaluate('document.querySelector(\'.tile[data-song-id="alpha"] .tile-select\').click()');
+    await waitFor(() => evaluate('document.querySelectorAll(".q-row").length === 1'), "clicked song added");
+    await evaluate('document.querySelector(\'.tile[data-song-id="bravo"] .tile-select\').click()');
+    await waitFor(() => evaluate('document.querySelectorAll(".q-row").length === 2'), "second clicked song added");
+    await click("Add all");
+    await waitFor(() => evaluate('document.querySelectorAll(".q-row").length === 3'), "3 songs added");
+    assert.equal(await evaluate(`${buttonNamed("Add all")}.disabled`), true, "Add all with every song in the queue");
+    await waitFor(async () => (await pageText()).includes("Lyrics with times"), "Alpha lyrics found");
+    await waitFor(async () => (await pageText()).includes("2 matches · pick one"), "Bravo multiple matches");
+    await waitFor(async () => (await pageText()).includes("None found · model listens"), "Charlie no lyrics");
+    const alphaBeforeRun = await song("alpha");
+    assert.ok(alphaBeforeRun.parts?.vocals?.lyricSets?.length >= 1, "Alpha lyrics not saved as a lyric set");
+    assert.ok(alphaBeforeRun.parts?.vocals?.lyricsPick, "Alpha lyrics not picked in record");
+    // The lyrics popover opens in the panel and closes again from its chip.
+    await evaluate(`document.querySelector('.q-row[data-song-id="bravo"] .q-lyr').click()`);
+    await waitFor(() => evaluate('Boolean(document.querySelector(".q-lyrics-pop"))'), "Bravo lyrics popover");
+    await waitFor(async () => (await popFits(".queue-pop-place")) === "fits", "lyrics popover inside the panel");
+    assert.equal(await evaluate('document.querySelectorAll(".q-lyrics-pop .q-pop-match").length'), 2, "Bravo matches listed");
+    await evaluate(`document.querySelector('.q-row[data-song-id="bravo"] .q-lyr').click()`);
+    await waitFor(() => evaluate('!document.querySelector(".q-lyrics-pop")'), "lyrics popover closed by its chip");
+    console.log("setup and lyrics lookup: part rows, clicking songs, Add all, LRCLIB saved sets passed");
+
+    // 3. Per-song part override: turn Vocals off for Charlie only.
+    await evaluate(`document.querySelector('.q-row[data-song-id="charlie"] .q-parts button:last-child').click()`);
+    await waitFor(() => evaluate(`document.querySelector('.q-row[data-song-id="charlie"] .q-lyr').textContent.trim() === "Vocals off"`), "Charlie vocals turned off");
+
+    // 4. Open Guitar settings gear and set style knobs.
+    await evaluate('document.querySelector(".q-part[data-part=guitar] .q-part-gear").click()');
+    await waitFor(() => evaluate('Boolean(document.querySelector(".q-part-pop"))'), "Guitar settings popover");
+    assert.equal(await evaluate('Boolean(document.querySelector(".q-part-pop select, .q-part-pop .model-plate"))'), false, "the settings popover still picks the model");
+    await waitFor(async () => (await popFits(".queue-pop-place")) === "fits", "settings popover inside the panel");
+    const knobValue = (name) => evaluate(`document.querySelector('.q-part-pop .style-fader-track[aria-label=${JSON.stringify(name)}]').getAttribute("aria-valuetext")`);
     const setKnob = async (name, value) => {
       while ((await knobValue(name)) !== value) {
         const before = await knobValue(name);
-        await evaluate(`document.querySelector('.queue-panel .style-fader-track[aria-label=${JSON.stringify(name)}]').dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }))`);
+        await evaluate(`document.querySelector('.q-part-pop .style-fader-track[aria-label=${JSON.stringify(name)}]').dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }))`);
         await waitFor(async () => (await knobValue(name)) !== before, `${name} stepped`);
       }
     };
     await setKnob("Density", "4");
-    await setKnob("Chords", "0");
-    assert.equal(await evaluate(`document.querySelectorAll(".queue-panel .style-fader").length`), 5, "queue shows the model's knobs");
+    await evaluate('document.querySelector(".q-part-pop .q-pop-close").click()');
 
-    // One job at a time, in order, with the Generate payload's settings.
-    const first = order.filter((title) => title !== "Delta");
-    await click("Generate 3 charts");
-    await expectJobs(1, "first song started");
-    await waitFor(async () => (await tileOrder()).slice(0, 3).join() === [...first].reverse().join(), "songs moved to where they will finish");
-    await waitFor(() => evaluate(`Boolean(${buttonNamed("Stop")})`), "Stop shown");
-    assert.deepEqual(awake.at(-1), true, "sleep not held off");
-    const [job1] = jobs;
-    assert.equal(job1.payload.replaceFinal, true);
-    assert.equal(job1.payload.audio.kind, "project-asset");
-    assert.equal(job1.payload.sourceTransform.key, "lead-in:0");
-    assert.equal(job1.payload.generatorId, "autochart.fretformer.v2-onnx");
-    assert.equal(job1.payload.generation.modelPicked, true);
-    assert.deepEqual(job1.payload.generation.controls.knobs, { speed: 4, chords: 0, hopos: null, taps: null, movement: null }, "queue style not in the job");
-    assert.equal(job1.payload.generation.resolved.knobsActive, true);
-    send(job1, { type: "stage", stage: "demucs", status: "running", progress: 0.5 });
-    await waitFor(async () => (await panelText()).includes("Separating"), "separating step shown");
-    await waitFor(async () => (await percent()) > 0, "percent moved during separation");
-    const midSeparation = await percent();
-    send(job1, { type: "stage", stage: "demucs", status: "completed" });
-    send(job1, { type: "stage", stage: "transcription", status: "running" });
-    send(job1, { type: "partial_chart", committedBeats: 50, totalBeats: 100, noteLines: [] });
-    await waitFor(async () => (await percent()) > midSeparation, "percent moved during charting");
-    await waitFor(async () => (await evaluate('document.querySelector(".rail-item .rail-count")?.textContent || ""')).endsWith("%"), "rail shows percent");
-    assert.equal(jobs.length, 1, "a second job ran alongside the first");
-    finish(job1);
-    await expectJobs(2, "second song started");
-    assert.equal(jobs[1].payload.audio.projectId, first[1].toLowerCase(), "songs out of order");
-    assert.equal(jobs[1].payload.generation.controls.knobs.speed, 4, "second song lost the queue style");
-    console.log("sequence: one job at a time, step and percent passed");
+    // Enable save-when-done switch.
+    await evaluate('document.querySelector(".queue-toggle [role=switch]").click()');
+    await waitFor(() => evaluate('document.querySelector(".queue-toggle [role=switch]").getAttribute("aria-checked") === "true"'), "saveWhenDone on");
 
-    // Closing the queue leaves only the song being charted marked on its tile.
-    const orderWhileRunning = await tileOrder();
-    await click("Close queue");
-    await waitFor(() => evaluate('!document.querySelector(".queue-panel")'), "queue closed");
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    assert.deepEqual(await tileOrder(), orderWhileRunning, "closing mid-run moved the tiles");
-    await waitFor(() => evaluate('document.querySelectorAll(".queue-badge.is-add, .queue-badge.is-done, .queue-badge.is-waiting").length === 0'), "marks hidden");
-    assert.equal(await evaluate('document.querySelectorAll(".tile.q-running .queue-badge.is-running").length'), 1, "charting song lost its mark");
-    await evaluate('document.querySelector(".queue-toggle-btn").click()');
-    await waitFor(() => evaluate('document.querySelectorAll(".tile .queue-badge.is-done").length === 1'), "marks back with the queue");
-    await evaluate('document.querySelector(".queue-close").click()');
-    await waitFor(() => evaluate('!document.querySelector(".queue-panel")'), "closed from the panel");
-    await evaluate('document.querySelector(".queue-toggle-btn").click()');
-    await waitFor(() => evaluate('Boolean(document.querySelector(".queue-panel"))'), "reopened");
-    console.log("closing: marks follow the queue passed");
+    // 5. Start queue: verify song-by-song order, pause-after-song, style knobs, lyrics in vocals job, and auto-save after last part.
+    await click("Start");
+    await expectJobs(1, "first job started");
+    assert.deepEqual(awake.at(-1), true, "keepAwake enabled");
+    const firstSongId = jobs[0].payload.audio.projectId;
+    // Arm "Pause after this song" so the queue stops cleanly after finishing all parts of song 1.
+    await click("Pause after this song");
+    await waitFor(() => evaluate('document.querySelector(".q-btn.on")?.textContent.includes("Pause after this song")'), "Pause armed");
 
-    // A project's run goes first; the queue waits between songs.
-    if (jobs[1].payload.audio.projectId !== "alpha") {
-      await evaluate(`[...document.querySelectorAll(".queue-row-open")].find(b => b.textContent.includes(${JSON.stringify(first[0])})).click()`);
-    } else {
-      throw new Error("expected the first song to be finished");
+    // Progress event updates running row and rail.
+    send(jobs[0], { type: "stage", stage: "transcription", status: "running" });
+    send(jobs[0], { type: "partial_chart", committedBeats: 50, totalBeats: 100, noteLines: [] });
+    await waitFor(async () => (await evaluate('document.querySelector(".rail-item[title=Library] .rail-count")?.textContent || ""')).endsWith("%"), "rail shows queue percent");
+    await waitFor(() => evaluate('Boolean(document.querySelector(".q-row.is-run .q-pt.is-running .q-pt-ring"))'), "running part ring on the row");
+
+    // Finish all parts of song 1 (Guitar, Drums, Vocals -> 3 jobs for Alpha/Bravo, or 2 if Charlie is first).
+    const expectedParts = firstSongId === "charlie" ? 2 : 3;
+    const seenParts = [];
+    for (let i = 0; i < expectedParts; i += 1) {
+      await expectJobs(i + 1, `song 1 part ${i + 1}`);
+      const job = jobs[i];
+      assert.equal(job.payload.audio.projectId, firstSongId, "moved to another song before finishing song 1");
+      const part = job.payload.part || "guitar";
+      seenParts.push(part);
+      if (part === "guitar") {
+        assert.equal(job.payload.replaceFinal, true, "guitar queue job must replaceFinal");
+        assert.equal(job.payload.generation.controls.knobs.speed, 4, "guitar knob lost");
+      } else {
+        assert.equal(job.payload.replaceFinal, false, "non-guitar part must not overwrite existing slots");
+      }
+      if (part === "vocals" && firstSongId === "alpha") {
+        assert.ok(job.payload.generation.resolved.lyrics.includes("Hello world"), "vocals job missing saved lyrics");
+      }
+      finish(job);
     }
-    await waitFor(() => hasButton("Generate chart"), "project open");
-    await click("Generate chart");
-    await waitFor(() => evaluate('document.body.innerText.includes("Waiting for the queue")'), "project waits for the queue song");
-    assert.equal(jobs.length, 2, "project started during a queue song");
-    finish(jobs[1]);
-    await expectJobs(3, "project run started");
-    const projectJob = jobs[2];
-    assert.equal(projectJob.payload.replaceFinal, false, "project take replaced the final chart");
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    assert.equal(jobs.length, 3, "queue started during the project run");
-    finish(projectJob);
-    await expectJobs(4, "queue carried on after the project");
-    await evaluate('document.querySelector(".rail-item[title=Library]").click()');
-    await waitFor(() => evaluate('Boolean(document.querySelector(".queue-panel"))'), "queue panel still open");
-    console.log("lanes: project first, queue resumes passed");
+    // Pause-after-song stops after song 1 finishes and auto-saves it.
+    await waitFor(() => hasButton("Start"), "paused after first song");
+    assert.equal(jobs.length, expectedParts, "started second song despite Pause after this song");
+    assert.equal(awake.at(-1), false, "keepAwake released after pause");
+    const savedFiles = await fs.readdir(songsFolder);
+    assert.equal(savedFiles.length, 1, "first song was not auto-saved after its last part");
+    console.log("song-by-song, pause-after-song, parts and auto-save passed");
 
-    // Stop cancels the current song and leaves it waiting.
+    // 6. Failure on one part doesn't stop the song/batch; Retry on CPU works.
+    await click("Start");
+    await expectJobs(expectedParts + 1, "second song first part");
+    const secondSongId = jobs[expectedParts].payload.audio.projectId;
+    jobs[expectedParts].reject(new Error("WebGPU device lost: execution provider failed"));
+    await expectJobs(expectedParts + 2, "carried on to next part after failure");
     await click("Stop");
-    await waitFor(() => hasButton("Generate 1 chart"), "stopped song waiting");
-    assert.equal(awake.at(-1), false, "sleep still held off after stopping");
-    const stoppedJob = jobs[3];
-    await click("Generate 1 chart");
-    await expectJobs(5, "restarted after stop");
-    assert.notEqual(jobs[4].payload.jobId, stoppedJob.payload.jobId, "stopped song reused its job");
-    finish(jobs[4]);
-    await waitFor(async () => (await panelText()).includes("3 of 3 charts"), "all finished");
-    await waitFor(async () => (await percent()) === 100, "100 percent");
-    console.log("stop: canceled song restarts passed");
+    await waitFor(() => hasButton("Start"), "stopped cleanly");
+    await waitFor(async () => (await pageText()).includes("Retry on CPU"), "Retry on CPU shown");
 
-    // Queue takes replace the final slot; earlier takes stay in the project.
-    const alpha = await song("alpha");
-    const alphaFinal = alpha.arrangements.find((item) => item.id === "arr_final");
-    const alphaQueueTake = `gen_${jobs.findLast((job) => job.payload.audio.projectId === "alpha").payload.jobId.replaceAll("-", "")}`;
-    assert.equal(alphaFinal.slots.expert, alphaQueueTake, "queue take is not the final chart");
-    assert.ok(alpha.versions.some((version) => version.id === "take_1"), "the earlier take was dropped");
-    const charlie = await song("charlie");
-    assert.ok(charlie.versions.some((version) => version.source === "imported-chart"), "imported chart was dropped");
-    const charlieJob = jobs.find((job) => job.payload.audio.projectId === "charlie");
-    assert.ok(charlieJob.payload.sourceChart?.text, "imported song didn't keep its sync");
-    assert.equal(charlieJob.payload.generation.resolved.timingDetector, "source_chart_sync");
-    console.log("final chart: replacement keeps earlier takes passed");
-
-    // Save all writes every song to the game folder.
-    await click("Save to Clone Hero / YARG");
-    await waitFor(() => hasButton("Saved to Clone Hero / YARG"), "all saved");
-    const saved = await fs.readdir(songsFolder);
-    assert.equal(saved.length, 3, `saved ${saved.join(", ")}`);
-    assert.ok(saved.every((name) => name.endsWith("(Autochart)")), "saved over a song's own name");
-    await fs.access(path.join(songsFolder, saved[0], "notes.chart"));
-    console.log("save all passed");
-
-    // Export all picks one folder and writes each song under its own name.
-    await click("Export all");
-    await waitFor(async () => (await panelText()).includes("Exported 3 songs"), "exported note");
-    const exported = await fs.readdir(exportFolder);
-    assert.equal(exported.length, 3, `exported ${exported.join(", ")}`);
-    await fs.access(path.join(exportFolder, exported[0], "notes.chart"));
-    console.log("export all passed");
-
-    // Two difficulties, a song that has its stems, and a failure the queue survives.
-    await click("Clear");
-    await waitFor(async () => (await panelText()).includes("No songs yet"), "cleared");
-    await click("Easy");
-    await waitFor(() => evaluate(`${buttonNamed("Easy")}.getAttribute("aria-pressed") === "true"`), "Easy on");
-    await pick("Delta");
-    await pick("Bravo");
-    await waitFor(async () => (await panelText()).includes("0 of 4 charts"), "two charts each");
-    await click("Generate 4 charts");
-    await expectJobs(6, "Delta easy started");
-    assert.equal(jobs[5].payload.audio.projectId, "delta");
-    assert.equal(jobs[5].payload.difficulty, "easy");
-    jobs[5].reject(new Error("WebGPU device lost: execution provider failed"));
-    await expectJobs(7, "carried on after a failure");
-    await waitFor(async () => (await panelText()).includes("device lost"), "failure shown");
-    await waitFor(() => hasButton("Retry using CPU"), "CPU retry offered");
-    assert.equal(jobs[6].payload.difficulty, "expert");
-    finish(jobs[6]);
-    await expectJobs(8, "Bravo easy");
-    finish(jobs[7]);
-    await expectJobs(9, "Bravo expert");
-    finish(jobs[8]);
-    await waitFor(async () => (await badge("Bravo")).includes("is-done"), "Bravo done");
-    await waitFor(async () => (await badge("Delta")).includes("is-failed"), "Delta failed");
-    assert.ok((await song("bravo")).arrangements.find((item) => item.id === "arr_final").slots.easy, "easy slot empty");
-    await click("Retry using CPU");
-    await expectJobs(10, "CPU retry started");
-    assert.equal(jobs[9].payload.hardwareMode, "cpu");
-    assert.equal(jobs[9].payload.difficulty, "easy");
-    finish(jobs[9]);
-    await waitFor(async () => (await badge("Delta")).includes("is-done"), "retry finished");
-    console.log("difficulties and recovery: failed song, carry on, CPU retry passed");
-
-    // Songs dropped with the queue open import and join it.
-    await evaluate(`(async () => {
-      const data = new DataTransfer();
-      data.items.add(new File([new Uint8Array(await (await fetch(${JSON.stringify(pathToFileURL(path.join(ROOT, "fixtures/demo/autochart-demo-30s.wav")).href)})).arrayBuffer())], "Echo.wav", { type: "audio/wav" }));
-      document.querySelector(".library-body").dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: data }));
-      return true;
-    })()`);
-    await waitFor(async () => (await panelText()).includes("Echo"), "dropped song in the queue");
-    await waitFor(() => hasButton("Generate 2 charts"), "dropped song waiting");
-    console.log("drop: imported song joins the queue passed");
-
-    // A take landing on the open project joins it without resetting the session.
-    await click("Generate 2 charts");
-    await expectJobs(11, "Echo started");
-    // Opening a project mid-run shows the run as its own, caught up so far.
-    send(jobs[10], { type: "stage", stage: "demucs", status: "completed" });
-    send(jobs[10], { type: "stage", stage: "transcription", status: "running" });
-    send(jobs[10], { type: "partial_chart", committedBeats: 50, totalBeats: 100, noteLines: [] });
-    await waitFor(async () => (await panelText()).includes("Charting"), "queue charting Echo");
-    await evaluate(`[...document.querySelectorAll(".queue-row-open")].find(b => b.textContent.includes("Echo")).click()`);
-    await waitFor(() => hasButton("Stop"), "Echo's page shows the run");
-    await waitFor(() => evaluate('Boolean(document.querySelector(".gen-progress, .generation-progress, [class*=gen-run], [class*=gen-progress]"))'), "progress on the project page");
-    finish(jobs[10]);
-    await expectJobs(12, "Echo second chart");
-    await waitFor(() => hasButton("Stop"), "second chart shown too");
-    finish(jobs[11]);
-    const echoId = jobs[10].payload.audio.projectId;
-    await waitFor(async () => (await song(echoId)).versions.length === 2, "Echo takes saved");
-    await waitFor(() => hasButton("Generate chart"), "Generate back after the run");
-    const newestTake = (await song(echoId)).versions.at(-1).name;
-    await waitFor(() => evaluate(`document.querySelector(".take-card.selected")?.innerText.includes(${JSON.stringify(newestTake)})`), "the shown run's take selected");
-    await click("Medium");
-    const mediumOn = `${buttonNamed("Medium")}.getAttribute("aria-checked") === "true"`;
-    await waitFor(() => evaluate(mediumOn), "a setting changed in the open project");
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    assert.equal(await evaluate(mediumOn), true, "the open project was reset");
-    await waitFor(() => evaluate('document.querySelectorAll(".take-card[role=button]").length === 2'), "takes joined the open project");
-    await evaluate('document.querySelector(".rail-item[title=Library]").click()');
-    await waitFor(() => evaluate('Boolean(document.querySelector(".queue-panel"))'), "back in the library");
-    console.log("open project: queue takes join without a reset passed");
-
-    await click("Clear");
-    await waitFor(async () => (await panelText()).includes("No songs yet"), "cleared again");
-    // A finished run leaves the tiles where Generate put them, also after closing.
-    const lastTwo = (await tileOrder()).slice(-2);
-    await pick(lastTwo[0]);
-    await pick(lastTwo[1]);
-    // Counted before Generate: the first job can start before or after the
-    // tiles move (it's later on slower machines).
-    const jobsBefore = jobs.length;
-    await click("Generate 4 charts");
-    await waitFor(async () => (await tileOrder()).slice(0, 2).join() === [...lastTwo].reverse().join(), "picks moved up on Generate");
-    const placed = await tileOrder();
-    for (let done = 0; done < 4; done += 1) {
-      await expectJobs(jobsBefore + done + 1, `chart ${done + 1} of the two songs started`);
-      finish(jobs.at(-1));
-    }
-    await waitFor(async () => (await panelText()).includes("4 of 4 charts"), "both finished");
-    assert.deepEqual(await tileOrder(), placed, "tiles moved while finishing");
-    await click("Close queue");
-    await waitFor(() => evaluate('!document.querySelector(".queue-panel")'), "closed after the run");
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    assert.deepEqual(await tileOrder(), placed, "tiles jumped when the queue closed");
-    await evaluate('document.querySelector(".queue-toggle-btn").click()');
-    await waitFor(() => evaluate('Boolean(document.querySelector(".queue-panel"))'), "reopened after the run");
-    await click("Clear");
-    await waitFor(async () => (await panelText()).includes("No songs yet"), "cleared after the run");
-    console.log("order: Generate places the songs, closing leaves them passed");
-
-    // Clear mid-run takes the waiting songs off and leaves the one being charted.
-    const queueRows = () => evaluate('document.querySelectorAll(".queue-row-open").length');
-    const clearDisabled = () => evaluate(`${buttonNamed("Clear")}.disabled`);
-    const [stayer, leaver] = (await tileOrder()).slice(0, 2);
-    await pick(stayer);
-    await pick(leaver);
-    const jobsAtClear = jobs.length;
-    await click("Generate 4 charts");
-    await expectJobs(jobsAtClear + 1, "first chart for clearing");
-    assert.equal(await queueRows(), 2);
-    await click("Clear");
-    await waitFor(async () => (await queueRows()) === 1, "waiting song cleared");
-    assert.equal(await clearDisabled(), true, "the song being charted can't be cleared");
-    assert.equal((await panelText()).includes(stayer), true, "the song being charted stayed");
-
-    // Stop on a project showing the run stops the queue instead of moving on.
-    await evaluate('document.querySelector(".queue-row-open").click()');
-    await waitFor(() => hasButton("Stop"), "project shows the run");
+    // Retry on CPU for the failed part.
+    const jobsBeforeRetry = jobs.length;
+    await click("Retry on CPU");
+    await expectJobs(jobsBeforeRetry + 1, "CPU retry started");
+    const retryJob = jobs[jobsBeforeRetry];
+    assert.equal(retryJob.payload.audio.projectId, secondSongId);
+    assert.equal(retryJob.payload.hardwareMode, "cpu");
     await click("Stop");
-    await waitFor(() => hasButton("Generate chart"), "project idle after Stop");
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    assert.equal(jobs.length, jobsAtClear + 1, "the queue moved on after Stop");
-    await evaluate('document.querySelector(".rail-item[title=Library]").click()');
-    await waitFor(() => evaluate('Boolean(document.querySelector(".queue-panel"))'), "library after Stop");
-    await waitFor(async () => !(await clearDisabled()), "Clear back after Stop");
-    await click("Clear");
-    await waitFor(async () => (await panelText()).includes("No songs yet"), "cleared after Stop");
-    console.log("clear and stop: running song stays, Stop on its project stops the queue passed");
+    await waitFor(() => hasButton("Start"), "stopped after CPU retry check");
+    console.log("recovery: carry on after failure, Stop and Retry on CPU passed");
 
-    await pick("Alpha");
-    await waitFor(() => hasButton("Generate 2 charts"), "Alpha waiting");
+    // 7. Clear finished removes song 1 and keeps unfinished songs.
+    await click("Clear finished");
+    await waitFor(() => evaluate('document.querySelectorAll(".q-row").length === 2'), "Clear finished removed completed song");
 
-    // The queue comes back after a restart, waiting to be started.
+    // 8. Reload restores the queue waiting without auto-starting.
+    const jobsBeforeReload = jobs.length;
     await win.webContents.reload();
-    await waitFor(() => evaluate('Boolean(document.querySelector(".queue-panel"))'), "queue reopened after restart");
-    await waitFor(() => hasButton("Generate 2 charts"), "waiting songs restored");
-    assert.ok((await panelText()).includes("Alpha"), "restored queue lost a song");
-    assert.equal(jobs.length, 17, "restart started a job by itself");
-    console.log("restore: queue waits after a restart passed");
+    await waitFor(() => evaluate('Boolean(document.querySelector(".rail-item[title=Library]"))'), "rail after reload");
+    await evaluate('document.querySelector(".rail-item[title=Library]").click()');
+    await waitFor(() => evaluate('Boolean(document.querySelector(".queue-panel"))'), "queue panel open again after reload");
+    await waitFor(() => evaluate('document.querySelectorAll(".q-row").length === 2'), "restored 2 songs after reload");
+    assert.equal(jobs.length, jobsBeforeReload, "reload auto-started a job");
+    console.log("clear finished and reload restore passed");
+
+    // 9. A song's queued parts hold the engine turn: while its own queue runs,
+    // the Library queue doesn't slip another song in.
+    const ownSongId = await evaluate('document.querySelector(".q-row").dataset.songId');
+    await evaluate('document.querySelector(".q-row .q-row-title").click()');
+    await waitFor(() => hasButton("Generate chart"), "project open from the queue");
+    const jobsBeforeOwn = jobs.length;
+    await click("Generate chart");
+    await expectJobs(jobsBeforeOwn + 1, "project guitar started");
+    assert.equal(jobs[jobsBeforeOwn].payload.audio.projectId, ownSongId);
+    const guitarPill = '[...document.querySelectorAll(".part-pill")].find(b => b.getAttribute("aria-label") === "Guitar")';
+    await waitFor(() => evaluate(`Boolean(${guitarPill}.querySelector(".part-glyph.is-run .part-ring.is-indeterminate"))`), "guitar pill ring turns before progress");
+    send(jobs[jobsBeforeOwn], { type: "stage", stage: "transcription", status: "running" });
+    await waitFor(() => evaluate(`Boolean(${guitarPill}.querySelector(".part-ring:not(.is-indeterminate)"))`), "guitar pill ring fills with the run");
+    assert.equal(await evaluate(`${guitarPill}.textContent.includes("%")`), false, "the pill shows a percent");
+    await evaluate('[...document.querySelectorAll(".part-pill")].find(b => b.getAttribute("aria-label") === "Drums").click()');
+    await waitFor(() => hasButton("Add to the queue"), "drums console offers the queue");
+    await click("Add to the queue");
+    await waitFor(() => evaluate('Boolean(document.querySelector(".part-pill .part-mark.is-wait"))'), "drums pill marked as waiting");
+    const drumsPill = '[...document.querySelectorAll(".part-pill")].find(b => b.getAttribute("aria-label") === "Drums")';
+    const drumsBox = () => evaluate(`(() => { const r = ${drumsPill}.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.width)]; })()`);
+    assert.equal(await evaluate(`${drumsPill}.querySelector(".part-mark.is-wait").textContent`), "1", "drums place in the queue");
+    const waitingBox = await drumsBox();
+    await evaluate('document.querySelector(".rail-item[title=Library]").click()');
+    await waitFor(() => evaluate('Boolean(document.querySelector(".queue-panel"))'), "queue panel back");
+    await click("Start");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(jobs.length, jobsBeforeOwn + 1, "the Library queue started during the song's run");
+    finish(jobs[jobsBeforeOwn]);
+    await expectJobs(jobsBeforeOwn + 2, "queued drums started next");
+    assert.equal(jobs[jobsBeforeOwn + 1].payload.part, "drums", "the Library queue slipped in between the song's runs");
+    assert.equal(jobs[jobsBeforeOwn + 1].payload.audio.projectId, ownSongId);
+    // Going from waiting to running doesn't move or resize the pill.
+    await evaluate('document.querySelector(".rail-item[title=Project]").click()');
+    await waitFor(() => evaluate(`Boolean(${drumsPill}?.querySelector(".part-glyph.is-run .part-ring"))`), "drums pill ring");
+    assert.equal(await evaluate(`Boolean(${drumsPill}.querySelector(".part-mark"))`), false, "running drums still marked as waiting");
+    assert.deepEqual(await drumsBox(), waitingBox, "the drums pill shifted when its run started");
+    await evaluate('document.querySelector(".rail-item[title=Library]").click()');
+    await waitFor(() => evaluate('Boolean(document.querySelector(".queue-panel"))'), "queue panel again");
+    finish(jobs[jobsBeforeOwn + 1]);
+    await expectJobs(jobsBeforeOwn + 3, "the Library queue carried on after the song's queue");
+    await click("Stop");
+    await waitFor(() => hasButton("Start"), "Library queue stopped");
+    console.log("song queue: parts hold the engine turn passed");
 
     assert.deepEqual(errors, [], "renderer errors");
-    console.log("generation queue: picking, sequence, lanes, stop, final chart, save, export, recovery, drop, open project and restore passed");
+    console.log("generation queue: multi-part panel, lyrics, song-by-song, pause, auto-save, recovery and restore passed");
   } finally {
     win?.destroy();
     testWindow = null;
-    // Windows can still hold a file Electron opened; a leftover temp folder
-    // mustn't hide the test's own result.
     await fs.rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
       .catch((error) => console.warn(`[cleanup] ${error.message}`));
   }

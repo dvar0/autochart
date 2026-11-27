@@ -358,6 +358,11 @@ export const I = {
       <path d="M7 4.5h4v15h-4zM13 4.5h4v15h-4z" />
     </svg>
   ),
+  stop: (p) => (
+    <svg viewBox="0 0 24 24" fill="currentColor" {...p}>
+      <rect x="6" y="6" width="12" height="12" rx="2" />
+    </svg>
+  ),
   volume: (p) => (
     <svg
       viewBox="0 0 24 24"

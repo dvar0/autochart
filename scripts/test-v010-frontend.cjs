@@ -331,6 +331,27 @@ function assert(condition, message) {
     assert(hookSource.includes('setStemPart("guitar")'), "a new project does not open on guitar");
     assert(hookSource.includes("openingPartFor("), "opening a song does not pick the part that has a take");
     assert(!hookSource.includes("if (openPart !== stemPart)"), "the song effect reads back the part it sets");
+    // The per-song queue: one waiting run per part, its settings snapshotted
+    // when it's added, the next run started from an effect, and the engine
+    // turn held while the queue lasts.
+    assert(/partQueue\.some\(\(item\) => item\.part === part\)/.test(hookSource), "the part queue took a part twice");
+    assert(
+      /const queuePartRun = \(part, lyrics = null\) => \{[\s\S]{0,400}withLyrics\(buildRunSettings\(null, partGenerators\[part\]\), partGenerators\[part\], lyrics\)/.test(hookSource),
+      "queueing a part doesn't snapshot its settings, lyrics included"
+    );
+    assert(
+      /useEffect\(\(\) => \{\s*\n\s*if \(!partQueue\.length \|\| busyAction/.test(hookSource) && hookSource.includes("partQueue[0]"),
+      "the next queued run doesn't start from an effect"
+    );
+    assert(hookSource.includes("settingsSnapshot: head.settings"), "a queued run doesn't use the settings it was added with");
+    assert(
+      generationSource.includes("export function holdProjectTurn") && generationSource.includes("export function releaseProjectTurn"),
+      "the engine turn can't be held for a song with queued parts"
+    );
+    assert(
+      /partQueue\.length \|\| generationInFlightRef\.current\) holdProjectTurn\(/.test(hookSource) && /releaseProjectTurn\(turnKeyRef\.current\)/.test(hookSource),
+      "a song with queued parts doesn't hold and release the engine turn"
+    );
     const recovery = await bundle("src/pages/generate/hardwareRecovery.js", temp);
     const failedHardwareRun = { finishedAt: 1, error: "WebGPU device lost: execution failed" };
     assert(recovery.canRetryUsingCpu(failedHardwareRun), "accelerated failure must offer CPU recovery");
@@ -365,6 +386,52 @@ function assert(condition, message) {
     assert((hookSource.match(/await takesWithEditorChart\(/g) || []).length === 3, "export, rename and remove don't wait for the editor save");
     assert(/busyAction \|\| editorSaving\) return undefined/.test(hookSource), "the autosave doesn't arm again after a save in flight");
     assert(hookSource.includes("void flushEditorDraftRef.current();"), "closing a project drops a pending guitar edit");
+
+    // The Library's multi-part queue panel and shared run builder contracts.
+    const [queueSource, queuePanelSource, runInputSource] = await Promise.all([
+      fs.readFile(path.join(ROOT, "src/services/generationQueue.js"), "utf8"),
+      fs.readFile(path.join(ROOT, "src/pages/QueuePanel.jsx"), "utf8"),
+      fs.readFile(path.join(ROOT, "src/services/runInput.js"), "utf8"),
+    ]);
+    assert(!railSource.includes('id: "queue"') && !appSource.includes('page === "queue"'), "the queue has a page of its own again");
+    assert(librarySource.includes("<QueuePanel") && librarySource.includes("queueOpen ? ("), "the queue isn't the Library's side panel");
+    assert(/onSaved: queueOpen \? \(saved\) => addToQueue\(\[saved\]\)/.test(librarySource), "songs dropped on the open queue aren't added to it");
+    assert(queueSource.includes('"autochart.generationQueue.v2"'), "queue storage key was not bumped to v2");
+    assert(queueSource.includes('const VOCALS_MODES = ["sing", "timed"]') && /return mode === "find-timed" \? "timed" : "sing";/.test(queueSource), "saved queues' old vocals modes aren't carried over");
+    assert(queuePanelSource.includes("No model · timed lyrics") && !queuePanelSource.includes("q-lyrpick"), "vocals don't pick their model where its name shows");
+    assert(queueSource.includes("disabledParts") && queueSource.includes("toggleQueueItemPart"), "queue does not support per-song part overrides");
+    assert(queueSource.includes("partNeedsSep") && /while\s*\(!stopRequested\)\s*\{\s*const nextRun = item\.runs\.find/.test(queueSource), "queue does not run song-by-song with separation-first ordering");
+    assert(queueSource.includes("lyricSetPatch") && queueSource.includes("parts: { vocals:"), "queue does not save picked lyrics as a song lyric set");
+    assert(/while\s*\(!stopRequested\)\s*\{\s*const nextRun = item\.runs\.find[\s\S]*?await runPartJob\(item, nextRun\);\s*\}\s*await autoSave\(item\);/.test(queueSource), "queue does not save a song after its last part ends");
+    assert(queuePanelSource.includes("Pause after this song") && queuePanelSource.includes("What to make") && queuePanelSource.includes("Clear finished") && queuePanelSource.includes("Add all"), "the queue panel is missing required sections or controls");
+    assert(runInputSource.includes("buildPartJobInput") && runInputSource.includes("withLyrics") && runInputSource.includes("buildTimedLyricsTake"), "shared runInput module is incomplete");
+
+    const runInput = await bundle("src/services/runInput.js", temp);
+    const vocalGen = {
+      id: "autochart.fretformer.v3-vocals-large-onnx",
+      label: "Vocals (large)",
+      capabilities: { instrument: "vocals", difficulties: ["expert"], lyrics: true, usesStemCache: true },
+      separation: { stemSet: "mel_student", cacheSubdir: "stems_mel_student" },
+    };
+    const vocalJob = runInput.buildPartJobInput({
+      record: { id: "s1", meta: { title: "Demo", artist: "Artist" }, versions: [], parts: {} },
+      audioSource: { kind: "project-asset", name: "song.wav" },
+      generator: vocalGen,
+      part: "vocals",
+      lyrics: { text: "[00:01.00] Hello world", language: "en" },
+      jobId: "job-1",
+      replaceFinal: false,
+    });
+    assert(vocalJob.part === "vocals" && vocalJob.replaceFinal === false, "vocals job payload lost part or replaceFinal");
+    assert(vocalJob.generation.resolved.lyrics === "[00:01.00] Hello world" && vocalJob.generation.resolved.lyricsLanguage === "en", "vocals job payload dropped lyrics");
+    const timedTake = runInput.buildTimedLyricsTake({
+      record: { id: "s1", versions: [], parts: {} },
+      lyricSet: { id: "l1", text: "[00:01.00] Hello world\n[00:04.00] Second line" },
+      language: "en",
+    });
+    assert(timedTake && timedTake.part === "vocals" && timedTake.vocals?.lines?.length > 0, "timed-lyrics take builder did not produce a vocals take");
+    assert(runInput.buildTimedLyricsTake({ record: { id: "s1", versions: [], parts: {} }, lyricSet: { id: "l2", text: "Plain untimed line" } }) === null, "untimed lyrics must not produce a timed-lyrics take");
+
     console.log("frontend contract checks passed");
   } finally {
     await fs.rm(temp, { recursive: true, force: true });

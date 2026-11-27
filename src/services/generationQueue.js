@@ -1,15 +1,22 @@
 import { isMissingLibraryFolderError } from "../hooks/useLibraryFolderGate.js";
 import {
   DEFAULT_GENERATION_CONTROLS,
-  DEFAULT_TIMING_DETECTOR_ID,
   GENERATION_PRESETS,
-  SOURCE_CHART_TIMING_DETECTOR_ID,
-  buildGenerationSettings,
   controlsForGenerationPreset,
   descriptorKnobsForGenerator,
-  generationVersionName,
 } from "../data/generationSettings.js";
+import {
+  PART_BY_ID,
+  defaultGeneratorIdFrom,
+  partGeneratorChoices,
+  partGeneratorFrom,
+  selectableGeneratorsFrom,
+} from "../data/modelFamilies.js";
+import { isJapaneseText } from "../../shared/jaLyrics.js";
+import { separatedStemSets } from "../../shared/librarySummary.js";
+import { guessLanguage, parseLyrics } from "../lib/chart/lyrics.js";
 import { canRetryUsingCpu } from "../pages/generate/hardwareRecovery.js";
+import { lyricSetPatch } from "../pages/generate/vocals/LyricSets.jsx";
 import { FINAL_SLOT_ORDER } from "./finalChart.js";
 import { ensureFinalVersionSaved } from "./finalChartSave.js";
 import {
@@ -23,28 +30,26 @@ import {
   subscribeGenerationEvents,
   whenProjectsIdle,
 } from "./generation.js";
-import { generatorDifficultyIds, generatorStemSetId, readsStems, sourceChartPayloadFromVersions } from "./projectRun.js";
+import { toRomajiLyrics } from "./jaReadings.js";
+import { findSongLyrics, lookupSong, searchLyrics } from "./lyricsLookup.js";
+import { generatorDifficultyIds, generatorStemSetId, readsStems } from "./projectRun.js";
+import { buildPartJobInput, buildTimedLyricsTake, initialPartSlots } from "./runInput.js";
 import { hasElectronEngine, isWebApp } from "./runtimeBridge.js";
-import { getSongRecord, getStoredAssetSource, readSongAudioSeconds } from "./songLibrary.js";
-import { DEFAULT_DEMUCS_ID } from "./songSchema.js";
-import { separatedStemSets } from "../../shared/librarySummary.js";
+import { getSongRecord, getStoredAssetSource, readSongAudioSeconds, updateSongRecord } from "./songLibrary.js";
 import { msg, t, tn } from "../i18n/index.js";
 
-// The desktop Library's queue: songs charted one job at a time, each start to
-// finish, with its own run logic and the same engine contract as a project's
-// Generate. It lives outside the page so it carries on while the Library is
-// closed. Items and runs are mutated in place; emit() publishes a new state
-// object so subscribers see the change.
-//
-// State: { open, items, settings, generator, running, stopping, saving, note }
-// Settings: { generatorId, difficulties, presetId, style, saveWhenDone }
-// Item: { songId, title, artist, durationSec, lengthKnown, separated, runs, stage,
-//         onCpu, hardwareMode, saved, saveError }
-// Run: { difficulty, status, separates, sep, beats, chart, error, canUseCpu, jobId }
-//      where status is "waiting", "running", "done" or "failed".
+// The desktop app's batch generation queue: songs charted one job at a time,
+// every enabled part of a song finishing before the next song starts. Lives
+// outside the Library's queue panel so batches keep running across navigation.
 
-const STORAGE_KEY = "autochart.generationQueue.v1";
-const NO_LEAD_IN = { kind: "original", leadInSilenceSeconds: 0, leadInSilenceMs: 0, key: "lead-in:0", label: "No lead-in" };
+export const QUEUE_PARTS = Object.freeze(["guitar", "drums", "bass", "vocals"]);
+
+// Vocals either sing with a model, given the song's lyrics when it has some
+// ("sing"), or are made from lyrics with times and no model ("timed").
+const VOCALS_MODES = ["sing", "timed"];
+
+const STORAGE_KEY = "autochart.generationQueue.v2";
+
 // Kept in English with the queue; shown with t(stage).
 const STAGE_LABELS = {
   audio: msg("Getting ready"),
@@ -55,33 +60,116 @@ const STAGE_LABELS = {
   chart: msg("Charting"),
   done: msg("Charting"),
 };
-// How long each step takes against the song's length, near enough to weigh a
-// song that still needs separating against one that doesn't.
+
+// Relative weights for progress estimation within a single run.
 const WORK = { sep: 0.3, beats: 0.03, chart: 0.67 };
-// A song with no length saved yet counts as a typical one.
 const FALLBACK_SECONDS = 240;
+
+function defaultPartSettings(part) {
+  return {
+    enabled: part === "guitar",
+    generatorId: "",
+    difficulties: ["expert"],
+    presetId: "standard",
+    style: {},
+    ...(part === "vocals" ? { mode: "sing" } : {}),
+  };
+}
+
+function defaultPartsSettings() {
+  return Object.fromEntries(QUEUE_PARTS.map((part) => [part, defaultPartSettings(part)]));
+}
+
+function emptyLyricsState() {
+  return {
+    status: "idle", // "idle" | "loading" | "found" | "multiple" | "none" | "error"
+    results: [],
+    pickedId: "",
+    setId: "",
+    timed: false,
+    hasLyrics: false,
+    error: "",
+  };
+}
 
 let state = {
   open: false,
   items: [],
-  // style: knob control key -> "0".."6"; a knob left out is auto.
-  settings: { generatorId: "", difficulties: ["expert"], presetId: "standard", style: {}, saveWhenDone: false },
-  generator: null,
+  settings: {
+    parts: defaultPartsSettings(),
+    saveWhenDone: false,
+  },
+  generators: { guitar: null, drums: null, bass: null, vocals: null },
+  choices: { guitar: [], drums: [], bass: [], vocals: [] },
+  manifestLoaded: false,
   running: false,
   stopping: false,
+  pauseAfterSong: false,
   saving: null,
   note: "",
 };
+
 let loaded = false;
 let current = null;
 let stopRequested = false;
+// Songs Clear all stopped: they leave once their run has wound down.
+let clearWhenStopped = new Set();
 let stopSignal = null;
 let wakeStop = null;
+let lyricsLoopActive = false;
+let lyricsRetryUntil = 0;
+let lyricsRetryTimer = null;
+const lyricsInFlight = new Map();
 const listeners = new Set();
 
 function emit() {
   state = { ...state };
   listeners.forEach((listener) => listener());
+}
+
+function plainStyle(style) {
+  return style && typeof style === "object" && !Array.isArray(style) ? style : {};
+}
+
+// Queues saved before had "find-sing", "listen" (both a model singing now) and
+// "find-timed".
+function vocalsMode(mode) {
+  if (VOCALS_MODES.includes(mode)) return mode;
+  return mode === "find-timed" ? "timed" : "sing";
+}
+
+function normalizePartSettings(part, raw) {
+  const base = defaultPartSettings(part);
+  if (!raw || typeof raw !== "object") return base;
+  const difficulties = Array.isArray(raw.difficulties) && raw.difficulties.length
+    ? raw.difficulties.filter((d) => FINAL_SLOT_ORDER.includes(d))
+    : base.difficulties;
+  return {
+    ...base,
+    enabled: Boolean(raw.enabled),
+    generatorId: typeof raw.generatorId === "string" ? raw.generatorId : "",
+    difficulties: difficulties.length ? difficulties : ["expert"],
+    presetId: typeof raw.presetId === "string" && raw.presetId ? raw.presetId : "standard",
+    style: plainStyle(raw.style),
+    ...(part === "vocals"
+      ? { mode: vocalsMode(raw.mode) }
+      : {}),
+  };
+}
+
+function normalizeLyrics(raw) {
+  const base = emptyLyricsState();
+  if (!raw || typeof raw !== "object") return base;
+  return {
+    ...base,
+    status: raw.status === "loading" ? "idle" : String(raw.status || "idle"),
+    results: Array.isArray(raw.results) ? raw.results : [],
+    pickedId: String(raw.pickedId || ""),
+    setId: String(raw.setId || ""),
+    timed: Boolean(raw.timed),
+    hasLyrics: Boolean(raw.hasLyrics),
+    error: String(raw.error || ""),
+  };
 }
 
 function persist() {
@@ -95,15 +183,22 @@ function persist() {
         durationSec: item.durationSec,
         lengthKnown: item.lengthKnown,
         separated: item.separated,
+        disabledParts: item.disabledParts,
         hardwareMode: item.hardwareMode,
         saved: item.saved,
-        runs: item.runs.map(({ difficulty, status, separates, error, canUseCpu }) => ({
+        lyrics: {
+          ...item.lyrics,
+          status: item.lyrics.status === "loading" ? "idle" : item.lyrics.status,
+        },
+        runs: item.runs.map(({ part, difficulty, status, separates, error, canUseCpu, skipReason }) => ({
+          part,
           difficulty,
           // A run the app closed on starts over.
           status: status === "running" ? "waiting" : status,
           separates,
           error,
           canUseCpu,
+          skipReason: skipReason || "",
         })),
       })),
     }));
@@ -117,9 +212,85 @@ function changed() {
   emit();
 }
 
-function restored(run) {
-  const done = run.status === "done";
-  return { ...newRun(run.difficulty), ...run, sep: done ? 1 : 0, beats: done ? 1 : 0, chart: done ? 1 : 0 };
+function newRun(part, difficulty) {
+  return {
+    part,
+    difficulty,
+    status: "waiting",
+    separates: false,
+    sep: 0,
+    beats: 0,
+    chart: 0,
+    error: "",
+    canUseCpu: false,
+    jobId: "",
+    skipReason: "",
+  };
+}
+
+function restoredRun(run) {
+  const part = QUEUE_PARTS.includes(run.part) ? run.part : "guitar";
+  const done = run.status === "done" || run.status === "skipped";
+  return {
+    ...newRun(part, run.difficulty || "expert"),
+    ...run,
+    part,
+    sep: done ? 1 : 0,
+    beats: done ? 1 : 0,
+    chart: done ? 1 : 0,
+  };
+}
+
+function newItem({ songId, title, artist, durationSec, separated, disabledParts, lyrics }) {
+  return {
+    songId,
+    title: title || "Untitled",
+    artist: artist || "",
+    durationSec: Number(durationSec) > 0 ? Number(durationSec) : FALLBACK_SECONDS,
+    lengthKnown: Number(durationSec) > 0,
+    separated: Array.isArray(separated) ? separated : [],
+    disabledParts: Array.isArray(disabledParts) ? disabledParts.filter((p) => QUEUE_PARTS.includes(p)) : [],
+    runs: [],
+    lyrics: normalizeLyrics(lyrics),
+    stage: "",
+    onCpu: false,
+    hardwareMode: "auto",
+    saved: false,
+    saveError: "",
+  };
+}
+
+function lyricsFromRecord(record) {
+  const vocals = record?.parts?.vocals;
+  const sets = Array.isArray(vocals?.lyricSets) ? vocals.lyricSets : [];
+  const picked = vocals?.lyricsPick ? sets.find((set) => set.id === vocals.lyricsPick) : null;
+  if (!picked?.text) return emptyLyricsState();
+  let timed = false;
+  try {
+    timed = Boolean(parseLyrics(picked.text).timed);
+  } catch {
+    timed = false;
+  }
+  return {
+    status: "found",
+    results: [],
+    pickedId: `saved:${picked.id}`,
+    setId: picked.id,
+    timed,
+    hasLyrics: true,
+    error: "",
+  };
+}
+
+function itemFromRecord(record) {
+  return newItem({
+    songId: record.id,
+    title: record.meta?.title,
+    artist: record.meta?.artist,
+    durationSec: record.meta?.durationSec,
+    separated: separatedStemSets(record),
+    lyrics: lyricsFromRecord(record),
+  });
 }
 
 // The queue comes back after a restart, waiting to be started again.
@@ -131,17 +302,22 @@ function ensureLoaded() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
     if (!saved) return;
+    const savedParts = saved.settings?.parts || {};
+    const parts = Object.fromEntries(QUEUE_PARTS.map((part) => [part, normalizePartSettings(part, savedParts[part])]));
     const items = (saved.items || []).map((item) => ({
       ...newItem(item),
       lengthKnown: Boolean(item.lengthKnown),
       saved: Boolean(item.saved),
       hardwareMode: item.hardwareMode === "cpu" ? "cpu" : "auto",
-      runs: (item.runs || []).map(restored),
+      runs: (item.runs || []).map(restoredRun),
     }));
     state = {
       ...state,
       items,
-      settings: { ...state.settings, ...saved.settings, style: plainStyle(saved.settings?.style) },
+      settings: {
+        parts,
+        saveWhenDone: Boolean(saved.settings?.saveWhenDone),
+      },
       open: items.some((item) => item.runs.some((run) => run.status === "waiting")),
     };
   } catch {
@@ -149,33 +325,25 @@ function ensureLoaded() {
   }
 }
 
-function plainStyle(style) {
-  return style && typeof style === "object" && !Array.isArray(style) ? style : {};
-}
-
-// The style knobs the queue's model has, with what each is set to.
-export function queueStyle(queue = getQueue()) {
-  return descriptorKnobsForGenerator(queue.generator).map((knob) => ({ knob, value: queue.settings.style[knob.key] ?? "auto" }));
-}
-
-// Sets one knob ("auto" or "0".."6"), or every knob back to auto with null.
-export function setQueueStyle(key, value) {
-  getQueue();
-  const style = { ...state.settings.style };
-  if (key == null) {
-    for (const { knob } of queueStyle()) delete style[knob.key];
-  } else if (value == null || value === "auto") {
-    delete style[key];
-  } else {
-    style[key] = String(value);
-  }
-  state.settings = { ...state.settings, style };
-  changed();
-}
-
 export function subscribeQueue(listener) {
   listeners.add(listener);
   return () => listeners.delete(listener);
+}
+
+// An open project hears when the queue writes to its song outside an engine
+// run (lyrics, a take made from timed lyrics, seeded slots), so its page
+// doesn't keep, and later save over, what it read before.
+const recordListeners = new Set();
+
+export function subscribeQueueRecords(listener) {
+  recordListeners.add(listener);
+  return () => recordListeners.delete(listener);
+}
+
+async function patchRecord(songId, patch) {
+  const saved = await updateSongRecord(songId, patch);
+  for (const listener of recordListeners) listener(songId);
+  return saved;
 }
 
 export function getQueue() {
@@ -183,64 +351,129 @@ export function getQueue() {
   return state;
 }
 
-function newRun(difficulty) {
-  return { difficulty, status: "waiting", separates: false, sep: 0, beats: 0, chart: 0, error: "", canUseCpu: false, jobId: "" };
+export function queuePartGenerator(part, queue = getQueue()) {
+  return queue.generators?.[part] || null;
 }
 
-function newItem({ songId, title, artist, durationSec, separated }) {
-  return {
-    songId,
-    title: title || "Untitled",
-    artist: artist || "",
-    durationSec: Number(durationSec) > 0 ? Number(durationSec) : FALLBACK_SECONDS,
-    lengthKnown: Number(durationSec) > 0,
-    separated: Array.isArray(separated) ? separated : [],
-    runs: [],
-    stage: "",
-    onCpu: false,
-    hardwareMode: "auto",
-    saved: false,
-    saveError: "",
+export function queuePartAvailable(part, queue = getQueue()) {
+  const gen = queue.generators?.[part] || null;
+  if (!queue.manifestLoaded) return Boolean(queue.settings.parts[part]?.enabled);
+  if (part === "vocals" && queue.settings.parts.vocals?.mode === "timed") {
+    return true;
+  }
+  return Boolean(gen?.setup?.ready);
+}
+
+export function queuePartStyle(part, queue = getQueue()) {
+  const gen = queuePartGenerator(part, queue);
+  const style = queue.settings.parts[part]?.style || {};
+  return descriptorKnobsForGenerator(gen).map((knob) => ({
+    knob,
+    value: style[knob.key] ?? "auto",
+  }));
+}
+
+export function setQueuePartStyle(part, key, value) {
+  getQueue();
+  if (!QUEUE_PARTS.includes(part)) return;
+  const partCfg = state.settings.parts[part];
+  const style = { ...partCfg.style };
+  if (key == null) {
+    for (const { knob } of queuePartStyle(part)) delete style[knob.key];
+  } else if (value == null || value === "auto") {
+    delete style[key];
+  } else {
+    style[key] = String(value);
+  }
+  state.settings = {
+    ...state.settings,
+    parts: {
+      ...state.settings.parts,
+      [part]: { ...partCfg, style },
+    },
   };
+  changed();
 }
 
-function itemFromRecord(record) {
-  return newItem({
-    songId: record.id,
-    title: record.meta?.title,
-    artist: record.meta?.artist,
-    durationSec: record.meta?.durationSec,
-    separated: separatedStemSets(record),
-  });
+function vocalsUsesLyricsLookup(queue = state) {
+  const vocals = queue.settings.parts.vocals;
+  return Boolean(vocals?.enabled && queuePartAvailable("vocals", queue));
 }
 
-// Waiting runs follow the settings; runs already underway or finished stay.
-// Only a song's first run separates it, and a song that has stems skips it.
+// Rebuilds waiting runs for one song from the recipe and per-song overrides.
+// Within a song, parts needing an uncached separation run first so later parts
+// reuse it; otherwise guitar, drums, bass, vocals.
 function plan(item) {
-  const generator = state.generator;
   const kept = item.runs.filter((run) => run.status !== "waiting");
-  const waiting = FINAL_SLOT_ORDER
-    .filter((difficulty) => state.settings.difficulties.includes(difficulty))
-    .filter((difficulty) => !kept.some((run) => run.difficulty === difficulty))
-    .map((difficulty) => item.runs.find((run) => run.status === "waiting" && run.difficulty === difficulty) || newRun(difficulty));
-  let separates = (!generator || readsStems(generator))
-    && !item.separated.includes(generatorStemSetId(generator))
-    && !kept.some((run) => run.status === "running");
-  for (const run of waiting) {
-    run.separates = separates;
-    separates = false;
+  const activeParts = QUEUE_PARTS.filter(
+    (part) => state.settings.parts[part]?.enabled
+      && queuePartAvailable(part, state)
+      && !item.disabledParts.includes(part)
+  );
+  const stemSetsReady = new Set(item.separated);
+  for (const run of kept) {
+    if (run.status === "running") {
+      const gen = state.generators[run.part];
+      if (gen && readsStems(gen) && !(run.part === "vocals" && state.settings.parts.vocals.mode === "timed")) {
+        stemSetsReady.add(generatorStemSetId(gen));
+      }
+    }
+  }
+  const partNeedsSep = (part) => {
+    if (part === "vocals" && state.settings.parts.vocals.mode === "timed") return false;
+    const gen = state.generators[part];
+    return Boolean(gen && readsStems(gen) && !stemSetsReady.has(generatorStemSetId(gen)));
+  };
+  const orderedParts = [
+    ...activeParts.filter((part) => partNeedsSep(part)),
+    ...activeParts.filter((part) => !partNeedsSep(part)),
+  ];
+  const waiting = [];
+  const plannedStems = new Set(stemSetsReady);
+  for (const part of orderedParts) {
+    const cfg = state.settings.parts[part];
+    const gen = state.generators[part];
+    const supported = gen ? generatorDifficultyIds(gen) : FINAL_SLOT_ORDER;
+    const diffs = part === "vocals"
+      ? ["expert"]
+      : FINAL_SLOT_ORDER.filter((d) => cfg.difficulties.includes(d) && supported.includes(d));
+    const effectiveDiffs = diffs.length ? diffs : [supported.includes("expert") ? "expert" : supported[supported.length - 1]];
+    for (const difficulty of effectiveDiffs) {
+      if (kept.some((run) => run.part === part && run.difficulty === difficulty)) continue;
+      const run = item.runs.find((r) => r.status === "waiting" && r.part === part && r.difficulty === difficulty)
+        || newRun(part, difficulty);
+      const usesStems = !(part === "vocals" && state.settings.parts.vocals.mode === "timed")
+        && (!gen || readsStems(gen));
+      const stemSet = generatorStemSetId(gen);
+      if (usesStems && !plannedStems.has(stemSet)) {
+        run.separates = true;
+        plannedStems.add(stemSet);
+      } else {
+        run.separates = false;
+      }
+      waiting.push(run);
+    }
   }
   item.runs = [...kept, ...waiting];
 }
 
 function runWork(item, run) {
+  if (run.part === "vocals" && state.settings.parts.vocals.mode === "timed") {
+    return item.durationSec * 0.05;
+  }
   return item.durationSec * (WORK.beats + WORK.chart + (run.separates ? WORK.sep : 0));
 }
 
 function runWorkDone(item, run) {
-  if (run.status === "done") return runWork(item, run);
+  if (run.status === "done" || run.status === "skipped") return runWork(item, run);
   if (run.status !== "running") return 0;
   return item.durationSec * (WORK.beats * run.beats + WORK.chart * run.chart + (run.separates ? WORK.sep * run.sep : 0));
+}
+
+export function runPercent(item, run) {
+  const total = runWork(item, run);
+  if (!total) return 0;
+  return Math.min(99, Math.round((runWorkDone(item, run) / total) * 100));
 }
 
 export function itemPercent(item) {
@@ -254,26 +487,58 @@ export function itemPercent(item) {
   return total ? Math.round((done / total) * 100) : 0;
 }
 
+// Summarizes one part's state on a song row: "na", "off", "waiting", "running",
+// "done", "skipped", or "failed", plus its progress percent when running.
+export function partRunState(item, part, queue = getQueue()) {
+  if (!queue.settings.parts[part]?.enabled || !queuePartAvailable(part, queue)) {
+    return { status: "na", percent: 0 };
+  }
+  if (item.disabledParts.includes(part)) {
+    return { status: "off", percent: 0 };
+  }
+  const runs = item.runs.filter((run) => run.part === part);
+  if (!runs.length) return { status: "waiting", percent: 0 };
+  const running = runs.find((run) => run.status === "running");
+  if (running) {
+    let total = 0;
+    let done = 0;
+    for (const run of runs) {
+      if (run.status === "failed") continue;
+      total += runWork(item, run);
+      done += runWorkDone(item, run);
+    }
+    return { status: "running", percent: total ? Math.min(99, Math.round((done / total) * 100)) : 0 };
+  }
+  if (runs.some((run) => run.status === "failed")) return { status: "failed", percent: 0 };
+  if (runs.some((run) => run.status === "waiting")) return { status: "waiting", percent: 0 };
+  if (runs.every((run) => run.status === "skipped")) return { status: "skipped", percent: 100 };
+  return { status: "done", percent: 100 };
+}
+
 export function queueSummary(queue = getQueue()) {
-  const summary = { songs: queue.items.length, charts: 0, done: 0, waiting: 0, running: 0, failed: 0, toSave: 0, percent: 0 };
+  const summary = { songs: queue.items.length, charts: 0, done: 0, waiting: 0, running: 0, failed: 0, skipped: 0, toSave: 0, percent: 0 };
   let total = 0;
   let done = 0;
   for (const item of queue.items) {
     for (const run of item.runs) {
       summary.charts += 1;
-      summary[run.status === "waiting" ? "waiting" : run.status === "running" ? "running" : run.status === "done" ? "done" : "failed"] += 1;
+      if (run.status === "waiting") summary.waiting += 1;
+      else if (run.status === "running") summary.running += 1;
+      else if (run.status === "done") summary.done += 1;
+      else if (run.status === "skipped") summary.skipped += 1;
+      else summary.failed += 1;
       if (run.status === "failed") continue;
       total += runWork(item, run);
       done += runWorkDone(item, run);
     }
     if (!item.saved && item.runs.some((run) => run.status === "done")) summary.toSave += 1;
   }
-  const finished = !summary.waiting && !summary.running && summary.done > 0;
+  const finished = !summary.waiting && !summary.running && (summary.done > 0 || summary.skipped > 0);
   summary.percent = finished ? 100 : total ? Math.min(99, Math.round((done / total) * 100)) : 0;
   return summary;
 }
 
-// What a song's tile shows: "waiting:3", "running:42", "done" or "failed".
+// What a song's tile shows in the Library: "waiting:3", "running:42", "done" or "failed".
 export function queueMarks(queue = getQueue()) {
   const marks = new Map();
   queue.items.forEach((item, index) => {
@@ -284,7 +549,8 @@ export function queueMarks(queue = getQueue()) {
         ? `waiting:${index + 1}`
         : statuses.includes("failed")
           ? "failed"
-          : "done");
+          // A song with every part turned off has nothing made yet.
+          : statuses.length ? "done" : `waiting:${index + 1}`);
   });
   return marks;
 }
@@ -309,6 +575,402 @@ async function readLengths() {
   readingLengths = false;
 }
 
+// ---------- lyrics lookup and persistence ----------
+
+function countLines(text) {
+  return String(text || "").split(/\r?\n/).filter((line) => line.trim()).length;
+}
+
+function summarizeResult(record) {
+  return {
+    id: record.id,
+    title: record.title,
+    artist: record.artist,
+    album: record.album,
+    durationSec: record.durationSec,
+    timed: Boolean(record.timed),
+    instrumental: Boolean(record.instrumental),
+    text: record.text,
+    plain: record.plain,
+    lineCount: countLines(record.plain || record.text),
+  };
+}
+
+async function saveLyricsSetToRecord(songId, text, name) {
+  let stored = text;
+  let extra = null;
+  if (isJapaneseText(text)) {
+    try {
+      const result = await toRomajiLyrics(text);
+      stored = result.text;
+      extra = { original: text, readings: result.readings };
+    } catch {
+      extra = { original: text };
+    }
+  }
+  // Read after the romaji step, so takes saved meanwhile aren't written over.
+  const record = await getSongRecord(songId);
+  if (!record) return { setId: "", timed: false };
+  const savedVocals = record.parts?.vocals || {};
+  const patch = lyricSetPatch(savedVocals, stored, name, extra);
+  if (patch.lyricSets || patch.lyricsPick) {
+    await patchRecord(songId, { parts: { vocals: { ...savedVocals, ...patch } } });
+  }
+  let timed = false;
+  try {
+    timed = Boolean(parseLyrics(stored).timed);
+  } catch {
+    timed = false;
+  }
+  return { setId: patch.lyricsPick || savedVocals.lyricsPick || "", timed };
+}
+
+function itemNeedsLyricsLookup(item) {
+  if (!vocalsUsesLyricsLookup(state)) return false;
+  if (item.disabledParts.includes("vocals")) return false;
+  return item.lyrics.status === "idle";
+}
+
+async function lookupItemLyrics(item) {
+  if (lyricsInFlight.has(item.songId)) return lyricsInFlight.get(item.songId);
+  const run = doLookupItemLyrics(item);
+  lyricsInFlight.set(item.songId, run);
+  try {
+    await run;
+  } finally {
+    if (lyricsInFlight.get(item.songId) === run) lyricsInFlight.delete(item.songId);
+  }
+}
+
+async function doLookupItemLyrics(item) {
+  item.lyrics = { ...item.lyrics, status: "loading", error: "" };
+  emit();
+  try {
+    // Respect lyrics already picked on the song record.
+    const record = await getSongRecord(item.songId);
+    const existing = lyricsFromRecord(record);
+    if (existing.hasLyrics) {
+      item.lyrics = existing;
+      changed();
+      return;
+    }
+    if (!item.lengthKnown && record) {
+      try {
+        const seconds = await readSongAudioSeconds(record);
+        if (seconds > 0) {
+          item.durationSec = seconds;
+          item.lengthKnown = true;
+        }
+      } catch {
+        // Proceed with fallback length.
+      }
+    }
+    const query = lookupSong({ title: item.title, artist: item.artist });
+    const { results, match } = await findSongLyrics({
+      title: query.title || item.title,
+      artist: query.artist,
+      durationSec: item.lengthKnown ? item.durationSec : 0,
+    });
+    const usable = results.filter((r) => !r.instrumental && r.text).map(summarizeResult);
+    const exact = match && !match.instrumental && match.text ? summarizeResult(match) : null;
+    if (exact || usable.length === 1) {
+      const picked = exact || usable[0];
+      const saved = await saveLyricsSetToRecord(item.songId, picked.text, "LRCLIB");
+      item.lyrics = {
+        status: "found",
+        results: usable,
+        pickedId: picked.id,
+        setId: saved.setId,
+        timed: saved.timed,
+        hasLyrics: true,
+        error: "",
+      };
+    } else if (usable.length > 1) {
+      // Pick the closest match as the default so unattended runs still have
+      // lyrics, while flagging multiple matches for review.
+      const best = usable[0];
+      const saved = await saveLyricsSetToRecord(item.songId, best.text, "LRCLIB");
+      item.lyrics = {
+        status: "multiple",
+        results: usable,
+        pickedId: best.id,
+        setId: saved.setId,
+        timed: saved.timed,
+        hasLyrics: true,
+        error: "",
+      };
+    } else {
+      item.lyrics = {
+        status: "none",
+        results: [],
+        pickedId: "",
+        setId: "",
+        timed: false,
+        hasLyrics: false,
+        error: "",
+      };
+    }
+    changed();
+  } catch (error) {
+    if (error?.code === "busy") {
+      const waitMs = Math.max(1, Number(error.retryAfter) || 30) * 1000;
+      lyricsRetryUntil = Date.now() + waitMs;
+      item.lyrics = { ...item.lyrics, status: "idle", error: "" };
+      emit();
+      clearTimeout(lyricsRetryTimer);
+      lyricsRetryTimer = setTimeout(() => {
+        lyricsRetryTimer = null;
+        scheduleLyricsLookup();
+      }, waitMs);
+      return;
+    }
+    item.lyrics = {
+      ...item.lyrics,
+      status: "error",
+      error: error?.message || t("LRCLIB didn't answer."),
+    };
+    changed();
+  }
+}
+
+function scheduleLyricsLookup() {
+  if (lyricsLoopActive || !vocalsUsesLyricsLookup(state)) return;
+  if (Date.now() < lyricsRetryUntil) {
+    if (!lyricsRetryTimer) {
+      lyricsRetryTimer = setTimeout(() => {
+        lyricsRetryTimer = null;
+        scheduleLyricsLookup();
+      }, Math.max(100, lyricsRetryUntil - Date.now()));
+    }
+    return;
+  }
+  const next = state.items.find(itemNeedsLyricsLookup);
+  if (!next) return;
+  lyricsLoopActive = true;
+  (async () => {
+    try {
+      while (Date.now() >= lyricsRetryUntil) {
+        const target = state.items.find(itemNeedsLyricsLookup);
+        if (!target) break;
+        await lookupItemLyrics(target);
+      }
+    } finally {
+      lyricsLoopActive = false;
+    }
+  })();
+}
+
+export async function pickQueueLyrics(songId, resultId) {
+  const item = getQueue().items.find((candidate) => candidate.songId === songId);
+  if (!item) return;
+  const picked = item.lyrics.results.find((result) => result.id === resultId);
+  if (!picked?.text) return;
+  const saved = await saveLyricsSetToRecord(songId, picked.text, "LRCLIB");
+  item.lyrics = {
+    ...item.lyrics,
+    status: "found",
+    pickedId: picked.id,
+    setId: saved.setId,
+    timed: saved.timed,
+    hasLyrics: true,
+    error: "",
+  };
+  changed();
+}
+
+export async function searchQueueLyrics(songId, queryText = "") {
+  const item = getQueue().items.find((candidate) => candidate.songId === songId);
+  if (!item) return;
+  item.lyrics = { ...item.lyrics, status: "loading", error: "" };
+  emit();
+  try {
+    const trimmed = String(queryText || "").trim();
+    let results;
+    let match = null;
+    if (trimmed) {
+      results = await searchLyrics(trimmed, item.lengthKnown ? item.durationSec : 0);
+    } else {
+      const q = lookupSong({ title: item.title, artist: item.artist });
+      const found = await findSongLyrics({
+        title: q.title || item.title,
+        artist: q.artist,
+        durationSec: item.lengthKnown ? item.durationSec : 0,
+      });
+      results = found.results;
+      match = found.match;
+    }
+    const usable = results.filter((r) => !r.instrumental && r.text).map(summarizeResult);
+    const exact = match && !match.instrumental && match.text ? summarizeResult(match) : null;
+    if (exact || usable.length === 1) {
+      const picked = exact || usable[0];
+      const saved = await saveLyricsSetToRecord(songId, picked.text, "LRCLIB");
+      item.lyrics = {
+        status: "found",
+        results: usable,
+        pickedId: picked.id,
+        setId: saved.setId,
+        timed: saved.timed,
+        hasLyrics: true,
+        error: "",
+      };
+    } else if (usable.length > 1) {
+      const best = usable[0];
+      const saved = await saveLyricsSetToRecord(songId, best.text, "LRCLIB");
+      item.lyrics = {
+        status: "multiple",
+        results: usable,
+        pickedId: best.id,
+        setId: saved.setId,
+        timed: saved.timed,
+        hasLyrics: true,
+        error: "",
+      };
+    } else {
+      item.lyrics = {
+        status: "none",
+        results: [],
+        pickedId: "",
+        setId: "",
+        timed: false,
+        hasLyrics: false,
+        error: "",
+      };
+    }
+    changed();
+  } catch (error) {
+    item.lyrics = {
+      ...item.lyrics,
+      status: "error",
+      error: error?.message || t("LRCLIB didn't answer."),
+    };
+    changed();
+  }
+}
+
+export async function pasteQueueLyrics(songId, text) {
+  const item = getQueue().items.find((candidate) => candidate.songId === songId);
+  if (!item || !String(text || "").trim()) return;
+  const saved = await saveLyricsSetToRecord(songId, text, t("Pasted lyrics"));
+  item.lyrics = {
+    ...item.lyrics,
+    status: "found",
+    pickedId: "manual",
+    setId: saved.setId,
+    timed: saved.timed,
+    hasLyrics: true,
+    error: "",
+  };
+  changed();
+}
+
+export async function clearQueueLyrics(songId) {
+  const item = getQueue().items.find((candidate) => candidate.songId === songId);
+  if (!item) return;
+  try {
+    const record = await getSongRecord(songId);
+    if (record) {
+      const savedVocals = record.parts?.vocals || {};
+      await patchRecord(songId, { parts: { vocals: { ...savedVocals, lyricsPick: "" } } });
+    }
+  } catch {
+    // Clearing locally still proceeds.
+  }
+  item.lyrics = {
+    ...item.lyrics,
+    status: "none",
+    pickedId: "",
+    setId: "",
+    timed: false,
+    hasLyrics: false,
+    error: "",
+  };
+  changed();
+}
+
+// ---------- queue mutations ----------
+
+export function setQueueManifest(manifest) {
+  getQueue();
+  const generators = manifest?.generators || [];
+  const preferences = manifest?.preferences || {};
+  const nextChoices = {
+    guitar: selectableGeneratorsFrom(generators, preferences),
+    drums: partGeneratorChoices(generators, "drums"),
+    bass: partGeneratorChoices(generators, "bass"),
+    vocals: partGeneratorChoices(generators, "vocals"),
+  };
+  const nextParts = { ...state.settings.parts };
+  const nextGenerators = {};
+  for (const part of QUEUE_PARTS) {
+    const cfg = nextParts[part];
+    const choices = nextChoices[part];
+    let gen = null;
+    if (part === "guitar") {
+      gen = choices.find((c) => c.id === cfg.generatorId)
+        || choices.find((c) => c.id === defaultGeneratorIdFrom(generators, preferences))
+        || choices[0]
+        || null;
+    } else {
+      const preferred = cfg.generatorId || (part === "vocals" ? preferences.defaultVocalsGeneratorId : "");
+      gen = partGeneratorFrom(generators, part, preferred);
+    }
+    nextGenerators[part] = gen;
+    const supported = gen ? generatorDifficultyIds(gen) : FINAL_SLOT_ORDER;
+    const difficulties = cfg.difficulties.filter((d) => supported.includes(d));
+    const available = part === "vocals" && cfg.mode === "timed" ? true : Boolean(gen?.setup?.ready);
+    nextParts[part] = {
+      ...cfg,
+      generatorId: gen?.id || "",
+      enabled: cfg.enabled && available,
+      difficulties: difficulties.length ? difficulties : [supported.includes("expert") ? "expert" : supported[supported.length - 1]],
+    };
+  }
+  state.choices = nextChoices;
+  state.generators = nextGenerators;
+  state.manifestLoaded = true;
+  state.settings = { ...state.settings, parts: nextParts };
+  if (!state.running) state.items.forEach(plan);
+  changed();
+  readLengths();
+  scheduleLyricsLookup();
+}
+
+export function setQueuePartSettings(part, patch) {
+  getQueue();
+  if (!QUEUE_PARTS.includes(part)) return;
+  const currentPart = state.settings.parts[part];
+  const nextPart = { ...currentPart, ...patch };
+  if (patch.generatorId && state.choices[part]?.length) {
+    const picked = state.choices[part].find((c) => c.id === patch.generatorId);
+    if (picked) {
+      state.generators = { ...state.generators, [part]: picked };
+      const supported = generatorDifficultyIds(picked);
+      const filtered = nextPart.difficulties.filter((d) => supported.includes(d));
+      nextPart.difficulties = filtered.length ? filtered : [supported.includes("expert") ? "expert" : supported[supported.length - 1]];
+    }
+  }
+  if (part === "vocals" && nextPart.mode !== "timed" && state.manifestLoaded && !state.generators.vocals?.setup?.ready) {
+    nextPart.enabled = false;
+  }
+  state.settings = {
+    ...state.settings,
+    parts: {
+      ...state.settings.parts,
+      [part]: nextPart,
+    },
+  };
+  if (!state.running) state.items.forEach(plan);
+  changed();
+  if (part === "vocals") scheduleLyricsLookup();
+}
+
+export function setQueueSettings(patch) {
+  getQueue();
+  state.settings = { ...state.settings, ...patch };
+  if (!state.running) state.items.forEach(plan);
+  changed();
+}
+
 export function setQueueOpen(open) {
   getQueue();
   if (state.open === Boolean(open)) return;
@@ -327,6 +989,7 @@ export function addToQueue(records) {
   state.note = "";
   changed();
   readLengths();
+  scheduleLyricsLookup();
 }
 
 function isRunning(item) {
@@ -349,39 +1012,58 @@ export function toggleInQueue(record) {
   else addToQueue([record]);
 }
 
-export function clearQueue() {
-  if (getQueue().running) return;
-  state.items = [];
+// Turns a part off or on for one waiting song only.
+export function toggleQueueItemPart(songId, part) {
+  const item = getQueue().items.find((candidate) => candidate.songId === songId);
+  if (!item || !QUEUE_PARTS.includes(part)) return;
+  if (!state.settings.parts[part]?.enabled || !queuePartAvailable(part, state)) return;
+  const partRuns = item.runs.filter((run) => run.part === part);
+  if (partRuns.some((run) => run.status === "running" || run.status === "done")) return;
+  const disabled = item.disabledParts.includes(part);
+  item.disabledParts = disabled
+    ? item.disabledParts.filter((value) => value !== part)
+    : [...item.disabledParts, part];
+  plan(item);
+  changed();
+  if (part === "vocals" && disabled) scheduleLyricsLookup();
+}
+
+export function clearFinishedQueue() {
+  getQueue();
+  const next = state.items.filter((item) =>
+    !item.runs.length
+    || item.runs.some((run) => run.status === "waiting" || run.status === "running" || run.status === "failed")
+  );
+  if (next.length === state.items.length) return;
+  state.items = next;
   state.note = "";
   changed();
 }
 
-export function setQueueSettings(patch) {
+// Empties the queue. A song being charted is stopped first, then goes too.
+export function clearQueue() {
   getQueue();
-  state.settings = { ...state.settings, ...patch };
-  if (!state.running) state.items.forEach(plan);
+  if (state.running) {
+    for (const item of state.items) if (isRunning(item)) clearWhenStopped.add(item.songId);
+    stopQueue();
+  }
+  const next = state.items.filter(isRunning);
+  if (next.length === state.items.length && !state.note) return;
+  state.items = next;
+  state.note = "";
   changed();
 }
 
-// The model the queue charts with, as listed by the engine.
-export function setQueueGenerator(generator) {
-  getQueue();
-  const supported = generatorDifficultyIds(generator);
-  const difficulties = state.settings.difficulties.filter((difficulty) => supported.includes(difficulty));
-  state.generator = generator;
-  state.settings = {
-    ...state.settings,
-    generatorId: generator?.id || "",
-    difficulties: difficulties.length ? difficulties : [supported.includes("expert") ? "expert" : supported[supported.length - 1]],
-  };
-  if (!state.running) state.items.forEach(plan);
-  changed();
-  readLengths();
+export function togglePauseAfterSong() {
+  if (!getQueue().running) return;
+  state.pauseAfterSong = !state.pauseAfterSong;
+  emit();
 }
+
+// ---------- project page handoff (useGenerateProject.js) ----------
 
 const WATCHED_EVENTS = new Set(["stage", "log", "partial_chart", "analysis_audio", "runtime_fallback", "song_map"]);
 
-// The job charting this song right now, for its project page to show.
 export function queueJobIdFor(songId) {
   return current && current.item.songId === songId ? current.run.jobId : "";
 }
@@ -389,15 +1071,19 @@ export function queueJobIdFor(songId) {
 export function queueJobFor(songId) {
   if (!queueJobIdFor(songId)) return null;
   const { item, run, seen, startedAt } = current;
+  const part = run.part || "guitar";
+  const gen = state.generators[part];
+  const cfg = state.settings.parts[part];
   return {
     jobId: run.jobId,
     startedAt,
+    part,
     difficulty: run.difficulty,
     hardwareMode: item.hardwareMode,
-    generatorId: state.generator?.id || "",
-    generatorLabel: state.generator?.label || "",
-    presetName: GENERATION_PRESETS.find((preset) => preset.id === state.settings.presetId)?.name || "",
-    style: queueStyle().filter(({ value }) => value !== "auto").map(({ knob, value }) => ({ name: knob.name, value })),
+    generatorId: gen?.id || "",
+    generatorLabel: gen?.label || "",
+    presetName: GENERATION_PRESETS.find((preset) => preset.id === cfg?.presetId)?.name || "",
+    style: queuePartStyle(part).filter(({ value }) => value !== "auto").map(({ knob, value }) => ({ name: knob.name, value })),
     title: item.title,
     artist: item.artist,
     events: [...seen.values()],
@@ -408,12 +1094,11 @@ export function queueRunByJob(jobId) {
   return state.items.flatMap((item) => item.runs).find((run) => run.jobId === jobId) || null;
 }
 
+// ---------- execution ----------
+
 function handleEvent(event) {
   if (!current || event?.jobId !== current.run.jobId) return;
   const { item, run, seen } = current;
-  // What a project opened mid-run needs to catch up. A chart's notes arrive whole
-  // each time, so the latest event of each kind is enough; the song map comes in
-  // pieces, so each piece is kept.
   if (WATCHED_EVENTS.has(event.type)) {
     const key = event.type === "song_map"
       ? `song_map:${event.kind}:${event.final ? "final" : event.from || 0}`
@@ -421,7 +1106,7 @@ function handleEvent(event) {
     const earlier = seen.get(key);
     seen.set(key, { ...earlier, ...event, ...(earlier?.time ? { since: earlier.since || earlier.time } : {}) });
   }
-  const before = `${itemPercent(item)}:${item.stage}:${item.onCpu}`;
+  const before = `${itemPercent(item)}:${runPercent(item, run)}:${item.stage}:${item.onCpu}`;
   if (event.type === "stage") {
     const label = STAGE_LABELS[event.stage];
     if (label && event.status !== "completed") item.stage = label;
@@ -444,63 +1129,12 @@ function handleEvent(event) {
   } else if (event.type === "runtime_fallback") {
     item.onCpu = true;
   }
-  if (before !== `${itemPercent(item)}:${item.stage}:${item.onCpu}`) emit();
+  if (before !== `${itemPercent(item)}:${runPercent(item, run)}:${item.stage}:${item.onCpu}`) emit();
 }
 
 function cleanError(error) {
   const message = String(error?.message || error || t("Generation failed."));
   return /\bENOENT\b/.test(message) ? t("This project's song file is missing.") : message;
-}
-
-// The saved default separation, or the one the project picked if it can be reused.
-function separationFor(record) {
-  const demucs = record.sourceArtifacts?.demucs || {};
-  const activeId = demucs.activeBySourceVariant?.[NO_LEAD_IN.key] || demucs.activeId || DEFAULT_DEMUCS_ID;
-  const stored = (demucs.items || []).find((artifact) => artifact.id === activeId);
-  if (stored && ((stored.engineId || stored.id) === DEFAULT_DEMUCS_ID || stored.cache?.workspace)) return stored;
-  return { id: DEFAULT_DEMUCS_ID, name: "Default separation", sourceTransform: NO_LEAD_IN, sourceVariantKey: NO_LEAD_IN.key };
-}
-
-async function chartInput(item, run) {
-  const record = await getSongRecord(item.songId);
-  if (!record) throw new Error(t("This project is gone from the library."));
-  const audioSource = await getStoredAssetSource(item.songId, record.assets?.audio);
-  if (audioSource?.kind !== "project-asset") throw new Error(t("This project has no saved song file."));
-  const generator = state.generator;
-  const versions = record.versions || [];
-  const sourceChart = sourceChartPayloadFromVersions(versions, record);
-  const timingDetector = sourceChart ? SOURCE_CHART_TIMING_DETECTOR_ID : DEFAULT_TIMING_DETECTOR_ID;
-  const settings = buildGenerationSettings({
-    generatorId: generator.id,
-    generator,
-    defaultTimingDetector: timingDetector,
-    controls: controlsForGenerationPreset(state.settings.presetId, {
-      ...DEFAULT_GENERATION_CONTROLS,
-      ...Object.fromEntries(queueStyle().map(({ knob, value }) => [knob.key, value])),
-      difficulty: run.difficulty,
-      timingDetector,
-    }),
-  });
-  const { title, artist, album, year, genre } = record.meta || {};
-  return {
-    jobId: run.jobId,
-    hardwareMode: item.hardwareMode,
-    generatorId: generator.id,
-    audioSource,
-    audioName: audioSource.name,
-    difficulty: settings.difficulty,
-    generation: { ...settings.generation, sourceTransform: NO_LEAD_IN, modelPicked: true },
-    demucsSeparation: separationFor(record),
-    sourceTransform: NO_LEAD_IN,
-    sourceChart,
-    metadata: { title, artist, album, year, genre, charter: "Autochart" },
-    versionName: generationVersionName(
-      generator.label,
-      settings.generation,
-      versions.filter((version) => version.source === "generated").length + 1
-    ),
-    replaceFinal: true,
-  };
 }
 
 // A project's run goes first; the queue carries on once it's over.
@@ -512,8 +1146,136 @@ async function waitForProjects(item) {
   }
 }
 
-async function runChart(item, run) {
-  Object.assign(run, { status: "running", sep: 0, beats: 0, chart: 0, error: "", canUseCpu: false, jobId: crypto.randomUUID() });
+function pickedLyricSetFromRecord(record, item) {
+  const vocals = record?.parts?.vocals;
+  const sets = Array.isArray(vocals?.lyricSets) ? vocals.lyricSets : [];
+  const id = item.lyrics.setId || vocals?.lyricsPick || "";
+  if (!id) return null;
+  return sets.find((set) => set.id === id) || null;
+}
+
+async function ensureLyricsReady(item) {
+  if (lyricsInFlight.has(item.songId)) {
+    await lyricsInFlight.get(item.songId);
+    return;
+  }
+  if (item.lyrics.status === "idle") {
+    await lookupItemLyrics(item);
+  }
+}
+
+async function runTimedLyricsVocals(item, run) {
+  Object.assign(run, { status: "running", sep: 0, beats: 0, chart: 0, error: "", canUseCpu: false, skipReason: "", jobId: "" });
+  item.stage = msg("Building timed lyrics");
+  item.saved = false;
+  item.saveError = "";
+  emit();
+  try {
+    await ensureLyricsReady(item);
+    if (stopRequested) {
+      run.status = "waiting";
+      return;
+    }
+    const record = await getSongRecord(item.songId);
+    if (!record) throw new Error(t("This project is gone from the library."));
+    const lyricSet = pickedLyricSetFromRecord(record, item);
+    const take = buildTimedLyricsTake({
+      record,
+      lyricSet,
+      language: record.parts?.vocals?.lyricsLang || "",
+    });
+    if (!take) {
+      run.status = "skipped";
+      run.skipReason = msg("Lyrics have no times");
+      return;
+    }
+    const savedVocals = record.parts?.vocals || {};
+    const takes = Array.isArray(savedVocals.takes) ? savedVocals.takes : [];
+    const baseSlots = savedVocals.slots || initialPartSlots(record, "vocals") || {};
+    const nextSlots = Object.fromEntries(
+      FINAL_SLOT_ORDER.map((difficulty) => [difficulty, baseSlots[difficulty] || take.id])
+    );
+    await patchRecord(item.songId, {
+      parts: {
+        vocals: {
+          ...savedVocals,
+          takes: [...takes, take],
+          slots: nextSlots,
+        },
+      },
+    });
+    run.status = "done";
+  } catch (error) {
+    run.status = "failed";
+    run.error = cleanError(error);
+  } finally {
+    item.stage = "";
+    plan(item);
+    changed();
+  }
+}
+
+async function buildJobForRun(item, run) {
+  const part = run.part;
+  const generator = state.generators[part];
+  if (!generator) throw new Error(t(PART_BY_ID[part].noModelInstalled || "No model is installed."));
+  const record = await getSongRecord(item.songId);
+  if (!record) throw new Error(t("This project is gone from the library."));
+  const audioSource = await getStoredAssetSource(item.songId, record.assets?.audio);
+  if (audioSource?.kind !== "project-asset") throw new Error(t("This project has no saved song file."));
+
+  // Preserve imported difficulties in part slots before the first generated run.
+  const seedSlots = initialPartSlots(record, part);
+  if (seedSlots) {
+    await patchRecord(item.songId, {
+      parts: {
+        [part]: {
+          ...(record.parts?.[part] || {}),
+          slots: seedSlots,
+        },
+      },
+    });
+  }
+
+  let lyrics = null;
+  if (part === "vocals" && generator.capabilities?.lyrics) {
+    const lyricSet = pickedLyricSetFromRecord(record, item);
+    if (lyricSet?.text) {
+      const language = record.parts?.vocals?.lyricsLang || guessLanguage(lyricSet.original || lyricSet.text);
+      lyrics = { text: lyricSet.text, language };
+    } else {
+      lyrics = { text: "", language: "" };
+    }
+  }
+
+  const partCfg = state.settings.parts[part];
+  const styleEntries = queuePartStyle(part).map(({ knob, value }) => [knob.key, value]);
+  const controls = controlsForGenerationPreset(partCfg.presetId, {
+    ...DEFAULT_GENERATION_CONTROLS,
+    ...Object.fromEntries(styleEntries),
+    difficulty: run.difficulty,
+  });
+
+  return buildPartJobInput({
+    record,
+    audioSource,
+    generator,
+    controls,
+    part,
+    lyrics,
+    jobId: run.jobId,
+    hardwareMode: item.hardwareMode,
+    // Guitar keeps queue replacement behavior; drums/bass/vocals fill empty slots.
+    replaceFinal: part === "guitar",
+  });
+}
+
+async function runPartJob(item, run) {
+  if (run.part === "vocals" && state.settings.parts.vocals.mode === "timed") {
+    await runTimedLyricsVocals(item, run);
+    return;
+  }
+  Object.assign(run, { status: "running", sep: 0, beats: 0, chart: 0, error: "", canUseCpu: false, skipReason: "", jobId: crypto.randomUUID() });
   item.stage = STAGE_LABELS.audio;
   item.onCpu = false;
   item.saved = false;
@@ -521,7 +1283,10 @@ async function runChart(item, run) {
   current = { item, run, seen: new Map(), startedAt: Date.now() };
   emit();
   try {
-    const input = await chartInput(item, run);
+    if (run.part === "vocals" && state.settings.parts.vocals.mode === "sing") {
+      await ensureLyricsReady(item);
+    }
+    const input = await buildJobForRun(item, run);
     await waitForProjects(item);
     if (stopRequested) {
       run.status = "waiting";
@@ -534,8 +1299,9 @@ async function runChart(item, run) {
       run.status = "waiting";
     } else if (result?.savedVersion) {
       run.status = "done";
-      if (readsStems(state.generator)) {
-        const stemSet = generatorStemSetId(state.generator);
+      const gen = state.generators[run.part];
+      if (gen && readsStems(gen)) {
+        const stemSet = generatorStemSetId(gen);
         if (!item.separated.includes(stemSet)) item.separated.push(stemSet);
       }
     } else {
@@ -569,7 +1335,7 @@ async function saveItem(item) {
   item.saveError = "";
 }
 
-// Each song saves as it finishes, with every chart it's going to get.
+// Each song saves after its last part ends, with every part it got.
 async function autoSave(item) {
   if (!state.settings.saveWhenDone || item.saved) return;
   if (item.runs.some((run) => run.status === "waiting" || run.status === "running")) return;
@@ -584,13 +1350,17 @@ async function autoSave(item) {
 
 export async function startQueue() {
   getQueue();
-  if (state.running || !state.generator) return;
+  if (state.running) return;
+  const anyEnabled = QUEUE_PARTS.some((part) => state.settings.parts[part]?.enabled && queuePartAvailable(part, state));
+  if (!anyEnabled) return;
   stopRequested = false;
+  clearWhenStopped = new Set();
   stopSignal = new Promise((resolve) => {
     wakeStop = resolve;
   });
   state.running = true;
   state.stopping = false;
+  state.pauseAfterSong = false;
   state.note = "";
   emit();
   keepAwake(true);
@@ -599,23 +1369,40 @@ export async function startQueue() {
     while (!stopRequested) {
       const item = state.items.find((candidate) => candidate.runs.some((run) => run.status === "waiting"));
       if (!item) break;
-      await runChart(item, item.runs.find((run) => run.status === "waiting"));
+      // Finish every enabled part of this song before moving to the next song.
+      while (!stopRequested) {
+        const nextRun = item.runs.find((run) => run.status === "waiting");
+        if (!nextRun) break;
+        await runPartJob(item, nextRun);
+      }
       await autoSave(item);
+      if (state.pauseAfterSong && !stopRequested) {
+        state.pauseAfterSong = false;
+        break;
+      }
     }
   } finally {
     unsubscribe();
     keepAwake(false);
+    if (clearWhenStopped.size) {
+      const cleared = clearWhenStopped;
+      clearWhenStopped = new Set();
+      state.items = state.items.filter((item) => !cleared.has(item.songId));
+      state.note = "";
+    }
     state.running = false;
     state.stopping = false;
+    state.pauseAfterSong = false;
     changed();
   }
 }
 
-// Stops the song being charted; everything not finished stays waiting.
+// Stops the job being charted; unfinished parts stay waiting.
 export function stopQueue() {
   if (!state.running || state.stopping) return;
   stopRequested = true;
   state.stopping = true;
+  state.pauseAfterSong = false;
   emit();
   wakeStop?.();
   if (current?.run.jobId) cancelGeneration(current.run.jobId).catch(() => {});
@@ -626,7 +1413,7 @@ export function retryQueueItem(songId, { cpu = false } = {}) {
   if (!item) return;
   if (cpu) item.hardwareMode = "cpu";
   for (const run of item.runs) {
-    if (run.status === "failed") Object.assign(run, newRun(run.difficulty));
+    if (run.status === "failed") Object.assign(run, newRun(run.part, run.difficulty));
   }
   plan(item);
   changed();

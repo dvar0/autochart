@@ -1,16 +1,13 @@
 import { useMemo } from "react";
 import { I } from "../../../icons.jsx";
 import { t } from "../../../i18n/index.js";
-import { parseLyrics, timedLyricsVocals } from "../../../lib/chart/lyrics.js";
+import { parseLyrics } from "../../../lib/chart/lyrics.js";
 import { parseChart } from "../../../lib/chart/parseChart.js";
 import { versionLeadInMs } from "../../../../shared/projectFile.js";
 import { FINAL_SLOT_ORDER } from "../../../services/finalChart.js";
-import { newVersionId } from "../../../services/songSchema.js";
+import { timedLyricsTake } from "../../../services/runInput.js";
 import WorkTabs from "../WorkTabs.jsx";
 import { LyricsField } from "./LyricSets.jsx";
-
-// The name a take made here is saved with (shown translated, see takeNames.js).
-export const TIMED_LYRICS_NAME = "Timed lyrics";
 
 // The song's beat map, so a take made from lyrics sits on the same grid as
 // its other takes and the Edit tab snaps to its beats: a vocals take's, else
@@ -69,26 +66,14 @@ export default function LyricsTakeRail({ project, parts }) {
 
   const make = () => {
     if (reason) return;
-    const made = timedLyricsVocals(picked.text, {
+    const take = timedLyricsTake({
+      text: picked.text,
       lang: lyrics.guessedLanguage,
       readings: lyrics.japanese ? picked.readings || null : null,
-      ...songBeatMap(project, parts),
+      beatMap: songBeatMap(project, parts),
+      lyricsId: picked.id,
     });
-    if (!made) return;
-    const now = Date.now();
-    const noteCount = made.vocals.lines[0].notes.length;
-    vocals.addTake({
-      id: newVersionId("lyrics"),
-      name: TIMED_LYRICS_NAME,
-      source: "generated",
-      status: "charted",
-      part: "vocals",
-      createdAt: now,
-      updatedAt: now,
-      settings: { difficulty: "expert", model: TIMED_LYRICS_NAME },
-      meta: { noteCount, durationSec: 0, lyricsId: picked.id },
-      vocals: made.vocals,
-    });
+    if (take) vocals.addTake(take);
   };
 
   return (
