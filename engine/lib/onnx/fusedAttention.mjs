@@ -9,7 +9,8 @@
 // 1 / sqrt(head_dim) scale, then restores the shape. Outputs match up to float
 // rounding (the sums run in another order).
 //
-// Only CPU sessions use it: on WebGPU the exported graph was faster.
+// CPU sessions use it. On WebGPU the exported graph was faster, so only the
+// browser's stem student runs it there, for its smaller memory use.
 // Returns null when the graph has no such attention.
 
 import {

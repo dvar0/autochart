@@ -197,11 +197,14 @@ function foldDb(parts, length) {
   return out;
 }
 
-// On the CPU with fused attention (fusedAttention.mjs).
+// On the CPU with fused attention (fusedAttention.mjs), and on the browser's
+// WebGPU too: there each layer's attention keeps one score table instead of
+// two, so a window needs ~0.3 GB less GPU memory (~2.7 GB in all for the run
+// instead of ~3.3 on an 8 GB laptop, where the plain graph ran out), for
+// about 1.5x the time a window. The desktop's WebGPU runs the plain graph.
 export async function loadStudentSession(manifest, device = "cpu", log = null) {
-  return createSession(graphPath(manifest, "stem-student"), {
-    device, log, cpuGraph: { name: "fused-attention", rewrite: fusedAttentionGraph },
-  });
+  const fused = { name: "fused-attention", rewrite: fusedAttentionGraph };
+  return createSession(graphPath(manifest, "stem-student"), { device, log, cpuGraph: fused, browserGpuGraph: fused });
 }
 
 // The student's stem mels over a song.
