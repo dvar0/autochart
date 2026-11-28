@@ -292,13 +292,13 @@ export function importedSource(record) {
 
 // Whether a part's take is a model's, following hand edits back to the take
 // they came from: an edit of an imported (human) track isn't.
-function takeOrigin(take, takes, seen = new Set()) {
+export function takeOrigin(take, takes, seen = new Set()) {
   if (!take || seen.has(take.id)) return { generated: false, generator: "" };
   seen.add(take.id);
   const generator = take.meta?.generatorId || take.provenance?.generatorId || "";
   if (take.meta?.edited) {
     const fromId = take.meta.editedFromId || "";
-    if (/_imported_/.test(fromId)) return { generated: false, generator: "" };
+    if (fromId === "vocals_imported" || /_imported_/.test(fromId)) return { generated: false, generator: "" };
     const from = takes.find((item) => item.id === fromId);
     if (from) return takeOrigin(from, takes, seen);
     return { generated: Boolean(generator), generator };

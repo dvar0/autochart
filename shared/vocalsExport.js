@@ -230,7 +230,9 @@ export function keptMidiTracks(record, chartText, leadInMs = 0, withVocals = fal
  * @param {object} record the song record
  * @param {number} leadInMs the lead-in `chartText` was charted with
  * @param {{ midi?: boolean }} [options] midi: false keeps a notes.chart (the export check compares both)
- * @returns {{ name: string, data: string | Uint8Array, ini: object }} `ini` goes in buildSongIni's resources
+ * @returns {{ name: string, data: string | Uint8Array, ini: object, sungVocals: boolean }}
+ *   `ini` goes in buildSongIni's resources; sungVocals: the notes.mid carries
+ *   the vocals as a part to play (the export's vocals.ogg stem, stemSplit.js)
  */
 export function exportNotesFile(chartText, record, leadInMs = 0, { midi = true } = {}) {
   let text = cleanStarPower(sortTrackLines(chartText), { dropEmpty: true });
@@ -238,10 +240,11 @@ export function exportNotesFile(chartText, record, leadInMs = 0, { midi = true }
   // The lyrics an imported chart came with go when its take leaves the slots.
   if (text && !vocals && !importedVocalsSlotted(record)) text = stripLyrics(text);
   const kept = text ? keptMidiTracks(record, text, leadInMs, Boolean(vocals)) : { tracks: [], beat: false };
-  if (midi && (hasPitchedVocals(vocals) || kept.tracks.length)) {
+  const sungVocals = Boolean(vocals && hasPitchedVocals(vocals));
+  if (midi && (sungVocals || kept.tracks.length)) {
     const { bytes, ini } = chartToMidi(text, { vocals, tracks: kept.tracks, beat: kept.beat });
-    return { name: "notes.mid", data: bytes, ini };
+    return { name: "notes.mid", data: bytes, ini, sungVocals };
   }
   const lead = vocals && (vocals.lines.find((line) => line.id === "lead") || vocals.lines[0]);
-  return { name: "notes.chart", data: lead ? spliceLyrics(text, lead) : text, ini: {} };
+  return { name: "notes.chart", data: lead ? spliceLyrics(text, lead) : text, ini: {}, sungVocals: false };
 }

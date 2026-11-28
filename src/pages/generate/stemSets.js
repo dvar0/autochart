@@ -24,7 +24,7 @@ export function stemRowsFor(stemSetId) {
   return ROWS[stemSetId] || ROWS.htdemucs_6s;
 }
 
-export { stemParts } from "./stemTables.js";
+export { stemParts } from "../../../shared/stemTables.js";
 
 // Several stems heard together go by their ids joined with "+", in row order.
 export function stemCombo(ids, rows) {

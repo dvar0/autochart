@@ -5,7 +5,7 @@
 // separation's lead-in silence in front as the tables have it.
 import { decodeMelTables } from "../../../engine/lib/onnx/melTables.mjs";
 import { renderStem } from "../../../engine/lib/onnx/stemRender.mjs";
-import { powerDb, stemParts, stemPowers, wav16 } from "./stemTables.js";
+import { powerDb, stemParts, stemPowers, wav16 } from "../../../shared/stemTables.js";
 
 const TABLE_RATE = 22050;
 const SONG_RATE = 44100;

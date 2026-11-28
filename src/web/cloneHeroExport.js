@@ -10,22 +10,34 @@ import { buildSongIni } from "../../shared/songIni.js";
 import { withPartTracks } from "../../shared/partTracks.js";
 import { exportNotesFile } from "../../shared/vocalsExport.js";
 import { t } from "../i18n/index.js";
-import { decodeAudioFile } from "../../engine/web/audio.mjs";
+import { decodeAudioFile, stereoAt } from "../../engine/web/audio.mjs";
 import { loadMelTables } from "../../engine/web/stemStore.mjs";
 import {
-  audioLeadInMs, buildProjectFile, delayChart, exportableTables, isProjectFileName, PROJECT_FILE, tablesFileName, versionLeadInMs,
+  audioLeadInMs, buildProjectFile, delayChart, exportableTables, isProjectFileName, PROJECT_FILE, separationForVersion, tablesFileName, versionLeadInMs,
 } from "../../shared/projectFile.js";
+import { SPLIT_RATE, chartedStems, separationLeadInMs } from "../../shared/stemSplit.js";
+import StemSplitWorker from "./stemSplit.worker.js?worker&inline";
 import { buildSng, iniToSngMetadata } from "../../shared/sng.js";
 import { exportCover } from "../lib/coverArt/exportCover.js";
 import { count } from "./usageCounts.js";
+import { exportCounts } from "../../shared/usageFields.js";
 import { getAppSettings } from "../services/appSettings.js";
 import { getSongRecord } from "../services/songLibrary.js";
 
 const GAME_AUDIO = new Set(["ogg", "mp3", "opus", "wav"]);
+
+// One `exported` count for the song, and one `take_exported` per filled slot
+// (shared/usageFields.js exportCounts reads the same slots the export writes).
+function countExport(record, format) {
+  const counts = exportCounts(record, { format });
+  count("exported", counts.exported);
+  for (const take of counts.takes) count("take_exported", take);
+}
 // The files an export writes under one of their names (as the desktop
 // export's CLONE_HERO_ASSET_NAMES). Saving again replaces them all, so a
-// file from an earlier save (song.ogg next to a new song.wav) can't linger.
-const MANAGED_FILE = /^(?:notes\.(?:chart|mid|midi)|song\.(?:ini|ogg|mp3|opus|wav|flac|m4a|aac|aiff?|mp4)|album\.(?:png|jpe?g)|background\.(?:png|jpe?g|webp|mp4)|video\.(?:mp4|webm|ogv))$/i;
+// file from an earlier save (song.ogg next to a new song.wav, or a part stem
+// from a "Mute a part on a miss" save) can't linger.
+const MANAGED_FILE = /^(?:notes\.(?:chart|mid|midi)|song\.(?:ini|ogg|mp3|opus|wav|flac|m4a|aac|aiff?|mp4)|(?:guitar|bass|drums|vocals)\.(?:ogg|wav)|album\.(?:png|jpe?g)|background\.(?:png|jpe?g|webp|mp4)|video\.(?:mp4|webm|ogv))$/i;
 const VIDEO = new Set(["webm", "mp4"]);
 
 function extOf(name = "", mime = "") {
@@ -85,6 +97,74 @@ async function songAudio(record, leadInMs) {
   return { name: "song.wav", data: wavFromDecoded(leadInMs ? withLeadIn(decoded, leadInMs) : decoded) };
 }
 
+// ----- part stems ("Mute a part on a miss") -----
+
+// The split runs off the main thread (stemSplit.worker.js). Where workers
+// can't start (test bundles), the caller falls back to plain song audio.
+let splitWorker = null;
+let splitNextId = 1;
+const splitPending = new Map();
+
+function stemSplitWorker() {
+  if (!splitWorker) {
+    splitWorker = new StemSplitWorker();
+    splitWorker.onmessage = ({ data }) => {
+      const job = splitPending.get(data.id);
+      if (!job) return;
+      splitPending.delete(data.id);
+      if (data.error) job.reject(new Error(data.error));
+      else job.resolve(data);
+    };
+    splitWorker.onerror = (event) => {
+      event.preventDefault?.();
+      splitWorker.terminate();
+      splitWorker = null;
+      for (const job of splitPending.values()) job.reject(new Error(event.message || "The stem split stopped."));
+      splitPending.clear();
+    };
+  }
+  return splitWorker;
+}
+
+// The song decoded at the split's rate with the export's lead-in in front —
+// as the tables saw it — split into the charted parts' stems and the rest.
+// Null when the setting has nothing to work with: no sung vocals or part in
+// the chart, no separation at the audio's lead-in, no tables in this browser.
+async function splitExportAudio(record, version, leadInMs, { chartText, parts, sungVocals }) {
+  const stems = chartedStems({ chartText, parts, sungVocals });
+  const separation = separationForVersion(record, version, leadInMs);
+  if (!stems.length || !separation || separationLeadInMs(separation) !== leadInMs) return null;
+  const tables = [];
+  for (const { stemSet, path } of exportableTables(record, version)) {
+    const bytes = path.startsWith("opfs:") ? await loadMelTables(path.slice("opfs:".length)) : null;
+    if (bytes) tables.push([stemSet, bytes]);
+  }
+  if (!tables.length) return null;
+  const blob = record._blobs?.audio;
+  if (!blob) return null;
+  const decoded = await decodeAudioFile(await blob.arrayBuffer());
+  const { left, right } = withLeadIn({ ...stereoAt(decoded, SPLIT_RATE), sampleRate: SPLIT_RATE }, leadInMs);
+  const id = splitNextId++;
+  const worker = stemSplitWorker();
+  return new Promise((resolve, reject) => {
+    splitPending.set(id, { resolve, reject });
+    worker.postMessage(
+      { type: "split", id, left, right, tables, stems },
+      [left.buffer, right.buffer, ...tables.map(([, bytes]) => bytes.buffer)]
+    );
+  });
+}
+
+// The files of a stem export: the song minus its stems, then one file per
+// part. Games play every file at once and turn a part's own down on a miss.
+function stemAudioFiles(split) {
+  const files = [{ name: "song.wav", data: wavFromDecoded({ ...split.rest, sampleRate: SPLIT_RATE }) }];
+  for (const [name, audio] of Object.entries(split.stems)) {
+    files.push({ name: `${name}.wav`, data: wavFromDecoded({ ...audio, sampleRate: SPLIT_RATE }) });
+  }
+  return files;
+}
+
 // The files of a song's Clone Hero folder for one chart version.
 export async function cloneHeroFiles(songId, versionId = null) {
   const record = await getSongRecord(songId);
@@ -111,7 +191,22 @@ export async function cloneHeroFiles(songId, versionId = null) {
   // Sung vocals make the chart a notes.mid; otherwise the words go in the .chart.
   const notesFile = exportNotesFile(exportedChartText, record, leadInMs);
   const files = [{ name: notesFile.name, data: new Blob([notesFile.data], { type: notesFile.name.endsWith(".mid") ? "audio/midi" : "text/plain" }) }];
-  files.push(await songAudio(record, leadInMs));
+  // "Mute a part on a miss": each charted part's sound as its own file and
+  // the song as itself minus them; anything that can't line up (the setting,
+  // the separation, a decode the browser can't do) exports song audio alone.
+  let stemAudio = null;
+  if ((await getAppSettings().catch(() => ({}))).exportStems === true) {
+    stemAudio = await splitExportAudio(record, version, leadInMs, {
+      chartText: exportedChartText,
+      parts: merged.parts,
+      sungVocals: notesFile.sungVocals === true,
+    }).catch(() => null);
+  }
+  if (stemAudio) {
+    files.push(...stemAudioFiles(stemAudio));
+  } else {
+    files.push(await songAudio(record, leadInMs));
+  }
   // Square art for the games: wide covers cropped, missing ones generated.
   const album = record._blobs?.albumArt;
   const cover = await exportCover(album, record.meta).catch(() => null);
@@ -251,7 +346,7 @@ export async function downloadCloneHeroSong(songId, versionId = null) {
   const zip = (await getAppSettings().catch(() => ({}))).exportFormat === "zip";
   const name = `${folder}.${zip ? "zip" : "sng"}`;
   download(zip ? await zipBlob(folder, files) : await sngBlob(files), name);
-  count("exported", { format: zip ? "zip" : "sng" });
+  countExport(record, zip ? "zip" : "sng");
   return {
     path: name,
     format: "clone-hero",
@@ -344,7 +439,7 @@ export async function saveToSongsFolder(songId, versionId = null) {
     await writable.write(file.data);
     await writable.close();
   }
-  count("exported", { format: "folder" });
+  countExport(record, "folder");
   return {
     path: `${root.name}/${folder}`,
     format: "clone-hero",

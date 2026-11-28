@@ -7,6 +7,7 @@ const { pathToFileURL } = require("url");
 const { resolveFfmpegPath } = require("./ffmpegPath.cjs");
 const { isStrictChild, safeFolderName, strictFileName } = require("./pathSafety.cjs");
 const { fsyncDirectory: syncDirectory, fsyncHandle, promoteStagedFile, streamVerifiedToStaging } = require("./fileSafety.cjs");
+const { writeStemAudio } = require("./stemExport.cjs");
 const {
   ROLE_POLICY,
   assertInlineMediaAsset,
@@ -37,6 +38,11 @@ const CLONE_HERO_ASSET_NAMES = [
   "song.aiff",
   "song.aif",
   "song.mp4",
+  // Part stems of a "Mute a part on a miss" export (stemExport.cjs).
+  "guitar.ogg",
+  "bass.ogg",
+  "drums.ogg",
+  "vocals.ogg",
   "album.png",
   "album.jpg",
   "background.png",
@@ -1546,6 +1552,17 @@ async function exportSongToFolder(userDataPath, songId, destDir, options = {}) {
     ? Number(exportChart.meta.durationSec) + (leadInSilenceMs - takeLeadInMs) / 1000
     : Number(song.meta?.durationSec || 0) + leadInSilenceMs / 1000;
   const tables = await exportTables(song, exportVersion, engineCacheRoots, projectFile);
+  // "Mute a part on a miss": the charted parts whose sound goes out as its
+  // own stem file, when the separation the export's audio was made with can
+  // provide them at the audio's lead-in. Otherwise the export is as before.
+  let stemNames = [];
+  if (options.exportStems) {
+    const { chartedStems, separationLeadInMs } = await import("../shared/stemSplit.js");
+    const separation = projectFile.separationForVersion(song, exportVersion, leadInSilenceMs);
+    stemNames = separation && separationLeadInMs(separation) === leadInSilenceMs && tables.length
+      ? chartedStems({ chartText, parts: exportChart.parts, sungVocals: notesFile.sungVocals === true })
+      : [];
+  }
   const projectJson = await projectFile.buildProjectFile(song, {
     version: exportVersion,
     chartText: notesFile.name === "notes.chart" ? notesFile.data : chartText,
@@ -1601,7 +1618,14 @@ async function exportSongToFolder(userDataPath, songId, destDir, options = {}) {
     );
 
     if (audioSourcePath) {
-      await writeCloneHeroAudio(audioSourcePath, stageDir, path.basename(audioSourcePath), exportCacheDir, padAudioMs);
+      // Part stems replace song.ogg with the song minus them; anything the
+      // split can't do falls back to the single file.
+      const stemResult = stemNames.length
+        ? await writeStemAudio({ audioSourcePath, padAudioMs, tables, stems: stemNames, stageDir })
+        : null;
+      if (!stemResult) {
+        await writeCloneHeroAudio(audioSourcePath, stageDir, path.basename(audioSourcePath), exportCacheDir, padAudioMs);
+      }
     }
     if (preparedAlbum) {
       await atomicWrite(path.join(stageDir, preparedAlbum.name), preparedAlbum.data);
