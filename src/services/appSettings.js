@@ -20,11 +20,14 @@ const DEFAULT_SETTINGS = {
   fillInDrafts: false,
   liteOfferDeclined: false,
   keepStems: false,
+  exportStems: false,
   checkForUpdates: true,
   // Browser version: what Export downloads, "sng" or "zip".
   exportFormat: "sng",
   // Browser version: send usage counts (src/web/usageCounts.js).
   shareUsageCounts: true,
+  // Desktop only: the one-time usage counts notice was answered.
+  usageNoticeSeen: false,
   defaults: {},
 };
 

@@ -2,17 +2,24 @@
 // coarse fields, added to a per-day total on the server; single events are
 // never stored. No IDs, no cookies, nothing about the song or its file.
 // docs/privacy.md lists every event and field, and cloudflare/usage-counts/
-// is the server side.
+// is the server side. The desktop app sends the same events through
+// electron/usageCounts.cjs; the fields each event may carry are in
+// shared/usageEvents.js and the field helpers in shared/usageFields.js.
 //
 // Nothing is sent when the build has no endpoint (VITE_AUTOCHART_COUNTS_URL),
-// when Settings > Share usage counts is off, or when the browser asks not to
-// be tracked (Do Not Track, Global Privacy Control). Sending never waits or
-// throws: a blocked or failed count changes nothing in the app.
+// when Settings > Help improve Autochart is off, or when the browser asks not
+// to be tracked (Do Not Track, Global Privacy Control). Sending never waits
+// or throws: a blocked or failed count changes nothing in the app.
 
 import { getAppSettings } from "../services/appSettings.js";
 import { FIELD_VALUE, USAGE_EVENTS } from "../../shared/usageEvents.js";
+import {
+  difficultyName, failureReason, languageCode, minutesRange, modelName, partName, songLengthRange, stageName,
+} from "../../shared/usageFields.js";
 
-const ENDPOINT = import.meta.env.VITE_AUTOCHART_COUNTS_URL || "";
+export { difficultyName, failureReason, languageCode, minutesRange, modelName, partName, songLengthRange, stageName };
+
+const ENDPOINT = import.meta.env?.VITE_AUTOCHART_COUNTS_URL || "";
 const VERSION = typeof __AUTOCHART_VERSION__ === "string" ? __AUTOCHART_VERSION__ : "";
 
 function browserAsksNotToTrack() {
@@ -50,62 +57,25 @@ function deviceKind(ua = navigator.userAgent) {
   return /Android|iPhone|iPad|Mobile/.test(ua) || navigator.maxTouchPoints > 1 && /Macintosh/.test(ua) ? "mobile" : "desktop";
 }
 
-// "fretformer.v2-onnx" from "autochart.fretformer.v2-onnx".
-export function modelName(generatorId = "") {
-  return String(generatorId).replace(/^autochart\./, "").toLowerCase() || "unknown";
-}
-
-// Rounded ranges, never exact times: "2-5" minutes, "20+".
-export function minutesRange(seconds) {
-  const minutes = Number(seconds) / 60;
-  if (!Number.isFinite(minutes) || minutes < 0) return "unknown";
-  const edges = [1, 2, 5, 10, 20];
-  const upper = edges.findIndex((edge) => minutes < edge);
-  if (upper < 0) return "20+";
-  return `${upper ? edges[upper - 1] : 0}-${edges[upper]}`;
-}
-
-export function songLengthRange(seconds) {
-  const minutes = Number(seconds) / 60;
-  if (!Number.isFinite(minutes) || minutes <= 0) return "unknown";
-  const edges = [1, 3, 5, 8];
-  const upper = edges.findIndex((edge) => minutes < edge);
-  if (upper < 0) return "8+";
-  return `${upper ? edges[upper - 1] : 0}-${edges[upper]}`;
-}
-
-// What went wrong, as one of a few fixed codes. The error's own message never
-// leaves the page: it can name the song's file.
-export function failureReason(error) {
-  const code = String(error?.code || "");
-  const text = `${error?.name || ""} ${error?.message || error || ""}`;
-  if (code === "storage_full" || /quota/i.test(text)) return "storage_full";
-  if (code === "decode_failed") return "decode_failed";
-  if (/out of memory|allocation failed|bad_alloc|RangeError|OOM/i.test(text)) return "out_of_memory";
-  if (/device (was )?lost|lost the device|GPUDevice|context lost/i.test(text)) return "gpu_lost";
-  if (/no usable WebGPU|WebGPU is not|webgpu.*(unavailable|not supported)/i.test(text)) return "no_webgpu";
-  if (/can't decode|unable to decode|decodeAudioData/i.test(text)) return "decode_failed";
-  if (/fetch|network|download|HTTP \d{3}|sha256|checksum/i.test(text)) return "download_failed";
-  if (/engine stopped unexpectedly/i.test(text)) return "engine_crashed";
-  return "other";
-}
-
-export function stageName(stage) {
-  const value = String(stage || "").toLowerCase();
-  return /^[a-z][a-z0-9_-]{0,23}$/.test(value) ? value : "unknown";
-}
-
 // Sends one count. Fields not listed for the event are dropped here, and the
 // server checks again.
 export function count(event, fields = {}) {
+  // hasOwn, so a name borrowed from Object.prototype ("constructor") counts
+  // nothing instead of throwing.
+  if (!Object.hasOwn(USAGE_EVENTS, event) || !ENDPOINT) return;
   const allowed = USAGE_EVENTS[event];
-  if (!allowed || !ENDPOINT) return;
   void countsEnabled().then((enabled) => {
     if (!enabled) return;
-    const body = { event, browser: browserFamily(), device: deviceKind(), ...(VERSION ? { version: VERSION } : {}) };
-    const filled = allowed.includes("os") ? { os: osFamily(), ...fields } : fields;
+    const body = {
+      event,
+      app: "web",
+      browser: browserFamily(),
+      device: deviceKind(),
+      os: osFamily(),
+      ...(VERSION ? { version: VERSION } : {}),
+    };
     for (const key of allowed) {
-      const value = String(filled[key] ?? "").toLowerCase();
+      const value = String(fields[key] ?? "").toLowerCase();
       if (FIELD_VALUE.test(value)) body[key] = value;
     }
     const text = JSON.stringify(body);
@@ -196,6 +166,7 @@ function countInterrupted(note, how) {
   count("run_interrupted", {
     kind: note.kind === "inpaint" ? "inpaint" : "generate",
     model: note.model,
+    part: note.part,
     stage: stageName(note.stage),
     engine: note.engine,
     length: note.length,
@@ -232,8 +203,8 @@ function countStaleRuns() {
   }
 }
 
-export function runStarted(jobId, { kind, model }) {
-  runs.set(jobId, { kind, model, stage: "queued", engine: "", length: "", closed: false });
+export function runStarted(jobId, { kind, model, part } = {}) {
+  runs.set(jobId, { kind, model, part, stage: "queued", engine: "", length: "", closed: false });
   writeRun(jobId);
   countStaleRuns();
   beat ??= setInterval(() => {

@@ -6,6 +6,8 @@ import { parseChart } from "../../../lib/chart/parseChart.js";
 import { versionLeadInMs } from "../../../../shared/projectFile.js";
 import { FINAL_SLOT_ORDER } from "../../../services/finalChart.js";
 import { timedLyricsTake } from "../../../services/runInput.js";
+import { count } from "../../../services/usageCounts.js";
+import { languageCode } from "../../../../shared/usageFields.js";
 import WorkTabs from "../WorkTabs.jsx";
 import { LyricsField } from "./LyricSets.jsx";
 
@@ -73,7 +75,15 @@ export default function LyricsTakeRail({ project, parts }) {
       beatMap: songBeatMap(project, parts),
       lyricsId: picked.id,
     });
-    if (take) vocals.addTake(take);
+    if (!take) return;
+    // The take was made, so its lyrics count (the words themselves never
+    // leave the device).
+    count("vocals_lyrics", {
+      kind: "timed",
+      language: languageCode(lyrics.guessedLanguage),
+      lyrics: ["pasted", "lookup", "lrc"].includes(picked.origin) ? picked.origin : "pasted",
+    });
+    vocals.addTake(take);
   };
 
   return (

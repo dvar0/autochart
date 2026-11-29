@@ -4,6 +4,7 @@ import {
   SOURCE_CHART_TIMING_DETECTOR_ID,
   buildGenerationSettings,
   generationVersionName,
+  nextTakeNumber,
 } from "../data/generationSettings.js";
 import { PART_BY_ID } from "../data/modelFamilies.js";
 import { parseChart } from "../lib/chart/parseChart.js";
@@ -36,7 +37,8 @@ export const TIMED_LYRICS_NAME = "Timed lyrics";
 const CHART_LYRIC = /^[ \t]*\d+[ \t]*=[ \t]*E[ \t]+"?lyric[ \t]/im;
 
 // Attaches picked lyrics and their language to a vocals model's resolved
-// generation settings.
+// generation settings, and carries where they came from (a count field only;
+// the engine never reads it) alongside.
 export function withLyrics(settings, generator, lyrics) {
   if (!generator?.capabilities?.lyrics || !lyrics) return settings;
   const resolved = {
@@ -44,7 +46,11 @@ export function withLyrics(settings, generator, lyrics) {
     lyrics: lyrics.text || "",
     lyricsLanguage: lyrics.language || "",
   };
-  return { ...settings, generation: { ...settings.generation, resolved } };
+  return {
+    ...settings,
+    generation: { ...settings.generation, resolved },
+    lyricsOrigin: lyrics.origin || "",
+  };
 }
 
 // Picks the reusable separation artifact for a part's generator and source
@@ -133,11 +139,11 @@ export function buildPartRunSettings({
 // Next version name for a generated take on a part.
 export function partVersionName(record, part, generator, generation) {
   if (PART_BY_ID[part]?.ownTakes) {
-    const count = (record?.parts?.[part]?.takes?.length || 0) + 1;
+    const count = nextTakeNumber(record?.parts?.[part]?.takes || []);
     return generationVersionName(generator?.label || part, generation, count);
   }
   const versions = Array.isArray(record?.versions) ? record.versions : [];
-  const count = versions.filter((version) => version.source === "generated").length + 1;
+  const count = nextTakeNumber(versions.filter((version) => version.source === "generated"));
   return generationVersionName(generator?.label || "Generated", generation, count);
 }
 
@@ -195,7 +201,8 @@ export function buildPartJobInput({
     metadata: { title, artist, album, year, genre, charter: "Autochart" },
     versionName: partVersionName(record, part, generator, runSettings.generation),
     replaceFinal: Boolean(replaceFinal),
-    ...(partRun ? { part } : {}),
+    ...(runSettings.lyricsOrigin ? { lyricsOrigin: runSettings.lyricsOrigin } : {}),
+    ...(partRun ? { part, songId: record?.id } : {}),
   };
 }
 

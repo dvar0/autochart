@@ -47,14 +47,17 @@ function newSetId() {
 
 // The part patch that saves `text` as a new version of the song's lyrics and
 // picks it, or picks the version that already has those words. For the
-// editor's Fit, and for the words a vocals take came back with.
-export function lyricSetPatch(savedVocals, text, name, extra = null) {
+// editor's Fit, and for the words a vocals take came back with. `origin` is
+// where the words came from, for the usage counts only ("lookup", "lrc",
+// "pasted"); unknown stays off the set, which counts as pasted.
+export function lyricSetPatch(savedVocals, text, name, extra = null, origin = "") {
   const sets = Array.isArray(savedVocals?.lyricSets) ? savedVocals.lyricSets : [];
   if (!String(text || "").trim()) return {};
   const same = sets.find((set) => sameWords(set.text, text));
   if (same) return { lyricsPick: same.id };
   const id = newSetId();
   const set = { id, name, text, updatedAt: Date.now() };
+  if (origin) set.origin = origin;
   if (extra?.original) {
     set.original = extra.original;
     set.readings = extra.readings || null;
@@ -157,8 +160,9 @@ export function useLyricSets(project, part, vocals) {
     guessedLanguage,
     script,
     japanese: guessedLanguage === "ja",
-    // What Generate sends: romaji when the version was converted.
-    forModel: { text: picked?.text || "", language: guessedLanguage },
+    // What Generate sends: romaji when the version was converted, and where
+    // the words came from (a count field only).
+    forModel: { text: picked?.text || "", language: guessedLanguage, origin: picked?.origin || "" },
     pick: (id) => save({ lyricsPick: id }),
     setLanguage: (id) => save({ lyricsLang: id }),
     setScript: (id) => save({ lyricsScript: id }),
@@ -181,7 +185,7 @@ export function useLyricSets(project, part, vocals) {
           extra = { original: text };
         }
       }
-      const patch = lyricSetPatch(saved, stored, name, extra);
+      const patch = lyricSetPatch(saved, stored, name, extra, "lookup");
       if (patch.lyricSets || patch.lyricsPick) save(patch);
       setEditingId("");
     },
@@ -189,8 +193,9 @@ export function useLyricSets(project, part, vocals) {
     add: () => open("new"),
     close: () => setEditingId(""),
     // A new version is saved once it has words, and picked. Editing the
-    // chart's words saves them as a version of their own.
-    commit: (id, { name, text, original = "", readings = null }) => {
+    // chart's words saves them as a version of their own. `origin` marks a
+    // new set's source (the sheet knows: an .lrc file, else pasted).
+    commit: (id, { name, text, original = "", readings = null, origin = "" }) => {
       const fields = { text, updatedAt: Date.now() };
       if (original) {
         fields.original = original;
@@ -201,7 +206,9 @@ export function useLyricSets(project, part, vocals) {
         if (!text.trim() || (current && sameWords(current.text, text) && !name.trim() && !original)) return;
         const fallback = current?.name || t("Lyrics {n}", { n: savedSets.length + 1 });
         const newId = newSetId();
-        save({ lyricSets: [...savedSets, { id: newId, name: name.trim() || fallback, ...fields }], lyricsPick: newId });
+        const set = { id: newId, name: name.trim() || fallback, ...fields };
+        if (origin) set.origin = origin;
+        save({ lyricSets: [...savedSets, set], lyricsPick: newId });
         return;
       }
       save({
@@ -254,7 +261,8 @@ export function LyricsField({ lyrics, disabled, timed = false }) {
         <label>{t("Lyrics written in")}</label>
         <span className="lyric-lang" title={t("Lyrics written in")}>
           <select
-            value={lyrics.script}
+            // Words in any other language show as they're written.
+            value={lyrics.japanese ? lyrics.script : "original"}
             onChange={(e) => lyrics.setScript(e.target.value)}
             disabled={disabled || !lyrics.japanese}
             aria-label={t("Lyrics written in")}
@@ -341,7 +349,8 @@ export function LyricsField({ lyrics, disabled, timed = false }) {
 
 // One version of the lyrics, pasted, opened from a file or started from a
 // take's words, over the stage like More settings. It saves when it closes
-// (Done, Esc or a click outside); a new one with no words isn't kept.
+// (Done, Esc or a click outside); a new one with no words isn't kept. A new
+// set remembers where its words came from: an .lrc file, else pasted.
 export function LyricSetSheet({ lyrics }) {
   const set = lyrics.editing;
   const panelRef = useRef(null);
@@ -353,6 +362,7 @@ export function LyricSetSheet({ lyrics }) {
   const [readings, setReadings] = useState(set?.readings || null);
   const [romajiError, setRomajiError] = useState("");
   const skipConvert = useRef(Boolean(set?.original && set?.text));
+  const originRef = useRef("");
   const showRomaji = isJapaneseText(text);
   const draft = useRef({ name, text, romaji, readings, showRomaji });
   draft.current = { name, text, romaji, readings, showRomaji };
@@ -388,9 +398,14 @@ export function LyricSetSheet({ lyrics }) {
     if (set) {
       const draftNow = draft.current;
       const romajiText = draftNow.showRomaji ? draftNow.romaji.trim() : "";
-      lyrics.commit(set.id, romajiText
-        ? { name: draftNow.name, text: romajiText, original: draftNow.text, readings: draftNow.readings }
-        : { name: draftNow.name, text: draftNow.text });
+      lyrics.commit(set.id, {
+        name: draftNow.name,
+        ...(romajiText
+          ? { text: romajiText, original: draftNow.text, readings: draftNow.readings }
+          : { text: draftNow.text }),
+        // Only a new set takes an origin; an edited one keeps its own.
+        ...(isNew || fromChart ? { origin: originRef.current } : {}),
+      });
     }
     lyrics.close();
   };
@@ -517,6 +532,8 @@ export function LyricSetSheet({ lyrics }) {
               setRomaji("");
               setReadings(null);
               skipConvert.current = false;
+              // An .lrc brings its own times; a .txt is pasted words.
+              originRef.current = /\.lrc$/i.test(file.name) ? "lrc" : "pasted";
               if (!name.trim()) setName(file.name.replace(/\.[^.]+$/, ""));
             }}
           />
