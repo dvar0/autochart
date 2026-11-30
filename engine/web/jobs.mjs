@@ -1,23 +1,30 @@
 // The browser engine's jobs, run in the engine worker: generate a chart,
-// prepare a separation, inpaint part of a chart. Browser scope is guitar
-// Fretformer models over audio held in memory (drums, bass, vocals and the mel
-// student are desktop-only); stage orchestration lives in pipeline.mjs.
+// prepare a separation, inpaint part of a chart, over audio held in memory.
+// Every part's models run here (guitar, bass, drums, vocals), on Demucs or a
+// mel student's stems; stage orchestration lives in pipeline.mjs.
 
-import { demucsOrchestration } from "../lib/onnx/manifest.mjs";
+import engineManifest from "../manifest.json" with { type: "json" };
+import { demucsOrchestration, sharedComponentIds } from "../lib/onnx/manifest.mjs";
 import { beatOrchestration } from "../lib/onnx/beatDetect.mjs";
 import {
-  TRANSCRIBER_RATE, separateStems, detectTiming, sourceChartBeats, transcribe, inpaintChart, requireInpaintMode,
-  transcriberChannels, needsStems, chartFromTokens, chartFormatOf, instrumentOf, makeMelTables, melTableSpec,
-  chartLengthWarnings, chartMetadataOf, partialChartEvent, buildDecoderSettings, buildGenerationReport,
+  TRANSCRIBER_RATE, separateStems, separateWithMelStudent, detectTiming, beatDetectorFor, sourceChartBeats, transcribe,
+  inpaintChart, requireInpaintMode, transcriberChannels, needsStems, chartFromTokens, chartFormatOf, instrumentOf,
+  drumTokenFormatOf, makeMelTables, melTableSpec, songSectionRoles, songSections, chartLengthWarnings, chartMetadataOf,
+  partialChartEvent, buildDecoderSettings, buildGenerationReport,
 } from "../lib/onnx/pipeline.mjs";
+import { usesMelStudent, studentRecipe, renderStem } from "../lib/onnx/stemStudent.mjs";
+import { loadMelSession, runMelGraph } from "../lib/onnx/buildBeatMel.mjs";
+import { averageMono } from "../lib/onnx/resample.mjs";
 import { encodeMelTables, decodeMelTables, tablesMatch } from "../lib/onnx/melTables.mjs";
 import {
-  SOURCE_CHART_DETECTOR, descriptorKnobNames, effectiveTranscriberGeneration, integerValue,
+  MD_TIMING_DETECTOR, SOURCE_CHART_DETECTOR, descriptorKnobNames, effectiveTranscriberGeneration, integerValue,
   normalizeDifficulty, normalizeTranscriberSettings, plainObject,
 } from "../lib/transcriberSettings.mjs";
-import { loadManifest, releaseSessions, transcriberDevice as pickTranscriberDevice } from "./host.mjs";
-import { checkStorageRoom, ensureModelFiles, missingModelFiles, separationFiles } from "./modelStore.mjs";
-import { stemKey, loadStems, saveStems, loadMelTables, saveMelTables, loadSongMap, saveSongMap } from "./stemStore.mjs";
+import { dropWebgpuDevice, loadManifest, releaseSessions, runDevice, takeWebgpuError, takeWebgpuOutOfMemory, transcriberDevice as pickTranscriberDevice } from "./host.mjs";
+import { checkStorageRoom, ensureModelFiles, missingModelFiles, roleFiles, separationFiles } from "./modelStore.mjs";
+import {
+  beatsKey, loadBeats, saveBeats, stemKey, loadStems, saveStems, loadMelTables, saveMelTables, loadSongMap, saveSongMap,
+} from "./stemStore.mjs";
 import { stereoAt, ffmpegMonoAt, averageMonoAt } from "./audio.mjs";
 import { MAP_RATE, beatsMapEvent, mixLevels, roundTimes } from "../lib/onnx/songMap.mjs";
 
@@ -46,7 +53,7 @@ function withLeadIn(audio, sourceTransform) {
 // listed ones), reported as the given stage so the progress card shows the
 // download in place of that step. With `quiet`, progress is only kept on it
 // until quiet.show() is called, and reported from then on.
-async function downloadModels(manifest, emit, { stage = "queued", only = null, quiet = null } = {}) {
+async function downloadModels(manifest, emit, { stage = "queued", only = null, quiet = null, devices = null } = {}) {
   let lastPercent = -1;
   let last = null;
   const report = ({ loaded, total, file }) => {
@@ -67,6 +74,7 @@ async function downloadModels(manifest, emit, { stage = "queued", only = null, q
   }
   const result = await ensureModelFiles(manifest, {
     only,
+    devices,
     onProgress: (progress) => {
       last = progress;
       if (!quiet?.hidden) report(progress);
@@ -91,13 +99,28 @@ function separationKey(job) {
 // (startRest), so the page shows one download, and a device too slow to
 // separate can switch to Lite before all of it is in. Inpaint downloads
 // everything up front.
-async function prepareModels(job, emit, { separationFirst = true } = {}) {
-  const manifest = await loadManifest(job.modelUrl);
+// The beat finder a run's settings pick, merged into the model when the model
+// lists it as optional or doesn't have it: Beat This downloads only for a
+// newer model's run that picks it (an older model brings its own), and an
+// older model borrows the masked-diffusion one when that's picked.
+export function beatComponents(settings, generator = null) {
+  if (!settings || settings.detector === SOURCE_CHART_DETECTOR) return [];
+  const shared = sharedComponentIds(engineManifest);
+  if (settings.timingDetector === MD_TIMING_DETECTOR) return [shared.mdBeat].filter(Boolean);
+  return generator?.capabilities?.mdTiming ? [shared.beatThis].filter(Boolean) : [];
+}
+
+async function prepareModels(job, emit, { separationFirst = true, settings = null } = {}) {
+  // Only the builds this run's device loads download (a graph with a CPU and
+  // a WebGPU build); one a WebGPU-to-CPU fallback needs comes when it's used.
+  job.modelDevices = [await runDevice(job.device)];
+  const manifest = await loadManifest(job.modelUrl, { optional: beatComponents(settings, job.generator) });
+  const devices = job.modelDevices;
   const separating = separationFirst && needsStems(manifest) && !(await storedSeparation(job, manifest));
   // Checked for the whole model up front, so a full device finds out before
   // separating rather than after.
-  if (separating) await checkStorageRoom((await missingModelFiles(manifest)).total);
-  await downloadModels(manifest, emit, { only: separating ? separationFiles(manifest) : null });
+  if (separating) await checkStorageRoom((await missingModelFiles(manifest, { devices })).total);
+  await downloadModels(manifest, emit, { only: separating ? separationFiles(manifest, { devices }) : null, devices });
   emit({ type: "stage", stage: "queued", status: "completed" });
   return manifest;
 }
@@ -105,7 +128,7 @@ async function prepareModels(job, emit, { separationFirst = true } = {}) {
 // Starts downloading the rest of the model during separation, without showing it.
 function startRest(job, manifest, emit) {
   const quiet = { hidden: true };
-  const promise = downloadModels(manifest, emit, { stage: "timing", quiet });
+  const promise = downloadModels(manifest, emit, { stage: "timing", quiet, devices: job.modelDevices });
   promise.catch(() => {}); // awaited in downloadRest
   job.rest = { promise, quiet };
 }
@@ -113,7 +136,7 @@ function startRest(job, manifest, emit) {
 // After separation: whatever the model still needs, shown as the timing step
 // if it's still coming.
 async function downloadRest(job, manifest, emit) {
-  if (!job.rest) return downloadModels(manifest, emit, { stage: "timing" });
+  if (!job.rest) return downloadModels(manifest, emit, { stage: "timing", devices: job.modelDevices });
   job.rest.quiet.show?.();
   await job.rest.promise;
 }
@@ -124,8 +147,38 @@ async function storedSeparation(job, manifest) {
   const melTables = await storedMelTables(job, manifest);
   if (!melTables) return null;
   if (!job.needStems) return { melTables, stems: null };
-  const stems = await loadStems(separationKey(job), demucsOrchestration(manifest).stems);
+  const stems = await loadStems(separationKey(job), separationStemNames(manifest));
+  // A mel student's stems to play come from its tables, so it never separates again for them.
+  if (!stems && usesMelStudent(manifest)) return { melTables, stems: null, renderStems: true };
   return stems ? { melTables, stems } : null;
+}
+
+// The stems a separation keeps to play: Demucs' own, or a mel student's
+// channels and the stems it only keeps to listen to.
+function separationStemNames(manifest) {
+  if (!usesMelStudent(manifest)) return demucsOrchestration(manifest).stems;
+  const { channelOrder, listenOnly } = melTableSpec(manifest);
+  return [...channelOrder.filter((channel) => channel !== "full"), ...listenOnly];
+}
+
+// A mel student's stems, made from its tables as masks on the mix, to play
+// them (job.needStems).
+async function renderStudentStems(manifest, melTables, stereo, fullMel = null) {
+  const recipe = studentRecipe(manifest);
+  let mix = fullMel;
+  if (!mix) {
+    const melSession = await loadMelSession(manifest, "cpu");
+    mix = await runMelGraph(melSession, averageMono(stereo.left, stereo.right));
+  }
+  const stems = separationStemNames(manifest).map((name) => {
+    const table = melTables.mels[name];
+    const stem = renderStem({
+      left: stereo.left, right: stereo.right, mixDb: mix.mel, stemDb: table.mel,
+      nMels: table.nMels, nFrames: Math.min(table.nFrames, mix.nFrames), sampleRate: recipe.sampleRate, hop: recipe.hop,
+    });
+    return { name, left: stem.left, right: stem.right };
+  });
+  return { stems, sampleRate: recipe.sampleRate, model: recipe.model };
 }
 
 async function storedMelTables(job, manifest) {
@@ -169,18 +222,25 @@ async function separation(job, manifest, audio, emit) {
     emit({ type: "stage", stage: "demucs", status: "skipped", backend: BACKEND });
     return { melTables: null, key: null, cacheHit: false, device: null, skipped: true };
   }
-  const orch = demucsOrchestration(manifest);
   const key = separationKey(job);
   const stored = await storedSeparation(job, manifest);
+  const log = (message) => emit({ type: "log", stage: "demucs", stream: "stdout", message });
   if (stored) {
     const storedMap = await loadSongMap(key);
     if (storedMap?.stems) emit({ type: "song_map", kind: "stems", from: 0, levels: storedMap.stems });
+    if (stored.renderStems) {
+      const rendered = await renderStudentStems(manifest, stored.melTables, stereoAt(audio, studentRecipe(manifest).sampleRate));
+      await releaseSessions();
+      await saveStems(key, rendered);
+      log(`stems made from the stored mel tables: ${rendered.stems.map((stem) => stem.name).join(", ")}`);
+    }
     emit({ type: "stage", stage: "demucs", status: "completed", cache: "hit", backend: BACKEND });
-    emit({ type: "log", stage: "demucs", stream: "stdout", message: "reusing the stored separation" });
+    log("reusing the stored separation");
     return { melTables: stored.melTables, key, cacheHit: true, device: null };
   }
   emit({ type: "stage", stage: "demucs", status: "running", backend: BACKEND });
-  const log = (message) => emit({ type: "log", stage: "demucs", stream: "stdout", message });
+  if (usesMelStudent(manifest)) return studentSeparation(job, manifest, audio, { key, songMap, log, emit });
+  const orch = demucsOrchestration(manifest);
   const stereo = stereoAt(audio, orch.sampleRate);
   const out = await separateStems({
     manifest, device: job.device, left: stereo.left, right: stereo.right,
@@ -212,6 +272,54 @@ async function separation(job, manifest, audio, emit) {
   return { melTables, key, cacheHit: false, device: out.device };
 }
 
+// One stage on `device`; when WebGPU runs out of memory, the stage again on
+// the CPU. The GPU stays on for the run's other stages and the next run (a
+// small GPU can fit the stem model but not the beat finder after it).
+async function gpuOrCpu(device, what, run, log) {
+  try {
+    return await run(device);
+  } catch (err) {
+    if (device === "cpu" || !(await takeWebgpuOutOfMemory())) throw err;
+    takeWebgpuError();
+    log(`not enough GPU memory for ${what}; running it on the CPU`);
+    await releaseSessions();
+    dropWebgpuDevice();
+    return run("cpu");
+  }
+}
+
+// Separation by a mel student: the stem mel tables straight away, no stem
+// audio (stems to play are made from the tables).
+async function studentSeparation(job, manifest, audio, { key, songMap, log, emit }) {
+  const recipe = studentRecipe(manifest);
+  const stereo = stereoAt(audio, recipe.sampleRate);
+  const seconds = stereo.left.length / recipe.sampleRate;
+  const separate = (device) => separateWithMelStudent({
+    manifest, device, left: stereo.left, right: stereo.right, log,
+    onDevice: (device) => emit({ type: "stage", stage: "demucs", status: "running", backend: BACKEND, device }),
+    onProgress: ({ index, total }) => emit({
+      type: "stage", stage: "demucs", status: "running", progress: total ? index / total : 0, audioSeconds: seconds,
+    }),
+    onStems: ({ from, levels }) => {
+      for (const [name, values] of Object.entries(levels)) (songMap.stems[name] ||= []).push(...values);
+      emit({ type: "song_map", kind: "stems", from, levels });
+    },
+  });
+  const out = await gpuOrCpu(job.device, "the stem model", (device) => {
+    songMap.stems = {};
+    return separate(device);
+  }, log);
+  const melTables = out.melTables;
+  const bytes = await encodeMelTables(melTables);
+  await saveMelTables(key, bytes);
+  await saveSongMap(key, songMap);
+  log(`mel tables: stored ${(bytes.byteLength / 1e6).toFixed(1)} MB (${melTables.channels.join(", ")})`);
+  if (job.needStems) await saveStems(key, await renderStudentStems(manifest, melTables, stereo, out.fullMel));
+  await releaseSessions();
+  emit({ type: "stage", stage: "demucs", status: "completed", backend: BACKEND, device: out.device });
+  return { melTables, key, cacheHit: false, device: out.device };
+}
+
 async function timing(job, manifest, settings, audio, emit) {
   const audioDuration = audio.left.length / audio.sampleRate;
   if (settings.detector === SOURCE_CHART_DETECTOR) {
@@ -223,11 +331,33 @@ async function timing(job, manifest, settings, audio, emit) {
     return { beats, device: null };
   }
   const smooth = Boolean(settings.smoothing?.enabled);
+  // The masked-diffusion beat finder when asked for and the model folder has
+  // it, else Beat This.
+  const detector = beatDetectorFor(manifest, settings.timingDetector === MD_TIMING_DETECTOR ? "md" : "beat_this");
+  // Every model run on this audio and lead-in reuses its beats (a guitar take
+  // and then drums share one beat map), keyed like the desktop's timing cache:
+  // by the beat finder that runs and the smoothing.
+  const cacheKey = beatsKey({ audioSha256: job.audioSha256, sourceVariantKey: job.sourceTransform?.key });
+  const timingKey = [
+    detector, settings.timingRaw ? "rawdet" : "", smooth ? `smooth_r${settings.smoothing.bpmRound}` : "rawgrid",
+  ].filter(Boolean).join("_");
+  const cached = job.audioSha256 ? await loadBeats(cacheKey, timingKey) : null;
+  if (Array.isArray(cached?.beatTimes) && cached.beatTimes.length && Array.isArray(cached.downbeatTimes)) {
+    emit({
+      type: "stage", stage: "timing", status: "completed", cache: "hit", backend: BACKEND,
+      beats: cached.beatTimes.length, downbeats: cached.downbeatTimes.length, nLeadIn: cached.nLeadIn, tempoBpm: cached.tempoBpm,
+      timingMode: cached.timingMode, smoothing: smooth,
+    });
+    if (smooth) emit({ type: "stage", stage: "smoothing", status: "completed", cache: "hit", backend: BACKEND });
+    emit({ type: "log", stage: "timing", stream: "stdout", message: `reusing the song's stored beats (${timingKey})` });
+    return { beats: cached, device: null, cacheHit: true };
+  }
   emit({ type: "stage", stage: "timing", status: "running", backend: BACKEND, smoothing: smooth });
   const mono = ffmpegMonoAt(audio, beatOrchestration(manifest).sampleRate);
-  const out = await detectTiming({
-    manifest, device: job.device, mono, smooth,
-    log: (message) => emit({ type: "log", stage: "timing", stream: "stdout", message }),
+  const log = (message) => emit({ type: "log", stage: "timing", stream: "stdout", message });
+  const out = await gpuOrCpu(job.device, "the beat finder", (device) => detectTiming({
+    manifest, device, mono, smooth, detector,
+    log,
     onDevice: (device) => emit({ type: "stage", stage: "timing", status: "running", backend: BACKEND, device }),
     onSmoothingStart: () => emit({ type: "stage", stage: "smoothing", status: "running", backend: BACKEND }),
     onChunk: (chunk) => {
@@ -235,9 +365,13 @@ async function timing(job, manifest, settings, audio, emit) {
       emit(event);
       emit({ type: "stage", stage: "timing", status: "running", backend: BACKEND, progress, audioSeconds: audioDuration });
     },
-  });
+  }), log);
   await releaseSessions();
   const { beats } = out;
+  if (job.audioSha256) {
+    await saveBeats(cacheKey, timingKey, Object.fromEntries(Object.entries(beats).map(([name, value]) =>
+      [name, ArrayBuffer.isView(value) ? Array.from(value) : value])));
+  }
   emit({
     type: "stage", stage: "timing", status: "completed", backend: BACKEND, device: out.device,
     beats: beats.beatTimes.length, downbeats: beats.downbeatTimes.length, nLeadIn: beats.nLeadIn, tempoBpm: beats.tempoBpm,
@@ -250,7 +384,7 @@ async function timing(job, manifest, settings, audio, emit) {
 export async function runGenerate(job, emit, runtime) {
   const generator = job.generator;
   const settings = normalizeTranscriberSettings(job, generator);
-  const manifest = await prepareModels(job, emit);
+  const manifest = await prepareModels(job, emit, { settings });
 
   emit({ type: "stage", stage: "audio", status: "running", backend: BACKEND });
   const audio = withLeadIn(job.audio, job.sourceTransform);
@@ -271,9 +405,10 @@ export async function runGenerate(job, emit, runtime) {
   const resolution = beats.resolution || CHART_OUTPUT_RESOLUTION;
   const offset = beats.offset || 0;
   let transcriberProvider = null;
-  const transcription = await transcribe({
+  const log = (message) => emit({ type: "log", stage: "transcription", stream: "stdout", message });
+  const transcription = await gpuOrCpu(transcriberDevice, "the chart model", (device) => transcribe({
     manifest,
-    device: transcriberDevice,
+    device,
     settings,
     knobNames: descriptorKnobNames(generator),
     fullMono,
@@ -283,13 +418,15 @@ export async function runGenerate(job, emit, runtime) {
     resolution,
     offset,
     syncLines: beats.syncLines,
-    log: (message) => emit({ type: "log", stage: "transcription", stream: "stdout", message }),
+    log,
     onDevice: (device) => {
       transcriberProvider = device;
       emit({ type: "stage", stage: "transcription", status: "running", backend: BACKEND, device, requestedDevice: transcriberDevice });
     },
     onPartial: (partial) => emit(partialChartEvent(job, partial)),
-  });
+    // beat-diffusion models: every step, for the live score
+    onDiffusion: (detail) => emit({ type: "beat_diffusion", stage: "transcription", ...detail }),
+  }), log);
   await releaseSessions();
   const { tokens, structure, nBeats } = transcription;
   emit({ type: "stage", stage: "transcription", status: "completed", backend: BACKEND, device: transcriberProvider, nTokens: tokens.length });
@@ -310,14 +447,25 @@ export async function runGenerate(job, emit, runtime) {
     difficulty: settings.difficulty,
     chartFormat: chartFormatOf(manifest),
     instrument: instrumentOf(manifest),
+    tokenFormat: drumTokenFormatOf(manifest),
+    vocalTake: transcription.vocalTake || null,
   });
   emit({ type: "stage", stage: "chart", status: "completed", backend: BACKEND, noteLineCount: chart.noteLineCount, eventCount: chart.events.length });
+  const sections = job.songSections
+    ? await songSectionsPass(job, { melTables: stems.melTables, beats, fullMono, audioDuration, settings, device: transcriberProvider, emit })
+    : null;
 
   const generation = effectiveTranscriberGeneration(job, settings);
   const devices = { demucs: stems.device, timing: timed.device || null, transcriber: transcriberProvider };
   const decoderSettings = buildDecoderSettings(settings, transcription);
   const report = buildGenerationReport({
     job, generatorLabel: generator.label, backend: BACKEND, manifest, settings, transcription, chart, beats, audioDuration,
+    extra: {
+      // A vocals take's pitched notes (a .chart can't hold them), and what a
+      // model that writes words read and heard.
+      ...(chart.vocals ? { vocals: chart.vocals } : {}),
+      ...(transcription.lyrics ? { lyrics: transcription.lyrics } : {}),
+    },
   });
   const separationResult = job.demucsSeparation || null;
   return {
@@ -363,8 +511,55 @@ export async function runGenerate(job, emit, runtime) {
     audioSha256: job.audioSha256,
     sourceTransform: job.sourceTransform || null,
     sourceSeparation: separationResult,
+    // The song's own sections (songSectionsPass), for the app to keep.
+    ...(sections ? { songSections: sections } : {}),
     createdAt: Date.now(),
   };
+}
+
+// A drums, bass or vocals run on a song with no sections yet (job.songSections)
+// writes the song's sections with a guitar model's section model
+// (job.sectionsModelUrl), on this run's mel tables and beats. Its graphs
+// download for it. Any problem skips the pass: the part's take still saves.
+// Returns { list: [{ timeSec, name }], from, timingKey } (times without the
+// lead-in) or null.
+async function songSectionsPass(job, { melTables, beats, fullMono, audioDuration, settings, device, emit }) {
+  const log = (message) => emit({ type: "log", stage: "transcription", stream: "stdout", message });
+  try {
+    const manifest = melTables && job.sectionsModelUrl ? await loadManifest(job.sectionsModelUrl) : null;
+    const roles = manifest && songSectionRoles(manifest);
+    if (!roles || !tablesMatch(melTables, melTableSpec(manifest))) {
+      log("sections: no guitar model with a section model reads this run's stems; no sections");
+      return null;
+    }
+    await downloadModels(manifest, emit, { stage: "transcription", only: roleFiles(manifest, roles, { devices: job.modelDevices }), devices: job.modelDevices });
+    log(`sections: writing the song's sections with ${job.sectionsGeneratorId}`);
+    const list = await songSections({
+      manifest,
+      device: device === "webgpu" ? "webgpu" : "cpu",
+      fullMono,
+      melTables,
+      audioDuration,
+      beatTimes: Float64Array.from(beats.beatTimes),
+      resolution: beats.resolution || CHART_OUTPUT_RESOLUTION,
+      syncLines: beats.syncLines,
+      seed: settings.seed,
+      log,
+    });
+    await releaseSessions();
+    if (!list) return null;
+    const leadInSec = (Number(job.sourceTransform?.leadInSilenceMs) || 0) / 1000;
+    return {
+      list: list.filter((section) => section.timeSec - leadInSec >= 0)
+        .map((section) => ({ timeSec: Math.round((section.timeSec - leadInSec) * 1000) / 1000, name: section.name })),
+      from: job.sectionsGeneratorId,
+      timingKey: "",
+    };
+  } catch (err) {
+    await releaseSessions();
+    log(`sections: skipped (${String(err?.message || err)})`);
+    return null;
+  }
 }
 
 export async function runPrepareDemucs(job, emit) {
@@ -399,7 +594,7 @@ export async function runInpaint(job, emit, runtime) {
   const seed = integerValue(request.seed, settings.seed, { min: 0, max: 2 ** 31 - 2 });
   // Web has no Electron IPC boundary, so tries is clamped once here.
   const tries = integerValue(request.tries, 1, { min: 1, max: 8 });
-  const manifest = await prepareModels(job, emit, { separationFirst: false });
+  const manifest = await prepareModels(job, emit, { separationFirst: false, settings });
   requireInpaintMode(manifest, { label: generator.label });
 
   emit({ type: "stage", stage: "audio", status: "completed", backend: BACKEND });

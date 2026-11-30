@@ -262,13 +262,19 @@ function latchRuntimeFallback(device, reason, log) {
   }
 }
 
-// options.deviceSources { cpu, webgpu }: the graph's own file for a device
-// (graphFile in manifest.mjs); the device's session loads it instead.
+// options.deviceSources(device): the graph's own file for a device (graphFile
+// in manifest.mjs), or null; the device's session loads it instead. Asked only
+// for the device the session lands on, and for the CPU on a fallback.
+function deviceSourceOf(options, device) {
+  const sources = options.deviceSources;
+  if (!sources) return null;
+  return typeof sources === "function" ? sources(device) : sources[device] || null;
+}
+
 async function createSession(defaultPath, options = {}) {
   const requestedDevice = normalizeDevice(options.device);
   const resolvedDevice = await resolveDevice(requestedDevice, defaultPath, { log: options.log || null });
-  const sources = options.deviceSources || {};
-  const onnxPath = sources[resolvedDevice] || defaultPath;
+  const onnxPath = deviceSourceOf(options, resolvedDevice) || defaultPath;
   const key = cacheKey(onnxPath, resolvedDevice, options.preferredOutputLocation, options.cpuGraph, options.gpuGraph, options.threads);
   const cached = sessionCache.get(key);
   if (cached) return cached;
@@ -297,7 +303,7 @@ async function createSession(defaultPath, options = {}) {
     if (isAcceleratedDevice(resolvedDevice)) {
       const reason = err && err.message ? String(err.message).split("\n")[0] : String(err);
       latchRuntimeFallback(resolvedDevice, reason, options.log || null);
-      const cpuPath = sources.cpu || defaultPath;
+      const cpuPath = deviceSourceOf(options, "cpu") || defaultPath;
       const cpuKey = cacheKey(cpuPath, "cpu", options.preferredOutputLocation, options.cpuGraph, null, options.threads);
       const cachedCpu = sessionCache.get(cpuKey);
       if (cachedCpu) return cachedCpu;

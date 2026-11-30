@@ -149,12 +149,11 @@ async function resolveGeneratorConfig(generatorId, job = null) {
   return generator;
 }
 
-// Model folders that bring the masked-diffusion beat finder (capabilities.mdTiming).
-async function mdBeatFolders() {
-  const manifest = await loadEngineManifest();
-  return (Array.isArray(manifest.generators) ? manifest.generators : [])
-    .filter((generator) => generator?.capabilities?.mdTiming && generator.models?.onnxFolder)
-    .map((generator) => generator.models.onnxFolder);
+// The shared beat finder components every model can use (engine/manifest.json
+// sharedComponents): { mdBeat, beatThis }.
+async function sharedBeatComponents() {
+  const onnxLib = require("../lib/onnx");
+  return onnxLib.sharedComponentIds(await loadEngineManifest());
 }
 
 async function exists(filePath) {
@@ -345,7 +344,7 @@ async function onnxSeparate(job, jobPath, { command, generator = null }) {
   }
   const orch = onnxLib.demucsOrchestration(manifest);
   const requestedDevice = await onnxLib.resolveDevice(
-    resolveOnnxDevice(job), onnxLib.graphPath(manifest, "beat-mel")
+    resolveOnnxDevice(job), onnxLib.graphPath(manifest, "transcriber-mel")
   );
 
   const outputDir = path.resolve(job.outputDir);
@@ -919,26 +918,33 @@ async function onnxDetectBeats(job, jobPath, opts = {}) {
   const orch = usesSourceChartTiming ? null : onnxLib.beatOrchestration(manifest);
   const requestedDevice = usesSourceChartTiming
     ? null
-    : await onnxLib.resolveDevice(resolveOnnxDevice(job), onnxLib.graphPath(manifest, "beat-mel"));
+    : await onnxLib.resolveDevice(resolveOnnxDevice(job), onnxLib.graphPath(manifest, "transcriber-mel"));
   const smoothingEnabled = Boolean(settings.smoothing?.enabled);
   const timingMode = usesSourceChartTiming ? "source-chart" : smoothingEnabled ? "smoothed" : "raw";
-  // Masked-diffusion Beat This when asked for. It isn't the model's own: a
-  // model folder without it uses another installed model's. The cache is
-  // keyed by the detector that actually runs, so every model shares its beats.
+  // Masked-diffusion Beat This when asked for, else the fine-tuned Beat This.
+  // Either can be missing: the newer models need only the masked-diffusion
+  // one (Beat This downloads when it's picked), and a model that doesn't name
+  // the masked-diffusion one borrows its component when it's installed. A
+  // run whose beat finder isn't there uses the other one. The cache is keyed
+  // by the detector that actually runs, so every model shares its beats.
   const wantsMd = settings.timingDetector === MD_TIMING_DETECTOR;
   let beatManifest = manifest;
   if (wantsMd && !usesSourceChartTiming && onnxLib.beatDetectorFor(manifest, "md") !== "md") {
-    beatManifest = await onnxLib.findMdBeatManifest(ENGINE_ROOT, job, await mdBeatFolders()) || manifest;
+    const shared = await sharedBeatComponents();
+    beatManifest = await onnxLib.borrowComponent(ENGINE_ROOT, job, manifest, shared.mdBeat) || manifest;
     if (beatManifest !== manifest) {
-      emit({ type: "log", stage: "timing", stream: "stdout", message: `timing: masked-diffusion beat graphs from ${path.basename(beatManifest.folder)}` });
+      emit({ type: "log", stage: "timing", stream: "stdout", message: `timing: masked-diffusion beat graphs from ${shared.mdBeat}` });
     }
   }
   const beatDetector = usesSourceChartTiming ? null : onnxLib.beatDetectorFor(beatManifest, wantsMd ? "md" : "beat_this");
-  const timingSettings = wantsMd && beatDetector !== "md"
-    ? { ...settings, timingDetector: DEFAULT_TRANSCRIBER_SETTINGS.timingDetector }
+  const timingSettings = !usesSourceChartTiming && wantsMd !== (beatDetector === "md")
+    ? { ...settings, timingDetector: beatDetector === "md" ? MD_TIMING_DETECTOR : DEFAULT_TRANSCRIBER_SETTINGS.timingDetector }
     : settings;
-  if (wantsMd && beatDetector !== "md") {
-    emit({ type: "log", stage: "timing", stream: "stdout", message: "timing: no installed model has masked-diffusion beat graphs; using Beat This" });
+  if (!usesSourceChartTiming && wantsMd && beatDetector !== "md") {
+    emit({ type: "log", stage: "timing", stream: "stdout", message: "timing: the masked-diffusion beat finder isn't installed; using Beat This" });
+  }
+  if (!usesSourceChartTiming && !wantsMd && beatDetector === "md") {
+    emit({ type: "log", stage: "timing", stream: "stdout", message: "timing: Beat This isn't installed for this model; using the masked-diffusion beat finder" });
   }
   const detectorLabel = beatDetector === "md" ? "md_beat_this_v1" : "beat_this_ft_v4";
 

@@ -22,6 +22,13 @@ export const SOURCE_CHART_DETECTOR = "source_chart";
 export const SOURCE_CHART_TIMING_DETECTOR = "source_chart_sync";
 // Masked-diffusion Beat This, where the model folder has it (engine/lib/onnx/mdBeat.mjs).
 export const MD_TIMING_DETECTOR = "md_beat_this";
+// The beat finder a run uses when it names none: the masked-diffusion one for
+// the models made for it (capabilities.mdTiming: their manifests' default beat
+// detector is "md", and they download it as a required component), Beat This
+// for the older models, which bring their own.
+export function defaultTimingDetector(generator = null) {
+  return generator?.capabilities?.mdTiming ? MD_TIMING_DETECTOR : DEFAULT_TRANSCRIBER_SETTINGS.timingDetector;
+}
 // v1's knobs. Generators with another knob set list it in
 // capabilities.descriptorKnobs; the model manifest's vocab must agree.
 export const DESCRIPTOR_KNOB_NAMES = ["speed", "chords", "technique", "movement", "repetition"];
@@ -142,7 +149,7 @@ function resolveDescriptorKnobsFrom(generation, knobNames = DESCRIPTOR_KNOB_NAME
   return knobs;
 }
 
-function resolveCoreTranscriberSettings({ controls, resolved, timing, job = {} }) {
+function resolveCoreTranscriberSettings({ controls, resolved, timing, job = {}, generator = null }) {
   const smoothingDefaults = {
     ...DEFAULT_TRANSCRIBER_SETTINGS.smoothing,
     ...plainObject(timing.smoothing),
@@ -151,11 +158,11 @@ function resolveCoreTranscriberSettings({ controls, resolved, timing, job = {} }
   const smoothingEnabled = smoothingIn.enabled ?? controls.timingSmoothing ?? job.timingSmoothingEnabled;
   const requestedTimingDetector = textValue(
     resolved.timingDetector ?? controls.timingDetector ?? job.timingDetector,
-    DEFAULT_TRANSCRIBER_SETTINGS.timingDetector
+    defaultTimingDetector(generator)
   );
   const detectorIn = textValue(
     resolved.detector ?? timing.detector ?? job.detector,
-    DEFAULT_TRANSCRIBER_SETTINGS.detector
+    requestedTimingDetector === MD_TIMING_DETECTOR ? MD_TIMING_DETECTOR : DEFAULT_TRANSCRIBER_SETTINGS.detector
   );
   const usesSourceChartTiming =
     requestedTimingDetector === SOURCE_CHART_TIMING_DETECTOR || detectorIn === SOURCE_CHART_DETECTOR;
@@ -194,6 +201,7 @@ export function normalizeGenerationPayload(payload, generatorId, generator = nul
     controls: controlsIn,
     resolved: resolvedIn,
     timing: plainObject(generator?.timing),
+    generator,
   });
   const fixedSeed = ("seedMode" in controlsIn ? controlsIn.seedMode : "random") !== "random";
   const requestedSeed = fixedSeed ? controlsIn.seed ?? resolvedIn.seed : resolvedIn.seed;
@@ -237,6 +245,7 @@ export function normalizeTranscriberSettings(job, generator) {
     resolved,
     timing: plainObject(generator?.timing),
     job,
+    generator,
   });
   const randomSeed = controls.seedMode === "random";
   const seed = integerValue(

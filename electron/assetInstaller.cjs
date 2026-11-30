@@ -20,12 +20,15 @@ const {
   fsyncHandle,
   openVerifiedExclusiveOutput,
   promoteStagedFile,
+  removeVerifiedDirectory,
   removeVerifiedPath,
   verifyExclusiveOutput,
   writeVerifiedAtomic,
 } = require("./fileSafety.cjs");
 
-// Pin the public model pack to the revision matching the shipped catalog.
+// The legacy model repo at the revision matching the shipped catalog, used when
+// the catalog doesn't name its revision. Every other repo is pinned in the
+// catalog's `repos`.
 const DEFAULT_ASSET_BASE_URL = "https://huggingface.co/Dvaro/autochart-models/resolve/8a88855d745f0b508f68ac606d7cbdac2878c87d";
 const HTTP_REDIRECTS = new Set([301, 302, 303, 307, 308]);
 // Hugging Face counts a model download when one of a few top-level files is
@@ -39,8 +42,15 @@ const DEFAULT_OVERALL_TIMEOUT_MS = 30 * 60_000;
 const DEFAULT_MAX_REDIRECTS = 3;
 const PINNED_CATALOG_MAX_BYTES = 512 * 1024;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024 * 1024;
-// Every pack the catalog offers, together.
-const MAX_CATALOG_BYTES = 8 * 1024 * 1024 * 1024;
+// One install: a pack and every component it requires.
+const MAX_INSTALL_BYTES = 8 * 1024 * 1024 * 1024;
+// Everything the catalog lists, together (a sanity bound, not a download).
+const MAX_CATALOG_BYTES = 256 * 1024 * 1024 * 1024;
+const FILE_DEVICES = new Set(["cpu", "webgpu"]);
+const COMPONENT_ID_PATTERN = /^[a-z0-9][a-z0-9.-]{0,63}$/;
+const HUB_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const REVISION_PATTERN = /^[0-9a-f]{40}$/;
+const LEGACY_REPO = "legacy";
 const MAX_BUNDLED_LICENSE_BYTES = 1024 * 1024;
 const PINNED_CATALOG_SCHEMA_VERSION = 2;
 const FILE_SOURCE_REMOTE = "remote";
@@ -63,6 +73,71 @@ function assetUrl(baseUrl, filePath) {
 
 function downloadSourceHelp() {
   return "Check your connection, then try again.";
+}
+
+let modelCatalogModule = null;
+async function modelCatalog() {
+  modelCatalogModule ||= await import("../shared/modelCatalog.js");
+  return modelCatalogModule;
+}
+
+function componentRepoName(component) {
+  return String(component?.repo || LEGACY_REPO);
+}
+
+// Components outside the legacy repo keep every downloaded file in a folder
+// named after the component; only those folders are ever removed.
+function hasOwnFolder(component) {
+  return componentRepoName(component) !== LEGACY_REPO;
+}
+
+function idList(value, label) {
+  if (value == null) return [];
+  if (!Array.isArray(value)) throw new Error(`${label} must be a list.`);
+  const ids = value.map((item) => String(item || "").trim());
+  if (ids.some((id) => !id) || new Set(ids).size !== ids.length) throw new Error(`${label} has a missing or repeated id.`);
+  return ids;
+}
+
+function validateCatalogRepos(catalog) {
+  if (catalog.repos == null) return;
+  if (typeof catalog.repos !== "object" || Array.isArray(catalog.repos)) throw new Error("Pinned catalog repos must be an object.");
+  for (const [name, repo] of Object.entries(catalog.repos)) {
+    if (!COMPONENT_ID_PATTERN.test(name)) throw new Error(`Pinned catalog repo name is not valid: ${name}`);
+    if (!repo || typeof repo !== "object" || !HUB_NAME_PATTERN.test(String(repo.hub || ""))) {
+      throw new Error(`Pinned catalog repo ${name} has no valid hub name.`);
+    }
+    const revision = String(repo.revision ?? "");
+    if (revision && !REVISION_PATTERN.test(revision)) throw new Error(`Pinned catalog repo ${name} revision must be a full commit hash.`);
+  }
+}
+
+// requires/optionalRequires name catalog components, never themselves, and
+// required components never require each other in a circle.
+function validateComponentRequirements(componentsById) {
+  for (const [id, component] of componentsById) {
+    const requires = idList(component.requires, `Pinned component ${id} requires`);
+    const optional = idList(component.optionalRequires, `Pinned component ${id} optionalRequires`);
+    for (const dep of [...requires, ...optional]) {
+      if (dep === id) throw new Error(`Pinned component ${id} requires itself.`);
+      if (!componentsById.has(dep)) throw new Error(`Pinned component ${id} requires missing component ${dep}.`);
+    }
+    if (optional.some((dep) => requires.includes(dep))) throw new Error(`Pinned component ${id} lists a component as both required and optional.`);
+    for (const old of idList(component.supersedes, `Pinned component ${id} supersedes`)) {
+      if (!COMPONENT_ID_PATTERN.test(old) || componentsById.has(old)) {
+        throw new Error(`Pinned component ${id} supersedes ${old}, which must be an old component id.`);
+      }
+    }
+  }
+  const state = new Map();
+  const visit = (id, trail) => {
+    if (state.get(id) === "done") return;
+    if (state.get(id) === "visiting") throw new Error(`Pinned components require each other: ${[...trail, id].join(" -> ")}`);
+    state.set(id, "visiting");
+    for (const dep of idList(componentsById.get(id).requires, id)) visit(dep, [...trail, id]);
+    state.set(id, "done");
+  };
+  for (const id of componentsById.keys()) visit(id, []);
 }
 
 function hasPlatformScopedPack(packs) {
@@ -519,6 +594,30 @@ async function copyBundledLicense({
     }
   }
 }
+// The file already at targetPath when it's the pinned one ({ skipped: true }),
+// else null. A symlink or a non-file there is refused.
+async function existingVerifiedFile({ targetPath, expected, beforeExistingVerify = null }) {
+  let existing = null;
+  try {
+    existing = await fs.lstat(targetPath);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  if (!existing) return null;
+  if (existing.isSymbolicLink()) throw new Error(`Refusing to use a symlink download target: ${targetPath}`);
+  if (!existing.isFile()) throw new Error(`Existing download target is not a regular file: ${targetPath}`);
+  if (existing.size !== expected.size) return null;
+  const expectedIdentity = identityFromStat(existing);
+  await beforeExistingVerify?.({ targetPath, identity: expectedIdentity });
+  const verified = await hashVerifiedFile(targetPath, {
+    expectedIdentity,
+    label: "Existing download target",
+  });
+  return verified.sha256 === expected.sha256
+    ? { path: targetPath, size: verified.size, sha256: verified.sha256, skipped: true }
+    : null;
+}
+
 async function downloadFile({
   url,
   targetPath,
@@ -534,27 +633,8 @@ async function downloadFile({
 }) {
   const expected = validateExpectedFile(expectedSize, expectedSha256);
   await ensureRealDirectoryTree(rootDirectory, path.dirname(targetPath));
-  let existing = null;
-  try {
-    existing = await fs.lstat(targetPath);
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-  }
-  if (existing) {
-    if (existing.isSymbolicLink()) throw new Error(`Refusing to use a symlink download target: ${targetPath}`);
-    if (!existing.isFile()) throw new Error(`Existing download target is not a regular file: ${targetPath}`);
-    if (existing.size === expected.size) {
-      const expectedIdentity = identityFromStat(existing);
-      await beforeExistingVerify?.({ targetPath, identity: expectedIdentity });
-      const verified = await hashVerifiedFile(targetPath, {
-        expectedIdentity,
-        label: "Existing download target",
-      });
-      if (verified.sha256 === expected.sha256) {
-        return { path: targetPath, size: verified.size, sha256: verified.sha256, skipped: true };
-      }
-    }
-  }
+  const present = await existingVerifiedFile({ targetPath, expected, beforeExistingVerify });
+  if (present) return present;
 
   // A terminated process can leave its partial file behind. Each attempt owns
   // a fresh exclusive path, so repair never depends on deleting an untrusted
@@ -680,8 +760,13 @@ function validatePinnedCatalog(catalog, modelsRoot) {
   if (!Array.isArray(catalog.components) || !catalog.components.length) throw new Error("Pinned catalog must contain components.");
   if (!Array.isArray(catalog.packs) || !catalog.packs.length) throw new Error("Pinned catalog must contain packs.");
 
+  validateCatalogRepos(catalog);
   const componentsById = new Map();
-  const fileRegistry = new EntryRegistry({ maxEntries: 10_000, maxTotalBytes: MAX_CATALOG_BYTES });
+  const fileRegistry = new EntryRegistry({
+    maxEntries: 10_000,
+    maxEntryBytes: MAX_RESPONSE_BYTES,
+    maxTotalBytes: MAX_CATALOG_BYTES,
+  });
   // Components may share a file (license texts) only with identical pins.
   const pinsByPath = new Map();
   for (const component of catalog.components) {
@@ -698,6 +783,13 @@ function validatePinnedCatalog(catalog, modelsRoot) {
     }
     if (String(component.attribution.license) !== String(component.license)) {
       throw new Error(`Pinned component ${componentId} attribution license does not match its component license.`);
+    }
+    const repoName = componentRepoName(component);
+    if (repoName !== LEGACY_REPO && !catalog.repos?.[repoName]) {
+      throw new Error(`Pinned component ${componentId} names repo ${repoName}, which the catalog doesn't list.`);
+    }
+    if (hasOwnFolder(component) && !COMPONENT_ID_PATTERN.test(componentId)) {
+      throw new Error(`Pinned component id is not a valid folder name: ${componentId}`);
     }
 
     const files = Array.isArray(component.files) ? component.files : [];
@@ -725,6 +817,16 @@ function validatePinnedCatalog(catalog, modelsRoot) {
         }
       }
       resolveContainedChild(modelsRoot, normalizedPath);
+      if (source === FILE_SOURCE_REMOTE && hasOwnFolder(component) && !normalizedPath.startsWith(`${componentId}/`)) {
+        throw new Error(`Pinned file ${normalizedPath} is outside its component folder ${componentId}/.`);
+      }
+      if (file.devices != null) {
+        const devices = Array.isArray(file.devices) ? file.devices : null;
+        if (!devices?.length || new Set(devices).size !== devices.length || devices.some((device) => !FILE_DEVICES.has(device))) {
+          throw new Error(`Pinned file ${normalizedPath} lists unknown devices.`);
+        }
+        if (source !== FILE_SOURCE_REMOTE) throw new Error(`Pinned file ${normalizedPath} lists devices but isn't downloaded.`);
+      }
       if (componentPaths.has(normalizedPath)) throw new Error(`Pinned component ${componentId} repeats file ${normalizedPath}.`);
       const pin = `${expected.size}:${expected.sha256}:${source}:${Boolean(file.extract)}`;
       if (!pinsByPath.has(normalizedPath)) {
@@ -759,6 +861,17 @@ function validatePinnedCatalog(catalog, modelsRoot) {
     }
     componentsById.set(componentId, component);
   }
+  // A component folder holds only that component's downloads.
+  for (const component of catalog.components) {
+    for (const file of component.files) {
+      if (fileInstallSource(file) !== FILE_SOURCE_REMOTE) continue;
+      const owner = componentsById.get(String(file.path).split("/")[0]);
+      if (owner && hasOwnFolder(owner) && owner !== component) {
+        throw new Error(`Pinned file ${file.path} is inside another component's folder.`);
+      }
+    }
+  }
+  validateComponentRequirements(componentsById);
 
   const packIds = new Set();
   for (const pack of catalog.packs) {
@@ -835,7 +948,8 @@ function selectedPack(catalog, settings = {}, options = {}) {
 }
 
 // Installed files that hold the same pinned bytes as `file`, so it can be
-// copied instead of downloaded (models share Beat This and other graphs).
+// linked or copied instead of downloaded (models share Beat This and other
+// graphs, and the old model folders hold some shared components' files).
 async function localCopySources(catalog, file, target) {
   const sources = [];
   for (const component of catalog.components || []) {
@@ -852,17 +966,94 @@ async function localCopySources(catalog, file, target) {
   return sources;
 }
 
-function filesForPack(catalog, pack) {
-  const componentsById = new Map((catalog.components || []).map((component) => [component.id, component]));
-  const files = new Map();
-  for (const id of Array.isArray(pack?.components) ? pack.components : []) {
-    const component = componentsById.get(id);
-    for (const file of component.files) if (!files.has(file.path)) files.set(file.path, file);
+const LINK_UNSUPPORTED = new Set(["EXDEV", "EPERM", "EMLINK", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EACCES"]);
+
+// Hardlinks an installed copy of the pinned bytes into place: the link is
+// staged beside the target, its bytes hashed through the link, and only then
+// promoted. Returns null when the filesystem can't link (another drive,
+// FAT/exFAT, too many links), so the caller copies instead.
+async function linkVerifiedFile({ sourcePath, targetPath, expectedSize, expectedSha256, rootDirectory, beforePromote = null }) {
+  const expected = validateExpectedFile(expectedSize, expectedSha256);
+  const source = await lstatIfPresent(sourcePath);
+  if (!source || source.isSymbolicLink() || !source.isFile() || source.size !== expected.size) return null;
+  await ensureRealDirectoryTree(rootDirectory, path.dirname(targetPath));
+  const existing = await lstatIfPresent(targetPath);
+  if (existing) return null;
+  const tmpPath = `${targetPath}.${crypto.randomUUID()}.download`;
+  try {
+    await fs.link(sourcePath, tmpPath);
+  } catch (error) {
+    if (LINK_UNSUPPORTED.has(error?.code)) return null;
+    throw error;
   }
-  return [...files.values()];
+  const staged = await fs.lstat(tmpPath);
+  const stagedIdentity = identityFromStat(staged);
+  const discard = async () => {
+    await fs.unlink(tmpPath).catch(() => {});
+  };
+  if (staged.isSymbolicLink() || !staged.isFile() || !sameFileIdentity(staged, source)) {
+    await discard();
+    throw new Error(`Installed copy changed while it was being linked: ${sourcePath}`);
+  }
+  let verified;
+  try {
+    verified = await hashVerifiedFile(tmpPath, { expectedIdentity: stagedIdentity, label: "Linked model file" });
+  } catch (error) {
+    await discard();
+    throw error;
+  }
+  if (verified.size !== expected.size || verified.sha256 !== expected.sha256) {
+    await discard();
+    throw new Error(`Installed copy doesn't match its pin: ${sourcePath}`);
+  }
+  try {
+    await promoteStagedFile(tmpPath, targetPath, { rootDirectory, label: "Linked model file", beforePromote });
+  } catch (error) {
+    await discard();
+    throw error;
+  }
+  return { path: targetPath, size: verified.size, sha256: verified.sha256, linked: true };
 }
 
+// A pack's files and those of every component it requires, each path once,
+// with every device build (hardware mode switches and a WebGPU-to-CPU
+// fallback then work offline).
+function filesForPack(catalog, pack, model) {
+  const ids = model.packComponentIds(catalog, pack);
+  return { componentIds: ids, files: model.componentFiles(catalog, ids) };
+}
+
+// Where a file is fetched from: the forced base when there is one, else its
+// component's repo at the catalog's pinned revision. Null when that repo
+// isn't published yet.
+function remoteFileUrl(catalog, component, file, override, model) {
+  const forced = normalizeBaseUrl(override);
+  if (!forced && componentRepoName(component) === LEGACY_REPO && !catalog.repos?.[LEGACY_REPO]?.revision) {
+    return { base: DEFAULT_ASSET_BASE_URL, url: assetUrl(DEFAULT_ASSET_BASE_URL, file.path) };
+  }
+  const base = model.repoBaseUrl(catalog, componentRepoName(component), forced);
+  return base ? { base, url: assetUrl(base, file.path) } : null;
+}
+
+let activeInstalls = 0;
+let activeRemoval = false;
+// Settles when the removal that's running ends (null when none runs), so a
+// chart job waits instead of opening files that are being deleted.
+let removalDone = null;
+
+// baseUrl, when given, replaces every repo (a local test server, a mirror):
+// files then come from <baseUrl>/<catalog path>.
 async function installFromHttpWithOptions(settings, baseUrl, options = {}) {
+  if (activeRemoval) throw new Error("Models are being removed. Try again when that finishes.");
+  activeInstalls += 1;
+  try {
+    return await installPack(settings, baseUrl, options);
+  } finally {
+    activeInstalls -= 1;
+  }
+}
+
+async function installPack(settings, baseUrl, options = {}) {
   const emit = (event) => {
     if (typeof options.onProgress === "function") {
       options.onProgress({ time: Date.now(), ...event });
@@ -870,9 +1061,7 @@ async function installFromHttpWithOptions(settings, baseUrl, options = {}) {
   };
   const modelsFolder = String(settings.modelsFolder || "").trim();
   if (!modelsFolder) throw new Error("No chart generation files folder is configured.");
-  if (!normalizeBaseUrl(baseUrl)) {
-    throw new Error(`No chart generation download source is configured. ${downloadSourceHelp()}`);
-  }
+  const model = await modelCatalog();
   await fs.mkdir(path.resolve(modelsFolder), { recursive: true });
   const target = await fs.realpath(path.resolve(modelsFolder));
 
@@ -889,10 +1078,26 @@ async function installFromHttpWithOptions(settings, baseUrl, options = {}) {
     throw new Error(`Asset catalog does not contain an installable ${process.platform} ${process.arch} pack.`);
   }
 
-  const files = filesForPack(catalog, pack);
+  const { componentIds, files } = filesForPack(catalog, pack, model);
   if (!files.length) throw new Error(`Pinned pack ${pack.id} contains no files.`);
+  const componentsById = model.componentsById(catalog);
   const bundledLicenseRoot = path.resolve(options.bundledLicenseRoot || defaultBundledLicenseRoot());
   const totalBytes = files.reduce((sum, file) => sum + positiveNumber(file.size), 0);
+  if (totalBytes > MAX_INSTALL_BYTES) {
+    throw new Error(`Pinned pack ${pack.id} exceeds the ${MAX_INSTALL_BYTES}-byte install limit.`);
+  }
+  // A repo that isn't published yet can't be fetched from; say so before
+  // anything is downloaded, unless every file it would give is already here.
+  for (const file of files) {
+    if (fileInstallSource(file) !== FILE_SOURCE_REMOTE) continue;
+    if (remoteFileUrl(catalog, componentsById.get(file.component), file, baseUrl, model)) continue;
+    const present = await lstatIfPresent(resolveContainedChild(target, file.path));
+    const sources = present ? [] : await localCopySources(catalog, file, target);
+    if (!(present?.isFile() && present.size === Number(file.size)) && !sources.length) {
+      const component = componentsById.get(file.component);
+      throw new Error(`${component?.label || file.component} isn't available to download yet.`);
+    }
+  }
   const totalFiles = files.length;
   let completedBytes = 0;
   emit({
@@ -906,7 +1111,7 @@ async function installFromHttpWithOptions(settings, baseUrl, options = {}) {
     percent: totalBytes > 0 ? 0 : null,
   });
   let extracted = 0;
-  let fetchedFromNetwork = false;
+  const fetchedFrom = new Set();
   for (const [index, file] of files.entries()) {
     const fileTotalBytes = positiveNumber(file.size);
     const fileIndex = index + 1;
@@ -959,8 +1164,9 @@ async function installFromHttpWithOptions(settings, baseUrl, options = {}) {
         });
       } else {
         await ensureSafeDestination(target, destination);
+        const remote = remoteFileUrl(catalog, componentsById.get(file.component), file, baseUrl, model);
         const request = {
-          url: assetUrl(baseUrl, file.path),
+          url: remote?.url || "",
           targetPath: destination,
           expectedSize: file.size,
           expectedSha256: file.sha256,
@@ -971,16 +1177,37 @@ async function installFromHttpWithOptions(settings, baseUrl, options = {}) {
         };
         for (const localSourcePath of await localCopySources(catalog, file, target)) {
           try {
-            downloaded = await downloadFile({ ...request, localSourcePath });
-            if (!downloaded.skipped) downloaded.copied = true;
+            downloaded = options.noHardlinks ? null : await linkVerifiedFile({
+              sourcePath: localSourcePath,
+              targetPath: destination,
+              expectedSize: file.size,
+              expectedSha256: file.sha256,
+              rootDirectory: target,
+            });
+            if (!downloaded) {
+              downloaded = await downloadFile({ ...request, localSourcePath });
+              if (!downloaded.skipped) downloaded.copied = true;
+            }
             break;
           } catch {
             // That copy doesn't match its pin; try the next one, then the network.
+            downloaded = null;
           }
+        }
+        if (!downloaded && !remote) {
+          // Nothing can be fetched from a repo that isn't published: the file
+          // already here is used once it's verified.
+          await ensureRealDirectoryTree(target, path.dirname(destination));
+          downloaded = await existingVerifiedFile({
+            targetPath: destination,
+            expected: validateExpectedFile(file.size, file.sha256),
+            beforeExistingVerify: options.beforeExistingVerify,
+          });
+          if (!downloaded) throw new Error("Its model repo isn't published yet.");
         }
         if (!downloaded) {
           downloaded = await downloadFile(request);
-          if (!downloaded.skipped) fetchedFromNetwork = true;
+          if (!downloaded.skipped) fetchedFrom.add(remote.base);
         }
       }
     } catch (err) {
@@ -1000,6 +1227,7 @@ async function installFromHttpWithOptions(settings, baseUrl, options = {}) {
       fileSource,
       skipped: Boolean(downloaded.skipped),
       copied: Boolean(downloaded.copied),
+      linked: Boolean(downloaded.linked),
       fileDownloadedBytes: positiveNumber(downloaded.size),
       fileTotalBytes: fileTotalBytes || positiveNumber(downloaded.size),
       downloadedBytes: completedBytes,
@@ -1048,7 +1276,22 @@ async function installFromHttpWithOptions(settings, baseUrl, options = {}) {
     beforeOpen: options.beforeCatalogOpen,
     beforePromote: options.beforeCatalogPromote,
   });
-  if (fetchedFromNetwork) await countDownload(baseUrl, options.requestOptions);
+  // One count per repo the download fetched from.
+  for (const base of fetchedFrom) await countDownload(base, options.requestOptions);
+  // A download that fetched something counts once per chart-model generator
+  // in the pack (cached-only installs don't count again).
+  if (fetchedFrom.size > 0) {
+    const generatorIds = [];
+    for (const componentId of componentIds) {
+      const component = componentsById.get(componentId);
+      if (Array.isArray(component?.generatorIds)) generatorIds.push(...component.generatorIds);
+    }
+    require("./usageCounts.cjs").usage()?.modelPack(generatorIds);
+  }
+  // Versions this install replaced go once their replacement is complete.
+  if (!options.isBusy?.()) {
+    await collectSuperseded(catalog, target, componentIds).catch(() => {});
+  }
   emit({
     type: "complete",
     phase: "complete",
@@ -1067,15 +1310,139 @@ async function installFromHttpWithOptions(settings, baseUrl, options = {}) {
     source: "http",
     baseUrl: normalizeBaseUrl(baseUrl),
     packId: pack.id,
+    componentIds,
     files: files.length,
     extracted,
   };
 }
 
+// The catalog's repos, unless AUTOCHART_ASSETS_BASE_URL forces one source.
 async function installAssets(settings = {}, options = {}) {
   runtimeSelection.assertSupportedTarget(process.platform, process.arch);
-  const baseUrl = normalizeBaseUrl(process.env.AUTOCHART_ASSETS_BASE_URL || settings.assetBaseUrl || DEFAULT_ASSET_BASE_URL);
-  return installFromHttpWithOptions(settings, baseUrl, options);
+  const override = normalizeBaseUrl(process.env.AUTOCHART_ASSETS_BASE_URL || settings.assetBaseUrl || "");
+  return installFromHttpWithOptions(settings, override, options);
+}
+
+async function realDirectoryIfPresent(directory) {
+  const stat = await lstatIfPresent(directory);
+  return stat && stat.isDirectory() && !stat.isSymbolicLink() ? stat : null;
+}
+
+// Every file of the component is in place at its pinned size.
+async function componentComplete(component, root) {
+  for (const file of component.files || []) {
+    const stat = await lstatIfPresent(resolveContainedChild(root, file.path));
+    if (!stat || !stat.isFile() || stat.size !== Number(file.size)) return false;
+  }
+  return true;
+}
+
+// The components with their own folder that are on disk, and the legacy
+// models whose files are.
+async function presentComponentIds(catalog, root) {
+  const present = new Set();
+  for (const component of catalog.components || []) {
+    if (hasOwnFolder(component)) {
+      if (await realDirectoryIfPresent(resolveContainedChild(root, component.id))) present.add(component.id);
+    } else {
+      const remote = (component.files || []).filter((file) => fileInstallSource(file) === FILE_SOURCE_REMOTE);
+      let any = false;
+      for (const file of remote) {
+        if (await lstatIfPresent(resolveContainedChild(root, file.path))) { any = true; break; }
+      }
+      if (any) present.add(component.id);
+    }
+  }
+  return present;
+}
+
+async function removeComponentFolder(root, id) {
+  const directory = resolveContainedChild(root, id);
+  const stat = await realDirectoryIfPresent(directory);
+  if (!stat) return false;
+  const rootStat = await fs.lstat(root);
+  return removeVerifiedDirectory(directory, {
+    rootDirectory: root,
+    rootIdentity: identityFromStat(rootStat),
+    parentDirectory: root,
+    parentIdentity: identityFromStat(rootStat),
+    identity: identityFromStat(stat),
+    label: `Model folder ${id}`,
+  });
+}
+
+// Old versions named by a component's `supersedes`, removed once that
+// component (of the ones just installed, or all) is complete.
+async function collectSuperseded(catalog, root, onlyIds = null) {
+  const removed = [];
+  for (const component of catalog.components || []) {
+    if (onlyIds && !onlyIds.includes(component.id)) continue;
+    const old = Array.isArray(component.supersedes) ? component.supersedes : [];
+    if (!old.length || !(await componentComplete(component, root))) continue;
+    for (const id of old) if (await removeComponentFolder(root, id)) removed.push(id);
+  }
+  return removed;
+}
+
+// What stays: every chart model still on disk, the components it requires,
+// and the optional ones a newer model can use.
+function componentsToKeep(catalog, present, model) {
+  const byId = model.componentsById(catalog);
+  const anchors = [...present].filter((id) => (byId.get(id)?.generatorIds || []).length || !hasOwnFolder(byId.get(id)));
+  const keep = new Set(model.componentClosure(catalog, anchors, { byId }));
+  // An old model borrows the masked-diffusion beat finder only while a newer
+  // model that requires it is installed (then that model keeps it), so its
+  // optional components don't keep anything on their own.
+  for (const id of [...keep]) {
+    if (model.componentRepo(byId.get(id)) === model.LEGACY_REPO) continue;
+    for (const optional of model.componentOptionalRequires(byId.get(id))) keep.add(optional);
+  }
+  return keep;
+}
+
+// Removes a pack's own components (a part's model), then what nothing left
+// needs: shared components no remaining model requires or can use, and
+// superseded versions. Only folders named after a catalog component (or a
+// version one supersedes) are touched; refused while a generation job or an
+// install runs, since those have the files open.
+async function removeModelPack(settings = {}, options = {}) {
+  const modelsFolder = String(settings.modelsFolder || "").trim();
+  if (!modelsFolder) throw new Error("No chart generation files folder is configured.");
+  if (options.isBusy?.()) throw new Error("Models can't be removed while a chart is generating. Try again when it finishes.");
+  if (activeInstalls > 0) throw new Error("Models can't be removed while a download runs. Try again when it finishes.");
+  if (activeRemoval) throw new Error("Models are already being removed.");
+  activeRemoval = true;
+  let endRemoval;
+  removalDone = new Promise((resolve) => { endRemoval = resolve; });
+  try {
+    const model = await modelCatalog();
+    const root = await fs.realpath(path.resolve(modelsFolder));
+    const { catalog } = await loadPinnedCatalog(root, options);
+    const byId = model.componentsById(catalog);
+    const pack = (catalog.packs || []).find((item) => item.id === String(options.packId || ""));
+    if (!pack) throw new Error(`The model catalog has no pack ${options.packId || "(none)"}.`);
+    const own = pack.components.map((id) => byId.get(id));
+    if (own.some((component) => !hasOwnFolder(component))) {
+      throw new Error(`${pack.label || pack.id} can't be removed from here.`);
+    }
+    const removed = [];
+    for (const component of own) {
+      if (await removeComponentFolder(root, component.id)) removed.push(component.id);
+    }
+    const present = await presentComponentIds(catalog, root);
+    const keep = componentsToKeep(catalog, present, model);
+    for (const id of present) {
+      const component = byId.get(id);
+      if (keep.has(id) || !hasOwnFolder(component) || (component.generatorIds || []).length) continue;
+      if (await removeComponentFolder(root, id)) removed.push(id);
+    }
+    removed.push(...await collectSuperseded(catalog, root));
+    return { ok: true, packId: pack.id, removed };
+  } finally {
+    activeRemoval = false;
+    removalDone = null;
+    endRemoval();
+  }
 }
 
 module.exports = {
@@ -1083,7 +1450,12 @@ module.exports = {
   downloadFile,
   downloadText,
   installAssets,
+  removeModelPack,
+  isInstalling: () => activeInstalls > 0,
+  isRemoving: () => activeRemoval,
+  whenRemovalDone: () => removalDone || Promise.resolve(),
   __test: {
+    DEFAULT_ASSET_BASE_URL,
     FILE_SOURCE_BUNDLED_LICENSE,
     FILE_SOURCE_REMOTE,
     MAX_RESPONSE_BYTES,
@@ -1098,6 +1470,10 @@ module.exports = {
     installFromHttpWithOptions,
     loadPinnedCatalog,
     localCopySources,
+    linkVerifiedFile,
+    MAX_INSTALL_BYTES,
+    removeModelPack,
+    collectSuperseded,
     requestStream,
     validatePinnedCatalog,
   },

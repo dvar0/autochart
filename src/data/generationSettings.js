@@ -180,9 +180,12 @@ export const BEAT_FINDERS = [
 // The Diffusion beat finder isn't tied to a model: it comes with some models'
 // downloads (capabilities.mdTiming), and once one of them is installed every
 // model's runs can use it (the engine borrows it). listGenerators notes it.
+// The browser calls a model that isn't downloaded yet ready (it downloads on
+// first use), so there it counts once it's downloaded.
 let diffusionBeatsInstalled = false;
 export function noteInstalledGenerators(generators = []) {
-  diffusionBeatsInstalled = generators.some((generator) => generator?.capabilities?.mdTiming && generator.setup?.ready);
+  diffusionBeatsInstalled = generators.some((generator) => generator?.capabilities?.mdTiming
+    && Boolean(generator.setup?.downloaded ?? generator.setup?.ready));
 }
 
 // `generator`: a run's model, which may bring the beat finder itself.
@@ -634,6 +637,19 @@ function generationDisplayParts(generation, { compact = false } = {}) {
     parts.push(compact ? `S${fixedSeed}` : t("Seed {seed}", { seed: fixedSeed }));
   }
   return parts.filter(Boolean);
+}
+
+// The number a new generated take gets: one past the highest a take's name
+// holds, so an edit ("... #2 Edit 1") or a removed take doesn't skip or repeat
+// one. Takes from before names carried a number count by their place.
+export function nextTakeNumber(versions = []) {
+  let highest = 0;
+  for (const version of versions) {
+    const match = String(version?.name || "").match(/#(\d+)/);
+    if (match) highest = Math.max(highest, Number(match[1]));
+    else if (version?.source === "generated") highest += 1;
+  }
+  return highest + 1;
 }
 
 export function generationVersionName(generatorLabel = TRANSCRIBER_MODEL.shortLabel, generation, index = 1) {

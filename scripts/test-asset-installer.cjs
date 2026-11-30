@@ -964,7 +964,10 @@ async function testSharedFileCopies(root) {
     // The download count file is asked for once, after the files.
     assert.deepEqual(requests, ["/model-a/shared.bin", "/model-b/own.bin", "/meta.yaml"]);
     assert.equal(await fs.readFile(path.join(modelsRoot, "model-b", "shared.bin"), "utf8"), sharedBody.toString());
-    assert.equal(events.find((event) => event.type === "file-complete" && event.filePath === "model-b/shared.bin")?.copied, true);
+    // Linked to model-a's verified copy where the disk allows it.
+    assert.equal(events.find((event) => event.type === "file-complete" && event.filePath === "model-b/shared.bin")?.linked, true);
+    const [linkedA, linkedB] = await Promise.all(["model-a", "model-b"].map((folder) => fs.stat(path.join(modelsRoot, folder, "shared.bin"))));
+    assert.equal(linkedA.ino, linkedB.ino);
     pass();
 
     // A tampered local copy must not be trusted: model-b's file downloads.
@@ -979,11 +982,13 @@ async function testSharedFileCopies(root) {
     await closeServer(server);
   }
 
-  // Each shipped pack counts its shared files once.
+  // Each shipped pack counts its shared files once, with the components it
+  // requires.
   const { catalog: shipped } = await installer.loadPinnedCatalog(root);
+  const model = await import("../shared/modelCatalog.js");
   for (const pack of shipped.packs) {
     const unique = new Map();
-    for (const id of pack.components) {
+    for (const id of model.packComponentIds(shipped, pack)) {
       for (const file of shipped.components.find((item) => item.id === id).files) {
         if (file.source === installer.FILE_SOURCE_REMOTE) unique.set(file.sha256, file.size);
       }
@@ -992,7 +997,356 @@ async function testSharedFileCopies(root) {
     assert.equal(pack.downloadBytes, [...unique.values()].reduce((total, size) => total + size, 0), pack.id);
     pass();
   }
-  assert.equal(shipped.defaults.packId, "fretformer-2");
+  assert.equal(shipped.defaults.packId, "fretformer-3-guitar");
+  assert.equal(shipped.defaults.generatorId, "autochart.fretformer.v3-guitar-onnx");
+  pass();
+  // The legacy fallback URL is the catalog's pinned legacy revision.
+  assert(installer.DEFAULT_ASSET_BASE_URL.endsWith(`/${shipped.repos.legacy.hub}/resolve/${shipped.repos.legacy.revision}`));
+  assert.equal(
+    model.fileUrl(shipped, { repo: "audio" }, { path: "md-beat-1/a b.onnx" }, ""),
+    shipped.repos.audio.revision ? `https://huggingface.co/${shipped.repos.audio.hub}/resolve/${shipped.repos.audio.revision}/md-beat-1/a%20b.onnx` : null
+  );
+  assert.equal(model.fileUrl(shipped, { repo: "audio" }, { path: "md-beat-1/x.onnx" }, "http://127.0.0.1:9/"), "http://127.0.0.1:9/md-beat-1/x.onnx");
+  pass();
+}
+
+// Parts made of shared components: the second part reuses them, an old
+// model's identical file is linked (or copied), removal keeps what another
+// part needs, and old versions and orphans are collected.
+async function testSharedComponents(root) {
+  const licenseBody = Buffer.from("components license\n");
+  const bundledLicenseRoot = path.join(root, "component-licenses");
+  await writeFixture(bundledLicenseRoot, "notice.txt", licenseBody);
+  const license = { path: "licenses/notice.txt", source: installer.FILE_SOURCE_BUNDLED_LICENSE, size: licenseBody.length, sha256: sha256(licenseBody) };
+  const bodies = {
+    "old/manifest.json": Buffer.from("{}\n"),
+    "old/beat.bin": Buffer.from("beat finder bytes\n"),
+    "beat-1/beat.bin": Buffer.from("beat finder bytes\n"),
+    "beat-1/manifest.json": Buffer.from("{\"beat\":1}\n"),
+    "stems-1/stems.bin": Buffer.from("stem model bytes\n"),
+    "guitar-1/g.bin": Buffer.from("guitar part\n"),
+    "drums-1/d.bin": Buffer.from("drums part\n"),
+    "extra-1/x.bin": Buffer.from("optional beat finder\n"),
+  };
+  const remote = (filePath) => ({ path: filePath, source: installer.FILE_SOURCE_REMOTE, size: bodies[filePath].length, sha256: sha256(bodies[filePath]) });
+  const base = pinnedCatalog([license]).components[0];
+  const component = (id, repo, files, extra = {}) => ({ ...base, id, repo, label: id, files: [license, ...files.map(remote)], ...extra });
+  const catalog = {
+    schemaVersion: installer.PINNED_CATALOG_SCHEMA_VERSION,
+    defaults: { packId: "guitar" },
+    repos: {
+      legacy: { hub: "test/legacy", revision: "" },
+      audio: { hub: "test/audio", revision: "" },
+      parts: { hub: "test/parts", revision: "" },
+    },
+    components: [
+      component("old-model", "legacy", ["old/manifest.json", "old/beat.bin"], { optionalRequires: ["beat-1"] }),
+      component("stems-1", "audio", ["stems-1/stems.bin"]),
+      component("beat-1", "audio", ["beat-1/beat.bin", "beat-1/manifest.json"], { supersedes: ["beat-0"] }),
+      component("extra-1", "audio", ["extra-1/x.bin"]),
+      component("guitar-1", "parts", ["guitar-1/g.bin"], { generatorIds: ["g"], requires: ["stems-1", "beat-1"], optionalRequires: ["extra-1"] }),
+      component("drums-1", "parts", ["drums-1/d.bin"], { generatorIds: ["d"], requires: ["stems-1", "beat-1"], optionalRequires: ["extra-1"] }),
+    ],
+    packs: [
+      { id: "old", label: "Old", components: ["old-model"] },
+      { id: "guitar", label: "Guitar", components: ["guitar-1"] },
+      { id: "drums", label: "Drums", components: ["drums-1"] },
+      { id: "extra", label: "Extra", components: ["extra-1"] },
+    ],
+  };
+  const catalogPath = await writeFixture(root, "components-catalog.json", `${JSON.stringify(catalog)}\n`);
+  const requests = [];
+  let holdExtra = null;
+  const { server, baseUrl } = await startServer(async (req, res) => {
+    requests.push(req.url);
+    const filePath = decodeURIComponent(req.url.slice(1));
+    if (filePath === "extra-1/x.bin" && holdExtra) await holdExtra;
+    const body = bodies[filePath];
+    if (!body) {
+      res.statusCode = 404;
+      res.end();
+      return;
+    }
+    res.setHeader("content-length", body.length);
+    res.end(body);
+  });
+  const modelsRoot = path.join(root, "component-models");
+  const settings = { modelsFolder: modelsRoot };
+  const events = [];
+  const install = (packId, override = baseUrl) => installer.installFromHttpWithOptions(settings, override, {
+    pinnedCatalogPath: catalogPath,
+    bundledLicenseRoot,
+    packId,
+    onProgress: (event) => events.push(event),
+  });
+  const remove = (packId, options = {}) => installer.removeModelPack(settings, { pinnedCatalogPath: catalogPath, packId, ...options });
+  const exists = async (relative) => Boolean(await fs.lstat(path.join(modelsRoot, relative)).catch(() => null));
+  const completed = (filePath) => events.filter((event) => event.type === "file-complete" && event.filePath === filePath).at(-1);
+  try {
+    // An unpublished repo is refused before anything downloads.
+    await rejects(install("guitar", ""), /isn't available to download yet/);
+    assert.deepEqual(requests, []);
+    pass();
+
+    // ...unless every file it would give is already here: each is verified
+    // and kept, and nothing is requested.
+    const extraPath = path.join(modelsRoot, "extra-1", "x.bin");
+    await writeFixture(path.join(modelsRoot, "extra-1"), "x.bin", bodies["extra-1/x.bin"]);
+    const placed = await fs.stat(extraPath);
+    const unpublished = await install("extra", "");
+    assert.deepEqual(unpublished.componentIds, ["extra-1"]);
+    assert.deepEqual(requests, []);
+    assert.equal(completed("extra-1/x.bin")?.skipped, true);
+    assert.equal((await fs.stat(extraPath)).ino, placed.ino, "the file already here is kept as it is");
+    // The same size with other bytes isn't taken for it.
+    await fs.writeFile(extraPath, Buffer.alloc(bodies["extra-1/x.bin"].length, 120));
+    await rejects(install("extra", ""), /isn't published yet/);
+    assert.deepEqual(requests, []);
+    await fs.rm(path.join(modelsRoot, "extra-1"), { recursive: true });
+    events.length = 0;
+    pass();
+
+    await install("old");
+    assert.deepEqual(requests, ["/old/manifest.json", "/old/beat.bin", "/meta.yaml"]);
+    pass();
+
+    // An older version of the beat finder, replaced by beat-1.
+    await writeFixture(path.join(modelsRoot, "beat-0"), "beat.bin", "old version");
+    requests.length = 0;
+    const guitar = await install("guitar");
+    assert.deepEqual(guitar.componentIds, ["stems-1", "beat-1", "guitar-1"]);
+    // beat-1's graph is the old model's file, verified and linked.
+    assert.deepEqual(requests, ["/stems-1/stems.bin", "/beat-1/manifest.json", "/guitar-1/g.bin", "/meta.yaml"]);
+    assert.equal(completed("beat-1/beat.bin")?.linked, true);
+    const [oldBeat, newBeat] = await Promise.all(["old/beat.bin", "beat-1/beat.bin"].map((file) => fs.stat(path.join(modelsRoot, file))));
+    assert.equal(oldBeat.ino, newBeat.ino);
+    assert.equal(await exists("beat-0"), false, "superseded version collected once beat-1 is complete");
+    pass();
+
+    // The second part downloads only its own file.
+    requests.length = 0;
+    await install("drums");
+    assert.deepEqual(requests, ["/drums-1/d.bin", "/meta.yaml"]);
+    assert.equal(completed("stems-1/stems.bin")?.skipped, true);
+    pass();
+
+    // Where the disk can't link, the verified copy is copied.
+    await fs.rm(path.join(modelsRoot, "beat-1", "beat.bin"));
+    const fsPromises = require("fs/promises");
+    const realLink = fsPromises.link;
+    // As if the old model were on another drive: links between folders fail,
+    // staging links inside the target folder still work.
+    fsPromises.link = async (from, to) => {
+      if (path.dirname(String(from)) !== path.dirname(String(to))) {
+        throw Object.assign(new Error("cross-device link"), { code: "EXDEV" });
+      }
+      return realLink(from, to);
+    };
+    requests.length = 0;
+    try {
+      await install("drums");
+    } finally {
+      fsPromises.link = realLink;
+    }
+    assert.deepEqual(requests, []);
+    assert.equal(completed("beat-1/beat.bin")?.copied, true);
+    const copied = await fs.stat(path.join(modelsRoot, "beat-1", "beat.bin"));
+    assert.notEqual(copied.ino, oldBeat.ino);
+    assert.equal(await fs.readFile(path.join(modelsRoot, "beat-1", "beat.bin"), "utf8"), bodies["beat-1/beat.bin"].toString());
+    pass();
+
+    // No removal while a chart generates or a download runs.
+    await rejects(remove("guitar", { isBusy: () => true }), /while a chart is generating/);
+    // And no chart job starts while a removal runs: it waits for it to end.
+    const jobs = require("../electron/engineManager.cjs").__test;
+    const removing = remove("nothing-1").catch((error) => error);
+    assert.equal(require("../electron/assetInstaller.cjs").isRemoving(), true);
+    assert.throws(() => jobs.registerActiveJob("removal-race-job"), /Models are being removed/);
+    let waited = false;
+    const waiting = jobs.waitForModelRemoval().then(() => { waited = true; });
+    assert.equal(waited, false);
+    assert.match(String((await removing)?.message), /has no pack nothing-1/);
+    await waiting;
+    assert.equal(waited, true);
+    assert.equal(require("../electron/assetInstaller.cjs").isRemoving(), false);
+    jobs.registerActiveJob("removal-race-job");
+    jobs.deregisterActiveJob("removal-race-job");
+    pass();
+    let release;
+    holdExtra = new Promise((resolve) => { release = resolve; });
+    const pending = install("extra");
+    while (!requests.includes("/extra-1/x.bin")) await new Promise((resolve) => setTimeout(resolve, 5));
+    await rejects(remove("guitar"), /while a download runs/);
+    release();
+    holdExtra = null;
+    await pending;
+    assert(await exists("guitar-1"));
+    pass();
+
+    // Removing a part keeps what the other part needs (and can use).
+    const removedGuitar = await remove("guitar");
+    assert.deepEqual(removedGuitar.removed, ["guitar-1"]);
+    for (const id of ["stems-1", "beat-1", "extra-1", "drums-1", "old"]) assert(await exists(id), id);
+    pass();
+
+    // The last part: its shared components go, the optional one nothing
+    // uses too, and the beat finder the old model could borrow (it can only
+    // while a newer model requires it). The old model's own copy stays.
+    const removedDrums = await remove("drums");
+    assert.deepEqual(removedDrums.removed.sort(), ["beat-1", "drums-1", "extra-1", "stems-1"]);
+    assert.equal(await exists("beat-1"), false);
+    assert(await exists("old/beat.bin"));
+    assert(await exists("licenses/notice.txt"));
+    pass();
+
+    // The old models aren't component folders and aren't removed from here.
+    await rejects(remove("old"), /can't be removed from here/);
+    assert(await exists("old/manifest.json"));
+    pass();
+  } finally {
+    await closeServer(server);
+  }
+
+  // A symlinked component folder is never followed into.
+  const outside = path.join(root, "outside-folder");
+  await writeFixture(outside, "keep.bin", "keep");
+  await fs.rm(path.join(modelsRoot, "beat-1"), { recursive: true, force: true });
+  await fs.symlink(outside, path.join(modelsRoot, "beat-1"));
+  await fs.rm(path.join(modelsRoot, "old"), { recursive: true });
+  await remove("drums");
+  assert.equal(await fs.readFile(path.join(outside, "keep.bin"), "utf8"), "keep");
+  pass();
+
+  // Catalog shapes that are refused.
+  const broken = (change) => {
+    const copy = structuredClone(catalog);
+    change(copy);
+    return () => installer.validatePinnedCatalog(copy, modelsRoot);
+  };
+  const byId = (copy, id) => copy.components.find((item) => item.id === id);
+  assert.throws(broken((copy) => { byId(copy, "stems-1").requires = ["beat-1"]; byId(copy, "beat-1").requires = ["stems-1"]; }), /require each other/);
+  assert.throws(broken((copy) => { byId(copy, "guitar-1").requires = ["missing-1"]; }), /missing component missing-1/);
+  assert.throws(broken((copy) => { byId(copy, "guitar-1").requires = ["guitar-1"]; }), /requires itself/);
+  assert.throws(broken((copy) => { byId(copy, "guitar-1").optionalRequires = ["beat-1"]; }), /both required and optional/);
+  assert.throws(broken((copy) => { byId(copy, "stems-1").files[1].path = "beat-1/stems.bin"; }), /outside its component folder/);
+  assert.throws(broken((copy) => { byId(copy, "old-model").files[1].path = "stems-1/old.bin"; }), /another component's folder/);
+  assert.throws(broken((copy) => { byId(copy, "stems-1").files[1].devices = ["tpu"]; }), /unknown devices/);
+  assert.throws(broken((copy) => { byId(copy, "stems-1").repo = "elsewhere"; }), /doesn't list/);
+  assert.throws(broken((copy) => { copy.repos.audio.revision = "main"; }), /full commit hash/);
+  assert.throws(broken((copy) => { byId(copy, "beat-1").supersedes = ["stems-1"]; }), /must be an old component id/);
+  assert.throws(broken((copy) => { byId(copy, "stems-1").files[1].size = installer.MAX_RESPONSE_BYTES + 1; }), /size must be an integer from 1 to 2147483648/);
+  pass();
+
+  // One install is bounded by the pack and what it requires, not the catalog.
+  const big = structuredClone(catalog);
+  for (const id of ["stems-1", "beat-1", "guitar-1", "drums-1"]) {
+    const files = byId(big, id).files;
+    for (let index = 0; index < 3; index += 1) {
+      files.push({ path: `${id}/big-${index}.bin`, source: installer.FILE_SOURCE_REMOTE, size: installer.MAX_RESPONSE_BYTES, sha256: "0".repeat(63) + index });
+    }
+  }
+  installer.validatePinnedCatalog(big, modelsRoot);
+  const bigPath = await writeFixture(root, "big-catalog.json", `${JSON.stringify(big)}\n`);
+  await rejects(installer.installFromHttpWithOptions({ modelsFolder: path.join(root, "big-models") }, "http://127.0.0.1:9", {
+    pinnedCatalogPath: bigPath,
+    bundledLicenseRoot,
+    packId: "guitar",
+  }), /exceeds the 8589934592-byte install limit/);
+}
+
+// Settings' statuses from a scan of the models folder (modelManager): a part
+// whose shared components are installed for another part, but whose own files
+// aren't, is a download with its own size, not a repair. Partial and repair
+// are for its own files being partly there or damaged.
+async function testScanStatuses(root) {
+  const modelManager = require("../electron/modelManager.cjs");
+  const modelsRoot = path.join(root, "scan-models");
+  const engineRoot = path.join(root, "scan-engine");
+  await fs.mkdir(path.join(engineRoot, "models-onnx"), { recursive: true });
+  const bodies = {
+    "stems-t1/manifest.json": Buffer.from("{\"graphs\":{}}\n"),
+    "stems-t1/s.onnx": Buffer.from("stem model bytes\n"),
+    "tg-1/manifest.json": Buffer.from("{\"components\":[\"stems-t1\"],\"graphs\":{\"g\":{\"file\":\"g.onnx\"}}}\n"),
+    "tg-1/g.onnx": Buffer.from("guitar graph\n"),
+    "tb-1/manifest.json": Buffer.from("{\"components\":[\"stems-t1\"],\"graphs\":{\"b\":{\"file\":\"b.onnx\"}}}\n"),
+    "tb-1/b.onnx": Buffer.from("bass graph, a bit longer\n"),
+  };
+  const remote = (filePath) => ({ path: filePath, source: installer.FILE_SOURCE_REMOTE, size: bodies[filePath].length, sha256: sha256(bodies[filePath]) });
+  const filesOf = (id) => Object.keys(bodies).filter((key) => key.startsWith(`${id}/`)).map(remote);
+  const revision = "e".repeat(40);
+  const catalog = {
+    schemaVersion: installer.PINNED_CATALOG_SCHEMA_VERSION,
+    repos: { legacy: { hub: "test/legacy", revision: "" }, parts: { hub: "test/parts", revision } },
+    components: [
+      { id: "stems-t1", repo: "parts", kind: "audio-separation-model", label: "Stems", files: filesOf("stems-t1") },
+      { id: "tg-1", repo: "parts", kind: "chart-model", label: "Guitar", generatorIds: ["g"], requires: ["stems-t1"], files: filesOf("tg-1") },
+      { id: "tb-1", repo: "parts", kind: "chart-model", label: "Bass", generatorIds: ["b"], requires: ["stems-t1"], files: filesOf("tb-1") },
+    ],
+    packs: [
+      { id: "guitar", label: "Guitar", components: ["tg-1"] },
+      { id: "bass", label: "Bass", components: ["tb-1"] },
+    ],
+    generatorRequirements: { g: ["tg-1"], b: ["tb-1"] },
+  };
+  const manifest = {
+    engineRoot,
+    generators: [
+      { id: "g", label: "Guitar", models: { onnxFolder: "tg-1" } },
+      { id: "b", label: "Bass", models: { onnxFolder: "tb-1" } },
+    ],
+  };
+  const put = async (...paths) => {
+    for (const filePath of paths) await writeFixture(path.join(modelsRoot, path.dirname(filePath)), path.basename(filePath), bodies[filePath]);
+  };
+  const scan = async () => {
+    modelManager.clearDigestCache();
+    const result = await modelManager.scanModelSetup({ settings: { modelsFolder: modelsRoot }, manifest, catalog });
+    const pack = (id) => result.packs.find((item) => item.id === id);
+    return { result, pack };
+  };
+
+  // Nothing installed: both are downloads, with their shared part.
+  let { result, pack } = await scan();
+  assert.equal(result.generatorReadiness.b.status, "missing");
+  assert.equal(pack("bass").status, "missing");
+  assert.equal(pack("bass").missingSharedBytes, bodies["stems-t1/manifest.json"].length + bodies["stems-t1/s.onnx"].length);
+  pass();
+
+  // Guitar installed: Bass is still a download, of its own files only.
+  await put("stems-t1/manifest.json", "stems-t1/s.onnx", "tg-1/manifest.json", "tg-1/g.onnx");
+  ({ result, pack } = await scan());
+  assert.equal(result.generatorReadiness.g.status, "ready");
+  assert.equal(pack("guitar").status, "ready");
+  assert.equal(result.generatorReadiness.b.status, "missing", "the other part isn't partial");
+  assert.equal(pack("bass").status, "missing");
+  assert.equal(pack("bass").missingOwnBytes, bodies["tb-1/manifest.json"].length + bodies["tb-1/b.onnx"].length);
+  assert.equal(pack("bass").missingSharedBytes, 0);
+  assert.match(result.generatorReadiness.b.message, /Bass isn't downloaded/);
+  assert.equal(modelManager.readinessForCommand(result, catalog, "b").status, "missing");
+  pass();
+
+  // Some of Bass's own files: partial (Settings offers Repair).
+  await put("tb-1/manifest.json");
+  ({ result, pack } = await scan());
+  assert.equal(result.generatorReadiness.b.status, "partial");
+  assert.equal(pack("bass").status, "partial");
+  pass();
+
+  // A damaged file: corrupt.
+  await fs.writeFile(path.join(modelsRoot, "tb-1", "b.onnx"), Buffer.alloc(bodies["tb-1/b.onnx"].length, 120));
+  ({ result, pack } = await scan());
+  assert.equal(pack("bass").status, "corrupt");
+  assert.equal(result.generatorReadiness.b.status, "corrupt");
+  await put("tb-1/b.onnx");
+  ({ result, pack } = await scan());
+  assert.equal(pack("bass").status, "ready");
+  pass();
+
+  // A shared component partly gone shows on every part that needs it.
+  await fs.rm(path.join(modelsRoot, "stems-t1", "s.onnx"));
+  ({ result, pack } = await scan());
+  assert.equal(pack("guitar").status, "partial");
+  assert.equal(result.generatorReadiness.g.status, "partial");
   pass();
 }
 
@@ -1005,6 +1359,8 @@ async function main() {
     await testBundledLicenseSafety(root);
     await testPinnedInstallAndNetworkLimits(root);
     await testSharedFileCopies(root);
+    await testSharedComponents(root);
+    await testScanStatuses(root);
     console.log(`Installer hardening checks passed: ${assertions} behavioral assertions.`);
   } finally {
     await fs.rm(root, { recursive: true, force: true });

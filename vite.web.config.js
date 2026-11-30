@@ -2,7 +2,7 @@
 //   npm run web:dev    serves it on http://127.0.0.1:5174/web.html, with your
 //                      installed models at /models/ (AUTOCHART_MODELS_DIR to change)
 //   npm run web:build  writes dist-web/, loading models from the same pinned model
-//                      host revision as the desktop app (DEFAULT_ASSET_BASE_URL);
+//                      repositories as the desktop app (engine/catalog.json);
 //                      set VITE_AUTOCHART_MODELS_URL to use another host, and
 //                      VITE_AUTOCHART_COUNTS_URL to send usage counts there
 //                      (src/web/usageCounts.js; unset sends nothing)
@@ -18,7 +18,6 @@ import path from "node:path";
 // The dev server's prebundled onnxruntime-web can't find its WebAssembly, so
 // dev serves it at /ort/; a build bundles it as an asset.
 const ORT_DIST = path.resolve("node_modules/onnxruntime-web/dist");
-const { DEFAULT_ASSET_BASE_URL } = createRequire(import.meta.url)("./electron/assetInstaller.cjs");
 const { version: APP_VERSION } = createRequire(import.meta.url)("./package.json");
 const MODELS_DIR = path.resolve(process.env.AUTOCHART_MODELS_DIR || path.join(os.homedir(), ".local/share/autochart/models"));
 
@@ -90,7 +89,6 @@ export default defineConfig({
   // Its own prebundle cache, so the desktop dev server doesn't invalidate it.
   cacheDir: "node_modules/.vite-web",
   define: {
-    __AUTOCHART_MODEL_HOST__: JSON.stringify(`${DEFAULT_ASSET_BASE_URL.replace(/\/+$/, "")}/`),
     __AUTOCHART_VERSION__: JSON.stringify(APP_VERSION),
   },
   resolve: {

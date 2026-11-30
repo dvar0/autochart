@@ -20,6 +20,7 @@
 //                                            [--difficulty <easy|medium|hard|expert>]
 //                                            [--seed <int>]
 //                                            [--generator <id>]
+//                                            [--onnx-folder <name>]   (run the generator on another model folder)
 //                                            [--timing-detector <id>]
 //                                            [--hardware cpu|webgpu]
 //                                            [--lyrics <text file>] [--language en|es|pt|ja]
@@ -78,6 +79,7 @@ function parseArgs(argv) {
     else if (arg === "--difficulty") args.difficulty = String(next());
     else if (arg === "--seed") args.seed = Number.parseInt(next(), 10);
     else if (arg === "--generator") args.generator = String(next());
+    else if (arg === "--onnx-folder") args.onnxFolder = String(next());
     else if (arg === "--timing-detector") args.timingDetector = String(next());
     else if (arg === "--hardware") args.hardware = String(next());
     else if (arg === "--lyrics") args.lyrics = path.resolve(next());
@@ -171,7 +173,9 @@ function buildJob({
   seed,
   generator,
   modelsFolder,
-  timingDetector = "beat_this_custom_timing",
+  // None: the job names no beat finder, so the model's default runs (the
+  // masked-diffusion one for the newer models, Beat This for the older).
+  timingDetector = "",
   hardware = "",
   lyrics = "",
   language = "",
@@ -218,7 +222,7 @@ function buildJob({
         difficulty,
         temperature,
         topP,
-        timingDetector,
+        ...(timingDetector ? { timingDetector } : {}),
         seedMode: "fixed",
         seed,
         knobs,
@@ -228,8 +232,7 @@ function buildJob({
         difficulty,
         temperature,
         topP,
-        timingDetector,
-        detector: "beat_this_custom_timing",
+        ...(timingDetector ? { timingDetector, detector: timingDetector === "source_chart_sync" ? "source_chart" : timingDetector } : {}),
         timingRaw: true,
         seed,
         knobs,
@@ -379,7 +382,10 @@ async function main() {
     console.log("Usage: node engine/test/generate-onnx-smoke.cjs [--audio <path>] [--models-folder <path>] [--scratch <dir>] [--difficulty <hard>] [--seed <int>] [--generator <id>] [--keep-output]");
     return;
   }
-  const generator = await loadGenerator(args.generator);
+  const loaded = await loadGenerator(args.generator);
+  const generator = args.onnxFolder
+    ? { ...loaded, models: { ...(loaded.models || {}), onnxFolder: args.onnxFolder } }
+    : loaded;
   await assertSelectedModelsFolder(args.modelsFolder, generator);
   const audio = args.audio || (await pickDefaultAudio());
   if (!(await fileExists(audio))) throw new Error(`Audio not found: ${audio}`);

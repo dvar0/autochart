@@ -1,5 +1,6 @@
 // The browser engine runs in a worker so the page stays responsive. Messages:
-//   in:  { type: "job", id, kind: "generate" | "prepareDemucs" | "inpaint", job, wasmPaths }
+//   in:  { type: "job", id, kind: "generate" | "prepareDemucs" | "inpaint", job, wasmPaths, modelSource? }
+//        (modelSource: the one base every model folder is fetched from, see setModelSource)
 //        { type: "generate", id, modelUrl, wasmPaths, device, transcriberDevice?, settings, knobNames, metadata, audio }
 //        (the second is scripts/web-spike's bare pipeline run)
 //   out: { type: "event", id, event } ... then { type: "result", id, result } or { type: "error", id, message }
@@ -7,8 +8,10 @@
 
 import {
   installWebHost, loadManifest, setRuntimeFallbackCallback, transcriberDevice, releaseSessions, isWebgpuRunFailure, fallBackToCpu,
+  takeWebgpuOutOfMemory, takeWebgpuError, dropWebgpuDevice,
 } from "./host.mjs";
 import { generateChart } from "./generate.mjs";
+import { setModelSource } from "./modelStore.mjs";
 import { runGenerate, runPrepareDemucs, runInpaint } from "./jobs.mjs";
 
 const JOBS = { generate: runGenerate, prepareDemucs: runPrepareDemucs, inpaint: runInpaint };
@@ -22,10 +25,13 @@ async function runJob(run, job, post, runtime) {
     return await run(job, post, runtime);
   } catch (err) {
     if (String(job.device).toLowerCase() === "cpu" || !isWebgpuRunFailure(err)) throw err;
-    const reason = String(err?.message || err).split("\n")[0];
+    const outOfMemory = await takeWebgpuOutOfMemory();
+    const gpuError = takeWebgpuError();
+    const reason = outOfMemory ? "the GPU ran out of memory" : String(err?.message || err).split("\n")[0] + (gpuError ? `; ${gpuError}` : "");
     post({ type: "log", stream: "stdout", message: `WebGPU failed in this browser (${reason}). Running again on the CPU.` });
     await releaseSessions();
-    fallBackToCpu(reason);
+    if (outOfMemory) dropWebgpuDevice();
+    fallBackToCpu(reason, outOfMemory ? { outOfMemory } : {});
     return run({ ...job, device: "cpu", transcriberDevice: "cpu" }, post, runtime);
   }
 }
@@ -61,6 +67,7 @@ if (!isRuntimeThread) self.onmessage = async ({ data }) => {
   const { id } = data;
   const post = (event) => self.postMessage({ type: "event", id, event });
   try {
+    if (data.modelSource !== undefined) setModelSource(data.modelSource);
     runtimePromise ??= installWebHost({ wasmPaths: data.wasmPaths });
     const runtime = await runtimePromise;
     post({ type: "runtime", ...runtime });

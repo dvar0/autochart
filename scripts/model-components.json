@@ -1,0 +1,330 @@
+{
+  "schemaVersion": 1,
+  "about": "What scripts/prepare-huggingface.py publishes and writes into engine/catalog.json: each component is one folder of the same name in one Hugging Face repo. Its files are read from the component's manifest.json (graphs, device builds, external .data, tables, tokenizer). Components named in legacyComponents are the catalog's own hand-kept entries and stay as they are.",
+  "repos": {
+    "legacy": {
+      "hub": "Dvaro/autochart-models",
+      "name": "autochart-models",
+      "card": "docs/huggingface-model-card.md"
+    },
+    "audio": {
+      "hub": "Dvaro/autochart-audio",
+      "name": "autochart-audio",
+      "card": "docs/huggingface-audio-card.md",
+      "rootFiles": [
+        "LICENSE-MODELS.md",
+        "NOTICE"
+      ]
+    },
+    "f3": {
+      "hub": "Dvaro/fretformer-3",
+      "name": "fretformer-3",
+      "card": "docs/huggingface-fretformer-3-card.md",
+      "rootFiles": [
+        "LICENSE-MODELS.md",
+        "NOTICE"
+      ]
+    },
+    "vocals": {
+      "hub": "Dvaro/autochart-vocals",
+      "name": "autochart-vocals",
+      "card": "docs/huggingface-vocals-card.md",
+      "rootFiles": [
+        "LICENSE-MODELS.md",
+        "NOTICE"
+      ]
+    }
+  },
+  "legacyComponents": [
+    "fretformer-v1-onnx",
+    "fretformer-2-onnx",
+    "fretformer-2-fill-in-onnx",
+    "fretformer-2-lite-onnx"
+  ],
+  "components": [
+    {
+      "id": "stems-1",
+      "repo": "audio",
+      "kind": "audio-separation-model",
+      "label": "Stem model",
+      "version": "1.0.0",
+      "license": "Fretformer-3-Model-License-1.0",
+      "licenseUri": "https://github.com/dvar0/autochart/blob/main/LICENSE-MODELS.md",
+      "title": "Autochart mel stem model and ONNX export",
+      "licenseFiles": [
+        "licenses/model-components-attribution.txt",
+        "licenses/fretformer-3-model-license-1.0.txt",
+        "licenses/fretformer-3-notice.txt",
+        "licenses/msst-mit.txt"
+      ],
+      "creator": "Autochart contributors",
+      "modified": "Trained by distillation from BS-RoFormer SW (6 stems; original license unknown, no teacher weights included); network code follows Music Source Separation Training (MIT); exported and adapted to the local ONNX Runtime graph/session format."
+    },
+    {
+      "id": "mel-80-1",
+      "repo": "audio",
+      "kind": "audio-features",
+      "label": "Mel features",
+      "version": "1.0.0",
+      "license": "Fretformer-3-Model-License-1.0",
+      "licenseUri": "https://github.com/dvar0/autochart/blob/main/LICENSE-MODELS.md",
+      "title": "Autochart transcriber mel frontend (ONNX)",
+      "licenseFiles": [
+        "licenses/model-components-attribution.txt",
+        "licenses/fretformer-3-model-license-1.0.txt",
+        "licenses/fretformer-3-notice.txt"
+      ],
+      "creator": "Autochart contributors"
+    },
+    {
+      "id": "md-beat-1",
+      "repo": "audio",
+      "kind": "timing-model",
+      "label": "Diffusion beat finder",
+      "version": "1.0.0",
+      "license": "CC-BY-NC-4.0",
+      "licenseUri": "https://creativecommons.org/licenses/by-nc/4.0/",
+      "title": "Masked-diffusion Beat This beat finder and ONNX export",
+      "licenseFiles": [
+        "licenses/model-components-attribution.txt",
+        "licenses/cc-by-nc-4.0.txt",
+        "licenses/beat-this-mit.txt"
+      ],
+      "creator": "Francesco Foscarin, Filip Korzeniowski and Richard Vogl (Moises AI)",
+      "modified": "Masked-diffusion beat tracker (md_beat_this) converted to ONNX; non-commercial use only, including predictions and activations; spectrogram frontend and architecture follow Beat This! (MIT)."
+    },
+    {
+      "id": "beat-this-ft4-1",
+      "repo": "audio",
+      "kind": "timing-model",
+      "label": "Beat This beat finder",
+      "version": "1.0.0",
+      "license": "MIT",
+      "title": "Fine-tuned Beat This beat finder and ONNX export",
+      "licenseFiles": [
+        "licenses/model-components-attribution.txt",
+        "licenses/beat-this-mit.txt"
+      ],
+      "licenseUri": "https://github.com/CPJKU/beat_this",
+      "creator": "Autochart contributors, from Beat This! (Institute of Computational Perception, JKU Linz)",
+      "modified": "Fine-tuned from Beat This! and converted to ONNX."
+    },
+    {
+      "id": "vocal-aligner-1",
+      "repo": "vocals",
+      "kind": "vocal-aligner",
+      "label": "Vocal aligner",
+      "version": "1.0.0",
+      "license": "Apache-2.0",
+      "licenseUri": "https://www.apache.org/licenses/LICENSE-2.0",
+      "title": "Qwen3-ForcedAligner-0.6B ONNX export",
+      "licenseFiles": [
+        "licenses/model-components-attribution.txt",
+        "licenses/apache-2.0.txt"
+      ],
+      "creator": "Alibaba Cloud (Qwen team)",
+      "modified": "Qwen3-ForcedAligner-0.6B converted to ONNX and quantized with no retraining."
+    },
+    {
+      "id": "f3-guitar-1",
+      "repo": "f3",
+      "kind": "chart-model",
+      "label": "Fretformer 3 Guitar",
+      "version": "3.0.0",
+      "channel": "stable",
+      "license": "Fretformer-3-Model-License-1.0",
+      "licenseUri": "https://github.com/dvar0/autochart/blob/main/LICENSE-MODELS.md",
+      "title": "Fretformer 3 Guitar model weights and ONNX export",
+      "generatorIds": [
+        "autochart.fretformer.v3-guitar-onnx"
+      ],
+      "requires": [
+        "stems-1",
+        "mel-80-1",
+        "md-beat-1"
+      ],
+      "optionalRequires": [
+        "beat-this-ft4-1"
+      ],
+      "licenseFiles": [
+        "licenses/model-components-attribution.txt",
+        "licenses/fretformer-3-model-license-1.0.txt",
+        "licenses/fretformer-3-notice.txt"
+      ],
+      "creator": "Autochart contributors"
+    },
+    {
+      "id": "f3-bass-1",
+      "repo": "f3",
+      "kind": "chart-model",
+      "label": "Fretformer 3 Bass",
+      "version": "3.0.0",
+      "channel": "stable",
+      "license": "Fretformer-3-Model-License-1.0",
+      "licenseUri": "https://github.com/dvar0/autochart/blob/main/LICENSE-MODELS.md",
+      "title": "Fretformer 3 Bass model weights and ONNX export",
+      "generatorIds": [
+        "autochart.fretformer.v3-bass-onnx"
+      ],
+      "requires": [
+        "stems-1",
+        "mel-80-1",
+        "md-beat-1"
+      ],
+      "optionalRequires": [
+        "beat-this-ft4-1"
+      ],
+      "licenseFiles": [
+        "licenses/model-components-attribution.txt",
+        "licenses/fretformer-3-model-license-1.0.txt",
+        "licenses/fretformer-3-notice.txt"
+      ],
+      "creator": "Autochart contributors"
+    },
+    {
+      "id": "f3-drums-1",
+      "repo": "f3",
+      "kind": "chart-model",
+      "label": "Fretformer 3 Drums",
+      "version": "3.0.0",
+      "channel": "stable",
+      "license": "Fretformer-3-Model-License-1.0",
+      "licenseUri": "https://github.com/dvar0/autochart/blob/main/LICENSE-MODELS.md",
+      "title": "Fretformer 3 Drums model weights and ONNX export",
+      "generatorIds": [
+        "autochart.fretformer.v3-drums-onnx"
+      ],
+      "requires": [
+        "stems-1",
+        "mel-80-1",
+        "md-beat-1"
+      ],
+      "optionalRequires": [
+        "beat-this-ft4-1"
+      ],
+      "licenseFiles": [
+        "licenses/model-components-attribution.txt",
+        "licenses/fretformer-3-model-license-1.0.txt",
+        "licenses/fretformer-3-notice.txt"
+      ],
+      "creator": "Autochart contributors"
+    },
+    {
+      "id": "vocals-1.7b-1",
+      "repo": "vocals",
+      "kind": "chart-model",
+      "label": "Vocals Large",
+      "version": "1.0.0",
+      "channel": "stable",
+      "license": "Fretformer-3-Model-License-1.0",
+      "licenseUri": "https://github.com/dvar0/autochart/blob/main/LICENSE-MODELS.md",
+      "title": "Autochart vocals model (large) weights and ONNX export",
+      "generatorIds": [
+        "autochart.fretformer.v3-vocals-large-onnx"
+      ],
+      "requires": [
+        "stems-1",
+        "mel-80-1",
+        "md-beat-1",
+        "vocal-aligner-1"
+      ],
+      "optionalRequires": [
+        "beat-this-ft4-1"
+      ],
+      "licenseFiles": [
+        "licenses/model-components-attribution.txt",
+        "licenses/fretformer-3-model-license-1.0.txt",
+        "licenses/fretformer-3-notice.txt",
+        "licenses/apache-2.0.txt"
+      ],
+      "creator": "Autochart contributors",
+      "modified": "Fine-tuned from Qwen3-ASR (Alibaba Cloud / Qwen team, Copyright 2026 Alibaba Cloud, Apache License 2.0) and converted to ONNX."
+    },
+    {
+      "id": "vocals-0.6b-1",
+      "repo": "vocals",
+      "kind": "chart-model",
+      "label": "Vocals Small",
+      "version": "1.0.0",
+      "channel": "stable",
+      "license": "Fretformer-3-Model-License-1.0",
+      "licenseUri": "https://github.com/dvar0/autochart/blob/main/LICENSE-MODELS.md",
+      "title": "Autochart vocals model (small) weights and ONNX export",
+      "generatorIds": [
+        "autochart.fretformer.v3-vocals-small-onnx"
+      ],
+      "requires": [
+        "stems-1",
+        "mel-80-1",
+        "md-beat-1",
+        "vocal-aligner-1"
+      ],
+      "optionalRequires": [
+        "beat-this-ft4-1"
+      ],
+      "licenseFiles": [
+        "licenses/model-components-attribution.txt",
+        "licenses/fretformer-3-model-license-1.0.txt",
+        "licenses/fretformer-3-notice.txt",
+        "licenses/apache-2.0.txt"
+      ],
+      "creator": "Autochart contributors",
+      "modified": "Fine-tuned from Qwen3-ASR (Alibaba Cloud / Qwen team, Copyright 2026 Alibaba Cloud, Apache License 2.0) and converted to ONNX."
+    }
+  ],
+  "packs": [
+    {
+      "id": "fretformer-3-guitar",
+      "label": "Fretformer 3 Guitar",
+      "channel": "stable",
+      "defaultGeneratorId": "autochart.fretformer.v3-guitar-onnx",
+      "components": [
+        "f3-guitar-1"
+      ]
+    },
+    {
+      "id": "fretformer-3-bass",
+      "label": "Fretformer 3 Bass",
+      "channel": "stable",
+      "defaultGeneratorId": "autochart.fretformer.v3-bass-onnx",
+      "components": [
+        "f3-bass-1"
+      ]
+    },
+    {
+      "id": "fretformer-3-drums",
+      "label": "Fretformer 3 Drums",
+      "channel": "stable",
+      "defaultGeneratorId": "autochart.fretformer.v3-drums-onnx",
+      "components": [
+        "f3-drums-1"
+      ]
+    },
+    {
+      "id": "vocals-large",
+      "label": "Vocals Large",
+      "channel": "stable",
+      "defaultGeneratorId": "autochart.fretformer.v3-vocals-large-onnx",
+      "components": [
+        "vocals-1.7b-1"
+      ]
+    },
+    {
+      "id": "vocals-small",
+      "label": "Vocals Small",
+      "channel": "stable",
+      "defaultGeneratorId": "autochart.fretformer.v3-vocals-small-onnx",
+      "components": [
+        "vocals-0.6b-1"
+      ]
+    },
+    {
+      "id": "beat-this",
+      "label": "Beat This beat finder",
+      "channel": "experimental",
+      "components": [
+        "beat-this-ft4-1"
+      ]
+    }
+  ]
+}

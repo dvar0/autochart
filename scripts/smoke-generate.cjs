@@ -25,7 +25,7 @@ Options:
   --models-folder <path>    Models/runtime install folder (default: isolated temporary path).
   --cache-folder <path>     Job/cache folder (default: isolated temporary path).
   --projects-folder <path>  Project folder (default: isolated temporary path).
-  --asset-base-url <url>    Asset catalog base URL.
+  --asset-base-url <url>    One download source for every model repo (default: the catalog's pinned repos).
   --hardware <mode>         auto, cuda, webgpu, or cpu. Default: auto.
   --generator <id>          Generator id. Default: the catalog default.
   --generation-timeout-seconds <n>  Cancel generation after n seconds (default: 900; excludes installation).
@@ -49,7 +49,8 @@ function parseArgs(argv) {
     cacheFolder: "",
     projectsFolder: "",
     isolationRoot: "",
-    assetBaseUrl: process.env.AUTOCHART_ASSETS_BASE_URL || assetInstaller.DEFAULT_ASSET_BASE_URL,
+    // Empty: each model repo at the catalog's pinned revision.
+    assetBaseUrl: process.env.AUTOCHART_ASSETS_BASE_URL || "",
     hardware: "auto",
     generator: "",
     generationTimeoutSeconds: 900,

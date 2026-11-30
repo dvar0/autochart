@@ -7,14 +7,18 @@
 //   createSession(source, { device, preferredOutputLocation, cpuGraph, gpuGraph, threads, log }) -> session
 //     (cpuGraph { name, rewrite(bytes) }: a CPU session loads rewrite's graph
 //     when it returns one; gpuGraph { name, rewrite(bytes), preferredOutputLocation }
-//     the same for a WebGPU session, where the host supports it; threads: a
-//     CPU session's own thread count, where the host can set one)
+//     the same for a WebGPU session, where the host supports it;
+//     browserGpuGraph { name, rewrite(bytes) }: the same for the browser's
+//     WebGPU sessions only, where GPU memory is short; threads: a CPU
+//     session's own thread count, where the host can set one)
 //   createRawSession(source, sessionOptions) -> session, with no device policy
 //   tensor(type, data, dims) -> ort.Tensor
 //   sessionDevice(session, fallback) -> "cpu" | "webgpu" | ...
 //   graphSource(manifest, role, device?) -> what createSession loads for that
 //     graph (on that device, for a graph with deviceFiles); createSession
-//     then takes options.deviceSources { device: source }
+//     then takes options.deviceSources(device) -> that device's source, asked
+//     only for the device the session lands on (and the CPU on a fallback),
+//     so a device's file that was never downloaded is never looked for
 //   loadTables(manifest, file) -> Map of the npz's arrays (see parseNpz)
 //   readModelBytes(manifest, file, offset?, length?) -> Uint8Array of a model
 //     folder file (the whole file, or length bytes from offset)
@@ -80,7 +84,7 @@ export function createGraphSession(manifest, role, options = {}) {
   const h = current();
   const devices = graphDevices(graphEntry(manifest, role));
   const deviceSources = devices.length
-    ? Object.fromEntries(devices.map((device) => [device, h.graphSource(manifest, role, device)]))
+    ? (device) => (devices.includes(device) ? h.graphSource(manifest, role, device) : null)
     : null;
   return h.createSession(h.graphSource(manifest, role), deviceSources ? { ...options, deviceSources } : options);
 }

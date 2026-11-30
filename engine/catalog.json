@@ -3,9 +3,27 @@
   "updatedAt": "2026-10-25",
   "channel": "stable",
   "defaults": {
-    "packId": "fretformer-2",
-    "generatorId": "autochart.fretformer.v2-onnx",
+    "packId": "fretformer-3-guitar",
+    "generatorId": "autochart.fretformer.v3-guitar-onnx",
     "timingDetector": "beat_this_custom_timing"
+  },
+  "repos": {
+    "legacy": {
+      "hub": "Dvaro/autochart-models",
+      "revision": "8a88855d745f0b508f68ac606d7cbdac2878c87d"
+    },
+    "audio": {
+      "hub": "Dvaro/autochart-audio",
+      "revision": ""
+    },
+    "f3": {
+      "hub": "Dvaro/fretformer-3",
+      "revision": ""
+    },
+    "vocals": {
+      "hub": "Dvaro/autochart-vocals",
+      "revision": ""
+    }
   },
   "components": [
     {
@@ -137,6 +155,10 @@
           "size": 1124,
           "sha256": "4262b3df2b88fa83f180185c8ba762c9575f97affa478df57831de6eab51f3af"
         }
+      ],
+      "repo": "legacy",
+      "optionalRequires": [
+        "md-beat-1"
       ]
     },
     {
@@ -256,6 +278,10 @@
           "sha256": "4262b3df2b88fa83f180185c8ba762c9575f97affa478df57831de6eab51f3af",
           "source": "bundled-license"
         }
+      ],
+      "repo": "legacy",
+      "optionalRequires": [
+        "md-beat-1"
       ]
     },
     {
@@ -380,6 +406,10 @@
           "sha256": "4262b3df2b88fa83f180185c8ba762c9575f97affa478df57831de6eab51f3af",
           "source": "bundled-license"
         }
+      ],
+      "repo": "legacy",
+      "optionalRequires": [
+        "md-beat-1"
       ]
     },
     {
@@ -489,6 +519,916 @@
           "path": "licenses/beat-this-mit.txt",
           "size": 1124,
           "sha256": "4262b3df2b88fa83f180185c8ba762c9575f97affa478df57831de6eab51f3af",
+          "source": "bundled-license"
+        }
+      ],
+      "repo": "legacy",
+      "optionalRequires": [
+        "md-beat-1"
+      ]
+    },
+    {
+      "id": "stems-1",
+      "repo": "audio",
+      "kind": "audio-separation-model",
+      "label": "Stem model",
+      "version": "1.0.0",
+      "channel": "stable",
+      "license": "Fretformer-3-Model-License-1.0",
+      "source": "autochart",
+      "attribution": {
+        "title": "Autochart mel stem model and ONNX export",
+        "creator": "Autochart contributors",
+        "source": "Autochart engine catalog component stems-1, version 1.0.0",
+        "license": "Fretformer-3-Model-License-1.0",
+        "licenseUri": "https://github.com/dvar0/autochart/blob/main/LICENSE-MODELS.md",
+        "modified": "Trained by distillation from BS-RoFormer SW (6 stems; original license unknown, no teacher weights included); network code follows Music Source Separation Training (MIT); exported and adapted to the local ONNX Runtime graph/session format."
+      },
+      "licenseNotice": "engine/licenses/model-components-attribution.txt",
+      "licenseFiles": [
+        "licenses/model-components-attribution.txt",
+        "licenses/fretformer-3-model-license-1.0.txt",
+        "licenses/fretformer-3-notice.txt",
+        "licenses/msst-mit.txt"
+      ],
+      "files": [
+        {
+          "path": "stems-1/manifest.json",
+          "size": 2077,
+          "sha256": "7873cadb901273d7d7d7f2f25b843f83252851d2b6e2112bb7e6acc12f3ebda4",
+          "source": "remote"
+        },
+        {
+          "path": "stems-1/stem_student.onnx",
+          "size": 178743377,
+          "sha256": "33d061d1317ecd1e53b3fb29103b68ba2479635163f20c00b96557b471412ffd",
+          "source": "remote"
+        },
+        {
+          "path": "licenses/model-components-attribution.txt",
+          "size": 3783,
+          "sha256": "433981f2bb23d340eed575711929c0ac538dce815be2cf722e0cbdbf87480809",
+          "source": "bundled-license"
+        },
+        {
+          "path": "licenses/fretformer-3-model-license-1.0.txt",
+          "size": 5311,
+          "sha256": "14d52d4be1588135ece7d998f168f99df6cbdb0bf3a867e73aa9b6979809d45b",
+          "source": "bundled-license"
+        },
+        {
+          "path": "licenses/fretformer-3-notice.txt",
+          "size": 760,
+          "sha256": "4901db43d7e8d053b673131d164c0e7514e0a2eb0ab3a94b6c1662436e860f17",
+          "source": "bundled-license"
+        },
+        {
+          "path": "licenses/msst-mit.txt",
+          "size": 1174,
+          "sha256": "897c1e0a0874c7454912e9347b271568280e057d7046bef64db240f082445e13",
+          "source": "bundled-license"
+        }
+      ]
+    },
+    {
+      "id": "mel-80-1",
+      "repo": "audio",
+      "kind": "audio-features",
+      "label": "Mel features",
+      "version": "1.0.0",
+      "channel": "stable",
+      "license": "Fretformer-3-Model-License-1.0",
+      "source": "autochart",
+      "attribution": {
+        "title": "Autochart transcriber mel frontend (ONNX)",
+        "creator": "Autochart contributors",
+        "source": "Autochart engine catalog component mel-80-1, version 1.0.0",
+        "license": "Fretformer-3-Model-License-1.0",
+        "licenseUri": "https://github.com/dvar0/autochart/blob/main/LICENSE-MODELS.md",
+        "modified": "Exported and adapted to Autochart's local ONNX Runtime graph/session format."
+      },
+      "licenseNotice": "engine/licenses/model-components-attribution.txt",
+      "licenseFiles": [
+        "licenses/model-components-attribution.txt",
+        "licenses/fretformer-3-model-license-1.0.txt",
+        "licenses/fretformer-3-notice.txt"
+      ],
+      "files": [
+        {
+          "path": "mel-80-1/manifest.json",
+          "size": 2207,
+          "sha256": "cd7432c2bf0c4438ce9b5b3d564c897890e77b1ae400688adcc1f2bd3afa02eb",
+          "source": "remote"
+        },
+        {
+          "path": "mel-80-1/transcriber_mel_fp32.onnx",
+          "size": 17126481,
+          "sha256": "893d3c05bf6c1128975cddd9c536a6df28f38f3245c4b67c5d6503f35cd5fa62",
+          "source": "remote"
+        },
+        {
+          "path": "licenses/model-components-attribution.txt",
+          "size": 3783,
+          "sha256": "433981f2bb23d340eed575711929c0ac538dce815be2cf722e0cbdbf87480809",
+          "source": "bundled-license"
+        },
+        {
+          "path": "licenses/fretformer-3-model-license-1.0.txt",
+          "size": 5311,
+          "sha256": "14d52d4be1588135ece7d998f168f99df6cbdb0bf3a867e73aa9b6979809d45b",
+          "source": "bundled-license"
+        },
+        {
+          "path": "licenses/fretformer-3-notice.txt",
+          "size": 760,
+          "sha256": "4901db43d7e8d053b673131d164c0e7514e0a2eb0ab3a94b6c1662436e860f17",
+          "source": "bundled-license"
+        }
+      ]
+    },
+    {
+      "id": "md-beat-1",
+      "repo": "audio",
+      "kind": "timing-model",
+      "label": "Diffusion beat finder",
+      "version": "1.0.0",
+      "channel": "stable",
+      "license": "CC-BY-NC-4.0",
+      "source": "autochart",
+      "attribution": {
+        "title": "Masked-diffusion Beat This beat finder and ONNX export",
+        "creator": "Francesco Foscarin, Filip Korzeniowski and Richard Vogl (Moises AI)",
+        "source": "Autochart engine catalog component md-beat-1, version 1.0.0",
+        "license": "CC-BY-NC-4.0",
+        "licenseUri": "https://creativecommons.org/licenses/by-nc/4.0/",
+        "modified": "Masked-diffusion beat tracker (md_beat_this) converted to ONNX; non-commercial use only, including predictions and activations; spectrogram frontend and architecture follow Beat This! (MIT)."
+      },
+      "licenseNotice": "engine/licenses/model-components-attribution.txt",
+      "licenseFiles": [
+        "licenses/model-components-attribution.txt",
+        "licenses/cc-by-nc-4.0.txt",
+        "licenses/beat-this-mit.txt"
+      ],
+      "files": [
+        {
+          "path": "md-beat-1/manifest.json",
+          "size": 1896,
+          "sha256": "0c4c40484f1ef9a1ad80b917ac7cecb8288b7ec728d27a1dcd149096a6a064d2",
+          "source": "remote"
+        },
+        {
+          "path": "md-beat-1/md_beat_core.onnx",
+          "size": 76521828,
+          "sha256": "40a11f685017d785ea875b91a035d8b8de637f17a764cf09d20187c3b5d245ae",
+          "source": "remote",
+          "devices": [
+            "webgpu"
+          ]
+        },
+        {
+          "path": "md-beat-1/md_beat_core_cpu.onnx",
+          "size": 19747164,
+          "sha256": "b688c1bb344cc117a15880ffd2bf4fc769752851e28f9ad83a470ce253519464",
+          "source": "remote",
+          "devices": [
+            "cpu"
+          ]
+        },
+        {
+          "path": "md-beat-1/md_beat_frontend.onnx",
+          "size": 5617552,
+          "sha256": "e57ac78a0f72230184647ae21a58d60a5640223ca22cc038c65c42a7c16a716d",
+          "source": "remote",
+          "devices": [
+            "webgpu"
+          ]
+        },
+        {
+          "path": "md-beat-1/md_beat_frontend_cpu.onnx",
+          "size": 2616379,
+          "sha256": "b529504ed42fb240160746a09f5af9a827b123696e449b6456b2e53a5b94aea9",
+          "source": "remote",
+          "devices": [
+            "cpu"
+          ]
+        },
+        {
+          "path": "md-beat-1/md_beat_mel.onnx",
+          "size": 4469117,
+          "sha256": "9803c2fe5f7af20abe118bc1971316661dde6b0b1151be54ca5ca7755c958b77",
+          "source": "remote"
+        },
+        {
+          "path": "licenses/model-components-attribution.txt",
+          "size": 3783,
+          "sha256": "433981f2bb23d340eed575711929c0ac538dce815be2cf722e0cbdbf87480809",
+          "source": "bundled-license"
+        },
+        {
+          "path": "licenses/cc-by-nc-4.0.txt",
+          "size": 19347,
+          "sha256": "41003d4a74749c0220e33dd415042164b5a1093ed401f36277234f772d22d3d0",
+          "source": "bundled-license"
+        },
+        {
+          "path": "licenses/beat-this-mit.txt",
+          "size": 1124,
+          "sha256": "4262b3df2b88fa83f180185c8ba762c9575f97affa478df57831de6eab51f3af",
+          "source": "bundled-license"
+        }
+      ]
+    },
+    {
+      "id": "beat-this-ft4-1",
+      "repo": "audio",
+      "kind": "timing-model",
+      "label": "Beat This beat finder",
+      "version": "1.0.0",
+      "channel": "stable",
+      "license": "MIT",
+      "source": "autochart",
+      "attribution": {
+        "title": "Fine-tuned Beat This beat finder and ONNX export",
+        "creator": "Autochart contributors, from Beat This! (Institute of Computational Perception, JKU Linz)",
+        "source": "Autochart engine catalog component beat-this-ft4-1, version 1.0.0",
+        "license": "MIT",
+        "licenseUri": "https://github.com/CPJKU/beat_this",
+        "modified": "Fine-tuned from Beat This! and converted to ONNX."
+      },
+      "licenseNotice": "engine/licenses/model-components-attribution.txt",
+      "licenseFiles": [
+        "licenses/model-components-attribution.txt",
+        "licenses/beat-this-mit.txt"
+      ],
+      "files": [
+        {
+          "path": "beat-this-ft4-1/beat_this_core_fp32.onnx",
+          "size": 82099071,
+          "sha256": "d9c1f2d072aedf751b526df9ac807377a399b2e0e4ecbf82c766534371f3bbc8",
+          "source": "remote"
+        },
+        {
+          "path": "beat-this-ft4-1/beat_this_mel_fp32.onnx",
+          "size": 4469612,
+          "sha256": "c2cb6c713cca6a940f472fde3acc03ea7dbcf23ca404871d2cb664d9554f21ba",
+          "source": "remote"
+        },
+        {
+          "path": "beat-this-ft4-1/manifest.json",
+          "size": 3421,
+          "sha256": "b2c010ac9fbe2661a567709f0f9bcb5964997ce3f484cbf3dd613e269c0215de",
+          "source": "remote"
+        },
+        {
+          "path": "licenses/model-components-attribution.txt",
+          "size": 3783,
+          "sha256": "433981f2bb23d340eed575711929c0ac538dce815be2cf722e0cbdbf87480809",
+          "source": "bundled-license"
+        },
+        {
+          "path": "licenses/beat-this-mit.txt",
+          "size": 1124,
+          "sha256": "4262b3df2b88fa83f180185c8ba762c9575f97affa478df57831de6eab51f3af",
+          "source": "bundled-license"
+        }
+      ]
+    },
+    {
+      "id": "vocal-aligner-1",
+      "repo": "vocals",
+      "kind": "vocal-aligner",
+      "label": "Vocal aligner",
+      "version": "1.0.0",
+      "channel": "stable",
+      "license": "Apache-2.0",
+      "source": "autochart",
+      "attribution": {
+        "title": "Qwen3-ForcedAligner-0.6B ONNX export",
+        "creator": "Alibaba Cloud (Qwen team)",
+        "source": "Autochart engine catalog component vocal-aligner-1, version 1.0.0",
+        "license": "Apache-2.0",
+        "licenseUri": "https://www.apache.org/licenses/LICENSE-2.0",
+        "modified": "Qwen3-ForcedAligner-0.6B converted to ONNX and quantized with no retraining."
+      },
+      "licenseNotice": "engine/licenses/model-components-attribution.txt",
+      "licenseFiles": [
+        "licenses/model-components-attribution.txt",
+        "licenses/apache-2.0.txt"
+      ],
+      "files": [
+        {
+          "path": "vocal-aligner-1/aligner_q8_trf16_w16.onnx",
+          "size": 905566,
+          "sha256": "e4ede753e53738b8a7163091f0c996d4ea929c77f0d546df37a29f4eb5d1cc35",
+          "source": "remote"
+        },
+        {
+          "path": "vocal-aligner-1/aligner_q8_trf16_w16.onnx.data",
+          "size": 356988672,
+          "sha256": "f559fd18319dca7ded9652b55b71a3d37833cb74ad79060cc723df48ee8992e5",
+          "source": "remote"
+        },
+        {
+          "path": "vocal-aligner-1/manifest.json",
+          "size": 764,
+          "sha256": "dffa0c7e9d59858adc0970907db84c78779083f24b2a8c41e4b01bded7ee725a",
+          "source": "remote"
+        },
+        {
+          "path": "licenses/model-components-attribution.txt",
+          "size": 3783,
+          "sha256": "433981f2bb23d340eed575711929c0ac538dce815be2cf722e0cbdbf87480809",
+          "source": "bundled-license"
+        },
+        {
+          "path": "licenses/apache-2.0.txt",
+          "size": 11358,
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "source": "bundled-license"
+        }
+      ]
+    },
+    {
+      "id": "f3-guitar-1",
+      "repo": "f3",
+      "kind": "chart-model",
+      "label": "Fretformer 3 Guitar",
+      "version": "3.0.0",
+      "channel": "stable",
+      "license": "Fretformer-3-Model-License-1.0",
+      "source": "autochart",
+      "attribution": {
+        "title": "Fretformer 3 Guitar model weights and ONNX export",
+        "creator": "Autochart contributors",
+        "source": "Autochart engine catalog component f3-guitar-1, version 3.0.0",
+        "license": "Fretformer-3-Model-License-1.0",
+        "licenseUri": "https://github.com/dvar0/autochart/blob/main/LICENSE-MODELS.md",
+        "modified": "Exported and adapted to Autochart's local ONNX Runtime graph/session format."
+      },
+      "generatorIds": [
+        "autochart.fretformer.v3-guitar-onnx"
+      ],
+      "requires": [
+        "stems-1",
+        "mel-80-1",
+        "md-beat-1"
+      ],
+      "optionalRequires": [
+        "beat-this-ft4-1"
+      ],
+      "licenseNotice": "engine/licenses/model-components-attribution.txt",
+      "licenseFiles": [
+        "licenses/model-components-attribution.txt",
+        "licenses/fretformer-3-model-license-1.0.txt",
+        "licenses/fretformer-3-notice.txt"
+      ],
+      "files": [
+        {
+          "path": "f3-guitar-1/beat_diffusion_audio_encoder.onnx",
+          "size": 90281140,
+          "sha256": "0712cb342bde2c128de954f206be206d969b9ab8dd26610d39d98d77739d4d81",
+          "source": "remote"
+        },
+        {
+          "path": "f3-guitar-1/beat_diffusion_beat_transformer.onnx",
+          "size": 130548000,
+          "sha256": "33d15f3f8b502e4195f33f478be3676cc87ca3b4424943d0f1422a052cb85f36",
+          "source": "remote"
+        },
+        {
+          "path": "f3-guitar-1/beat_diffusion_content_encoder.onnx",
+          "size": 27108845,
+          "sha256": "e73b624ee3d14c068298cc73c8977abf71569b4684aa2fc849b1280922c0a4ac",
+          "source": "remote"
+        },
+        {
+          "path": "f3-guitar-1/beat_diffusion_head_step.onnx",
+          "size": 42486093,
+          "sha256": "ebb6580d7a2ba33c597d86c5f6add1ae47e2986a3bad33b4e52844cc0eda19f9",
+          "source": "remote"
+        },
+        {
+          "path": "f3-guitar-1/beat_diffusion_tables.npz",
+          "size": 199236,
+          "sha256": "add77cbc1c57ef790b2b5f19d4f0b24a0a1bec634472b66ac00ef49c7860a6e3",
+          "source": "remote"
+        },
+        {
+          "path": "f3-guitar-1/beat_diffusion_writer_memory.onnx",
+          "size": 13702683,
+          "sha256": "04930322b2d757c2513728c87a9139fcc699e43a2b8409631ede8728be6a279b",
+          "source": "remote"
+        },
+        {
+          "path": "f3-guitar-1/beat_diffusion_writer_step.onnx",
+          "size": 69946224,
+          "sha256": "00f0ce7cc26313fcbeaf94c0facaf8a5d4c7d3eafe4fbe0d0f72177057ad8ca8",
+          "source": "remote"
+        },
+        {
+          "path": "f3-guitar-1/manifest.json",
+          "size": 16178,
+          "sha256": "9e73d423df058b9f370f60f51f3bf9222a9a822855e1f1d9c2529bb7df74de1e",
+          "source": "remote"
+        },
+        {
+          "path": "f3-guitar-1/section_encoder.onnx",
+          "size": 16406758,
+          "sha256": "d0f9cff5215f85f3d1adebc733641c0698e524a6ac57e9822c03f2fe28f9c216",
+          "source": "remote"
+        },
+        {
+          "path": "f3-guitar-1/section_pointer.onnx",
+          "size": 297424,
+          "sha256": "99d3b61ca612ea19cc0b206d3b595a9fb8f7bef34e6552f964f72c98b0541bcd",
+          "source": "remote"
+        },
+        {
+          "path": "f3-guitar-1/section_step.onnx",
+          "size": 11964390,
+          "sha256": "b80591b4d87297d8ff5192b4b1cf5482dc834f1f9b085f263c93d4f5b4e5906f",
+          "source": "remote"
+        },
+        {
+          "path": "licenses/model-components-attribution.txt",
+          "size": 3783,
+          "sha256": "433981f2bb23d340eed575711929c0ac538dce815be2cf722e0cbdbf87480809",
+          "source": "bundled-license"
+        },
+        {
+          "path": "licenses/fretformer-3-model-license-1.0.txt",
+          "size": 5311,
+          "sha256": "14d52d4be1588135ece7d998f168f99df6cbdb0bf3a867e73aa9b6979809d45b",
+          "source": "bundled-license"
+        },
+        {
+          "path": "licenses/fretformer-3-notice.txt",
+          "size": 760,
+          "sha256": "4901db43d7e8d053b673131d164c0e7514e0a2eb0ab3a94b6c1662436e860f17",
+          "source": "bundled-license"
+        }
+      ]
+    },
+    {
+      "id": "f3-bass-1",
+      "repo": "f3",
+      "kind": "chart-model",
+      "label": "Fretformer 3 Bass",
+      "version": "3.0.0",
+      "channel": "stable",
+      "license": "Fretformer-3-Model-License-1.0",
+      "source": "autochart",
+      "attribution": {
+        "title": "Fretformer 3 Bass model weights and ONNX export",
+        "creator": "Autochart contributors",
+        "source": "Autochart engine catalog component f3-bass-1, version 3.0.0",
+        "license": "Fretformer-3-Model-License-1.0",
+        "licenseUri": "https://github.com/dvar0/autochart/blob/main/LICENSE-MODELS.md",
+        "modified": "Exported and adapted to Autochart's local ONNX Runtime graph/session format."
+      },
+      "generatorIds": [
+        "autochart.fretformer.v3-bass-onnx"
+      ],
+      "requires": [
+        "stems-1",
+        "mel-80-1",
+        "md-beat-1"
+      ],
+      "optionalRequires": [
+        "beat-this-ft4-1"
+      ],
+      "licenseNotice": "engine/licenses/model-components-attribution.txt",
+      "licenseFiles": [
+        "licenses/model-components-attribution.txt",
+        "licenses/fretformer-3-model-license-1.0.txt",
+        "licenses/fretformer-3-notice.txt"
+      ],
+      "files": [
+        {
+          "path": "f3-bass-1/beat_diffusion_audio_encoder.onnx",
+          "size": 90280985,
+          "sha256": "b6214bf50e6e2959b1b97fa2b07667aaf187192c9663cb685c4478863ed6ff20",
+          "source": "remote"
+        },
+        {
+          "path": "f3-bass-1/beat_diffusion_beat_transformer.onnx",
+          "size": 130548000,
+          "sha256": "754740587c4e5690a4fb5d769365456f5b26905180cfb27e050e003db49cf613",
+          "source": "remote"
+        },
+        {
+          "path": "f3-bass-1/beat_diffusion_content_encoder.onnx",
+          "size": 27106813,
+          "sha256": "8293c17b45fa2cda63360b21690bf1c49cdb95bf35a7b948d4ada83fb32a384a",
+          "source": "remote"
+        },
+        {
+          "path": "f3-bass-1/beat_diffusion_head_step.onnx",
+          "size": 42481658,
+          "sha256": "d8898905446b01ca2744dd11d53ad68754f1c6d827072dbd82a67b00e6bae495",
+          "source": "remote"
+        },
+        {
+          "path": "f3-bass-1/beat_diffusion_tables.npz",
+          "size": 191008,
+          "sha256": "8c9dc4349e9c77b7bd2add1801c5183720d6f3a038a1b2dbd0d1991142113d5b",
+          "source": "remote"
+        },
+        {
+          "path": "f3-bass-1/manifest.json",
+          "size": 10585,
+          "sha256": "e47ff61929e9d71e28826f232d8f81c2928a70ced8e121918f6bc8dfc4f3b69d",
+          "source": "remote"
+        },
+        {
+          "path": "licenses/model-components-attribution.txt",
+          "size": 3783,
+          "sha256": "433981f2bb23d340eed575711929c0ac538dce815be2cf722e0cbdbf87480809",
+          "source": "bundled-license"
+        },
+        {
+          "path": "licenses/fretformer-3-model-license-1.0.txt",
+          "size": 5311,
+          "sha256": "14d52d4be1588135ece7d998f168f99df6cbdb0bf3a867e73aa9b6979809d45b",
+          "source": "bundled-license"
+        },
+        {
+          "path": "licenses/fretformer-3-notice.txt",
+          "size": 760,
+          "sha256": "4901db43d7e8d053b673131d164c0e7514e0a2eb0ab3a94b6c1662436e860f17",
+          "source": "bundled-license"
+        }
+      ]
+    },
+    {
+      "id": "f3-drums-1",
+      "repo": "f3",
+      "kind": "chart-model",
+      "label": "Fretformer 3 Drums",
+      "version": "3.0.0",
+      "channel": "stable",
+      "license": "Fretformer-3-Model-License-1.0",
+      "source": "autochart",
+      "attribution": {
+        "title": "Fretformer 3 Drums model weights and ONNX export",
+        "creator": "Autochart contributors",
+        "source": "Autochart engine catalog component f3-drums-1, version 3.0.0",
+        "license": "Fretformer-3-Model-License-1.0",
+        "licenseUri": "https://github.com/dvar0/autochart/blob/main/LICENSE-MODELS.md",
+        "modified": "Exported and adapted to Autochart's local ONNX Runtime graph/session format."
+      },
+      "generatorIds": [
+        "autochart.fretformer.v3-drums-onnx"
+      ],
+      "requires": [
+        "stems-1",
+        "mel-80-1",
+        "md-beat-1"
+      ],
+      "optionalRequires": [
+        "beat-this-ft4-1"
+      ],
+      "licenseNotice": "engine/licenses/model-components-attribution.txt",
+      "licenseFiles": [
+        "licenses/model-components-attribution.txt",
+        "licenses/fretformer-3-model-license-1.0.txt",
+        "licenses/fretformer-3-notice.txt"
+      ],
+      "files": [
+        {
+          "path": "f3-drums-1/beat_diffusion_audio_encoder.onnx",
+          "size": 90322245,
+          "sha256": "1965b149afef20bf02beba5f6f09b32f8e9bc7060dcfabb9d83a9e39618ce316",
+          "source": "remote"
+        },
+        {
+          "path": "f3-drums-1/beat_diffusion_beat_transformer.onnx",
+          "size": 129597462,
+          "sha256": "212d717fe67007185b7d97634bd51f6456d6c4621816b4dc57fb5d1a8386a3c4",
+          "source": "remote"
+        },
+        {
+          "path": "f3-drums-1/beat_diffusion_content_encoder.onnx",
+          "size": 26088941,
+          "sha256": "299e3df6cb2c85977e50fe9a1d958c903c6664e385988c76297bcf33c30452dc",
+          "source": "remote"
+        },
+        {
+          "path": "f3-drums-1/beat_diffusion_head_step.onnx",
+          "size": 40467521,
+          "sha256": "2911b2ce18680343267d2dec862fa973e0909bc784bf4ee893fd794e2c281758",
+          "source": "remote"
+        },
+        {
+          "path": "f3-drums-1/beat_diffusion_tables.npz",
+          "size": 10176,
+          "sha256": "434f95545c668264f7cddea35eeca5d248435b3f4df23260c6b6b4b85232f7b2",
+          "source": "remote"
+        },
+        {
+          "path": "f3-drums-1/beat_diffusion_writer_memory.onnx",
+          "size": 16325693,
+          "sha256": "1e139f5524b8390f43812ad9b3d99ccad024e1241d2a3cd09c653afcab0f078d",
+          "source": "remote"
+        },
+        {
+          "path": "f3-drums-1/beat_diffusion_writer_step.onnx",
+          "size": 67501486,
+          "sha256": "f7e15086d554a15fce824f560f90a1ad7ac7b056d0272e2f9e0b7276a6d75dc2",
+          "source": "remote"
+        },
+        {
+          "path": "f3-drums-1/manifest.json",
+          "size": 13615,
+          "sha256": "98d9783551ef6a5e7cb85798dde90977e841a619d9c8d1129e2b9c3a98afd237",
+          "source": "remote"
+        },
+        {
+          "path": "licenses/model-components-attribution.txt",
+          "size": 3783,
+          "sha256": "433981f2bb23d340eed575711929c0ac538dce815be2cf722e0cbdbf87480809",
+          "source": "bundled-license"
+        },
+        {
+          "path": "licenses/fretformer-3-model-license-1.0.txt",
+          "size": 5311,
+          "sha256": "14d52d4be1588135ece7d998f168f99df6cbdb0bf3a867e73aa9b6979809d45b",
+          "source": "bundled-license"
+        },
+        {
+          "path": "licenses/fretformer-3-notice.txt",
+          "size": 760,
+          "sha256": "4901db43d7e8d053b673131d164c0e7514e0a2eb0ab3a94b6c1662436e860f17",
+          "source": "bundled-license"
+        }
+      ]
+    },
+    {
+      "id": "vocals-1.7b-1",
+      "repo": "vocals",
+      "kind": "chart-model",
+      "label": "Vocals Large",
+      "version": "1.0.0",
+      "channel": "stable",
+      "license": "Fretformer-3-Model-License-1.0",
+      "source": "autochart",
+      "attribution": {
+        "title": "Autochart vocals model (large) weights and ONNX export",
+        "creator": "Autochart contributors",
+        "source": "Autochart engine catalog component vocals-1.7b-1, version 1.0.0",
+        "license": "Fretformer-3-Model-License-1.0",
+        "licenseUri": "https://github.com/dvar0/autochart/blob/main/LICENSE-MODELS.md",
+        "modified": "Fine-tuned from Qwen3-ASR (Alibaba Cloud / Qwen team, Copyright 2026 Alibaba Cloud, Apache License 2.0) and converted to ONNX."
+      },
+      "generatorIds": [
+        "autochart.fretformer.v3-vocals-large-onnx"
+      ],
+      "requires": [
+        "stems-1",
+        "mel-80-1",
+        "md-beat-1",
+        "vocal-aligner-1"
+      ],
+      "optionalRequires": [
+        "beat-this-ft4-1"
+      ],
+      "licenseNotice": "engine/licenses/model-components-attribution.txt",
+      "licenseFiles": [
+        "licenses/model-components-attribution.txt",
+        "licenses/fretformer-3-model-license-1.0.txt",
+        "licenses/fretformer-3-notice.txt",
+        "licenses/apache-2.0.txt"
+      ],
+      "files": [
+        {
+          "path": "vocals-1.7b-1/asr_encoder_q8.onnx",
+          "size": 6430084,
+          "sha256": "e90fad43ae9d608a6ed740d6ae6ad22ccfde6e2b799d7fb44234b98c8ae0fcf3",
+          "source": "remote"
+        },
+        {
+          "path": "vocals-1.7b-1/asr_encoder_q8.onnx.data",
+          "size": 379816448,
+          "sha256": "a1b637d21c97192a14ca81c09f047798ad589bb17ecb4e43918b20c0148b2913",
+          "source": "remote"
+        },
+        {
+          "path": "vocals-1.7b-1/decoder/model.onnx",
+          "size": 342130,
+          "sha256": "a091c02114d25722bb5da68060c45d24067387cfbfb5cd4c1eabd79490d18bb3",
+          "source": "remote"
+        },
+        {
+          "path": "vocals-1.7b-1/decoder/model.onnx.data",
+          "size": 733835904,
+          "sha256": "0d083e535e17bb98f27573d77b8d96e046f818029df845ddd45ac26bba787608",
+          "source": "remote"
+        },
+        {
+          "path": "vocals-1.7b-1/ears_q8.onnx",
+          "size": 69975,
+          "sha256": "b1e6d6488abe95a264d2c41860482e2bb2f0279d0f455603db0f60e02cdab2b8",
+          "source": "remote"
+        },
+        {
+          "path": "vocals-1.7b-1/ears_q8.onnx.data",
+          "size": 45983616,
+          "sha256": "445cb6298947cf0bfdf002e99c6be07ac1a30d133cf6b325a36833be3fec2cd7",
+          "source": "remote"
+        },
+        {
+          "path": "vocals-1.7b-1/manifest.json",
+          "size": 5550,
+          "sha256": "8fc8a42b73cde0a23116bab7b22adfbcc729da004303b8534bdc1dd57558ee3e",
+          "source": "remote"
+        },
+        {
+          "path": "vocals-1.7b-1/text_head/model.onnx",
+          "size": 1257,
+          "sha256": "832f94ab2f8732e7e3aea922b9e61ad63d2bd1e89b17351322c54bfe1b57a36b",
+          "source": "remote"
+        },
+        {
+          "path": "vocals-1.7b-1/text_head/model.onnx.data",
+          "size": 318457856,
+          "sha256": "8dc71ba478916a3309869333b96357b8656930962fe93dd5f9537bb325f8617b",
+          "source": "remote"
+        },
+        {
+          "path": "vocals-1.7b-1/tokenizer/added_tokens.json",
+          "size": 6299,
+          "sha256": "2ae4a8e9ee40b623244554781a7c1ee0d4fcf33a0e0c99096154dcec970303f9",
+          "source": "remote"
+        },
+        {
+          "path": "vocals-1.7b-1/tokenizer/merges.txt",
+          "size": 1671853,
+          "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+          "source": "remote"
+        },
+        {
+          "path": "vocals-1.7b-1/tokenizer/vocab.json",
+          "size": 2776833,
+          "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+          "source": "remote"
+        },
+        {
+          "path": "licenses/model-components-attribution.txt",
+          "size": 3783,
+          "sha256": "433981f2bb23d340eed575711929c0ac538dce815be2cf722e0cbdbf87480809",
+          "source": "bundled-license"
+        },
+        {
+          "path": "licenses/fretformer-3-model-license-1.0.txt",
+          "size": 5311,
+          "sha256": "14d52d4be1588135ece7d998f168f99df6cbdb0bf3a867e73aa9b6979809d45b",
+          "source": "bundled-license"
+        },
+        {
+          "path": "licenses/fretformer-3-notice.txt",
+          "size": 760,
+          "sha256": "4901db43d7e8d053b673131d164c0e7514e0a2eb0ab3a94b6c1662436e860f17",
+          "source": "bundled-license"
+        },
+        {
+          "path": "licenses/apache-2.0.txt",
+          "size": 11358,
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "source": "bundled-license"
+        }
+      ]
+    },
+    {
+      "id": "vocals-0.6b-1",
+      "repo": "vocals",
+      "kind": "chart-model",
+      "label": "Vocals Small",
+      "version": "1.0.0",
+      "channel": "stable",
+      "license": "Fretformer-3-Model-License-1.0",
+      "source": "autochart",
+      "attribution": {
+        "title": "Autochart vocals model (small) weights and ONNX export",
+        "creator": "Autochart contributors",
+        "source": "Autochart engine catalog component vocals-0.6b-1, version 1.0.0",
+        "license": "Fretformer-3-Model-License-1.0",
+        "licenseUri": "https://github.com/dvar0/autochart/blob/main/LICENSE-MODELS.md",
+        "modified": "Fine-tuned from Qwen3-ASR (Alibaba Cloud / Qwen team, Copyright 2026 Alibaba Cloud, Apache License 2.0) and converted to ONNX."
+      },
+      "generatorIds": [
+        "autochart.fretformer.v3-vocals-small-onnx"
+      ],
+      "requires": [
+        "stems-1",
+        "mel-80-1",
+        "md-beat-1",
+        "vocal-aligner-1"
+      ],
+      "optionalRequires": [
+        "beat-this-ft4-1"
+      ],
+      "licenseNotice": "engine/licenses/model-components-attribution.txt",
+      "licenseFiles": [
+        "licenses/model-components-attribution.txt",
+        "licenses/fretformer-3-model-license-1.0.txt",
+        "licenses/fretformer-3-notice.txt",
+        "licenses/apache-2.0.txt"
+      ],
+      "files": [
+        {
+          "path": "vocals-0.6b-1/asr_encoder_q8.onnx",
+          "size": 5595184,
+          "sha256": "0f1a03474cb9a918183468abfe950b64fcdfe54092207858ab68d6f987eea43c",
+          "source": "remote"
+        },
+        {
+          "path": "vocals-0.6b-1/asr_encoder_q8.onnx.data",
+          "size": 227914240,
+          "sha256": "7b792c4bda69d6e0db245369e8422e533602f2d076a10a3523cad38ee3830cc7",
+          "source": "remote"
+        },
+        {
+          "path": "vocals-0.6b-1/decoder/model.onnx",
+          "size": 341874,
+          "sha256": "9010545d9a84d87c9793fec3ad0374a37c3f6e0c040a648969f476a4d5007d73",
+          "source": "remote"
+        },
+        {
+          "path": "vocals-0.6b-1/decoder/model.onnx.data",
+          "size": 230160704,
+          "sha256": "151d55ccdbec781ccaad43ad14bfc5db490731941e6c74bdcd08a1ff763bc76e",
+          "source": "remote"
+        },
+        {
+          "path": "vocals-0.6b-1/ears_q8.onnx",
+          "size": 69975,
+          "sha256": "8f75a51acd26c3bacee237ded030b580dc529732f5da0ed9b9d1e75f4e23ea05",
+          "source": "remote"
+        },
+        {
+          "path": "vocals-0.6b-1/ears_q8.onnx.data",
+          "size": 41785216,
+          "sha256": "a8e7cd2066450379d4f54117ae95f791f1aaccacb2d0d9325a78aa1cbf236acc",
+          "source": "remote"
+        },
+        {
+          "path": "vocals-0.6b-1/manifest.json",
+          "size": 5566,
+          "sha256": "92be0c4d4fdc06936dd58fb4fbf9b7717e1b37a7d2d48637354e4f69e462554f",
+          "source": "remote"
+        },
+        {
+          "path": "vocals-0.6b-1/text_head/model.onnx",
+          "size": 1257,
+          "sha256": "7f34ba9583f8eca554b815eea06e104a583ff759cfa30050eb7d643a22d3ff79",
+          "source": "remote"
+        },
+        {
+          "path": "vocals-0.6b-1/text_head/model.onnx.data",
+          "size": 159228928,
+          "sha256": "621e3f8967e5c95c4348230be9d2fea523315692697f61995222fd9c08ea3b44",
+          "source": "remote"
+        },
+        {
+          "path": "vocals-0.6b-1/tokenizer/added_tokens.json",
+          "size": 6299,
+          "sha256": "2ae4a8e9ee40b623244554781a7c1ee0d4fcf33a0e0c99096154dcec970303f9",
+          "source": "remote"
+        },
+        {
+          "path": "vocals-0.6b-1/tokenizer/merges.txt",
+          "size": 1671853,
+          "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+          "source": "remote"
+        },
+        {
+          "path": "vocals-0.6b-1/tokenizer/vocab.json",
+          "size": 2776833,
+          "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+          "source": "remote"
+        },
+        {
+          "path": "licenses/model-components-attribution.txt",
+          "size": 3783,
+          "sha256": "433981f2bb23d340eed575711929c0ac538dce815be2cf722e0cbdbf87480809",
+          "source": "bundled-license"
+        },
+        {
+          "path": "licenses/fretformer-3-model-license-1.0.txt",
+          "size": 5311,
+          "sha256": "14d52d4be1588135ece7d998f168f99df6cbdb0bf3a867e73aa9b6979809d45b",
+          "source": "bundled-license"
+        },
+        {
+          "path": "licenses/fretformer-3-notice.txt",
+          "size": 760,
+          "sha256": "4901db43d7e8d053b673131d164c0e7514e0a2eb0ab3a94b6c1662436e860f17",
+          "source": "bundled-license"
+        },
+        {
+          "path": "licenses/apache-2.0.txt",
+          "size": 11358,
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
           "source": "bundled-license"
         }
       ]
@@ -650,6 +1590,71 @@
       "components": [
         "fretformer-2-lite-onnx"
       ]
+    },
+    {
+      "id": "fretformer-3-guitar",
+      "label": "Fretformer 3 Guitar",
+      "channel": "stable",
+      "defaultGeneratorId": "autochart.fretformer.v3-guitar-onnx",
+      "downloadBytes": 707805049,
+      "downloadFileCount": 21,
+      "components": [
+        "f3-guitar-1"
+      ]
+    },
+    {
+      "id": "fretformer-3-bass",
+      "label": "Fretformer 3 Bass",
+      "channel": "stable",
+      "defaultGeneratorId": "autochart.fretformer.v3-bass-onnx",
+      "downloadBytes": 595467127,
+      "downloadFileCount": 16,
+      "components": [
+        "f3-bass-1"
+      ]
+    },
+    {
+      "id": "fretformer-3-drums",
+      "label": "Fretformer 3 Drums",
+      "channel": "stable",
+      "defaultGeneratorId": "autochart.fretformer.v3-drums-onnx",
+      "downloadBytes": 675175217,
+      "downloadFileCount": 18,
+      "components": [
+        "f3-drums-1"
+      ]
+    },
+    {
+      "id": "vocals-large",
+      "label": "Vocals Large",
+      "channel": "stable",
+      "defaultGeneratorId": "autochart.fretformer.v3-vocals-large-onnx",
+      "downloadBytes": 2152140885,
+      "downloadFileCount": 25,
+      "components": [
+        "vocals-1.7b-1"
+      ]
+    },
+    {
+      "id": "vocals-small",
+      "label": "Vocals Small",
+      "channel": "stable",
+      "defaultGeneratorId": "autochart.fretformer.v3-vocals-small-onnx",
+      "downloadBytes": 1332301009,
+      "downloadFileCount": 25,
+      "components": [
+        "vocals-0.6b-1"
+      ]
+    },
+    {
+      "id": "beat-this",
+      "label": "Beat This beat finder",
+      "channel": "experimental",
+      "downloadBytes": 86572104,
+      "downloadFileCount": 3,
+      "components": [
+        "beat-this-ft4-1"
+      ]
     }
   ],
   "timingOptions": [
@@ -688,6 +1693,21 @@
     ],
     "autochart.fretformer.v2-lite-onnx": [
       "fretformer-2-lite-onnx"
+    ],
+    "autochart.fretformer.v3-guitar-onnx": [
+      "f3-guitar-1"
+    ],
+    "autochart.fretformer.v3-bass-onnx": [
+      "f3-bass-1"
+    ],
+    "autochart.fretformer.v3-drums-onnx": [
+      "f3-drums-1"
+    ],
+    "autochart.fretformer.v3-vocals-large-onnx": [
+      "vocals-1.7b-1"
+    ],
+    "autochart.fretformer.v3-vocals-small-onnx": [
+      "vocals-0.6b-1"
     ]
   }
 }

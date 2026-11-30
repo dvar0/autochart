@@ -11,8 +11,11 @@ import {
   TIMING_DETECTOR_OPTIONS,
   timingDetectorLabel,
 } from "../../data/generationSettings.js";
+import { beatThisPackFor, packDownloadSizes } from "../../data/generationCatalog.js";
 import { I } from "../../icons.jsx";
 import { t } from "../../i18n/index.js";
+import { isWebApp } from "../../services/runtimeBridge.js";
+import { installAssets } from "../../services/modelSetup.js";
 
 const forceSoloInfo = () => t(
   "Only acts when the model places no solo on its own. It then starts one where it came closest to starting one and charts the rest of the song again from there, so generation takes longer for those songs. A forced solo can be less convincing than one the model found itself.",
@@ -141,6 +144,20 @@ export default function MoreSettings({ project }) {
   const timingOptions = TIMING_DETECTOR_OPTIONS.filter((option) => !option.beatFinder && (!option.sourceChart || hasSourceChartSync));
   const hasMd = generatorHasMdTiming(selectedGenerator);
   const beatFinder = effectiveBeatFinder(c, selectedGenerator);
+  // A newer model's Standard beat finder is Beat This, a download of its own
+  // on the desktop: picking Standard starts it, and until it's in the run uses
+  // Diffusion. (The browser fetches it with the first run that picks it.)
+  const beatThisPackId = isWebApp() ? "" : beatThisPackFor(selectedGenerator?.id);
+  const beatThisPack = beatThisPackId ? project.setupStatus?.scan?.packs?.find((pack) => pack.id === beatThisPackId) : null;
+  const beatThisMissing = Boolean(beatThisPack && !beatThisPack.ready);
+  const beatThisDownloading = Boolean(beatThisPackId && project.installingPacks?.includes(beatThisPackId));
+  const pickBeatFinder = (id) => {
+    updateGenerationControl("beatFinder", id);
+    if (id === "standard" && beatThisMissing && beatThisPack.downloadable !== false && !beatThisDownloading) {
+      installAssets(beatThisPackId).catch(() => {});
+    }
+  };
+  const beatThisSize = beatThisPack ? packDownloadSizes(beatThisPack).own : "";
   const smoothingOn = c.timingSmoothing !== false;
   const changed = changedSettingsSummary(project);
   const hasStyle = hasKnobs || generatorHasNps(selectedGenerator);
@@ -193,7 +210,17 @@ export default function MoreSettings({ project }) {
               ? t("Comes with a newer model's download")
               : usesSourceChartSync
                 ? t("Not used with the imported chart")
-                : beatFinder === "diffusion" ? t("Newer, slower on a CPU") : t("Faster, the one older models use")}
+                : beatFinder === "diffusion"
+                  ? t("Newer, slower on a CPU")
+                  : beatThisDownloading
+                    ? t("Downloading Beat This…")
+                    : beatThisMissing
+                      ? beatThisPack.downloadable === false
+                        ? t("Beat This can't be downloaded yet, so Diffusion runs")
+                        : beatThisSize
+                          ? t("Beat This isn't downloaded ({size}), so Diffusion runs", { size: beatThisSize })
+                          : t("Beat This isn't downloaded, so Diffusion runs")
+                      : t("Faster, the one older models use")}
             disabled={!hasMd || usesSourceChartSync}
           >
             <div className="segmented ms-segmented" role="radiogroup" aria-label={t("Beat finder")}>
@@ -204,7 +231,7 @@ export default function MoreSettings({ project }) {
                   role="radio"
                   className={beatFinder === finder.id ? "active" : ""}
                   aria-checked={beatFinder === finder.id}
-                  onClick={() => updateGenerationControl("beatFinder", finder.id)}
+                  onClick={() => pickBeatFinder(finder.id)}
                   disabled={lock || !hasMd || usesSourceChartSync}
                 >
                   {t(finder.name)}
