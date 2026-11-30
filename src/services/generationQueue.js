@@ -35,8 +35,13 @@ import { findSongLyrics, lookupSong, searchLyrics } from "./lyricsLookup.js";
 import { generatorDifficultyIds, generatorStemSetId, readsStems } from "./projectRun.js";
 import { buildPartJobInput, buildTimedLyricsTake, initialPartSlots } from "./runInput.js";
 import { hasElectronEngine, isWebApp } from "./runtimeBridge.js";
+import { count } from "./usageCounts.js";
 import { getSongRecord, getStoredAssetSource, readSongAudioSeconds, updateSongRecord } from "./songLibrary.js";
 import { msg, t, tn } from "../i18n/index.js";
+import { languageCode } from "../../shared/usageFields.js";
+
+// Where lyrics may say they came from; anything else counts as pasted.
+const LYRICS_ORIGINS = new Set(["pasted", "lookup", "lrc"]);
 
 // The desktop app's batch generation queue: songs charted one job at a time,
 // every enabled part of a song finishing before the next song starts. Lives
@@ -612,7 +617,7 @@ async function saveLyricsSetToRecord(songId, text, name) {
   const record = await getSongRecord(songId);
   if (!record) return { setId: "", timed: false };
   const savedVocals = record.parts?.vocals || {};
-  const patch = lyricSetPatch(savedVocals, stored, name, extra);
+  const patch = lyricSetPatch(savedVocals, stored, name, extra, "lookup");
   if (patch.lyricSets || patch.lyricsPick) {
     await patchRecord(songId, { parts: { vocals: { ...savedVocals, ...patch } } });
   }
@@ -1189,6 +1194,13 @@ async function runTimedLyricsVocals(item, run) {
       run.skipReason = msg("Lyrics have no times");
       return;
     }
+    // The take was made, so its lyrics count: where they came from and what
+    // language they're in (the words themselves never leave the device).
+    count("vocals_lyrics", {
+      kind: "timed",
+      language: languageCode(record.parts?.vocals?.lyricsLang || guessLanguage(lyricSet?.original || lyricSet?.text || "")),
+      lyrics: LYRICS_ORIGINS.has(lyricSet?.origin) ? lyricSet.origin : "pasted",
+    });
     const savedVocals = record.parts?.vocals || {};
     const takes = Array.isArray(savedVocals.takes) ? savedVocals.takes : [];
     const baseSlots = savedVocals.slots || initialPartSlots(record, "vocals") || {};
@@ -1242,7 +1254,7 @@ async function buildJobForRun(item, run) {
     const lyricSet = pickedLyricSetFromRecord(record, item);
     if (lyricSet?.text) {
       const language = record.parts?.vocals?.lyricsLang || guessLanguage(lyricSet.original || lyricSet.text);
-      lyrics = { text: lyricSet.text, language };
+      lyrics = { text: lyricSet.text, language, origin: lyricSet.origin || "" };
     } else {
       lyrics = { text: "", language: "" };
     }
@@ -1351,6 +1363,9 @@ async function autoSave(item) {
 export async function startQueue() {
   getQueue();
   if (state.running) return;
+  // Nothing starts before the model list is in: the runs would pick the
+  // stand-in models the panel shows while it loads.
+  if (!state.manifestLoaded) return;
   const anyEnabled = QUEUE_PARTS.some((part) => state.settings.parts[part]?.enabled && queuePartAvailable(part, state));
   if (!anyEnabled) return;
   stopRequested = false;
@@ -1409,7 +1424,10 @@ export function stopQueue() {
 }
 
 export function retryQueueItem(songId, { cpu = false } = {}) {
-  const item = getQueue().items.find((candidate) => candidate.songId === songId);
+  const queue = getQueue();
+  // The same hold as Start: no retry before the model list is in.
+  if (!queue.manifestLoaded) return;
+  const item = queue.items.find((candidate) => candidate.songId === songId);
   if (!item) return;
   if (cpu) item.hardwareMode = "cpu";
   for (const run of item.runs) {

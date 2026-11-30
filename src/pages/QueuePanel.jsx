@@ -174,7 +174,7 @@ function PartBadge({ part, state, canToggle, onToggle }) {
   );
 }
 
-function QueueSongRow({ item, song, queue, theme, locked, lyricsOpen, onToggleLyrics, onOpen }) {
+function QueueSongRow({ item, song, queue, theme, locked, modelsLoading, lyricsOpen, onToggleLyrics, onOpen }) {
   const { tint } = useCoverAccent(song || NO_SONG, theme);
   const runningRun = item.runs.find((run) => run.status === "running") || null;
   const failedRuns = item.runs.filter((run) => run.status === "failed");
@@ -195,11 +195,23 @@ function QueueSongRow({ item, song, queue, theme, locked, lyricsOpen, onToggleLy
       <small className="is-err" role="alert">
         <span>{t("{part} failed: {error}", { part: partName, error: first.error })}</span>
         {canUseCpu && (
-          <button type="button" className="q-retry" onClick={() => retryQueueItem(item.songId, { cpu: true })}>
+          <button
+            type="button"
+            className="q-retry"
+            onClick={() => retryQueueItem(item.songId, { cpu: true })}
+            disabled={modelsLoading}
+            title={modelsLoading ? t("Checking models…") : undefined}
+          >
             {t("Retry on CPU")}
           </button>
         )}
-        <button type="button" className="q-retry" onClick={() => retryQueueItem(item.songId)}>
+        <button
+          type="button"
+          className="q-retry"
+          onClick={() => retryQueueItem(item.songId)}
+          disabled={modelsLoading}
+          title={modelsLoading ? t("Checking models…") : undefined}
+        >
           {t("Retry")}
         </button>
       </small>
@@ -286,7 +298,7 @@ function QueueSongRow({ item, song, queue, theme, locked, lyricsOpen, onToggleLy
 
 // A part's model, picked where its name shows. Vocals can also go without a
 // model, made from lyrics with times alone.
-function ModelPick({ part, queue }) {
+function ModelPick({ part, queue, modelsLoading }) {
   const cfg = queue.settings.parts[part];
   const choices = queue.choices[part] || [];
   const generator = queuePartGenerator(part, queue);
@@ -294,6 +306,8 @@ function ModelPick({ part, queue }) {
   const value = timed ? TIMED_VOCALS : generator?.id || "";
   const label = timed
     ? t("No model · timed lyrics")
+    : modelsLoading
+    ? t("Checking models…")
     : generator?.label || t(PART_BY_ID[part].noModel || "No model");
   const pick = (id) => {
     if (id === TIMED_VOCALS) setQueuePartSettings(part, { mode: "timed" });
@@ -313,7 +327,7 @@ function ModelPick({ part, queue }) {
         onPointerDown={(event) => { event.currentTarget.parentElement.dataset.pointer = ""; }}
         onBlur={(event) => { if (event.relatedTarget) delete event.currentTarget.parentElement.dataset.pointer; }}
         onKeyUp={(event) => { if (event.key === "Tab") delete event.currentTarget.parentElement.dataset.pointer; }}
-        disabled={queue.running || options < 2}
+        disabled={queue.running || modelsLoading || options < 2}
         aria-label={t("{part} model", { part: t(PART_BY_ID[part].label) })}
       >
         {!value && <option value="" disabled>{label}</option>}
@@ -328,7 +342,7 @@ function ModelPick({ part, queue }) {
   );
 }
 
-function PartRow({ part, queue, settingsOpen, onToggleSettings }) {
+function PartRow({ part, queue, settingsOpen, onToggleSettings, modelsLoading }) {
   const { running, settings } = queue;
   const cfg = settings.parts[part];
   const generator = queuePartGenerator(part, queue);
@@ -337,7 +351,9 @@ function PartRow({ part, queue, settingsOpen, onToggleSettings }) {
   const partLabel = t(PART_BY_ID[part].label);
   const supported = generator ? generatorDifficultyIds(generator) : [];
   const difficulties = GENERATION_DIFFICULTIES.filter((opt) => supported.includes(opt.id));
-  const disabledReason = !available
+  const disabledReason = modelsLoading
+    ? t("Checking models…")
+    : !available
     ? generator
       ? t("{model} isn't ready yet.", { model: generator.label })
       : t(PART_BY_ID[part].noModelInstalled || "No model is installed.")
@@ -354,10 +370,10 @@ function PartRow({ part, queue, settingsOpen, onToggleSettings }) {
   };
 
   return (
-    <div className={"q-part" + (on ? " on" : "") + (available ? "" : " is-unavailable")} data-part={part} title={disabledReason || undefined}>
+    <div className={"q-part" + (on ? " on" : "") + (available || modelsLoading ? "" : " is-unavailable")} data-part={part} title={disabledReason || undefined}>
       <span className="q-part-tile" aria-hidden="true"><PartIcon part={part} /></span>
       <b className="q-part-name">{partLabel}</b>
-      <ModelPick part={part} queue={queue} />
+      <ModelPick part={part} queue={queue} modelsLoading={modelsLoading} />
       <button
         type="button"
         role="switch"
@@ -365,7 +381,7 @@ function PartRow({ part, queue, settingsOpen, onToggleSettings }) {
         aria-label={partLabel}
         className={"model-switch" + (on ? " on" : "")}
         onClick={() => setQueuePartSettings(part, { enabled: !cfg.enabled })}
-        disabled={running || !available}
+        disabled={running || modelsLoading || !available}
       >
         <span className="model-switch-knob" aria-hidden="true" />
       </button>
@@ -414,15 +430,20 @@ export default function QueuePanel({ songs, folderGate, onOpen, onAddAll, canAdd
   // The open popover: { kind: "part" | "lyrics", id, anchor }.
   const [pop, setPop] = useState(null);
   const [problem, setProblem] = useState("");
+  const [listFailed, setListFailed] = useState(false);
   const closePop = useCallback(() => setPop(null), []);
   const togglePop = (kind, id, anchor) => setPop((prev) => (prev?.kind === kind && prev.id === id ? null : { kind, id, anchor }));
 
   useEffect(() => {
     let alive = true;
     const refresh = () => listGenerators().then((next) => {
-      if (alive) setQueueManifest(next);
+      if (!alive) return;
+      setQueueManifest(next);
+      setListFailed(false);
     }).catch((error) => {
-      if (alive) setProblem(error?.message || t("The engine didn't respond."));
+      if (!alive) return;
+      setListFailed(true);
+      setProblem(error?.message || t("The engine didn't respond."));
     });
     refresh();
     const stopInstalls = subscribeModelInstalls(() => refresh());
@@ -432,6 +453,7 @@ export default function QueuePanel({ songs, folderGate, onOpen, onAddAll, canAdd
     };
   }, []);
 
+  const modelsLoading = !queue.manifestLoaded && !listFailed;
   const anyPartEnabled = QUEUE_PARTS.some((part) => settings.parts[part]?.enabled && queuePartAvailable(part, queue));
   const hasFinished = items.some((item) =>
     item.runs.length > 0
@@ -522,7 +544,8 @@ export default function QueuePanel({ songs, folderGate, onOpen, onAddAll, canAdd
               type="button"
               className="btn-primary q-start-btn"
               onClick={startQueue}
-              disabled={!summary.waiting || !anyPartEnabled}
+              disabled={!summary.waiting || !anyPartEnabled || modelsLoading}
+              title={modelsLoading ? t("Checking models…") : undefined}
             >
               <I.boltFill aria-hidden="true" />
               <span>{t("Start")}</span>
@@ -541,6 +564,7 @@ export default function QueuePanel({ songs, folderGate, onOpen, onAddAll, canAdd
               queue={queue}
               settingsOpen={pop?.kind === "part" && pop.id === part}
               onToggleSettings={(anchor) => togglePop("part", part, anchor)}
+              modelsLoading={modelsLoading}
             />
           ))}
         </section>
@@ -593,6 +617,7 @@ export default function QueuePanel({ songs, folderGate, onOpen, onAddAll, canAdd
                   queue={queue}
                   theme={theme}
                   locked={Boolean(saving)}
+                  modelsLoading={modelsLoading}
                   lyricsOpen={pop?.kind === "lyrics" && pop.id === item.songId}
                   onToggleLyrics={(anchor) => togglePop("lyrics", item.songId, anchor)}
                   onOpen={onOpen}
