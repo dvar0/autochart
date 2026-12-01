@@ -51,6 +51,14 @@ const SUS_NEXT_CAP_TICKS = 8 * TICKS_PER_BEAT;
 const SUS_MIN_TICKS = SUS_ABS_TICKS[0];
 
 const TRACK_BY_DIFFICULTY = { expert: "ExpertSingle", hard: "HardSingle", medium: "MediumSingle", easy: "EasySingle" };
+export const BASS_TRACK_BY_DIFFICULTY = { expert: "ExpertDoubleBass", hard: "HardDoubleBass", medium: "MediumDoubleBass", easy: "EasyDoubleBass" };
+
+// The track a part's notes live in for a difficulty: the guitar's Single
+// tracks, the bass's DoubleBass tracks.
+export function trackSectionFor(difficulty, part = "guitar") {
+  const table = part === "bass" ? BASS_TRACK_BY_DIFFICULTY : TRACK_BY_DIFFICULTY;
+  return table[difficulty] || table.expert;
+}
 
 function pyRound(x) {
   const floor = Math.floor(x);
@@ -472,11 +480,15 @@ function structureLanes(nBeats, sectionMarks, solos, starSpans) {
 // them, plus the stream they build, so splitBeatStream reads it back.
 // `prefix` is the model prefix without BOS (difficulty, knobs, flags);
 // `structure` the manifest's structure block (its SECTION_TYPES label the
-// lanes). Events at or past nBeats are dropped, as encode_events does.
-function readBeatDiffusionStream(chartText, difficulty, { nBeats, prefix = [], structure = null } = {}) {
+// lanes); `part` the track to read ("guitar" or "bass" — bass notes live in
+// the DoubleBass tracks). With `structureLane` false (the bass model) the
+// markers stay inline in the notes, as mergeLanes wrote them, and `lanes`
+// comes back null: `notes` is the merged per-beat token list.
+// Events at or past nBeats are dropped, as encode_events does.
+function readBeatDiffusionStream(chartText, difficulty, { nBeats, prefix = [], structure = null, part = "guitar", structureLane = true } = {}) {
   const sections = parseChartSections(chartText);
   const resolution = chartResolution(sections.Song);
-  const track = sections[TRACK_BY_DIFFICULTY[difficulty] || TRACK_BY_DIFFICULTY.expert] || [];
+  const track = sections[trackSectionFor(difficulty, part)] || [];
   const sectionTypes = structure && Array.isArray(structure.SECTION_TYPES) ? structure.SECTION_TYPES.map(String) : [];
   const { rows, grid } = chartGridRows(track, resolution);
   const events = v2Events(rows);
@@ -486,7 +498,9 @@ function readBeatDiffusionStream(chartText, difficulty, { nBeats, prefix = [], s
   const solos = soloSpans(track, resolution);
   const starSpans = starPhraseSpans(starPowerPhrases(track), grid, kept);
   const { lanes, starSkipsClipped } = structureLanes(beats, sectionMarks, solos, starSpans);
-  const tokens = joinStream(prefix, mergeLanes(notes, lanes));
+  const merged = mergeLanes(notes, lanes);
+  const tokens = joinStream(prefix, merged);
+  if (!structureLane) return { tokens, notes: merged, lanes: null, lost: { starSkipsClipped } };
   return { tokens, notes, lanes, lost: { starSkipsClipped } };
 }
 
@@ -570,12 +584,12 @@ function descriptorBin(name, value) {
 
 const LINE = /^\s*(\d+)\s*=\s*(\S+)\s*(.*?)\s*$/;
 
-// Replaces one difficulty's notes inside each span [startTick, endTick) with
-// that span's [tick, type, sustain] note lines. Solo markers and star power
-// stay. Within a tick: E solo, then notes, then E soloend.
-function spliceTrackNotes(chartText, difficulty, spans) {
+// Replaces one part's difficulty's notes inside each span [startTick, endTick)
+// with that span's [tick, type, sustain] note lines. Solo markers and star
+// power stay. Within a tick: E solo, then notes, then E soloend.
+function spliceTrackNotes(chartText, difficulty, spans, part = "guitar") {
   const lines = String(chartText).split(/\r?\n/);
-  const header = `[${TRACK_BY_DIFFICULTY[difficulty] || TRACK_BY_DIFFICULTY.expert}]`;
+  const header = `[${trackSectionFor(difficulty, part)}]`;
   const at = lines.findIndex((line) => line.trim() === header);
   if (at < 0) throw new Error(`The chart has no ${header} track.`);
   const open = at + 1;

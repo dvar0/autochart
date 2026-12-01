@@ -208,15 +208,24 @@ function usePartTakes(project, part, imported, importedLeadInMs = 0) {
       extra,
     }),
     // A drum or bass take's new `.chart` text (an imported take's copy holds
-    // the whole imported chart), at the difficulty it was edited at.
-    saveChart: (take, chartText, difficulty = getVersionDifficulty(take)) => {
+    // the whole imported chart), at the difficulty it was edited at. `extra`
+    // rides along on the saved take (an editor's editHistory, so its Inpaint
+    // history survives take switches and reloads).
+    saveChart: (take, chartText, difficulty = getVersionDifficulty(take), extra = null) => {
       let noteCount = 0;
       try {
         noteCount = buildPlayablePartTrack(parseChart(chartText), part, difficulty).notes.length;
       } catch {
         noteCount = 0;
       }
-      return savePartEdit(take, { noteCount, settings: { difficulty }, patch: (item) => ({ chart: { ...item?.chart, text: chartText } }) });
+      return savePartEdit(take, {
+        noteCount,
+        settings: { difficulty },
+        patch: (item) => ({
+          chart: { ...item?.chart, text: chartText },
+          ...(extra?.editHistory !== undefined ? { editHistory: extra.editHistory } : {}),
+        }),
+      });
     },
     remove: (list) => {
       const ids = new Set([].concat(list).map((take) => take.id));

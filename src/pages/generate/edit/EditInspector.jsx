@@ -3,9 +3,10 @@ import { I } from "../../../icons.jsx";
 import StyleFader, { KNOB_COLORS } from "../StyleFader.jsx";
 import WorkTabs from "../WorkTabs.jsx";
 import { barNumberLabel, inpaintRuns, redoLabel, regionsCover, tryName } from "./editRegions.js";
+import EditHelp from "./EditHelp.jsx";
 import { TRIES_OPTIONS } from "./useEditWorkspace.js";
 import { formatDate, msg, t, tn } from "../../../i18n/index.js";
-import { RailSegments } from "./editFrame.jsx";
+import { HelpButton, RailSegments } from "./editFrame.jsx";
 import { fmtTime } from "../useGenerateProject.js";
 
 // The right rail on the Inpaint (pick bars, make new takes of them) and
@@ -60,6 +61,12 @@ export default function EditInspector({ project, ws, part = "guitar" }) {
     const timer = setTimeout(() => setToast(""), 4000);
     return () => clearTimeout(timer);
   }, [statusMsg]);
+  // The mouse-and-keys ?, at the head of the tab's first card.
+  const help = (
+    <HelpButton open={ws.helpOpen} onToggle={() => ws.setHelpOpen((v) => !v)}>
+      <EditHelp tab={ws.tab} canInpaint={ws.canInpaint} part={part} />
+    </HelpButton>
+  );
   return (
     <aside className="console-rail edit-inspector">
       <WorkTabs project={project} part={part} />
@@ -71,6 +78,7 @@ export default function EditInspector({ project, ws, part = "guitar" }) {
           sections={ws.sections}
           pending={ws.pending}
           blockedReason={ws.regenBlockedReason}
+          modelsLoading={Boolean(project.modelsLoading)}
           fillModels={ws.fillModels}
           fillModelId={ws.fillModelId}
           onFillModel={ws.setFillModelId}
@@ -94,9 +102,10 @@ export default function EditInspector({ project, ws, part = "guitar" }) {
           onPickRedo={ws.pickRedoTake}
           compareMarks={ws.compareMarks}
           onMark={ws.toggleCompareMark}
+          help={help}
         />
       ) : (
-        <NotesTab ws={ws} />
+        <NotesTab ws={ws} help={help} />
       )}
       {toast && busyAction !== "generating" && <div className="rail-toast">{toast}</div>}
     </aside>
@@ -122,12 +131,13 @@ function OverwriteConfirm({ confirm, bars, onConfirm, onCancel }) {
 }
 
 // The Inpaint model, in the same plate the Generate tab uses for its model.
-function FillModelPlate({ models, value, onChange, disabled }) {
+function FillModelPlate({ models, value, onChange, disabled, loading }) {
   const selected = models.find((model) => model.generatorId === value);
+  const name = loading ? t("Checking models…") : (selected?.label || models[0]?.label || "");
   return (
     <div className="model-plate">
       <div className="model-plate-top">
-        {models.length > 1 ? (
+        {!loading && models.length > 1 ? (
           <label className="model-plate-picker">
             <select
               className="model-plate-name"
@@ -143,10 +153,10 @@ function FillModelPlate({ models, value, onChange, disabled }) {
             <I.chev />
           </label>
         ) : (
-          <div className="model-plate-name">{selected?.label || models[0].label}</div>
+          <div className="model-plate-name">{name}</div>
         )}
       </div>
-      {selected && !selected.ready && <div className="model-plate-warning">{selected.message}</div>}
+      {!loading && selected && !selected.ready && <div className="model-plate-warning">{selected.message}</div>}
     </div>
   );
 }
@@ -157,13 +167,20 @@ function useNudge() {
   return [nudge, needs];
 }
 
-function RegenTab({
+// The Inpaint tab's rail, shared by every part that can redo bars (guitar,
+// bass, drums): bar selection, tries, live progress, the overwrite confirm,
+// the Inpainted history with Original / Try chips and Compare marks. A part
+// whose model has no style knobs (drums) passes `styleKnobs: []` and the Style
+// section hides; a part with nothing to match alike leaves out
+// `onPickMostAlike` and the "Pick the closest" button hides.
+export function RegenTab({
   doc,
   bars,
   regions,
   sections,
   pending,
   blockedReason,
+  modelsLoading,
   fillModels,
   fillModelId,
   onFillModel,
@@ -171,6 +188,7 @@ function RegenTab({
   knobs,
   tries,
   onTries,
+  triesOptions = TRIES_OPTIONS,
   onAllAuto,
   canPickMostAlike,
   onPickMostAlike,
@@ -187,11 +205,13 @@ function RegenTab({
   onPickRedo,
   compareMarks,
   onMark,
+  help,
 }) {
   const tempo = doc?.tempoMap;
   const redos = doc?.redos || [];
+  const knobList = styleKnobs || [];
   const hasSelection = regions.length > 0;
-  const allAuto = styleKnobs.every((knob) => (knobs[knob.id] ?? "auto") === "auto");
+  const allAuto = knobList.every((knob) => (knobs[knob.id] ?? "auto") === "auto");
   const busy = Boolean(pending);
   const [nudge, needsSelection] = useNudge();
   const timeSpan = (region) => `${fmtTime(tempo?.tickToSeconds(region.startTick))}–${fmtTime(tempo?.tickToSeconds(region.endTick))}`;
@@ -231,13 +251,14 @@ function RegenTab({
             <div className="insp-target-row"><span>{t("Nothing selected")}</span></div>
           )}
           <button className="insp-link" onClick={onClearAreas} disabled={!hasSelection}>{t("Clear")}</button>
+          {help}
         </div>
       </section>
 
       {/* Settings, then the big button, as on the Generate tab. */}
       <section className="insp-card insp-settings insp-regen-card">
         {confirm && <OverwriteConfirm confirm={confirm} bars={bars} onConfirm={onConfirm} onCancel={onCancelConfirm} />}
-        {fillModels.length > 0 && <FillModelPlate models={fillModels} value={fillModelId} onChange={onFillModel} disabled={busy} />}
+        {fillModels.length > 0 && <FillModelPlate models={fillModels} value={fillModelId} onChange={onFillModel} disabled={busy || modelsLoading} loading={modelsLoading} />}
         <div className="variant-field generation-field">
           <div className="field-line">
             <label>
@@ -246,7 +267,7 @@ function RegenTab({
             </label>
           </div>
           <div className="preset-grid tries-grid" role="radiogroup" aria-label={t("Tries")}>
-            {TRIES_OPTIONS.map((n) => (
+            {triesOptions.map((n) => (
               <button
                 key={n}
                 className={tries === n ? "active" : ""}
@@ -260,6 +281,7 @@ function RegenTab({
             ))}
           </div>
         </div>
+        {knobList.length > 0 && (
         <div className="variant-field generation-field style-field">
           <div className="field-line">
             <label>{t("Style")}</label>
@@ -267,8 +289,8 @@ function RegenTab({
               {t("All auto")}
             </button>
           </div>
-          <div className="style-faders" style={{ "--knob-count": styleKnobs.length }}>
-            {styleKnobs.map((knob, index) => (
+          <div className="style-faders" style={{ "--knob-count": knobList.length }}>
+            {knobList.map((knob, index) => (
               <StyleFader
                 key={knob.id}
                 knob={knob}
@@ -280,6 +302,7 @@ function RegenTab({
             ))}
           </div>
         </div>
+        )}
         <div className="generation-actions">
           {pending ? (
             <div className="insp-running">
@@ -309,6 +332,7 @@ function RegenTab({
       <section className="insp-card insp-history">
         <div className="insp-eyebrow">
           {t("Inpainted")}
+          {onPickMostAlike && (
           <button
             type="button"
             className="field-link insp-alike"
@@ -318,6 +342,7 @@ function RegenTab({
           >
             {t("Pick the closest")}
           </button>
+          )}
         </div>
         {redos.length ? (
           // A timeline, newest press of Inpaint first: each group lists the
@@ -388,7 +413,7 @@ function RegenTab({
 // notes or, with nothing picked, the notes a click adds. Type shows and sets
 // the picked notes' type (none lit when they differ), or with nothing picked
 // the type new notes get. The tools under it need a selection.
-function NotesTab({ ws }) {
+function NotesTab({ ws, help }) {
   const notes = ws.selectedNotes;
   const ranges = ws.selectedRanges;
   const editable = Boolean(ws.doc);
@@ -411,6 +436,7 @@ function NotesTab({ ws }) {
           <span>{label}</span>
           <span className="insp-target-meta">{span}</span>
         </div>
+        {help}
       </div>
       <RailSegments
         label={t("Type")}
@@ -438,6 +464,38 @@ function NotesTab({ ws }) {
             </button>
           );
         })}
+        <div className="insp-clip-row">
+          <button
+            onClick={() => ws.copyNotes()}
+            disabled={!editable || !notes.length}
+            title={t("Copy selection (Ctrl+C)")}
+          >
+            <I.copy /> {t("Copy")}
+          </button>
+          <button
+            className={ws.pasting ? "is-placing" : ws.clipCount ? "is-ready" : ""}
+            onClick={() => ws.pasteNotes()}
+            disabled={!editable || !ws.clipCount}
+            aria-pressed={ws.pasting}
+            title={ws.pasting ? t("Put the copy down at the ghost (Enter)") : t("Pick up the copy to place on the roll (Ctrl+V)")}
+          >
+            <I.paste /> {t("Paste")}
+          </button>
+          <button
+            onClick={() => ws.duplicateNotes()}
+            disabled={!editable || !notes.length}
+            title={t("Duplicate after selection (Ctrl+D)")}
+          >
+            <I.duplicate /> {t("Duplicate")}
+          </button>
+        </div>
+        {(ws.pasting || ws.clipNotice || ws.clipCount > 0) && (
+          <p className={"insp-clip-hint" + (ws.pasting ? " is-placing" : "")} role="status">
+            {ws.pasting
+              ? t("Click the roll to place · Enter at the ghost · Esc cancels")
+              : ws.clipNotice || tn(ws.clipCount, "{count} note copied", "{count} notes copied")}
+          </p>
+        )}
         <button
           className="insp-note-delete"
           data-tone="danger"

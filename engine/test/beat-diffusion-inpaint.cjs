@@ -1,15 +1,20 @@
 #!/usr/bin/env node
-// End-to-end inpaint test for the beat-diffusion note models: a normal
-// generate (job A) writes its tokens, then the same audio and settings with a
-// new seed run again with `inpaint` (job B), refilling only the beats in a few
-// holes. Asserts that everything outside the holes came through token for
-// token, that the structure lanes outside the holes are unchanged, and checks
-// the splitBeatStream round trip on A's tokens without touching a model.
+// End-to-end inpaint test for the beat-diffusion note models (guitar, bass,
+// drums): a normal generate (job A) writes its tokens, then the same audio
+// and settings with a new seed run again with `inpaint` (job B), refilling
+// only the beats in a few holes. Asserts that everything outside the holes
+// came through token for token (notes, and the structure lanes for guitar),
+// checks the stream split round trip on A's tokens without touching a model,
+// and runs the app's Inpaint request (job C: chart text + tick regions) over
+// A's chart, asserting the spliced chart keeps everything outside the picked
+// regions line for line.
 //
 // PASS = exit 0 + a final "beat-diffusion inpaint passed" line; FAIL = exit 1.
 //
 // Usage:
 //   node engine/test/beat-diffusion-inpaint.cjs --audio <path>
+//        [--generator autochart.fretformer.v3-guitar-onnx]
+//        [--part guitar|bass|drums]   (default: the generator's instrument)
 //        [--seed <int>] [--holes bar:40-44,bar:90-91 | beat:100-120,...]
 //        [--device cpu|webgpu] [--out <dir>] [--difficulty <hard>]
 //
@@ -26,13 +31,27 @@ const { spawn } = require("child_process");
 const demucsWorkspace = require("../../electron/demucsWorkspace.cjs");
 const { joinStream, mergeLanes, splitBeatStream } = require("../lib/onnx/beatLanes.mjs");
 const { readBeatDiffusionStream } = require("../lib/onnx/chartTokens.mjs");
+const { readDrumBeatDiffusionStream, splitDrumStream, DRUM_BASE, DRUM_VOCAB_SIZE } = require("../lib/onnx/drumTokens.mjs");
 const { chartFromTokens } = require("../lib/onnx/pipeline.mjs");
 const { parseChartSections, chartResolution } = require("../lib/chartTiming.mjs");
 
 const APP_ROOT = path.resolve(__dirname, "..", "..");
 const ENGINE_ROOT = path.join(APP_ROOT, "engine");
 const ENGINE_BIN = path.join(ENGINE_ROOT, "bin", "autochart-engine.cjs");
-const GENERATOR_ID = "autochart.fretformer.v3-draft-onnx";
+const DEFAULT_GENERATOR_ID = "autochart.fretformer.v3-guitar-onnx";
+
+const TRACK_NAMES = {
+  guitar: { expert: "ExpertSingle", hard: "HardSingle", medium: "MediumSingle", easy: "EasySingle" },
+  bass: { expert: "ExpertDoubleBass", hard: "HardDoubleBass", medium: "MediumDoubleBass", easy: "EasyDoubleBass" },
+  drums: { expert: "ExpertDrums", hard: "HardDrums", medium: "MediumDrums", easy: "EasyDrums" },
+};
+
+// --part without --generator picks the part's Fretformer 3 model.
+const PART_GENERATORS = {
+  guitar: "autochart.fretformer.v3-guitar-onnx",
+  bass: "autochart.fretformer.v3-bass-onnx",
+  drums: "autochart.fretformer.v3-drums-onnx",
+};
 
 function log(message, detail) {
   const text = `[bd-inpaint] ${message}`;
@@ -41,7 +60,10 @@ function log(message, detail) {
 }
 
 function parseArgs(argv) {
-  const args = { audio: "", seed: 1, holes: "", device: "cpu", out: "", difficulty: "hard", modelsFolder: "" };
+  const args = {
+    audio: "", seed: 1, holes: "", device: "cpu", out: "", difficulty: "hard", modelsFolder: "",
+    generator: DEFAULT_GENERATOR_ID, part: "",
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const next = () => {
@@ -56,6 +78,8 @@ function parseArgs(argv) {
     else if (arg === "--out") args.out = path.resolve(next());
     else if (arg === "--difficulty") args.difficulty = String(next());
     else if (arg === "--models-folder") args.modelsFolder = path.resolve(next());
+    else if (arg === "--generator") { args.generator = String(next()); args.generatorGiven = true; }
+    else if (arg === "--part") args.part = String(next());
     else if (arg === "--help" || arg === "-h") args.help = true;
     else throw new Error(`Unknown option: ${arg}`);
   }
@@ -64,6 +88,9 @@ function parseArgs(argv) {
   if (!["cpu", "webgpu"].includes(args.device)) throw new Error(`--device must be cpu|webgpu (got ${args.device})`);
   if (!["easy", "medium", "hard", "expert"].includes(args.difficulty)) {
     throw new Error(`--difficulty must be easy|medium|hard|expert (got ${args.difficulty})`);
+  }
+  if (args.part && !["guitar", "bass", "drums"].includes(args.part)) {
+    throw new Error(`--part must be guitar|bass|drums (got ${args.part})`);
   }
   if (!Number.isInteger(args.seed) || args.seed < 0) {
     throw new Error(`--seed must be a non-negative integer (got ${args.seed})`);
@@ -256,13 +283,24 @@ function beatSpans(requests, bars, nBeats) {
     : [from, to]));
 }
 
-const noteCount = (beats, from, to) => {
+// Guitar/bass notes are NOTE_BASE..OPEN_TOKEN (56..87); a drum beat's hits
+// are DRUM_BASE..DRUM_VOCAB_SIZE.
+const noteCount = (part, beats, from, to) => {
   let notes = 0;
   for (let b = from; b < to; b += 1) {
-    for (const t of beats[b]) if (56 <= t && t <= 87) notes += 1;
+    for (const t of beats[b]) {
+      if (part === "drums" ? (t >= DRUM_BASE && t < DRUM_VOCAB_SIZE) : (t >= 56 && t <= 87)) notes += 1;
+    }
   }
   return notes;
 };
+
+// A stream's per-beat tokens the way this part's model lays them out: guitar
+// splits the structure markers into lanes (splitBeatStream); bass and drums
+// keep each beat's tokens whole (splitDrumStream — bass holds its markers
+// inline, drums their fill lane after the notes).
+const beatsOf = (part, tokens) => (part === "guitar" ? splitBeatStream(tokens).notes : splitDrumStream(tokens));
+const lanesOf = (part, tokens) => (part === "guitar" ? splitBeatStream(tokens).lanes : null);
 
 async function readJson(p) {
   return JSON.parse(await fs.readFile(p, "utf8"));
@@ -271,12 +309,16 @@ async function readJson(p) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
-    console.log("Usage: node engine/test/beat-diffusion-inpaint.cjs --audio <path> [--seed <int>] [--holes bar:40-44,bar:90-91] [--device cpu|webgpu] [--out <dir>] [--difficulty <hard>]");
+    console.log("Usage: node engine/test/beat-diffusion-inpaint.cjs --audio <path> [--generator <id>] [--part guitar|bass|drums] [--seed <int>] [--holes bar:40-44,bar:90-91] [--device cpu|webgpu] [--out <dir>] [--difficulty <hard>]");
     return;
   }
-  const generator = await loadGenerator(GENERATOR_ID);
+  if (args.part && !args.generatorGiven) args.generator = PART_GENERATORS[args.part] || args.generator;
+  const generator = await loadGenerator(args.generator);
+  const part = args.part || String(generator.capabilities?.instrument || "guitar");
+  if (!["guitar", "bass", "drums"].includes(part)) throw new Error(`--part must be guitar|bass|drums (got ${part})`);
   if (!(await fileExists(args.audio))) throw new Error(`Audio not found: ${args.audio}`);
   log("audio", args.audio);
+  log("generator", `${generator.id} (part ${part})`);
 
   const scratchRoot = args.out || path.join(os.tmpdir(), "autochart-bd-inpaint");
   const runId = new Date().toISOString().replace(/[:.]/g, "-");
@@ -319,15 +361,20 @@ async function main() {
   if (!(await fileExists(tokensPathA))) throw new Error(`job A wrote no tokens file: ${tokensPathA}`);
   const tokensFileA = await readJson(tokensPathA);
 
-  // ---- unit check: splitBeatStream round trip, no model --------------------
-  const splitA = splitBeatStream(tokensFileA.tokens);
-  const rejoined = joinStream(splitA.prefix, mergeLanes(splitA.notes, splitA.lanes));
+  // ---- unit check: stream split round trip, no model ------------------------
+  // Guitar: splitBeatStream -> mergeLanes must reproduce the stream. Bass and
+  // drums: splitDrumStream -> joinStream.
+  const splitA = part === "guitar" ? splitBeatStream(tokensFileA.tokens) : null;
+  const beatsA0 = beatsOf(part, tokensFileA.tokens);
+  const rejoined = part === "guitar"
+    ? joinStream(splitA.prefix, mergeLanes(splitA.notes, splitA.lanes))
+    : joinStream(tokensFileA.prefix, beatsA0);
   if (JSON.stringify(rejoined) !== JSON.stringify(tokensFileA.tokens)) {
     let at = 0;
     while (at < Math.max(rejoined.length, tokensFileA.tokens.length) && rejoined[at] === tokensFileA.tokens[at]) at += 1;
-    throw new Error(`splitBeatStream round trip broke at token ${at} of ${tokensFileA.tokens.length}`);
+    throw new Error(`stream split round trip broke at token ${at} of ${tokensFileA.tokens.length}`);
   }
-  log("round trip", { beats: splitA.notes.length, tokens: tokensFileA.tokens.length, lost: splitA.lost });
+  log("round trip", { beats: beatsA0.length, tokens: tokensFileA.tokens.length, lost: splitA ? splitA.lost : null });
 
   // the beat grid and bar starts the run itself used
   const plan = runA.events.find((e) => e.type === "beat_diffusion" && e.kind === "plan");
@@ -335,7 +382,7 @@ async function main() {
   const bars = plan.bars;
   const beatTimes = plan.beatTimes;
   const nBeats = plan.nBeats;
-  if (splitA.notes.length !== nBeats) throw new Error(`job A's tokens hold ${splitA.notes.length} beats, the run charted ${nBeats}`);
+  if (beatsA0.length !== nBeats) throw new Error(`job A's tokens hold ${beatsA0.length} beats, the run charted ${nBeats}`);
 
   const requests = args.holes ? parseHoles(args.holes) : defaultHoles(bars);
   const holes = beatSpans(requests, bars, nBeats);
@@ -348,7 +395,7 @@ async function main() {
     return `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
   };
 
-  // ---- step-1 oracle: A's chart read back as Fretformer 3 tokens -----------
+  // ---- step-1 oracle: A's chart read back as this model's tokens -----------
   const chartTextA = await fs.readFile(resultA.chartPath, "utf8");
   const modelFolder = path.join(
     args.modelsFolder || path.join(ENGINE_ROOT, "models-onnx"),
@@ -356,15 +403,21 @@ async function main() {
   );
   const modelManifest = JSON.parse(await fs.readFile(path.join(modelFolder, "manifest.json"), "utf8"));
   const stageCfg = modelManifest.stages.transcriber || {};
+  const structureLane = stageCfg.modelConfig?.structureLane !== false;
+  const tokenFormat = stageCfg.modelConfig?.tokenFormat || "drum_combo_v0";
   const songSectionsA = parseChartSections(chartTextA).Song || [];
   const resolutionA = chartResolution(songSectionsA);
   const offsetA = Number((songSectionsA.find((line) => /^\s*Offset\s*=/.test(line)) || "").split("=")[1] || 0);
   const syncLinesA = parseChartSections(chartTextA).SyncTrack || [];
-  const readA = readBeatDiffusionStream(chartTextA, args.difficulty, {
-    nBeats,
-    prefix: tokensFileA.prefix,
-    structure: stageCfg.structure || null,
-  });
+  const readA = part === "drums"
+    ? readDrumBeatDiffusionStream(chartTextA, args.difficulty, { nBeats, prefix: tokensFileA.prefix, tokenFormat })
+    : readBeatDiffusionStream(chartTextA, args.difficulty, {
+        nBeats,
+        prefix: tokensFileA.prefix,
+        structure: stageCfg.structure || null,
+        part,
+        structureLane,
+      });
   if (readA.notes.length !== nBeats) {
     throw new Error(`the reader made ${readA.notes.length} beats from A's chart, the run charted ${nBeats}`);
   }
@@ -378,7 +431,8 @@ async function main() {
     metadata: { title: "Inpaint test", artist: "Inpaint test", charter: "Autochart" },
     difficulty: args.difficulty,
     chartFormat: stageCfg.modelConfig?.chartFormat === "v2" ? "v2" : "v1",
-    instrument: "guitar",
+    instrument: part,
+    tokenFormat,
   });
   const decodedA = decodeOf(tokensFileA.tokens);
   const decodedRead = decodeOf(readA.tokens);
@@ -395,6 +449,10 @@ async function main() {
   // report (not required): how many beats came back token for token, and why
   // the rest differ — beats whose tokens differ but render the same
   const beatKey = (beat) => beat.join(",");
+  const beatsA = beatsOf(part, tokensFileA.tokens);
+  const lanesA = lanesOf(part, tokensFileA.tokens);
+  const readBeats = part === "guitar" ? readA.notes : splitDrumStream(readA.tokens);
+  const readLanes = part === "guitar" ? readA.lanes : null;
   let exactNotes = 0;
   let exactLanes = 0;
   let exactBeats = 0;
@@ -402,17 +460,17 @@ async function main() {
   let renderDifferently = 0;
   const diffSamples = [];
   for (let b = 0; b < nBeats; b += 1) {
-    const notesSame = beatKey(readA.notes[b]) === beatKey(splitA.notes[b]);
-    const lanesSame = beatKey(readA.lanes[b]) === beatKey(splitA.lanes[b]);
+    const notesSame = beatKey(readBeats[b]) === beatKey(beatsA[b]);
+    const lanesSame = !lanesA || beatKey(readLanes[b]) === beatKey(lanesA[b]);
     if (notesSame) exactNotes += 1;
     if (lanesSame) exactLanes += 1;
     if (notesSame && lanesSame) exactBeats += 1;
     if (notesSame) continue;
-    const inBeat = (events) => JSON.stringify(events.filter((e) => e.beat === b));
+    const inBeat = (events) => JSON.stringify(events.filter((e) => (Array.isArray(e) ? e[0] : e.beat) === b));
     if (inBeat(decodedA.events) === inBeat(decodedRead.events)) renderSame += 1;
     else {
       renderDifferently += 1;
-      if (diffSamples.length < 4) diffSamples.push({ beat: b, a: splitA.notes[b], read: readA.notes[b] });
+      if (diffSamples.length < 4) diffSamples.push({ beat: b, a: beatsA[b], read: readBeats[b] });
     }
   }
   log("oracle", {
@@ -422,7 +480,7 @@ async function main() {
     exactLaneBeats: exactLanes,
     differingBeatsRenderingSame: renderSame,
     differingBeatsRenderingDifferently: renderDifferently,
-    starSkipsClipped: readA.lost.starSkipsClipped,
+    starSkipsClipped: readA.lost ? readA.lost.starSkipsClipped : null,
     ...(diffSamples.length ? { diffSamples } : {}),
   });
 
@@ -456,7 +514,8 @@ async function main() {
   if (tokensFileB.nBeats !== tokensFileA.nBeats) {
     throw new Error(`job B charted ${tokensFileB.nBeats} beats against job A's ${tokensFileA.nBeats}`);
   }
-  const splitB = splitBeatStream(tokensFileB.tokens);
+  const beatsB = beatsOf(part, tokensFileB.tokens);
+  const lanesB = lanesOf(part, tokensFileB.tokens);
 
   // ---- assertions ----------------------------------------------------------
   const key = (beat) => beat.join(",");
@@ -464,12 +523,12 @@ async function main() {
   let laneLeaks = 0;
   for (let b = 0; b < nBeats; b += 1) {
     if (inHole[b]) continue;
-    if (key(splitB.notes[b]) !== key(splitA.notes[b])) {
-      if (noteLeaks < 5) log("note leak outside the holes", { beat: b, a: splitA.notes[b], b: splitB.notes[b] });
+    if (key(beatsB[b]) !== key(beatsA[b])) {
+      if (noteLeaks < 5) log("note leak outside the holes", { beat: b, a: beatsA[b], b: beatsB[b] });
       noteLeaks += 1;
     }
-    if (key(splitB.lanes[b]) !== key(splitA.lanes[b])) {
-      if (laneLeaks < 5) log("lane changed outside the holes", { beat: b, a: splitA.lanes[b], b: splitB.lanes[b] });
+    if (lanesB && key(lanesB[b]) !== key(lanesA[b])) {
+      if (laneLeaks < 5) log("lane changed outside the holes", { beat: b, a: lanesA[b], b: lanesB[b] });
       laneLeaks += 1;
     }
   }
@@ -480,8 +539,8 @@ async function main() {
   const laneShifts = [];
   for (let b = 0; b < nBeats; b += 1) {
     if (!inHole[b]) continue;
-    if (key(splitB.notes[b]) !== key(splitA.notes[b])) changed += 1;
-    if (key(splitB.lanes[b]) !== key(splitA.lanes[b])) laneShifts.push({ beat: b, a: splitA.lanes[b], b: splitB.lanes[b] });
+    if (key(beatsB[b]) !== key(beatsA[b])) changed += 1;
+    if (lanesB && key(lanesB[b]) !== key(lanesA[b])) laneShifts.push({ beat: b, a: lanesA[b], b: lanesB[b] });
   }
 
   // ---- job C: the app's Inpaint request over job A's chart ----------------
@@ -541,6 +600,11 @@ async function main() {
           throw new Error(`job C region ${i} try ${k} wrote tick ${tick} outside [${pick.startTick}, ${pick.endTick})`);
         }
       }
+      for (const [tick, code, length] of one.phraseLines || []) {
+        if (tick < pick.startTick || tick >= pick.endTick || tick + length > pick.endTick) {
+          throw new Error(`job C region ${i} try ${k} wrote phrase S ${code} ${length} at ${tick} outside [${pick.startTick}, ${pick.endTick})`);
+        }
+      }
     });
   });
   const progressC = runC.events.filter((e) => e.type === "inpaint_progress");
@@ -555,8 +619,9 @@ async function main() {
   const beatsC = beatsLogC ? Number(/ over (\d+) beats/.exec(beatsLogC.message)[1]) : null;
   if (beatsC !== nBeats) throw new Error(`job C charted ${beatsC} beats over A's ${nBeats}`);
 
-  // the returned chart keeps everything outside the regions exactly
-  const trackName = { expert: "ExpertSingle", hard: "HardSingle", medium: "MediumSingle", easy: "EasySingle" }[args.difficulty];
+  // the returned chart keeps everything outside the regions exactly: every
+  // line of the part's track (notes, phrases, solo markers alike)
+  const trackName = TRACK_NAMES[part][args.difficulty];
   const noteLinesOf = (text) => {
     const body = parseChartSections(text)[trackName] || [];
     const lines = [];
@@ -566,6 +631,15 @@ async function main() {
     }
     return lines.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
   };
+  const allLinesOf = (text) => {
+    const body = parseChartSections(text)[trackName] || [];
+    const lines = [];
+    for (const line of body) {
+      const m = line.match(/^(\d+)\s*=\s*(\S+)\s*(.*?)\s*$/);
+      if (m) lines.push([Number(m[1]), m[2], m[3]]);
+    }
+    return lines.sort((a, b) => a[0] - b[0] || String(a[1]).localeCompare(String(b[1])) || String(a[2]).localeCompare(String(b[2])));
+  };
   const chartTextC = await fs.readFile(resultC.chartPath, "utf8");
   const inRegion = (tick) => regionTicks.some((r) => tick >= r.startTick && tick < r.endTick);
   const outsideA = noteLinesOf(chartTextA).filter(([tick]) => !inRegion(tick));
@@ -574,6 +648,13 @@ async function main() {
     let at = 0;
     while (at < outsideA.length && JSON.stringify(outsideA[at]) === JSON.stringify(outsideC[at])) at += 1;
     throw new Error(`job C changed note lines outside the picked regions at ${at}: ${JSON.stringify(outsideA[at])} vs ${JSON.stringify(outsideC[at])}`);
+  }
+  const outsideAllA = allLinesOf(chartTextA).filter(([tick]) => !inRegion(tick));
+  const outsideAllC = allLinesOf(chartTextC).filter(([tick]) => !inRegion(tick));
+  if (JSON.stringify(outsideAllA) !== JSON.stringify(outsideAllC)) {
+    let at = 0;
+    while (at < outsideAllA.length && JSON.stringify(outsideAllA[at]) === JSON.stringify(outsideAllC[at])) at += 1;
+    throw new Error(`job C changed lines outside the picked regions at ${at}: ${JSON.stringify(outsideAllA[at])} vs ${JSON.stringify(outsideAllC[at])}`);
   }
   const insideA = (r) => noteLinesOf(chartTextA).filter(([tick]) => tick >= r.startTick && tick < r.endTick);
   const changedRegionsC = inpaintC.regions.filter((region, i) =>
@@ -599,11 +680,11 @@ async function main() {
       spec: `${requests[i].unit}:${requests[i].from}-${requests[i].to}`,
       beats: `[${from}, ${to})`,
       at: `${clock(from)}-${clock(to)}`,
-      notesA: noteCount(splitA.notes, from, to),
-      notesB: noteCount(splitB.notes, from, to),
+      notesA: noteCount(part, beatsA, from, to),
+      notesB: noteCount(part, beatsB, from, to),
       beatsChanged: (() => {
         let n = 0;
-        for (let b = from; b < to; b += 1) if (key(splitB.notes[b]) !== key(splitA.notes[b])) n += 1;
+        for (let b = from; b < to; b += 1) if (key(beatsB[b]) !== key(beatsA[b])) n += 1;
         return n;
       })(),
     };

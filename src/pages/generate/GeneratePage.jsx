@@ -47,7 +47,7 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
   // Bass is edited by the guitar editor, over its own take: its session
   // stands in for the guitar's under the same tabs.
   const rollEditing = active && editor === "roll" && isEditTab(project.workTab);
-  const rollEd = useRollPartEditor("bass", parts.bass, parts.editDifficulty, rollEditing);
+  const rollEd = useRollPartEditor("bass", parts.bass, project, parts.editDifficulty, rollEditing);
   // A part's take plays on the song itself, with no lead-in, as on the stage.
   const editProject = editor === "roll"
     ? { ...project, ...rollEd, audioLeadInSeconds: 0, track: rollEd.editor.previewTrack }
@@ -57,6 +57,11 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
   const vocalEd = useVocalEditor(project, parts, highwayRef, vocalEditing);
   const drumEditing = active && editor === "drums" && isEditTab(project.workTab);
   const drumEd = useDrumEditor(project, parts, highwayRef, drumEditing);
+  // The stage's Inpaint wiring (compare, progress, playhead) reads the open
+  // editor's workspace: guitar's and bass's useEditWorkspace, drums' its own
+  // editor, which exposes the same comparing / compareCharts / onProgress /
+  // setPlaying / toggleCompare.
+  const regenWs = parts.part === "drums" ? drumEd : ws;
 
   // The rail wears the song's color, as the Library's panel does. The color
   // settles once typing pauses, so each keystroke doesn't draw a cover.
@@ -143,7 +148,7 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
       <div className="main" style={{ padding: 0 }}>
         <div className={"gen-screen" + (editing ? " is-editing" : "")} data-tab={project.workTab} style={{ "--art-accent": tint }}>
           <ProjectBar project={project} parts={parts} />
-          <PreviewStage project={project} parts={parts} ws={ws} highwayRef={highwayRef} onOpenSongFolders={onOpenSongFolders} />
+          <PreviewStage project={project} parts={parts} ws={regenWs} highwayRef={highwayRef} onOpenSongFolders={onOpenSongFolders} />
           {editing && editor === "vocals" ? (
             <>
               <VocalEditTimeline project={project} ed={vocalEd} highwayRef={highwayRef} active={vocalEditing} />

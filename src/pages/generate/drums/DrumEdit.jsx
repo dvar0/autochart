@@ -1,19 +1,20 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { DRUM_COLORS, KICK_COLOR } from "../../../data/notePalette.js";
 import { I } from "../../../icons.jsx";
 import { msg, t, tn } from "../../../i18n/index.js";
 import { barNumberLabel } from "../edit/editRegions.js";
 import EditOverview from "../edit/EditOverview.jsx";
+import { RegenTab } from "../edit/EditInspector.jsx";
+import EditHelp from "../edit/EditHelp.jsx";
 import { loopMarkIndexAt } from "../edit/rollFrame.js";
+import { MIN_COMPARE_CHARTS } from "../useGenerateProject.js";
 import WorkTabs from "../WorkTabs.jsx";
 import DrumRoll from "./DrumRoll.jsx";
-import { EditToolbar, RailSegments, useHighwayClock } from "../edit/editFrame.jsx";
+import { EditToolbar, HelpButton, RailSegments, useHighwayClock } from "../edit/editFrame.jsx";
 
-// The drums Edit tab: the guitar editor's layout (toolbar and roll under the
-// stage, tools in the rail) with a row for each pad and the kick, and tools
-// for what drums have: cymbals, the 2x kick, ghost notes and accents, star
-// power, fills, rolls, swells and solos.
-// Drums have no Inpaint, so its tab is off.
+// The drums editor's tabs: Edit (change single hits) and, when the drums
+// model can redo bars, Inpaint (pick bars, make new takes of them) — the same
+// rail the guitar editor's Inpaint uses.
 
 // The roll's hits in the song map's shape: each hit a note on its pad, the
 // kick as the "open" bar, in the drum colors.
@@ -23,7 +24,7 @@ function overviewDoc(ed) {
     notes: ed.hits.map((hit) => (hit.lane === "kick"
       ? { tick: hit.tick, lanes: [], open: true }
       : { tick: hit.tick, lanes: [hit.lane], open: false })),
-    redos: [],
+    redos: ed.doc.redos || [],
     tempoMap: ed.doc.tempoMap,
     durationSec: ed.take?.meta?.durationSec || 0,
   };
@@ -47,7 +48,9 @@ export function DrumEditTimeline({ project, ed, highwayRef, active, phrasesFrom 
           on: ed.loopOn,
           onClick: ed.toggleLoop,
           disabled: !ed.canLoop,
-          title: ed.loopMarks.length ? t("Loop the marked bars (L)") : ed.selectedHits.length ? t("Loop the bars you picked (L)") : t("Loop the section the playhead is in (L)"),
+          title: ed.tab === "regen"
+            ? (ed.canLoop ? t("Loop the area the playhead is in (L)") : t("Select something to loop"))
+            : ed.loopMarks.length ? t("Loop the marked bars (L)") : ed.selectedHits.length ? t("Loop the bars you picked (L)") : t("Loop the section the playhead is in (L)"),
           label: t("Loop"),
         }}
         time={clock.time}
@@ -57,22 +60,22 @@ export function DrumEditTimeline({ project, ed, highwayRef, active, phrasesFrom 
             doc={doc}
             bars={ed.bars}
             sections={ed.sections}
-            regions={[]}
-            pending={null}
+            regions={ed.tab === "regen" ? ed.regions : []}
+            pending={ed.pending}
             loops={ed.loops}
             activeLoop={loopMarkIndexAt(ed.loops, playheadTick)}
             view={ed.view}
             playheadTick={playheadTick}
             endTick={ed.songEndTick}
             onScrub={ed.scrub}
-            onSection={(section) => ed.focusTick(section.startTick)}
+            onSection={ed.pickSection}
             laneColors={mapColors}
             openColor={KICK_COLOR}
           />
         ) : (
           <div className="song-map drum-map-empty" aria-hidden="true" />
         )}
-        grid={{ value: ed.snap, onChange: ed.setSnap, resolution: ed.doc?.resolution || 192, title: t("New and moved hits snap to this grid") }}
+        grid={{ value: ed.snap, onChange: ed.setSnap, resolution: ed.doc?.resolution || 192, title: t("New and moved hits snap to this grid"), disabled: ed.tab === "regen" }}
         zoom={{
           out: () => ed.rollApiRef.current?.zoom(0.8),
           in: () => ed.rollApiRef.current?.zoom(1.25),
@@ -80,9 +83,25 @@ export function DrumEditTimeline({ project, ed, highwayRef, active, phrasesFrom 
           outTitle: t("Zoom out (−)"),
           inTitle: t("Zoom in (+)"),
         }}
-        help={{ open: ed.helpOpen, toggle: () => ed.setHelpOpen((v) => !v), content: <DrumHelp /> }}
         history={{ undo: ed.undo, redo: ed.redo, canUndo: ed.canUndo, canRedo: ed.canRedo }}
-      />
+      >
+        {ed.canInpaint && (
+          <button
+            className={"deck-compare-btn" + (ed.comparing ? " active" : "")}
+            onClick={ed.toggleCompare}
+            disabled={!ed.comparing && ed.compareMarks.length < MIN_COMPARE_CHARTS}
+            title={
+              ed.comparing
+                ? t("Back to single preview")
+                : ed.compareMarks.length < MIN_COMPARE_CHARTS
+                  ? t("Check at least two takes to compare")
+                  : undefined
+            }
+          >
+            {ed.comparing ? <><I.close /> {t("Comparing")}</> : t("Compare ({count})", { count: ed.compareMarks.length })}
+          </button>
+        )}
+      </EditToolbar>
 
       <div className="edit-roll drum-edit-roll">
         <DrumRoll project={project} ed={ed} highwayRef={highwayRef} active={active} phrasesFrom={phrasesFrom} />
@@ -94,7 +113,7 @@ export function DrumEditTimeline({ project, ed, highwayRef, active, phrasesFrom 
 function DrumHelp() {
   const Kbd = ({ children }) => <kbd className="edit-kbd">{children}</kbd>;
   return (
-    <div className="edit-menu edit-help vedit-help">
+    <div className="edit-menu edit-help">
       <div className="insp-eyebrow">{t("MOUSE")}</div>
       <dl className="insp-keys">
         <dt>{t("Click a section")}</dt><dd>{t("Jump to it")}</dd>
@@ -136,8 +155,9 @@ function DrumHelp() {
         <dt><Kbd>Q</Kbd></dt><dd>{t("Snap to the grid")}</dd>
         <dt><Kbd>←</Kbd> <Kbd>→</Kbd></dt><dd>{t("Move the selection one grid step")}</dd>
         <dt><Kbd>↑</Kbd> <Kbd>↓</Kbd></dt><dd>{t("Move the selection across the lanes")}</dd>
-        <dt><Kbd>Ctrl</Kbd> <Kbd>A</Kbd> <Kbd>C</Kbd> <Kbd>X</Kbd> <Kbd>V</Kbd></dt><dd>{t("Select all, copy, cut, paste at the playhead")}</dd>
+        <dt><Kbd>Ctrl</Kbd> <Kbd>A</Kbd> <Kbd>C</Kbd> <Kbd>X</Kbd> <Kbd>V</Kbd></dt><dd>{t("Select all, copy, cut, paste")}</dd>
         <dt><Kbd>Ctrl</Kbd> <Kbd>D</Kbd></dt><dd>{t("Duplicate the selection after itself")}</dd>
+        <dt>{t("Pasting")}</dt><dd>{t("The copy follows the pointer: click the roll to put it down, Enter puts it at the ghost, Esc or right-click lets go")}</dd>
         <dt><Kbd>{t("Del")}</Kbd></dt><dd>{t("Delete hits")}</dd>
         <dt><Kbd>Ctrl</Kbd> <Kbd>Z</Kbd></dt><dd>{t("Undo")}</dd>
         <dt><Kbd>Esc</Kbd></dt><dd>{t("Clear the selection")}</dd>
@@ -193,12 +213,71 @@ const DYNAMIC_TIPS = {
   accent: msg("Make the pad hits accents, played hard"),
 };
 
-// The rail's one card: its head names what it acts on, the picked hits or,
+// The rail: on Inpaint, the guitar editor's Inpaint rail (bar picks, Tries,
+// live progress, the Inpainted history and Compare) with no style knobs — the
+// drums model reads none; on Edit, the drum tools card.
+export function DrumEditRail({ project, ed }) {
+  const { statusMsg, busyAction } = project;
+  const [toast, setToast] = useState("");
+  useEffect(() => {
+    setToast(statusMsg || "");
+    if (!statusMsg) return undefined;
+    const timer = setTimeout(() => setToast(""), 4000);
+    return () => clearTimeout(timer);
+  }, [statusMsg]);
+  return (
+    <aside className="console-rail edit-inspector drum-edit-rail">
+      <WorkTabs project={project} part="drums" />
+      {ed.tab === "regen" ? (
+        <RegenTab
+          doc={ed.doc}
+          bars={ed.bars}
+          regions={ed.regions}
+          sections={ed.sections}
+          pending={ed.pending}
+          blockedReason={ed.inpaintBlockedReason}
+          modelsLoading={Boolean(project.modelsLoading)}
+          fillModels={ed.inpaintModels}
+          fillModelId={ed.inpaintGeneratorId}
+          onFillModel={ed.setInpaintGeneratorId}
+          styleKnobs={[]}
+          knobs={{}}
+          tries={ed.tries}
+          onTries={ed.setTries}
+          onAllAuto={() => {}}
+          onKnob={() => {}}
+          onRedo={ed.redoSelection}
+          onRemoveArea={ed.removeArea}
+          onClearAreas={() => ed.setRegions([])}
+          onCancelRedo={ed.cancelRedo}
+          onFocusRedo={ed.focusRedo}
+          onFocusRegion={(region) => ed.focusTick(region.startTick)}
+          onPickRedo={ed.pickRedoTake}
+          confirm={ed.confirm}
+          onConfirm={ed.confirmOverwrite}
+          onCancelConfirm={ed.cancelOverwrite}
+          compareMarks={ed.compareMarks}
+          onMark={ed.toggleCompareMark}
+          help={(
+            <HelpButton open={ed.helpOpen} onToggle={() => ed.setHelpOpen((v) => !v)}>
+              <EditHelp tab="regen" canInpaint={ed.canInpaint} />
+            </HelpButton>
+          )}
+        />
+      ) : (
+        <DrumEditCard ed={ed} />
+      )}
+      {toast && busyAction !== "generating" && <div className="rail-toast">{toast}</div>}
+    </aside>
+  );
+}
+
+// The Edit tab's one card: its head names what it acts on, the picked hits or,
 // with nothing picked, the hits a click adds. Pads and Kick show and set the
 // picked hits' kind (none lit when they differ, off when no picked hit is on
 // that row), or with nothing picked what a click adds. The tools under them
 // need a selection.
-export function DrumEditRail({ project, ed }) {
+function DrumEditCard({ ed }) {
   const count = ed.selectedHits.length;
   const span = count
     ? barNumberLabel(ed.bars, {
@@ -212,14 +291,15 @@ export function DrumEditRail({ project, ed }) {
   const kick = ed.kindState("kick");
 
   return (
-    <aside className="console-rail edit-inspector drum-edit-rail">
-      <WorkTabs project={project} part="drums" />
-      <section className="insp-card">
+    <section className="insp-card">
         <div className={"insp-target" + (count ? "" : " empty is-new")}>
           <div className="insp-target-row">
             <span>{count ? tn(count, "{count} hit", "{count} hits") : t("New hits")}</span>
             <span className="insp-target-meta">{count ? span : ""}</span>
           </div>
+          <HelpButton open={ed.helpOpen} onToggle={() => ed.setHelpOpen((v) => !v)}>
+            <DrumHelp />
+          </HelpButton>
         </div>
         <RailSegments
           label={t("Pads")}
@@ -260,6 +340,38 @@ export function DrumEditRail({ project, ed }) {
               </button>
             );
           })}
+          <div className="insp-clip-row">
+            <button
+              onClick={() => ed.copy()}
+              disabled={!ed.editable || !count}
+              title={t("Copy selection (Ctrl+C)")}
+            >
+              <I.copy /> {t("Copy")}
+            </button>
+            <button
+              className={ed.pasting ? "is-placing" : ed.clipCount ? "is-ready" : ""}
+              onClick={() => ed.paste()}
+              disabled={!ed.editable || !ed.clipCount}
+              aria-pressed={ed.pasting}
+              title={ed.pasting ? t("Put the copy down at the ghost (Enter)") : t("Pick up the copy to place on the roll (Ctrl+V)")}
+            >
+              <I.paste /> {t("Paste")}
+            </button>
+            <button
+              onClick={() => ed.duplicate()}
+              disabled={!ed.editable || !count}
+              title={t("Duplicate after selection (Ctrl+D)")}
+            >
+              <I.duplicate /> {t("Duplicate")}
+            </button>
+          </div>
+          {(ed.pasting || ed.clipNotice || ed.clipCount > 0) && (
+            <p className={"insp-clip-hint" + (ed.pasting ? " is-placing" : "")} role="status">
+              {ed.pasting
+                ? t("Click the roll to place · Enter at the ghost · Esc cancels")
+                : ed.clipNotice || tn(ed.clipCount, "{count} hit copied", "{count} hits copied")}
+            </p>
+          )}
           <button
             className="insp-note-delete"
             data-tone="danger"
@@ -282,6 +394,5 @@ export function DrumEditRail({ project, ed }) {
           onPick={(id) => ed.tool(id)}
         />
       </section>
-    </aside>
   );
 }

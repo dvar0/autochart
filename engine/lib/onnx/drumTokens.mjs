@@ -19,6 +19,8 @@
 
 import { writeChartText } from "../../../shared/chartWriter.js";
 import { BOS_TOKEN, BEAT_TOKEN, EOS_TOKEN, POS_BASE, TICKS_PER_BEAT } from "./chartEventStream.mjs";
+import { parseChartSections, chartResolution } from "../chartTiming.mjs";
+import { joinStream } from "./beatLanes.mjs";
 
 export const DRUM_INSTRUMENT = "drums";
 export const DRUM_DIFF_BASE = 4;
@@ -49,6 +51,17 @@ const DEFAULT_FILL_TICKS = 4 * TICKS_PER_BEAT; // a FACT written without its len
 export const DRUM_TOKEN_FORMATS = { drum_combo_v0: DRUM_VOCAB_SIZE, drum_combo_v3: DRUM_VOCAB_SIZE_V3, drum_combo_v7: DRUM_VOCAB_SIZE_V7 };
 export const DRUM_DIFFICULTIES = ["expert", "hard", "medium", "easy"];
 const SECTION_NAMES = { expert: "ExpertDrums", hard: "HardDrums", medium: "MediumDrums", easy: "EasyDrums" };
+
+// Python's round(): halves go to the even neighbor (as chartTokens.mjs).
+function pyRound(x) {
+  const floor = Math.floor(x);
+  const diff = x - floor;
+  if (diff > 0.5) return floor + 1;
+  if (diff < 0.5) return floor;
+  return floor % 2 === 0 ? floor : floor + 1;
+}
+
+const CHART_LINE = /^\s*(\d+)\s*=\s*(\S+)\s*(.*?)\s*$/;
 
 // The engine's vocab constants; a model manifest that disagrees is refused.
 export const DRUM_VOCAB_KEYS = { DIFF_BASE: DRUM_DIFF_BASE, POS_BASE, DRUM_BASE, N_COMBOS: DRUM_COMBOS, DRUM_VOCAB_SIZE, TICKS_PER_BEAT };
@@ -471,4 +484,206 @@ export function drumBoardNotes(beat) {
     const flags = (y === 2 ? 1 : 0) | (b === 2 ? 2 : 0) | (g === 2 ? 4 : 0) | (k === 2 ? 8 : 0);
     return [pos, pads, 0, flags];
   });
+}
+
+// ---- reading a drum chart back as tokens, and splicing inpaint results ----
+
+// One drum difficulty of a .chart as a beat-diffusion stream: per-beat note
+// tokens (POS DRUM [DYN] [LANE] per instant) plus, for v7, each beat's fill
+// lane, merged into the stream after the beat's notes. `prefix` is the model
+// prefix without BOS (difficulty, flags, fill rate). Hits quantize onto the
+// 48-ticks-per-beat grid (pyRound, nudged past an occupied tick, beats past
+// nBeats dropped). Cymbal flags (N 66..68) and accents/ghosts (N 34..37 /
+// 40..43) attach to the pad hit at the same tick and are dropped when that
+// pad isn't hit there, as drumEdit.js reads them; N 5 (5-lane orange) folds
+// into green. Rolls (S 65) and swells (S 66) flag their instants' LANE token;
+// for v3, fills (S 64) flag theirs too, while for v7 each fill's activation
+// (tick + length) becomes its beat's FL_ACT lane.
+export function readDrumBeatDiffusionStream(chartText, difficulty, { nBeats, prefix = [], tokenFormat = "drum_combo_v7" } = {}) {
+  const sections = parseChartSections(chartText);
+  const resolution = chartResolution(sections.Song);
+  const track = sections[SECTION_NAMES[difficulty] || SECTION_NAMES.expert] || [];
+  const n = Math.max(1, Math.trunc(Number(nBeats) || 0));
+  const noteValues = [];
+  const spans = { fill: [], roll: [], swell: [] };
+  for (const line of track) {
+    const m = line.match(CHART_LINE);
+    if (!m) continue;
+    const tick = Number(m[1]);
+    const type = m[2];
+    const rest = m[3];
+    if (type === "N") {
+      const value = Number(rest.split(/\s+/)[0]);
+      if (Number.isFinite(value)) noteValues.push([tick, value]);
+    } else if (type === "S") {
+      const parts = rest.split(/\s+/);
+      const code = Number(parts[0]);
+      const length = Number(parts[1]) || 0;
+      if (code === 64) spans.fill.push([tick, length]);
+      else if (code === 65) spans.roll.push([tick, length]);
+      else if (code === 66) spans.swell.push([tick, length]);
+    }
+  }
+  // pad hits per chart tick: [kick, red, yellow, blue, green]
+  const byTick = new Map();
+  const entryOf = (tick) => {
+    let entry = byTick.get(tick);
+    if (!entry) {
+      entry = { hit: [0, 0, 0, 0, 0], dyn: [0, 0, 0, 0] };
+      byTick.set(tick, entry);
+    }
+    return entry;
+  };
+  for (const [tick, value] of noteValues) {
+    if (value === 0) entryOf(tick).hit[0] = Math.max(entryOf(tick).hit[0], 1);
+    else if (value === 32) entryOf(tick).hit[0] = 2;
+    else if (value >= 1 && value <= 5) entryOf(tick).hit[Math.min(value, 4)] = 1; // 5-lane orange folds into green
+  }
+  // cymbal flags and dynamics attach to the pad hit at that tick
+  for (const [tick, value] of noteValues) {
+    const entry = byTick.get(tick);
+    if (!entry) continue;
+    if (value >= 66 && value <= 68) {
+      const lane = value - 64; // hit[2] yellow, hit[3] blue, hit[4] green
+      if (entry.hit[lane]) entry.hit[lane] = 2;
+    } else if (value >= 34 && value <= 37) {
+      const lane = value - 34;
+      if (entry.hit[lane + 1]) entry.dyn[lane] = 2; // accent
+    } else if (value >= 40 && value <= 43) {
+      const lane = value - 40;
+      if (entry.hit[lane + 1]) entry.dyn[lane] = 1; // ghost
+    }
+  }
+  const res = Math.max(1, resolution);
+  const occupied = new Set();
+  const notes = Array.from({ length: n }, () => []);
+  const inSpan = (kind, tick) => spans[kind].some(([s, len]) => tick >= s && tick <= s + len);
+  for (const tick of [...byTick.keys()].sort((a, b) => a - b)) {
+    let gridTick = pyRound((tick * TICKS_PER_BEAT) / res);
+    // simultaneous-but-distinct source ticks never merge after quantization
+    while (occupied.has(gridTick)) gridTick += 1;
+    occupied.add(gridTick);
+    const beat = Math.floor(gridTick / TICKS_PER_BEAT);
+    if (beat >= n) continue;
+    const { hit, dyn } = byTick.get(tick);
+    const tokens = notes[beat];
+    tokens.push(POS_BASE + (gridTick % TICKS_PER_BEAT), DRUM_BASE + comboId(hit));
+    if (drumHasMarks(tokenFormat)) {
+      const dynTok = dynToken(dyn);
+      if (dynTok != null) tokens.push(dynTok);
+      // v7 never writes a fill lane token in the notes (only 297 roll and 298
+      // swell are allowed); v3 flags fill instants too
+      const rollSwell = inSpan("swell", tick) ? 2 : inSpan("roll", tick) ? 1 : 0;
+      const fill = tokenFormat === "drum_combo_v3" && inSpan("fill", tick) ? 1 : 0;
+      const code = LANE_CODES.findIndex(([r, f]) => r === rollSwell && f === fill);
+      if (code >= 0) tokens.push(LANE_BASE + code);
+    }
+  }
+  // v7: each fill's activation instant (tick + length) lands on its beat as
+  // the beat's FL_ACT lane; every other beat holds FL_NONE
+  const lanes = Array.from({ length: n }, () => [FL_NONE]);
+  if (tokenFormat === "drum_combo_v7") {
+    for (const [tick, len] of spans.fill) {
+      const actGrid = pyRound(((tick + len) * TICKS_PER_BEAT) / res);
+      const actBeat = Math.floor(actGrid / TICKS_PER_BEAT);
+      const halfBeats = Math.max(0, Math.min(N_FILL_LENGTHS - 1, pyRound((len * 2) / res)));
+      if (actBeat >= 0 && actBeat < n) lanes[actBeat] = [FL_ACT, POS_BASE + (actGrid % TICKS_PER_BEAT), FILL_BASE + halfBeats];
+    }
+  }
+  const beats = tokenFormat === "drum_combo_v7" ? notes.map((beat, i) => mergeFillLane(beat, lanes[i])) : notes;
+  return { tokens: joinStream(prefix, beats), notes, lanes: tokenFormat === "drum_combo_v7" ? lanes : null };
+}
+
+// A hole's [startBeat, endBeat) as .chart lines: the instants inside it as
+// note lines [tick, note number, 0] (hits, accents N 34..37 and ghosts
+// N 40..43 alike), and for v3/v7 its roll and swell spans as phrase lines
+// [tick, code, length] (65 roll, 66 swell) starting inside the hole, with the
+// end clamped to endTick - 1 so the phrase stays inside it.
+export function drumRegionLines(beats, startBeat, endBeat, resolution, tokenFormat = "drum_combo_v7") {
+  let instants;
+  if (tokenFormat === "drum_combo_v7") {
+    instants = drumInstantsV7(beats);
+  } else if (tokenFormat === "drum_combo_v3") {
+    instants = beats.flatMap((beat, b) => drumBeatInstantsV3(beat).map(([pos, hit, dyn, lane]) => [b, pos, hit, dyn, lane]));
+  } else {
+    instants = beats.flatMap((beat, b) => drumBeatHits(beat).map(([pos, hit]) => [b, pos, hit, null, null]));
+  }
+  const res = Math.max(1, resolution);
+  const scale = res / TICKS_PER_BEAT;
+  const startTick = startBeat * res;
+  const endTick = endBeat * res;
+  const noteLines = [];
+  for (const [beat, pos, hit, dyn] of instants) {
+    if (beat < startBeat || beat >= endBeat) continue;
+    const tick = Math.round((beat * TICKS_PER_BEAT + pos) * scale);
+    for (const n of hitNoteNumbers(hit)) noteLines.push([tick, n, 0]);
+    if (dyn) {
+      for (let i = 0; i < 4; i += 1) {
+        if (dyn[i]) noteLines.push([tick, (dyn[i] === 2 ? 34 : 40) + i, 0]);
+      }
+    }
+  }
+  const phraseLines = [];
+  if (tokenFormat === "drum_combo_v3" || tokenFormat === "drum_combo_v7") {
+    for (const [a, b, kind] of drumLaneSpansV3(instants)) {
+      if (kind !== "roll" && kind !== "swell") continue;
+      const ta = Math.round(a * scale);
+      if (ta < startTick || ta >= endTick) continue;
+      const tb = Math.min(Math.round(b * scale), endTick - 1);
+      phraseLines.push([ta, kind === "roll" ? 65 : 66, Math.max(tb - ta, 1)]);
+    }
+  }
+  noteLines.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
+  phraseLines.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  return { noteLines, phraseLines };
+}
+
+// Replaces one drum difficulty's notes and roll/swell phrases inside each span
+// [startTick, endTick) with that span's noteLines and phraseLines. Star power
+// (S 2), fills (S 64), solo markers and everything outside the spans stay.
+// Within a tick: E solo, then notes, then phrases, then E soloend.
+export function spliceDrumTrackNotes(chartText, difficulty, spans) {
+  const lines = String(chartText).split(/\r?\n/);
+  const header = `[${SECTION_NAMES[difficulty] || SECTION_NAMES.expert}]`;
+  const at = lines.findIndex((line) => line.trim() === header);
+  if (at < 0) throw new Error(`The chart has no ${header} track.`);
+  const open = at + 1;
+  if (lines[open]?.trim() !== "{") throw new Error(`The chart's ${header} track is malformed.`);
+  let close = open + 1;
+  while (close < lines.length && lines[close].trim() !== "}") close += 1;
+  const body = lines.slice(open + 1, close);
+  const indent = (body.find((line) => line.trim()) || "  ").match(/^\s*/)[0];
+  const inSpan = (tick) => spans.some((span) => tick >= span.startTick && tick < span.endTick);
+  const rank = (type, rest) => {
+    if (type === "E") {
+      if (/^"?solo"?$/i.test(rest)) return 0;
+      if (/^"?soloend"?$/i.test(rest)) return 3;
+      return 4;
+    }
+    if (type === "N") return 1;
+    if (type === "S") return 2;
+    return 4;
+  };
+  const rows = [];
+  for (const line of body) {
+    const m = line.match(CHART_LINE);
+    if (!m) continue;
+    const tick = Number(m[1]);
+    const type = m[2];
+    const rest = m[3];
+    if (inSpan(tick)) {
+      if (type === "N") continue;
+      if (type === "S") {
+        const code = Number(rest.split(/\s+/)[0]);
+        if (code === 65 || code === 66) continue; // rolls and swells are rewritten
+      }
+    }
+    rows.push({ tick, rank: rank(type, rest), text: line });
+  }
+  for (const span of spans) {
+    for (const [tick, n, sustain] of span.noteLines || []) rows.push({ tick, rank: 1, text: `${indent}${tick} = N ${n} ${sustain}` });
+    for (const [tick, code, length] of span.phraseLines || []) rows.push({ tick, rank: 2, text: `${indent}${tick} = S ${code} ${length}` });
+  }
+  rows.sort((a, b) => a.tick - b.tick || a.rank - b.rank);
+  return [...lines.slice(0, open + 1), ...rows.map((row) => row.text), ...lines.slice(close)].join("\n");
 }

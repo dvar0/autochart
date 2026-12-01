@@ -4,9 +4,12 @@ import { DRUM_COLORS, KICK_COLOR } from "../../../data/notePalette.js";
 import { DIFF } from "../../../data/difficultyMetadata.js";
 import { t } from "../../../i18n/index.js";
 import { stemStyleFor, useStemStyles } from "../../../highway/stemStyle.js";
-import { alpha, drawRoundRect, drawStemWave } from "../../../highway/stemDraw.js";
-import { GHOST_ALPHA, GHOST_NOTE, ACCENT_NOTE } from "../../../highway/drumPick.js";
+import { alpha, drawRoundRect, drawStemWave, mixWithWhite } from "../../../highway/stemDraw.js";
+import { GHOST_ALPHA, GHOST_NOTE, ACCENT_NOTE, PASTE_ALPHA } from "../../../highway/drumPick.js";
 import { snapTicks } from "../edit/chartEditor.js";
+import {
+  barIndexAt, moveRegion, nearestBarLine, paintRegions, regionsCover, regionsOverlap, resizeRegion, resizedSpan, shiftSpan, snapSpanToBars,
+} from "../edit/editRegions.js";
 import {
   BAR_ROW_H, BOX_SELECT_MIN_DRAG, EDGE_GRAB, SCROLLBAR_H, SECTION_ROW_H, isLoopMarkDrag, laneHeightFor, loopMarkDragFor, loopMarkDragMove,
   loopMarkEdgeAt, loopMarkIndexAt, loopMarkPreview, markNumberColor, paintBackdrop, paintBarNumbers, paintBoxSelect, paintGrid, paintLoopBracket, paintPickBlock, paintPickGrips, sameSpan,
@@ -454,12 +457,91 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom 
     const endTick = (scrollLeft + viewW) / ppt;
     const sel = e.selectedSet;
     const drag = dragRef.current;
+    const regen = e.tab === "regen";
+    const regions = regen ? e.regions : [];
+    const pendingJob = e.pending;
+    const inPending = (tick) => pendingJob?.regions.some((r) => tick >= r.startTick && tick < r.endTick);
 
     paintBackdrop(ctx, c, viewW, L, L.rowH);
 
     drawStemWave(ctx, stemRef.current, stemStyleRef.current, activeDoc.tempoMap, toX, startTick, endTick, L.rulerH, 5 * L.rowH, dark);
 
     paintGrid(ctx, c, toX, startTick, endTick, ppt, activeDoc.resolution, snapTicks(activeDoc.resolution, e.snap), e.bars, L.rulerH, L.editorH);
+
+    // Inpaint's picked areas and the run in flight: a band over the rows, a
+    // block in the bar row (below), grips on its ends. While an area is being
+    // moved or stretched it turns a lighter lilac, and a dashed outline stays
+    // where a moved one started.
+    const drawRegionBand = (region, fill, edge) => {
+      const x = toX(region.startTick);
+      const w = (region.endTick - region.startTick) * ppt;
+      if (x > viewW || x + w < 0) return;
+      ctx.fillStyle = fill;
+      ctx.fillRect(x, L.rulerH, w, L.spY - L.rulerH);
+      ctx.fillStyle = edge;
+      ctx.fillRect(x, L.rulerH, 2, L.spY - L.rulerH);
+      ctx.fillRect(x + w - 2, L.rulerH, 2, L.spY - L.rulerH);
+    };
+    const preview = regen ? regionDragPreview(drag, e.bars, regions) : null;
+    const shownRegions = preview?.regions || regions;
+    const lifted = mixWithWhite(c.purpleBri, 0.4);
+    const isLifted = (region) => Boolean(preview?.active && regionsOverlap(preview.active, region));
+    if (regen) {
+      // Regenerated areas get a subtle tint over the rows and an orange edge
+      // along the top (faint while the original shows). Tries switch from the
+      // rail.
+      for (const redo of activeDoc.redos || []) {
+        const x = toX(redo.region.startTick);
+        const w = (redo.region.endTick - redo.region.startTick) * ppt;
+        if (x > viewW || x + w < 0) continue;
+        ctx.fillStyle = alpha(orange, dark ? 0.05 : 0.04);
+        ctx.fillRect(x, L.rulerH, w, L.spY - L.rulerH);
+        ctx.fillStyle = alpha(orange, redo.active < 0 ? 0.35 : 0.95);
+        ctx.fillRect(x, L.rulerH, w, 4);
+      }
+      for (const region of shownRegions) {
+        if (isLifted(region)) drawRegionBand(region, alpha(lifted, dark ? 0.34 : 0.3), lifted);
+        else drawRegionBand(region, alpha(c.purpleBri, dark ? 0.24 : 0.14), alpha(c.purpleBri, 0.9));
+      }
+      if (preview?.origin) {
+        const x = toX(preview.origin.startTick);
+        const w = (preview.origin.endTick - preview.origin.startTick) * ppt;
+        ctx.strokeStyle = alpha(c.purpleBri, 0.85);
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([6, 4]);
+        ctx.strokeRect(Math.round(x) + 1.5, L.rulerH + 1.5, Math.round(w) - 3, L.spY - L.rulerH - 3);
+        ctx.setLineDash([]);
+      }
+      if (pendingJob) {
+        const now = performance.now();
+        for (const region of pendingJob.regions) {
+          drawRegionBand(region, alpha(orange, dark ? 0.1 : 0.08), alpha(orange, 0.9));
+          const x = toX(region.startTick);
+          const w = (region.endTick - region.startTick) * ppt;
+          const sweep = x + ((now / 900) % 1) * w;
+          const grad = ctx.createLinearGradient(sweep - 60, 0, sweep + 60, 0);
+          grad.addColorStop(0, alpha(orange, 0));
+          grad.addColorStop(0.5, alpha(orange, dark ? 0.22 : 0.16));
+          grad.addColorStop(1, alpha(orange, 0));
+          ctx.fillStyle = grad;
+          ctx.fillRect(Math.max(x, sweep - 60), L.rulerH, Math.min(120, x + w - Math.max(x, sweep - 60)), L.spY - L.rulerH);
+        }
+      }
+      // What an unpick drag (or a click, on hover) would take out.
+      const drawPaintHint = (span, erase) => {
+        const x = toX(span.startTick);
+        const w = (span.endTick - span.startTick) * ppt;
+        if (x > viewW || x + w < 0) return;
+        if (!erase) return;
+        ctx.fillStyle = alpha("#e5484d", dark ? 0.2 : 0.14);
+        ctx.fillRect(x, L.rulerH, w, L.spY - L.rulerH);
+      };
+      if (drag?.kind === "paint" && drag.erase && drag.moved) {
+        drawPaintHint(snapSpanToBars(e.bars, drag.anchorTick, drag.curTick), true);
+      } else if (!drag && hoverRef.current?.paint) {
+        drawPaintHint(hoverRef.current.paint, hoverRef.current.paint.erase);
+      }
+    }
 
     // Strips: star power, drum fills, rolls, swells, solos. A block also washes the rows
     // above it, so what it covers reads at a glance.
@@ -603,6 +685,7 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom 
     // Kicks first: their bars run behind the pads.
     const first = lowerBound(e.hits, startTick - activeDoc.resolution * 2);
     const runBar = Math.max(3, Math.round(L.rowH * 0.16));
+    const placing = e.pasteGhost;
     for (const kicks of [true, false]) {
       // Between the kicks and the pads: the bar joining a pad's roll, two hits
       // closer than a 16th note.
@@ -625,7 +708,9 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom 
         if ((hit.lane === "kick") !== kicks) continue;
         if (erasing?.hitIds.has(hit.id)) continue;
         if (movedIds?.has(hit.id)) continue;
-        drawHit(hit, 1, sel.has(hit.id), hit.id === hoverHitRef.current && !drag);
+        // Bars being regenerated show their old hits dimmed under the new ones.
+        const dim = pendingJob && inPending(hit.tick) ? 0.25 : 1;
+        drawHit(hit, dim, sel.has(hit.id), hit.id === hoverHitRef.current && !drag && !placing);
       }
     }
     // Hits being moved can leave the visible window either way.
@@ -637,9 +722,29 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom 
       }
     }
 
+    // The run in flight: the tries' hits streaming in, live.
+    for (const hit of pendingJob?.hits || []) drawHit(hit, 1, false);
+
+    // A paste being placed: the copied hits, faint, from where the pointer
+    // (or the playhead) puts the first one.
+    if (placing) {
+      const from = placing.pos.current;
+      const sorted = [...placing.items].sort((a, b) => (a.lane === "kick" ? 0 : 1) - (b.lane === "kick" ? 0 : 1));
+      for (const hit of sorted) drawHit({ ...hit, id: undefined, tick: from + hit.tick }, PASTE_ALPHA, false);
+      const anchorX = toX(from);
+      ctx.strokeStyle = alpha(c.purpleBri, 0.8);
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(anchorX, L.rulerH);
+      ctx.lineTo(anchorX, L.spY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
     // Ghost: what a click here would add.
     const hover = hoverRef.current;
-    if (!drag && hover?.ghost) {
+    if (!drag && !placing && hover?.ghost) {
       const { tick, lane, cymbal, double } = hover.ghost;
       drawHit({ tick, lane, cymbal, double }, GHOST_ALPHA, false);
     }
@@ -649,18 +754,27 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom 
 
     // Ruler: section row on top, bar numbers below.
     paintRulerBase(ctx, c, viewW);
-    paintSections(ctx, c, e.sections, toX, viewW, null);
+    paintSections(ctx, c, e.sections, toX, viewW, regen ? shownRegions : null);
     const markDrag = isLoopMarkDrag(drag) ? drag : null;
     const shownMarks = markDrag ? (loopMarkPreview(markDrag, e.bars, e.loopMarks) || e.loopMarks) : e.loopMarks;
-    for (const mark of shownMarks) paintPickBlock(ctx, mark, toX, alpha(c.purpleBri, 0.9));
-    paintBarNumbers(ctx, c, e.bars, toX, viewW, startBarNumbers(ctx, e.bars, activeDoc.resolution, ppt), shownMarks.length ? markNumberColor(c, shownMarks) : undefined);
+    if (regen) {
+      // The picked areas as blocks in the bar row, with grips on their ends:
+      // drag a block to move it, a grip to stretch it.
+      for (const region of shownRegions) paintPickBlock(ctx, region, toX, isLifted(region) ? lifted : alpha(c.purpleBri, 0.9));
+      for (const region of shownRegions) paintPickGrips(ctx, region, toX, viewW, c.purpleBri);
+    } else {
+      for (const mark of shownMarks) paintPickBlock(ctx, mark, toX, alpha(c.purpleBri, 0.9));
+    }
+    paintBarNumbers(ctx, c, e.bars, toX, viewW, startBarNumbers(ctx, e.bars, activeDoc.resolution, ppt), regen
+      ? (barTick) => (shownRegions.some((r) => barTick >= r.startTick && barTick < r.endTick) ? "#fff" : c.textDim)
+      : shownMarks.length ? markNumberColor(c, shownMarks) : undefined);
 
     // The loop's bracket along the bottom of the bar row, under the mark's
     // block, as on Inpaint; hidden while the mark is dragged.
     for (const loop of e.loops) {
       if (!(markDrag && e.loopMarks.some((mark) => sameSpan(loop, mark)))) paintLoopBracket(ctx, loop, toX, viewW, orange);
     }
-    for (const mark of shownMarks) paintPickGrips(ctx, mark, toX, viewW, c.purpleBri);
+    if (!regen) for (const mark of shownMarks) paintPickGrips(ctx, mark, toX, viewW, c.purpleBri);
 
     // Playhead.
     const time = highwayRef.current?.getTime?.() ?? 0;
@@ -672,7 +786,7 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom 
   // Redraw on any state that affects the picture.
   useEffect(() => {
     scheduleDraw();
-  }, [stems.stemGraph, stemStyle, doc, ed.hits, ed.ranges, ed.selected, ed.snap, ed.loops, ed.loopMarks, ed.bars, ed.sections, pxPerBeat, layout, theme, stripNotesKey, scheduleDraw]);
+  }, [stems.stemGraph, stemStyle, doc, ed.hits, ed.ranges, ed.selected, ed.snap, ed.loops, ed.loopMarks, ed.bars, ed.sections, ed.pasteGhost, ed.tab, ed.regions, ed.pending, pxPerBeat, layout, theme, stripNotesKey, scheduleDraw]);
 
   // The playhead follows the stage every frame. The roll follows it while it
   // plays; paused, it goes to it when the time moves out of sight (song map,
@@ -691,7 +805,7 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom 
       // follow keeps its own last time.
       const moved = time !== followedTimeRef.current;
       followedTimeRef.current = time;
-      if (time === drawnTimeRef.current && !moved) return;
+      if (time === drawnTimeRef.current && !moved && !edRef.current.pending) return;
       const container = containerRef.current;
       const playing = h?.isPlaying?.();
       if (container && (playing || moved) && !dragRef.current) {
@@ -812,6 +926,29 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom 
     if (canvasRef.current) canvasRef.current.style.cursor = cursor;
   };
 
+  // Inpaint's picked areas (regen tab): a grip on a span's end, or the span's
+  // body in the bar row.
+  const selectionEdgeAt = (x) => {
+    const e = edRef.current;
+    if (e.tab !== "regen") return null;
+    const ppt = pxPerBeatRef.current / (e.doc?.resolution || 192);
+    const list = e.regions;
+    for (let index = 0; index < list.length; index += 1) {
+      for (const edge of ["start", "end"]) {
+        const edgeTick = edge === "start" ? list[index].startTick : list[index].endTick;
+        if (Math.abs(x - (edgeTick * ppt - scrollLeftRef.current)) <= SELECTION_GRAB) return { index, edge };
+      }
+    }
+    return null;
+  };
+  const selectionBodyAt = (x) => {
+    const e = edRef.current;
+    if (e.tab !== "regen") return null;
+    const tick = xToTick(x);
+    const index = e.regions.findIndex((r) => tick >= r.startTick && tick < r.endTick);
+    return index < 0 ? null : index;
+  };
+
   // Hover feedback: a ghost where a click would add a hit (only when nothing
   // is picked, since that click puts the pick down instead) and a cursor that
   // says what a drag would do.
@@ -819,13 +956,41 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom 
     const e = edRef.current;
     if (!canvasRef.current || !e.doc) return;
     const region = regionAtY(layoutRef.current, y);
+    // Placing a paste: the copy follows the pointer along the rows, on the
+    // grid; nothing else lights up.
+    if (e.pasteGhost && e.editable && region.type !== "sections" && region.type !== "bars") {
+      setCursor("copy");
+      const at = e.snapTick(xToTick(x));
+      if (hoverRef.current || hoverHitRef.current != null) {
+        hoverRef.current = null;
+        hoverHitRef.current = null;
+        scheduleDraw();
+      }
+      if (e.pasteGhost.pos.current !== at) {
+        e.pasteGhost.pos.current = at;
+        scheduleDraw();
+      }
+      return;
+    }
     let next = null;
     let hovered = null;
     let cursor = "default";
+    const regen = e.tab === "regen";
     if (region.type === "sections") cursor = "pointer";
     else if (region.type === "bars") {
-      // The loop mark's grips and body.
-      cursor = loopMarkEdgeAt(e.loopMarks, x, tickToX) ? "ew-resize" : loopMarkIndexAt(e.loopMarks, xToTick(x)) >= 0 ? "grab" : "pointer";
+      if (regen) {
+        cursor = selectionEdgeAt(x) ? "ew-resize" : selectionBodyAt(x) != null ? "grab" : "pointer";
+      } else {
+        // The loop mark's grips and body.
+        cursor = loopMarkEdgeAt(e.loopMarks, x, tickToX) ? "ew-resize" : loopMarkIndexAt(e.loopMarks, xToTick(x)) >= 0 ? "grab" : "pointer";
+      }
+    } else if (regen) {
+      // Below the ruler on Inpaint, a drag picks bars: over picked bars (or
+      // with the right button) it unpicks them.
+      cursor = selectionEdgeAt(x) ? "ew-resize" : "crosshair";
+      const tick = xToTick(x);
+      const bar = snapSpanToBars(e.bars, tick, tick + 1);
+      next = { paint: { ...bar, erase: regionsCover(e.regions, bar) } };
     }
     else if (!e.editable) cursor = "default";
     else if (region.type === "note") {
@@ -850,7 +1015,9 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom 
     const prev = hoverRef.current;
     const same = prev?.ghost && next?.ghost
       ? prev.ghost.tick === next.ghost.tick && prev.ghost.lane === next.ghost.lane && prev.ghost.cymbal === next.ghost.cymbal && prev.ghost.double === next.ghost.double
-      : !prev && !next;
+      : prev?.paint && next?.paint
+        ? prev.paint.startTick === next.paint.startTick && prev.paint.endTick === next.paint.endTick && prev.paint.erase === next.paint.erase
+        : !prev && !next;
     if (!same) {
       hoverRef.current = next;
       scheduleDraw();
@@ -879,9 +1046,11 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom 
   // the ghost on.
   useEffect(() => {
     hoverRef.current = null;
+    hoverHitRef.current = null;
     if (pointerRef.current && !dragRef.current) updateHover(pointerRef.current.x, pointerRef.current.y, pointerRef.current.alt);
+    else if (!ed.pasteGhost) setCursor("default");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ed.hits, ed.selected, ed.editable, ed.snap]);
+  }, [ed.hits, ed.selected, ed.editable, ed.snap, ed.pasteGhost, ed.tab, ed.regions]);
 
   const onPointerLeave = () => {
     pointerRef.current = null;
@@ -902,21 +1071,74 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom 
     const tick = xToTick(x);
     const erasing = e.button === 2;
 
+    // Placing a paste: a click puts it down here, a right-click lets go.
+    // The ruler and section row keep working (to go somewhere first).
+    if (ed.pasteGhost && ed.editable && (erasing || (region.type !== "sections" && region.type !== "bars"))) {
+      dragRef.current = { kind: "noop" };
+      if (erasing) ed.cancelPaste();
+      else ed.commitPaste(ed.snapTick(tick));
+      return;
+    }
+
     if (region.type === "sections") {
       if (!erasing) {
         const section = ed.sections.find((s) => tick >= s.startTick && tick < s.endTick);
-        if (section) ed.focusTick(section.startTick);
+        if (section) ed.pickSection(section);
         else ed.seekTick(tick);
       }
       dragRef.current = { kind: "noop" };
       return;
     }
     if (region.type === "bars") {
+      if (ed.tab === "regen") {
+        // Inpaint's bar row: right-drag unpicks, a grip stretches an area,
+        // its block moves it, anywhere else a drag picks bars (a click seeks).
+        if (erasing) {
+          dragRef.current = { kind: "paint", erase: true, anchorTick: tick, curTick: tick, startX: x, moved: false };
+          scheduleDraw();
+          return;
+        }
+        const edge = selectionEdgeAt(x);
+        if (edge) {
+          dragRef.current = { kind: "selectionResize", ...edge, curTick: edge.edge === "start" ? ed.regions[edge.index].startTick : ed.regions[edge.index].endTick };
+          scheduleDraw();
+          return;
+        }
+        const index = selectionBodyAt(x);
+        if (index != null) {
+          dragRef.current = { kind: "selectionMove", index, startTick: tick, curTick: tick, startX: x, moved: false };
+          setCursor("grabbing");
+          return;
+        }
+        dragRef.current = { kind: "paint", erase: false, anchorTick: tick, curTick: tick, startX: x, moved: false };
+        return;
+      }
       // A drag along the ruler marks bars to loop (right-drag removes them);
       // a plain click still seeks. On a span, grips stretch it and its body
       // moves it.
       dragRef.current = loopMarkDragFor(ed.loopMarks, tick, tickToX, x, erasing);
       if (dragRef.current.kind === "loopMove") setCursor("grabbing");
+      scheduleDraw();
+      return;
+    }
+    // On Inpaint, below the ruler the roll only picks bars: a drag paints them
+    // in (or out, when it starts on picked bars or with the right button),
+    // grips stretch a picked area, a click toggles one bar. Hit and strip
+    // tools stay off.
+    if (ed.tab === "regen") {
+      if (erasing) {
+        dragRef.current = { kind: "paint", erase: true, anchorTick: tick, curTick: tick, startX: x, moved: false, clickToggles: true };
+        scheduleDraw();
+        return;
+      }
+      const edge = selectionEdgeAt(x);
+      if (edge) {
+        dragRef.current = { kind: "selectionResize", ...edge, curTick: edge.edge === "start" ? ed.regions[edge.index].startTick : ed.regions[edge.index].endTick };
+        scheduleDraw();
+        return;
+      }
+      const erase = regionsCover(ed.regions, snapSpanToBars(ed.bars, tick, tick + 1));
+      dragRef.current = { kind: "paint", erase, anchorTick: tick, curTick: tick, startX: x, moved: false, clickToggles: true };
       scheduleDraw();
       return;
     }
@@ -1007,6 +1229,17 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom 
       scheduleDraw();
       return;
     }
+    if (drag.kind === "selectionResize") {
+      drag.curTick = nearestBarLine(ed.bars, tick);
+      scheduleDraw();
+      return;
+    }
+    if (drag.kind === "selectionMove" || drag.kind === "paint") {
+      drag.curTick = tick;
+      drag.moved = drag.moved || Math.abs(x - drag.startX) >= REGION_MIN_DRAG;
+      scheduleDraw();
+      return;
+    }
     if (drag.kind === "emptyPress") {
       if (Math.hypot(x - drag.startX, y - drag.startY) < BOX_SELECT_MIN_DRAG) return;
       drag.kind = "boxSelect";
@@ -1067,6 +1300,14 @@ export default function DrumRoll({ project, ed, highwayRef, active, phrasesFrom 
         // A plain click: move the playhead.
         ed.seekTick(drag.anchorTick);
       }
+    } else if (drag.kind === "selectionResize") {
+      ed.setRegions(resizeRegion(ed.bars, ed.regions, drag.index, drag.edge, drag.curTick));
+    } else if (drag.kind === "selectionMove") {
+      if (drag.moved) ed.setRegions(moveRegion(ed.bars, ed.regions, drag.index, barIndexAt(ed.bars, drag.curTick) - barIndexAt(ed.bars, drag.startTick)));
+      else ed.seekTick(drag.startTick);
+    } else if (drag.kind === "paint") {
+      if (drag.moved || drag.clickToggles) ed.setRegions(paintRegions(ed.bars, ed.regions, drag.anchorTick, drag.curTick, drag.erase));
+      else ed.seekTick(drag.anchorTick);
     } else if (drag.kind === "seek") {
       ed.seekTick(drag.tick);
     } else if (drag.kind === "move") {
@@ -1160,6 +1401,36 @@ function lowerBound(hits, tick) {
     else hi = mid;
   }
   return lo;
+}
+
+// Grip reach on a picked area's ends, and the least a drag moves before it
+// counts as a drag (a click with a shaky hand stays a click).
+const SELECTION_GRAB = 6;
+const REGION_MIN_DRAG = 4;
+
+// The picked areas as an Inpaint drag in progress would leave them, or null
+// when no drag is changing them. `active` is the area being moved or
+// stretched, `origin` where a moved one started.
+function regionDragPreview(drag, bars, regions) {
+  if (drag?.kind === "selectionResize") {
+    return {
+      regions: resizeRegion(bars, regions, drag.index, drag.edge, drag.curTick),
+      active: resizedSpan(bars, regions[drag.index], drag.edge, drag.curTick),
+      origin: null,
+    };
+  }
+  if (drag?.kind === "selectionMove" && drag.moved) {
+    const delta = barIndexAt(bars, drag.curTick) - barIndexAt(bars, drag.startTick);
+    return {
+      regions: moveRegion(bars, regions, drag.index, delta),
+      active: shiftSpan(bars, regions[drag.index], delta),
+      origin: regions[drag.index],
+    };
+  }
+  if (drag?.kind === "paint" && drag.moved) {
+    return { regions: paintRegions(bars, regions, drag.anchorTick, drag.curTick, drag.erase), active: null, origin: null };
+  }
+  return null;
 }
 
 // A move as the data layer will apply it: the group's shift in ticks (not

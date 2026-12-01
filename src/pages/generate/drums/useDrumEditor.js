@@ -1,26 +1,55 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   addHit,
+  applyDrumRedo,
+  drumEditHistoryFromDoc,
+  drumTrackFromDoc,
   hitAt,
   hitCount,
+  hitsFromDrumLines,
   moveHits,
   pasteHits,
+  phrasesFromDrumLines,
+  pickDrumRedoTake,
   quantize,
   readDrumDoc,
   removeHits,
+  restoreDrumEditHistory,
   setCymbal,
   setDouble,
   setDynamic,
   toggleRange,
+  withDrumTouched,
   writeDrumDoc,
 } from "../../../lib/chart/drumEdit.js";
 import { pickPartTake } from "../partTakes.js";
+import { fmtTime, MAX_COMPARE_CHARTS, MIN_COMPARE_CHARTS } from "../useGenerateProject.js";
+import { tn } from "../../../i18n/index.js";
 import { duplicateOffset, snapTicks } from "../edit/chartEditor.js";
+import { TRIES_OPTIONS } from "../edit/useEditWorkspace.js";
 import useStagePlacing from "../useStagePlacing.js";
-import { barEndTick, barIndexAt, buildBarGrid, loopSpanAt, sectionEventsFor, sectionsFromDoc } from "../edit/editRegions.js";
+import { editFlush, editOp } from "../../../services/usageCounts.js";
+import { registerPendingSave } from "../../../services/pendingSaves.js";
+import { difficultyName, partTakeCounts } from "../../../../shared/usageFields.js";
+import { barEndTick, barIndexAt, buildBarGrid, historyPieces, loopSpanAt, normalizeRegions, redoLabel, regionsCover, sectionEventsFor, sectionsFromDoc, subtractSpan, tryName } from "../edit/editRegions.js";
+import { handEditedRegions } from "../edit/editorReducer.js";
+import { generatorPart } from "../../../data/modelFamilies.js";
+import { canInpaint, requiresPathBackedAudio } from "../../../services/generation.js";
+import { t } from "../../../i18n/index.js";
 import { versionLeadInMs } from "../../../../shared/projectFile.js";
 import { loopMarkIndexAt } from "../edit/rollFrame.js";
-import { fitGrid, editShortcut, pushHistory, travelHistory } from "../edit/editFrame.jsx";
+import { fitGrid, editShortcut, pushHistory, travelHistory, usePastePlacement } from "../edit/editFrame.jsx";
+
+const TRIES_KEY = "autochart.regenerate.tries";
+
+function readTries() {
+  try {
+    const n = Number(localStorage.getItem(TRIES_KEY));
+    return TRIES_OPTIONS.includes(n) ? n : 1;
+  } catch {
+    return 1;
+  }
+}
 
 // The drum rows, top to bottom: the highway's pads left to right turned on
 // their side (red on top, green at the bottom), then the kick. A pad's lane is
@@ -47,16 +76,20 @@ export const RANGE_KINDS = Object.freeze({ starPower: "starPower", fills: "fills
 // What a hit can be besides normal: a ghost note or an accent. Pads only.
 export const DYNAMICS = Object.freeze(["normal", "ghost", "accent"]);
 
-// The drums Edit tab: the take's hits, edited a step at a time with undo.
-// Every change is written back into the take's chart and saved at once (the
-// first one makes an "Edit N" copy, as guitar edits do), so the stage always
-// shows what's here.
+// The drums editor: the take's hits edited a step at a time with undo, and
+// (when the drums model can redo bars) the Inpaint tab regenerating picked
+// bars. Every change is written back into the take's chart and saved at once
+// (the first one makes an "Edit N" copy, as guitar edits do), so the stage
+// always shows what's here.
 export default function useDrumEditor(project, parts, highwayRef, active) {
   const drums = parts.drums;
   const { take, difficulty } = pickPartTake(drums, parts.editDifficulty);
-  // Drums have no Inpaint; the tab is only "regen" for the frame before the
-  // part switch moves it to Edit.
-  const editable = project.workTab !== "regen";
+  // "regen" (Inpaint: pick bars, make new takes of them) or "edit" (change
+  // single hits). Manual edit tools answer only on "edit"; Inpaint commits
+  // apply on both.
+  const tab = project.workTab === "regen" ? "regen" : "edit";
+  const editable = tab === "edit";
+  const drumsCanInpaint = Boolean(project.partInpaints?.("drums"));
   const sessionKey = take ? `${take.id}:${difficulty}` : "";
 
   const [session, setSession] = useState({ key: "", text: "", doc: null, past: [], future: [] });
@@ -73,12 +106,36 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
   const takeRef = useRef(take);
   takeRef.current = take;
 
+  // The Inpaint tab's picked bars, its tries, the run in flight, the overwrite
+  // confirm and the compare marks.
+  const [regions, setRegions] = useState([]);
+  const [tries, setTriesState] = useState(readTries);
+  const setTries = useCallback((n) => {
+    setTriesState(n);
+    try {
+      localStorage.setItem(TRIES_KEY, String(n));
+    } catch {
+      // Remembering is a convenience.
+    }
+  }, []);
+  const [pending, setPending] = useState(null);
+  const [confirm, setConfirm] = useState(null);
+  const [compareMarks, setCompareMarks] = useState([]);
+  const [compareOn, setCompareOn] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const jobRef = useRef(null);
+
   // A take picked in the deck (or another difficulty or song) starts a new
   // session; our own edited copy taking over from its source keeps ours.
   useEffect(() => {
     if (!take) return;
     const current = sessionRef.current;
     if (current.key === sessionKey) return;
+    const nextKey = editUsageKey(take);
+    if (editUsageKeyRef.current !== nextKey) {
+      endEditUsage();
+      editUsageKeyRef.current = nextKey;
+    }
     const text = take.chart?.text || "";
     let doc = null;
     try {
@@ -86,14 +143,30 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     } catch {
       doc = null;
     }
+    // An edited take keeps its Inpaint history on itself: put it back.
+    if (doc && take.editHistory) {
+      try {
+        doc = restoreDrumEditHistory(doc, take.editHistory);
+      } catch {
+        // A history the doc can't hold is dropped, not fatal.
+      }
+    }
     const fresh = { key: sessionKey, text, doc, past: [], future: [] };
     sessionRef.current = fresh;
     setSession(fresh);
     setSelected([]);
     setLoopOn(false);
     setLoopMarksState([]);
+    setRegions([]);
+    setPending(null);
+    setConfirm(null);
+    setCompareMarks([]);
+    setCompareOn(false);
+    jobRef.current?.cancel();
+    jobRef.current = null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionKey]);
+  useEffect(() => () => jobRef.current?.cancel(), []);
 
   const current = session.key === sessionKey ? session : null;
   const doc = current?.doc || null;
@@ -132,13 +205,105 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     return sectionsFromDoc({ events: sectionEventsFor(own, parts.songSections?.list, current?.text, versionLeadInMs(take)) }, songEndTick, bars);
   }, [doc, parts.songSections, current?.text, take, songEndTick, bars]);
 
+  // ── Inpaint (regen tab) ─────────────────────────────────────────────
+  // The drums Inpaint model(s): every generator that charts drums and can
+  // redo bars (capabilities.inpaint). The pick starts on a ready one.
+  const generators = project.generators || [];
+  const modelsLoading = Boolean(project.modelsLoading);
+  const inpaintModels = useMemo(
+    () => generators
+      .filter((generator) => generator.capabilities?.inpaint && generatorPart(generator) === "drums")
+      .map((generator) => ({
+        generatorId: generator.id,
+        label: generator.label,
+        ready: Boolean(generator.setup?.ready),
+        message: generator.setup?.ready ? "" : t("Download {model} in Settings first", { model: generator.label }),
+      })),
+    [generators], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const [inpaintPick, setInpaintPick] = useState("");
+  const inpaintGeneratorId = (inpaintPick && inpaintModels.some((model) => model.generatorId === inpaintPick))
+    ? inpaintPick
+    : inpaintModels.find((model) => model.ready)?.generatorId || inpaintModels[0]?.generatorId || "";
+  const setInpaintGeneratorId = useCallback((generatorId) => setInpaintPick(generatorId), []);
+  const inpaintGenerator = useMemo(
+    () => generators.find((generator) => generator.id === inpaintGeneratorId && generator.capabilities?.inpaint) || null,
+    [generators, inpaintGeneratorId], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const inpaintBlockedReason = modelsLoading
+    ? t("Checking models…")
+    : !canInpaint()
+      ? t("Inpaint isn't available in this preview.")
+      : !inpaintGenerator || (inpaintGenerator.setup && !inpaintGenerator.setup.ready)
+        ? inpaintModels.find((model) => model.generatorId === inpaintGeneratorId)?.message
+          || t("Download {model} in Settings first", { model: inpaintGenerator?.label || "Fretformer 3" })
+        : !(requiresPathBackedAudio() ? project.importedSong?.audioSource : project.importedSong?.audioFile)
+          ? t("Save the song first")
+          : "";
+
+  // Compare, as on Generate: check up to four versions of regenerated areas
+  // ("redoId:index", index -1 = Original); each checked one is the whole take
+  // with that one area swapped in, as a playable drum track for the stage.
+  const redos = doc?.redos || [];
+  const liveMarks = useMemo(() => compareMarks.filter((mark) => {
+    const [redoId, index] = mark.split(":");
+    const redo = redos.find((r) => r.id === redoId);
+    return redo && Number(index) < redo.takes.length;
+  }), [compareMarks, redos]);
+  const comparing = compareOn && liveMarks.length >= MIN_COMPARE_CHARTS;
+  const compareRevRef = useRef(0);
+  const compareCharts = useMemo(() => {
+    if (!comparing || !doc || !current) return [];
+    const rev = ++compareRevRef.current;
+    return liveMarks.map((mark) => {
+      const [redoId, rawIndex] = mark.split(":");
+      const index = Number(rawIndex);
+      const redo = redos.find((r) => r.id === redoId);
+      const swapped = pickDrumRedoTake(doc, redoId, index);
+      const track = drumTrackFromDoc(current.text, difficulty, swapped);
+      return {
+        id: mark,
+        updatedAt: rev,
+        name: `${redo.label} · ${tryName(doc, redo, index)}`,
+        track,
+      };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [comparing, liveMarks, redos, doc, current?.text, difficulty]);
+  const toggleCompareMark = useCallback((redo, index) => {
+    const mark = `${redo.id}:${index}`;
+    const next = liveMarks.includes(mark)
+      ? liveMarks.filter((m) => m !== mark)
+      : liveMarks.length >= MAX_COMPARE_CHARTS ? liveMarks : [...liveMarks, mark];
+    setCompareMarks(next);
+    setCompareOn(next.length >= MIN_COMPARE_CHARTS);
+  }, [liveMarks]);
+  const toggleCompare = useCallback(() => setCompareOn(!comparing), [comparing]);
+  useEffect(() => {
+    if (compareOn && liveMarks.length < MIN_COMPARE_CHARTS) setCompareOn(false);
+  }, [compareOn, liveMarks.length]);
+
   // ── editing ─────────────────────────────────────────────────────────
   const saveChart = drums.saveChart;
-  // One step: run `op` on the doc; a change goes in the history and is saved.
-  const apply = useCallback((op) => {
+  // The edit-saved session: keyed on the take's root (its source, so the
+  // "Edit N" copy taking over keeps it) and the difficulty. Undo and redo
+  // aren't ops; every other applied step is one.
+  const editUsageKeyRef = useRef("");
+  const editUsageKey = (take) => {
+    if (!take) return "";
+    const root = take.meta?.editedFromId || take.parentId || take.id;
+    return `edit:drums:${root}:${difficulty}`;
+  };
+  const endEditUsage = useCallback(() => editFlush(editUsageKeyRef.current), []);
+  // One step: run `op` on the doc; a change goes in the history and is saved
+  // (with the Inpaint history, so the take keeps its tries). `force` commits
+  // on the Inpaint tab too, where the edit tools are shut — a regenerate or a
+  // try switch writes even while `editable` is false, and isn't counted as a
+  // hand edit.
+  const apply = useCallback((op, force = false) => {
     const state = sessionRef.current;
     const source = takeRef.current;
-    if (!state.doc || !source || !editable) return false;
+    if (!state.doc || !source || (!editable && !force)) return false;
     // The edited copy hasn't taken over yet (a second change in the same
     // moment): wait, rather than make another copy.
     if (state.key !== `${source.id}:${difficulty}`) return false;
@@ -150,16 +315,26 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
       return false;
     }
     if (!next || next === state.doc) return false;
+    // Hand edits mark their ticks, so a regenerate asks before writing over them.
+    if (!force) next = withDrumTouched(state.doc, next);
     const text = writeDrumDoc(state.text, difficulty, next);
-    const id = saveChart(source, text, difficulty);
+    const id = saveChart(source, text, difficulty, { editHistory: drumEditHistoryFromDoc(next) });
     const updated = pushHistory(state, next, `${id || source.id}:${difficulty}`);
     sessionRef.current = updated;
     setSession(updated);
+    if (!force) {
+      editUsageKeyRef.current = editUsageKey(source);
+      editOp(editUsageKeyRef.current, {
+        part: "drums",
+        difficulty: difficultyName(difficulty),
+        ...partTakeCounts(source, drums.takes),
+      });
+    }
     // Hits that are gone leave the selection.
     const alive = new Set(next.hits.map((hit) => hit.id));
     setSelected((ids) => (ids.every((hitId) => alive.has(hitId)) ? ids : ids.filter((hitId) => alive.has(hitId))));
     return true;
-  }, [difficulty, editable, saveChart]);
+  }, [difficulty, editable, saveChart, drums.takes]);
 
   const travel = useCallback((back) => {
     const state = sessionRef.current;
@@ -167,7 +342,7 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     const from = back ? state.past : state.future;
     if (!from.length || !source || state.key !== `${source.id}:${difficulty}`) return;
     const target = from[from.length - 1];
-    const id = saveChart(source, writeDrumDoc(state.text, difficulty, target), difficulty);
+    const id = saveChart(source, writeDrumDoc(state.text, difficulty, target), difficulty, { editHistory: drumEditHistoryFromDoc(target) });
     const updated = travelHistory(state, back, `${id || source.id}:${difficulty}`);
     sessionRef.current = updated;
     setSession(updated);
@@ -218,43 +393,6 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
   const remove = useCallback((ids) => apply((d) => removeHits(d, ids)), [apply]);
   const move = useCallback((ids, deltaTick, deltaLane) => apply((d) => moveHits(d, ids, deltaTick, deltaLane)), [apply]);
 
-  // Copy and paste: the copied hits keep their spacing and land from the
-  // playhead, on the grid, as the new selection.
-  const clipRef = useRef([]);
-  const copy = useCallback(() => {
-    if (!selectedHits.length) return false;
-    const first = selectedHits[0].tick;
-    clipRef.current = selectedHits.map((hit) => ({ ...hit, tick: hit.tick - first }));
-    return true;
-  }, [selectedHits]);
-  const paste = useCallback(() => {
-    if (!clipRef.current.length || !doc) return false;
-    const at = snapTick(doc.tempoMap.secondsToTick(highwayRef.current?.getTime?.() ?? 0));
-    let ids = [];
-    const done = apply((d) => {
-      const result = pasteHits(d, clipRef.current.map((hit) => ({ ...hit, tick: hit.tick + at })));
-      ids = result.ids;
-      return result.doc;
-    });
-    if (done) setSelected(ids);
-    return done;
-  }, [doc, snapTick, highwayRef, apply]);
-  // Duplicate: a copy of the picked hits right after them (their span plus a
-  // grid step, on the grid), picked in their place. One undo step.
-  const duplicate = useCallback(() => {
-    if (!selectedHits.length || !doc) return false;
-    const ticks = selectedHits.map((hit) => hit.tick);
-    const first = Math.min(...ticks);
-    const offset = duplicateOffset(Math.max(...ticks) - first, snapTicks(resolution, snap), resolution);
-    let ids = [];
-    const done = apply((d) => {
-      const result = pasteHits(d, selectedHits.map((hit) => ({ ...hit, tick: hit.tick + offset })));
-      ids = result.ids;
-      return result.doc;
-    });
-    if (done) setSelected(ids);
-    return done;
-  }, [selectedHits, doc, resolution, snap, apply]);
   // The arrows: left and right a grid step, up and down a pad row (a kick
   // stays the kick).
   const nudge = useCallback((dir) => {
@@ -414,12 +552,238 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     focusTick(target);
   }, [doc, sections, tickAtTime, highwayRef, resolution, focusTick]);
 
-  // The loops: each marked span played exactly, else the picked hits' bars (a
-  // bar of run-in and run-out), else the section or the four bars the
-  // playhead was in when Loop was pressed. The one that plays is the span
-  // the playhead is in.
+  // ── regenerate (Inpaint) ────────────────────────────────────────────
+  // One press of Inpaint on the picked bars: stream the tries' hits into
+  // `pending`, then commit them as redo records (undoable, saved with the
+  // take's editHistory), keep the bars picked, loop the first one and seek a
+  // bar before it.
+  const runRedo = useCallback((targetRegions) => {
+    const state = sessionRef.current;
+    const source = takeRef.current;
+    if (!state.doc || !source || pending || !targetRegions.length) return;
+    if (!project.startPartInpaint) return;
+    const total = targetRegions.reduce((sum, r) => sum + barIndexAt(bars, r.endTick - 1) - barIndexAt(bars, r.startTick) + 1, 0) * tries;
+    setPending({ regions: targetRegions, hits: [], done: 0, total, try: 0, tries, download: null, separating: false });
+    const job = project.startPartInpaint({
+      generatorId: inpaintGeneratorId,
+      chartText: writeDrumDoc(state.text, difficulty, state.doc),
+      difficulty,
+      source,
+      regions: targetRegions,
+      knobs: {},
+      tries,
+      seed: Date.now() % 2147483647,
+      blockedReason: inpaintBlockedReason,
+      onProgress: (progress) => setPending((currentPending) => {
+        if (!currentPending) return currentPending;
+        if (progress.download || progress.separating) {
+          return { ...currentPending, download: progress.download || null, separating: Boolean(progress.separating) };
+        }
+        return {
+          ...currentPending,
+          done: progress.done,
+          total: progress.total ?? currentPending.total,
+          try: progress.try ?? currentPending.try,
+          hits: hitsFromDrumLines((progress.regions || []).flatMap((region) => region.noteLines || [])),
+          download: null,
+          separating: false,
+        };
+      }),
+    });
+    if (!job) {
+      setPending(null);
+      return;
+    }
+    jobRef.current = job;
+    job.promise
+      .then(({ regions: resultRegions }) => {
+        // Touching sections were inpainted in one pass; each section's part
+        // joins that section's own history.
+        const areas = (resultRegions || []).map((region) => {
+          const span = { startTick: region.startTick, endTick: region.endTick };
+          return {
+            region: span,
+            label: redoLabel(bars, [span], sections),
+            tries: (region.tries || []).map((item) => ({
+              hits: hitsFromDrumLines(item.noteLines),
+              ...phrasesFromDrumLines(item.phraseLines || []),
+            })),
+            seams: (region.tries || []).map((item) => item.seam),
+            pick: region.chosen,
+          };
+        });
+        const pieces = areas.flatMap((area) => historyPieces(area.region, sections).map(({ span, entry, section }) => ({
+          ...area,
+          region: span,
+          entry,
+          label: section ? section.name : redoLabel(bars, [entry], sections),
+        })));
+        apply((d) => applyDrumRedo(d, pieces), true);
+        // The bars stay selected, so Inpaint again tries another take.
+        setRegions(targetRegions);
+        setLoopOn(true);
+        seekTick(bars[Math.max(0, barIndexAt(bars, targetRegions[0].startTick) - 1)]);
+        rollApiRef.current?.scrollToTick(targetRegions[0].startTick, "start");
+      })
+      .catch((err) => {
+        if (err?.name !== "AbortError") console.error(err);
+      })
+      .finally(() => {
+        if (jobRef.current === job) jobRef.current = null;
+        setPending(null);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pending, bars, sections, tries, inpaintGeneratorId, inpaintBlockedReason, project, difficulty, apply, seekTick]);
+
+  // Anything that would write over hits changed by hand asks first.
+  const guardHandEdits = useCallback((targetRegions, kind, run) => {
+    const edited = handEditedRegions(sessionRef.current.doc, targetRegions);
+    if (!edited.length) {
+      run();
+      return;
+    }
+    setConfirm({ kind, regions: edited, run });
+  }, []);
+
+  // Regenerating the picked bars again adds tries to their records, so the
+  // original and earlier tries stay reachable.
+  const redoSelection = useCallback(() => {
+    if (!regions.length || pending || inpaintBlockedReason) return;
+    guardHandEdits(regions, "regen", () => runRedo(regions));
+  }, [regions, pending, inpaintBlockedReason, guardHandEdits, runRedo]);
+
+  const pickRedoTake = useCallback((redo, index) => {
+    guardHandEdits([redo.region], "take", () => apply((d) => pickDrumRedoTake(d, redo.id, index), true));
+  }, [guardHandEdits, apply]);
+
+  const confirmOverwrite = useCallback(() => {
+    const run = confirm?.run;
+    setConfirm(null);
+    run?.();
+  }, [confirm]);
+  const cancelOverwrite = useCallback(() => setConfirm(null), []);
+  const cancelRedo = useCallback(() => jobRef.current?.cancel(), []);
+  const removeArea = useCallback((region) => setRegions((now) => subtractSpan(now, region)), []);
+  const focusRedo = useCallback((redo) => {
+    setRegions([redo.region]);
+    focusTick(redo.region.startTick);
+  }, [focusTick]);
+
+  // Clicking a section on the roll or the song map: on Inpaint it toggles that
+  // section's bars in the pick (and shows it); on Edit it just jumps there.
+  const pickSection = useCallback((section) => {
+    const span = { startTick: section.startTick, endTick: section.endTick };
+    if (tab === "regen") {
+      setRegions((now) => (regionsCover(now, span) ? subtractSpan(now, span) : normalizeRegions([...now, span])));
+    }
+    focusTick(span.startTick);
+  }, [tab, focusTick]);
+
+  // The stage reports its progress here while the regen compare plays.
+  const onProgress = useCallback(() => {}, []);
+
+  // Copy and paste: the copied hits keep their spacing and land from the
+  // playhead, on the grid, as the new selection. `clipCount` says the Paste
+  // button has something to paste; `clipNotice` is the short line under the
+  // rail's Copy/Paste/Duplicate row ("Copied 3 hits", …).
+  const clipRef = useRef([]);
+  const [clipCount, setClipCount] = useState(0);
+  const [clipNotice, setClipNotice] = useState("");
+  const clipNoticeTimer = useRef(null);
+  const showClipNotice = useCallback((text) => {
+    setClipNotice(text);
+    if (clipNoticeTimer.current) clearTimeout(clipNoticeTimer.current);
+    clipNoticeTimer.current = setTimeout(() => setClipNotice(""), 3500);
+  }, []);
+  useEffect(() => () => {
+    if (clipNoticeTimer.current) clearTimeout(clipNoticeTimer.current);
+  }, []);
+  const copy = useCallback((kind = "copy") => {
+    if (!selectedHits.length) return false;
+    const first = selectedHits[0].tick;
+    clipRef.current = selectedHits.map((hit) => ({ ...hit, tick: hit.tick - first }));
+    const count = clipRef.current.length;
+    setClipCount(count);
+    showClipNotice(kind === "cut"
+      ? tn(count, "Cut {count} hit", "Cut {count} hits")
+      : tn(count, "Copied {count} hit", "Copied {count} hits"));
+    return true;
+  }, [selectedHits, showClipNotice]);
+  // Paste picks the copy up as a faint copy on the roll (from the playhead,
+  // on the grid) that follows the pointer; a click, Enter or Ctrl+V puts it
+  // down, replacing hits in the same slots, and only the pasted hits are
+  // picked. The old selection goes as soon as the copy is picked up.
+  const placing = usePastePlacement();
+  const { start: startPlacing, take: takePlacing, cancel: cancelPaste } = placing;
+  const pasting = Boolean(placing.paste);
+  const commitPaste = useCallback((atTick) => {
+    const held = takePlacing();
+    if (!held || !doc) return false;
+    const at = Math.max(0, Math.round(atTick ?? held.at));
+    let ids = [];
+    const done = apply((d) => {
+      const result = pasteHits(d, held.items.map((hit) => ({ ...hit, tick: hit.tick + at })));
+      ids = result.ids;
+      return result.doc;
+    });
+    if (done && ids.length) {
+      setSelected(ids);
+      showClipNotice(tn(ids.length, "Pasted {count} hit at {time}", "Pasted {count} hits at {time}", { time: fmtTime(doc.tempoMap.tickToSeconds(at)) }));
+    }
+    return done && ids.length > 0;
+  }, [takePlacing, doc, apply, showClipNotice]);
+  const paste = useCallback(() => {
+    if (pasting) return commitPaste();
+    if (!clipRef.current.length || !doc) return false;
+    const playTick = doc.tempoMap.secondsToTick(highwayRef.current?.getTime?.() ?? 0);
+    const inView = !view || (playTick >= view.startTick && playTick <= view.endTick);
+    const at = snapTick(inView ? playTick : view.startTick + (view.endTick - view.startTick) * 0.25);
+    setSelected([]);
+    startPlacing(clipRef.current, at);
+    return true;
+  }, [pasting, commitPaste, doc, snapTick, highwayRef, startPlacing, view]);
+  // Leaving the tab, or another take or difficulty, lets go of the copy.
+  useEffect(() => {
+    cancelPaste();
+  }, [active, editable, sessionKey, cancelPaste]);
+  // Duplicate: a copy of the picked hits right after them (their span plus a
+  // grid step, on the grid), picked in their place. One undo step.
+  const duplicate = useCallback(() => {
+    if (!selectedHits.length || !doc) return false;
+    const ticks = selectedHits.map((hit) => hit.tick);
+    const first = Math.min(...ticks);
+    const offset = duplicateOffset(Math.max(...ticks) - first, snapTicks(resolution, snap), resolution);
+    let ids = [];
+    const done = apply((d) => {
+      const result = pasteHits(d, selectedHits.map((hit) => ({ ...hit, tick: hit.tick + offset })));
+      ids = result.ids;
+      return result.doc;
+    });
+    if (done && ids.length) {
+      setSelected(ids);
+      showClipNotice(tn(ids.length, "Duplicated {count} hit", "Duplicated {count} hits"));
+      // The copy off the roll's right edge: bring it into view.
+      const at = first + offset;
+      const end = Math.max(...ticks) + offset;
+      if (view && (at < view.startTick || end > view.endTick)) rollApiRef.current?.scrollToTick?.(at, "start");
+    }
+    return done && ids.length > 0;
+  }, [selectedHits, doc, resolution, snap, apply, showClipNotice, view]);
+
+  // The loops: on Inpaint, each picked area (or each regenerated one when
+  // nothing is picked) with a bar of run-in and run-out, so both seams are
+  // heard; on Edit, each marked span played exactly, else the picked hits'
+  // bars, else the section or the four bars the playhead was in when Loop was
+  // pressed. The one that plays is the span the playhead is in.
   const loops = useMemo(() => {
     if (!loopOn || !bars.length) return [];
+    if (tab === "regen") {
+      const target = regions.length ? regions : redos.map((redo) => redo.region);
+      return target.map((area) => ({
+        startTick: bars[Math.max(0, barIndexAt(bars, area.startTick) - 1)],
+        endTick: barEndTick(bars, Math.min(bars.length - 1, barIndexAt(bars, area.endTick - 1) + 1)),
+      }));
+    }
     if (loopMarks.length) return loopMarks;
     if (selectedHits.length) {
       const first = barIndexAt(bars, selectedHits[0].tick);
@@ -430,7 +794,7 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
       }];
     }
     return loopAnchor ? [loopAnchor] : [];
-  }, [loopOn, bars, loopMarks, selectedHits, loopAnchor]);
+  }, [loopOn, tab, bars, regions, redos, loopMarks, selectedHits, loopAnchor]);
   const loopsRef = useRef([]);
   loopsRef.current = loops;
   useEffect(() => {
@@ -455,7 +819,7 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);
   }, [active, loopOn, doc, highwayRef]);
-  const canLoop = Boolean(doc && bars.length);
+  const canLoop = Boolean(doc && bars.length && (tab === "edit" || regions.length || redos.length));
   // Spans dragged on the ruler become the mark; Loop comes on with fresh
   // bars, and while it loops a playhead outside them goes to the span that
   // plays. An empty list clears the mark and turns Loop off with it.
@@ -474,6 +838,11 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
   const toggleLoop = useCallback(() => {
     if (loopOn) {
       setLoopOn(false);
+      return;
+    }
+    // On Inpaint, Loop covers the picked bars (or the regenerated ones).
+    if (tab === "regen") {
+      if (regions.length || redos.length) setLoopOn(true);
       return;
     }
     if (!canLoop) return;
@@ -496,7 +865,7 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
       const now = highwayRef.current?.getTime?.() ?? 0;
       if (now < seconds(anchor.startTick) || now > seconds(anchor.endTick)) seek(seconds(anchor.startTick));
     }
-  }, [loopOn, canLoop, loopMarks, tickAtTime, highwayRef, sections, bars, selectedHits.length, seconds, seek]);
+  }, [loopOn, tab, canLoop, regions, redos, loopMarks, tickAtTime, highwayRef, sections, bars, selectedHits.length, seconds, seek]);
 
   // ── the stage edits too ─────────────────────────────────────────────
   // On the highway, as on the roll: the pointer shows the hit a click adds,
@@ -517,7 +886,9 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     open: false,
     sustain: 0,
   }), [seconds]);
-  useStagePlacing(highwayRef, active, {
+  // On the Edit tab only: the highway works like the roll there. On Inpaint
+  // the stage just plays.
+  useStagePlacing(highwayRef, active && tab === "edit" && !pasting, {
     selected: selected.length > 0,
     lanes: 4,
     barLane: "kick",
@@ -577,35 +948,59 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     if (e.target?.closest?.("input, textarea, select, [contenteditable=true]")) return;
     const key = e.key.toLowerCase();
     const mod = e.ctrlKey || e.metaKey;
+    // The overwrite confirm covers everything else.
+    if (confirm) {
+      if (e.key === "Escape") cancelOverwrite();
+      else if (e.key === "Enter") confirmOverwrite();
+      else return;
+      e.preventDefault();
+      return;
+    }
     if (mod && key === "z") {
       e.preventDefault();
+      if (pasting) cancelPaste();
       travel(!e.shiftKey);
       return;
     }
     if (mod && key === "y") {
       e.preventDefault();
+      if (pasting) cancelPaste();
       travel(false);
+      return;
+    }
+    // Placing a paste: Enter puts it down where the ghost is, Esc lets go.
+    if (pasting && !mod && !e.altKey && (e.key === "Enter" || e.key === "Escape")) {
+      e.preventDefault();
+      if (e.key === "Enter") commitPaste();
+      else cancelPaste();
       return;
     }
     const shortcut = editShortcut(e);
     if (shortcut && editable) {
       e.preventDefault();
+      // Any other edit key lets go of a copy being placed first.
+      if (shortcut !== "paste" && pasting) cancelPaste();
       if (shortcut === "selectAll") setSelected(hits.map((hit) => hit.id));
       else if (shortcut === "copy") copy();
       else if (shortcut === "cut") {
-        if (copy()) tool("delete");
+        if (copy("cut")) tool("delete");
       } else if (shortcut === "paste") paste();
       else if (shortcut === "duplicate") duplicate();
       else nudge(shortcut);
       return;
     }
     if (mod || e.altKey) return;
-    if (e.key === " ") {
+    if (e.key === "Tab" && drumsCanInpaint) {
+      e.preventDefault();
+      void project.openWorkTab?.(tab === "regen" ? "edit" : "regen", { part: "drums" });
+    } else if (e.key === " ") {
       e.preventDefault();
       togglePlay();
     } else if (e.key === "Escape") {
-      // The loop mark goes first; Esc clears the rest.
-      if (loopMarks.length) setLoopMarks([]);
+      // On Inpaint, Esc clears the picked bars; on Edit the loop mark goes
+      // first, then the selection.
+      if (tab === "regen") setRegions([]);
+      else if (loopMarks.length) setLoopMarks([]);
       else clearSelection();
       setHelpOpen(false);
     } else if (e.key === "[" || e.key === "]") {
@@ -617,6 +1012,8 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
       rollApiRef.current?.zoom(1.25);
     } else if (e.key === "-") {
       rollApiRef.current?.zoom(0.8);
+    } else if (tab === "regen") {
+      if (key === "r" && regions.length && !pending) redoSelection();
     } else if (editable) {
       if (e.key === "Delete" || e.key === "Backspace") {
         e.preventDefault();
@@ -656,18 +1053,25 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     return () => document.removeEventListener("pointerdown", close);
   }, [helpOpen]);
 
-  // Leaving the tab stops the loop and closes the help.
+  // Leaving the tab stops the loop, closes the help and ends the
+  // edit-saved session (the app close goes through endEditUsage too).
   useEffect(() => {
-    if (active) return;
+    if (active) return undefined;
     setLoopOn(false);
     setLoopMarksState([]);
     setHelpOpen(false);
-  }, [active]);
+    endEditUsage();
+    return undefined;
+  }, [active, endEditUsage]);
+  useEffect(() => () => endEditUsage(), [endEditUsage]);
+  useEffect(() => registerPendingSave(endEditUsage), [endEditUsage]);
 
   return {
     take,
     difficulty,
+    tab,
     editable,
+    canInpaint: drumsCanInpaint,
     doc,
     hits,
     ranges,
@@ -697,6 +1101,16 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     tool,
     kindState,
     setKind,
+    copy,
+    paste,
+    duplicate,
+    clipCount,
+    clipNotice,
+    // The copy being placed: { items, pos } (pos.current its tick) or null.
+    pasteGhost: placing.paste,
+    pasting,
+    commitPaste,
+    cancelPaste,
     seconds,
     tickAtTime,
     seek,
@@ -719,5 +1133,31 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     canRedo: Boolean(current && current.future.length),
     undo: () => travel(true),
     redo: () => travel(false),
+    // Inpaint (regen tab)
+    regions,
+    setRegions,
+    removeArea,
+    pickSection,
+    tries,
+    setTries,
+    pending,
+    cancelRedo,
+    confirm,
+    confirmOverwrite,
+    cancelOverwrite,
+    inpaintBlockedReason,
+    inpaintModels,
+    inpaintGeneratorId,
+    setInpaintGeneratorId,
+    redoSelection,
+    pickRedoTake,
+    focusRedo,
+    compareMarks: liveMarks,
+    toggleCompareMark,
+    comparing,
+    compareCharts,
+    toggleCompare,
+    onProgress,
+    setPlaying,
   };
 }

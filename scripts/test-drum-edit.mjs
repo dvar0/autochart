@@ -13,6 +13,8 @@ import { fileURLToPath } from "node:url";
 import {
   readDrumDoc, writeDrumDoc, drumTrackFromDoc, addHit, removeHits, moveHits, setCymbal, setDouble, setDynamic,
   toggleRange, quantize, pasteHits, hitCount, noteCount, hitAt,
+  hitsFromDrumLines, phrasesFromDrumLines, applyDrumRedo, pickDrumRedoTake,
+  withDrumTouched, untouchDrumRegions, drumEditHistoryFromDoc, restoreDrumEditHistory,
 } from "../src/lib/chart/drumEdit.js";
 import { duplicateOffset } from "../src/pages/generate/edit/chartEditor.js";
 import { parseChart } from "../src/lib/chart/parseChart.js";
@@ -690,6 +692,255 @@ eq(readDrumDoc(chartWith(["0 = S 2 96", "0 = E solo"]), "expert"), null, "ranges
   eq(starLines(writeDrumDoc(edited, "expert", readDrumDoc(edited, "expert"))), starLines(edited), "and writing it again changes nothing");
   const spans = toggleRange(toggleRange(docOf(["0 = N 1 0"]), "starPower", 10.4, 99.6), "starPower", NaN, Infinity);
   ok(spans.starPower.every((range) => Number.isInteger(range.tick) && Number.isInteger(range.length) && range.length > 0), "a range toggled over odd ticks is whole");
+}
+
+// ---------- inpaint note/phrase lines ----------
+
+{
+  // Engine drum note lines: 0 kick, 32 2x kick, 1-4 pads (5 folds to green),
+  // 66-68 cymbal flags, 34-37 accents, 40-43 ghost notes.
+  const lines = [
+    [0, 0, 0],
+    [192, 1, 0], [192, 34, 0],
+    [384, 2, 0], [384, 66, 0],
+    [576, 32, 0],
+    [768, 5, 0], [768, 68, 0],
+    [960, 3, 0], [960, 42, 0],
+    [1152, 67, 0], // a flag with no pad under it: dropped
+    [1344, 4, 0], [1344, 37, 0], [1344, 43, 0], // accent then ghost: the last wins
+  ];
+  const hits = hitsFromDrumLines(lines);
+  eq(hits.map((h) => [h.tick, h.lane, h.cymbal, h.double, h.dynamic]), [
+    [0, "kick", false, false, null],
+    [192, 0, false, false, "accent"],
+    [384, 1, true, false, null],
+    [576, "kick", false, true, null],
+    [768, 3, true, false, null],
+    [960, 2, false, false, "ghost"],
+    [1344, 3, false, false, "ghost"],
+  ], "hitsFromDrumLines parses hits, flags and dynamics");
+  ok(hits.every((h) => typeof h.id === "string" && h.id), "…every hit has an id");
+  eq(new Set(hits.map((h) => h.id)).size, hits.length, "…ids unique");
+  eq(hitsFromDrumLines([]), [], "no lines, no hits");
+  eq(hitsFromDrumLines(null), [], "null lines, no hits");
+  eq(hitsFromDrumLines([[100, 9, 0], [100, 200, 0], ["x", "y", 0]]), [], "unknown values and junk are dropped");
+  // Same shape readDrumDoc makes, so the two agree.
+  const doc = docOf(["0 = N 0 0", "192 = N 1 0", "192 = N 34 0", "384 = N 2 0", "384 = N 66 0"]);
+  eq(hitsFromDrumLines([[0, 0, 0], [192, 1, 0], [192, 34, 0], [384, 2, 0], [384, 66, 0]]).map((h) => [h.tick, h.lane, h.cymbal, h.dynamic]),
+    doc.hits.map((h) => [h.tick, h.lane, h.cymbal, h.dynamic]), "…same as readDrumDoc for the same lines");
+
+  // Phrase lines: 65 a roll, 66 a swell.
+  const phrases = phrasesFromDrumLines([[768, 65, 96], [1536, 66, 48], [2000, 65, 0], [2304, 99, 10], [2400, 65, 12.6]]);
+  eq(phrases.rolls.map((r) => [r.tick, r.length]), [[768, 96], [2000, 0], [2400, 13]], "rolls parsed, lengths rounded");
+  eq(phrases.swells.map((r) => [r.tick, r.length]), [[1536, 48]], "swells parsed");
+  ok(phrases.rolls.every((r) => typeof r.id === "string"), "…with ids");
+  eq(phrasesFromDrumLines([]), { rolls: [], swells: [] }, "no phrases");
+  eq(phrasesFromDrumLines(null), { rolls: [], swells: [] }, "null phrases");
+}
+
+// ---------- applyDrumRedo / pickDrumRedoTake ----------
+
+{
+  // 4/4 at 192: a bar is 768 ticks. Region [768, 1536) is bar 2.
+  const text = chartWith([
+    "0 = N 0 0", "192 = N 1 0",
+    "768 = N 0 0", "960 = N 2 0", "960 = N 66 0", "1152 = S 65 96",
+    "1536 = N 3 0", "1536 = S 2 384", "1728 = S 64 192", "1920 = E solo", "2112 = E soloend", "2304 = N 4 0",
+  ]);
+  const base = readDrumDoc(text, "expert");
+  eq(summary(base), ["0:kick", "192:0", "768:kick", "960:1c", "1536:2", "2304:3"], "redo base doc");
+
+  const try0 = { hits: hitsFromDrumLines([[768, 1, 0], [960, 1, 0], [1056, 32, 0]]), rolls: [{ id: "x", tick: 800, length: 64 }], swells: [] };
+  const try1 = { hits: hitsFromDrumLines([[768, 4, 0], [768, 68, 0], [1200, 3, 0], [1200, 42, 0]]), rolls: [], swells: [{ id: "y", tick: 900, length: 48 }] };
+  const areas = [{
+    region: { startTick: 768, endTick: 1536 },
+    label: "Bar 2",
+    tries: [try0, try1],
+    seams: [0.1, 0.2],
+    pick: 1,
+  }];
+  const done = applyDrumRedo(base, areas);
+  ok(done !== base, "applyDrumRedo makes a new doc");
+  eq(done.redos.length, 1, "one redo record");
+  const redo = done.redos[0];
+  eq([redo.region.startTick, redo.region.endTick], [768, 1536], "the record's region");
+  same(redo.label, "Bar 2", "its label");
+  eq(redo.original.hits.map((h) => [h.tick, h.lane]), [[768, "kick"], [960, 1]], "the original keeps the region's hits");
+  eq(redo.original.rolls.map((r) => [r.tick, r.length]), [[1152, 96]], "…and its rolls");
+  eq(redo.takes.length, 2, "both tries stored");
+  eq(redo.takes[0].hits.map((h) => [h.tick, h.lane]), [[768, 0], [960, 0], [1056, "kick"]], "a try is the region's bars swapped in");
+  eq(redo.takes[1].hits.map((h) => [h.tick, h.lane, h.cymbal, h.dynamic]), [[768, 3, true, null], [1200, 2, false, "ghost"]], "the chosen try's hits");
+  eq(redo.takes[1].swells.map((r) => [r.tick, r.length]), [[900, 48]], "…and its swells");
+  eq(redo.takes[0].rolls.map((r) => [r.tick, r.length]), [[800, 64]], "the other try's rolls stay reachable");
+  same(redo.active, 1, "the chosen try is active");
+  same(redo.picked, 1, "…and picked");
+  eq(redo.seams, [0.1, 0.2], "seams stored");
+  eq(done.runs.length, 1, "one run");
+  same(redo.runId, done.runs[0].id, "the record names its run");
+  eq(redo.takeRuns, [done.runs[0].id, done.runs[0].id], "each try names the run");
+  eq(redo.runPicks[done.runs[0].id], { index: 1, matchedWith: null }, "the run's pick");
+  // The doc shows the chosen try in the region, everything else untouched.
+  eq(summary(done), ["0:kick", "192:0", "768:3c", "1200:2g", "1536:2", "2304:3"], "hits in the region are the chosen try's");
+  eq(done.rolls.map((r) => [r.tick, r.length]), [], "the region's old roll is replaced");
+  eq(done.swells.map((r) => [r.tick, r.length]), [[900, 48]], "…by the try's swell");
+  eq(done.starPower.map((s) => [s.tick, s.length]), [[1536, 384]], "star power kept");
+  eq(done.fills.map((f) => [f.tick, f.length]), [[1728, 192]], "fills kept");
+  eq(done.solos.map((s) => [s.tick, s.endTick]), [[1920, 2112]], "solos kept");
+  ok(new Set(done.hits.map((h) => h.id)).size === done.hits.length, "hit ids stay unique after renumbering");
+  // The written text round trips and keeps the untouched lines byte for byte.
+  const out = writeDrumDoc(text, "expert", done);
+  eq(docShape(readDrumDoc(out, "expert")), docShape(done), "write -> read gives the doc");
+  ok(out.includes("1536 = S 2 384") && out.includes("1728 = S 64 192") && out.includes("1920 = E solo"), "star power, fill and solo lines stay");
+  ok(!out.includes("960 = N 2 0"), "the replaced hit's line is gone");
+  ok(out.includes("768 = N 4 0") && out.includes("768 = N 68 0"), "the try's green cymbal is written");
+  same(writeDrumDoc(out, "expert", readDrumDoc(out, "expert")), out, "the written text round trips");
+
+  // Empty areas change nothing.
+  same(applyDrumRedo(base, []), base, "no areas: same doc");
+  same(applyDrumRedo(base, null), base, "null areas: same doc");
+
+  // Switching versions: Original (-1), Try 0, Try 1.
+  const as0 = pickDrumRedoTake(done, redo.id, 0);
+  eq(summary(as0), ["0:kick", "192:0", "768:0", "960:0", "1056:kickd", "1536:2", "2304:3"], "try 0 swapped in");
+  eq(as0.rolls.map((r) => [r.tick, r.length]), [[800, 64]], "…with its roll");
+  eq(as0.swells, [], "…and no swell");
+  same(as0.redos[0].active, 0, "the record's active follows");
+  const original = pickDrumRedoTake(as0, redo.id, -1);
+  eq(summary(original), summary(base), "back to the original");
+  eq(original.rolls.map((r) => [r.tick, r.length]), [[1152, 96]], "…with its roll");
+  same(original.redos[0].active, -1, "active -1 is the original");
+  const again = pickDrumRedoTake(done, redo.id, 1);
+  same(again, done, "picking the active version changes nothing");
+  same(pickDrumRedoTake(done, "nope", 0), done, "an unknown record changes nothing");
+  same(pickDrumRedoTake(done, redo.id, 99), done, "an unknown try changes nothing");
+  eq(docShape(readDrumDoc(writeDrumDoc(text, "expert", original), "expert")), docShape(base), "the original writes back as the base");
+  eq(done.starPower, base.starPower, "star power untouched through picks");
+
+  // Inpainting the same bars again adds tries to the record; the original
+  // and earlier tries stay reachable.
+  const more = applyDrumRedo(done, [{
+    region: { startTick: 768, endTick: 1536 },
+    label: "Bar 2",
+    tries: [{ hits: hitsFromDrumLines([[768, 2, 0]]), rolls: [], swells: [] }],
+    seams: [0.3],
+    pick: 0,
+  }]);
+  eq(more.redos.length, 1, "still one record");
+  eq(more.redos[0].takes.length, 3, "the new try is added");
+  eq(more.redos[0].original.hits.map((h) => [h.tick, h.lane]), [[768, "kick"], [960, 1]], "the original is kept");
+  eq(summary(more), ["0:kick", "192:0", "768:1", "1536:2", "2304:3"], "the new try shows");
+  eq(pickDrumRedoTake(more, more.redos[0].id, 1).hits.filter((h) => h.tick >= 768 && h.tick < 1536).map((h) => h.tick), [768, 1200], "the earlier try is still reachable");
+  eq(more.runs.length, 2, "a second run");
+
+  // A record over an older record's bars replaces it, keeping its original.
+  const wider = applyDrumRedo(base, [{
+    region: { startTick: 0, endTick: 1536 },
+    label: "Bars 1–2",
+    tries: [{ hits: hitsFromDrumLines([[0, 0, 0], [768, 1, 0]]), rolls: [], swells: [] }],
+    seams: [],
+    pick: 0,
+  }]);
+  eq(wider.redos.length, 1, "one record over both bars");
+  eq(wider.redos[0].original.hits.map((h) => [h.tick, h.lane]), [[0, "kick"], [192, 0], [768, "kick"], [960, 1]], "its original spans both bars");
+  eq(summary(wider), ["0:kick", "768:0", "1536:2", "2304:3"], "the region swapped");
+
+  // Hand-edited ticks in the region are cleared by the regenerate.
+  const touched = withDrumTouched(base, addHit(base, 900, 1));
+  eq(touched.touched, [900], "a hand edit marks its tick");
+  const redone = applyDrumRedo(touched, areas);
+  eq(redone.touched, [], "the regenerate clears the region's touched ticks");
+  const outside = applyDrumRedo(withDrumTouched(base, addHit(base, 2000, 1)), areas);
+  eq(outside.touched, [2000], "…but not ticks outside it");
+  eq(untouchDrumRegions({ touched: [100, 900] }, [{ startTick: 768, endTick: 1536 }]).touched, [100], "untouchDrumRegions");
+  same(untouchDrumRegions(base, []), base, "nothing to untouch: same doc");
+}
+
+// ---------- touched ticks on manual edits ----------
+
+{
+  const base = docOf(["0 = N 0 0", "192 = N 1 0", "384 = N 2 0"]);
+  eq(withDrumTouched(base, addHit(base, 500, 1)).touched, [500], "addHit touches its tick");
+  eq(withDrumTouched(base, removeHits(base, [hitAt(base, 192, 0).id])).touched, [192], "removeHits touches the tick");
+  eq(withDrumTouched(base, moveHits(base, [hitAt(base, 192, 0).id], 96, 0)).touched, [192, 288], "moveHits touches both ends");
+  eq(withDrumTouched(base, setCymbal(base, [hitAt(base, 384, 1).id], true)).touched, [384], "setCymbal touches");
+  eq(withDrumTouched(base, setDynamic(base, [hitAt(base, 192, 0).id], "ghost")).touched, [192], "setDynamic touches");
+  eq(withDrumTouched(base, toggleRange(base, "rolls", 100, 200)).touched, [100], "a roll painted by hand touches its start");
+  eq(withDrumTouched(base, toggleRange(base, "starPower", 100, 200)).touched, [], "star power is not a hit edit");
+  same(withDrumTouched(base, base), base, "no change: same doc");
+  const once = withDrumTouched(base, addHit(base, 500, 1));
+  const twice = withDrumTouched(once, addHit(once, 500, 1));
+  eq(twice.touched, [500], "adding a hit where one is (no change) adds no new tick");
+}
+
+// ---------- edit history on the take ----------
+
+{
+  const text = chartWith(["0 = N 0 0", "768 = N 1 0", "960 = N 2 0", "1152 = S 65 96", "1536 = N 3 0", "1536 = S 2 384"]);
+  const base = readDrumDoc(text, "expert");
+  same(drumEditHistoryFromDoc(base), null, "no redos and no touched: null history");
+
+  const areas = [{
+    region: { startTick: 768, endTick: 1536 },
+    label: "Bar 2",
+    tries: [
+      { hits: hitsFromDrumLines([[768, 1, 0], [960, 2, 0], [960, 66, 0], [1000, 32, 0]]), rolls: [{ id: "x", tick: 800, length: 64 }], swells: [] },
+      { hits: hitsFromDrumLines([[768, 4, 0], [900, 2, 0], [900, 41, 0]]), rolls: [], swells: [{ id: "y", tick: 1000, length: 32 }] },
+    ],
+    seams: [0.5],
+    pick: 0,
+  }];
+  const done = applyDrumRedo(withDrumTouched(base, addHit(base, 2000, 1)), areas);
+  const history = drumEditHistoryFromDoc(done);
+  ok(history, "a doc with redos has a history");
+  eq(history.runs, done.runs, "runs kept");
+  eq(history.touched, [2000], "touched kept");
+  // Plain JSON: survives a stringify round trip unchanged.
+  eq(JSON.parse(JSON.stringify(history)), JSON.parse(JSON.stringify(history)), "history is plain JSON");
+  eq(history.redos.length, 1, "one redo in the history");
+  const hRedo = history.redos[0];
+  eq([hRedo.region.startTick, hRedo.region.endTick], [768, 1536], "region kept");
+  same(hRedo.label, "Bar 2", "label kept");
+  same(hRedo.active, 0, "active kept");
+  eq(hRedo.original.hits.map((h) => [h.tick, h.lane]), [[768, 0], [960, 1]], "original encoded without ids");
+  ok(hRedo.original.hits.every((h) => h.id === undefined), "…ids dropped");
+  eq(hRedo.takes.length, 2, "both tries");
+  eq(hRedo.takes[0].rolls, [{ tick: 800, length: 64 }], "rolls encoded");
+  eq(hRedo.takes[1].swells, [{ tick: 1000, length: 32 }], "swells encoded");
+
+  // Restore onto a freshly read doc.
+  const fresh = readDrumDoc(text, "expert");
+  const restored = restoreDrumEditHistory(fresh, history);
+  eq(restored.redos.length, 1, "the redo comes back");
+  const rRedo = restored.redos[0];
+  eq([rRedo.region.startTick, rRedo.region.endTick], [768, 1536], "region");
+  same(rRedo.label, "Bar 2", "label");
+  same(rRedo.active, 0, "active");
+  eq(rRedo.original.hits.map((h) => [h.tick, h.lane, h.cymbal, h.double, h.dynamic]), [[768, 0, false, false, null], [960, 1, false, false, null]], "original hits decoded");
+  eq(rRedo.takes[0].hits.map((h) => [h.tick, h.lane, h.cymbal, h.double]), [[768, 0, false, false], [960, 1, true, false], [1000, "kick", false, true]], "try 0 hits (the 66 flag rides its pad, the 32 is a 2x kick)");
+  eq(rRedo.takes[1].hits.map((h) => [h.tick, h.lane, h.dynamic]), [[768, 3, null], [900, 1, "ghost"]], "try 1 hits (the 41 is a ghost on yellow)");
+  eq(rRedo.takes[0].rolls.map((r) => [r.tick, r.length]), [[800, 64]], "rolls back");
+  eq(rRedo.takes[1].swells.map((r) => [r.tick, r.length]), [[1000, 32]], "swells back");
+  eq(restored.runs, history.runs, "runs back");
+  eq(restored.touched, [2000], "touched back");
+  ok(restored.redos.every((r) => [...r.original.hits, ...r.takes.flatMap((t) => t.hits), ...r.takes.flatMap((t) => t.rolls), ...r.takes.flatMap((t) => t.swells)].every((item) => typeof item.id === "string")), "restored pieces get ids");
+  const allIds = [...restored.hits, ...restored.redos.flatMap((r) => [...r.original.hits, ...r.takes.flatMap((t) => [...t.hits, ...t.rolls, ...t.swells])])].map((h) => h.id);
+  eq(new Set(allIds).size, allIds.length, "restored ids never collide with the doc's own");
+  ok(restored.nextId > base.nextId, "nextId moved past the restored ids");
+  // The restored doc's picks still work and write the same chart.
+  const picked = pickDrumRedoTake(restored, rRedo.id, 1);
+  eq(picked.hits.filter((h) => h.tick >= 768 && h.tick < 1536).map((h) => [h.tick, h.lane, h.dynamic]), [[768, 3, null], [900, 1, "ghost"]], "picking a restored try swaps its hits");
+  const out = writeDrumDoc(text, "expert", picked);
+  eq(docShape(readDrumDoc(out, "expert")), docShape(picked), "a restored doc writes and reads back");
+  // The guitar editor's history readers work on the drum doc's shape too.
+  same(restoreDrumEditHistory(fresh, null), fresh, "null history: same doc");
+  same(restoreDrumEditHistory(fresh, {}), fresh, "a history without redos: same doc");
+  const early = restoreDrumEditHistory(fresh, { redos: [{ ...hRedo, takeRuns: ["run_gone"] }], runs: [], touched: [] });
+  eq(early.redos[0].takeRuns, ["run_early", "run_early"], "tries whose run is gone count as one early press");
+  eq(early.runs, [{ id: "run_early", at: 0 }], "…added to the runs");
+  // A redo whose active/picked don't fit is clamped.
+  const clamped = restoreDrumEditHistory(fresh, { redos: [{ ...hRedo, active: 99, picked: 99 }], runs: history.runs, touched: [] });
+  same(clamped.redos[0].active, -1, "an out-of-range active becomes the original");
+  same(clamped.redos[0].picked, 0, "…an out-of-range picked becomes 0");
 }
 
 console.log(`${checks} checks, ${roundTrips} round trips over ${charts.length} charts`);

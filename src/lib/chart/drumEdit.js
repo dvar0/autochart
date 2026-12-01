@@ -741,3 +741,328 @@ export function pasteHits(doc, copies) {
   const hits = [...made.values()];
   return { doc: { ...withHits(doc, [...kept, ...hits]), nextId }, ids: hits.map((hit) => hit.id) };
 }
+
+// ---------- inpaint (redo) results ----------
+
+// Engine Inpaint note lines for drums: `[tick, noteNumber, sustain]` with
+// 0 kick, 32 the 2x kick, 1-4 the pads (5, a 5-lane chart's orange, is green),
+// 66-68 a cymbal flag on the yellow/blue/green hit at that tick, 34-37 an
+// accent and 40-43 a ghost note on that pad. Parsed into the doc's hit shape
+// (one hit a lane a tick), sorted like readDrumDoc sorts. A flag or a dynamic
+// with no pad under it is dropped (the engine always writes the pad first).
+export function hitsFromDrumLines(noteLines) {
+  const bySlot = new Map();
+  let counter = 0;
+  const hitFor = (tick, lane) => {
+    const key = slotKey(tick, lane);
+    let hit = bySlot.get(key);
+    if (!hit) {
+      hit = { id: `h${counter++}`, tick, lane, cymbal: false, double: false, dynamic: null };
+      bySlot.set(key, hit);
+    }
+    return hit;
+  };
+  for (const line of noteLines || []) {
+    const tick = cleanTick(line?.[0]);
+    const value = Math.round(Number(line?.[1]));
+    if (value === 0 || value === 32) {
+      const hit = hitFor(tick, "kick");
+      if (value === 32) hit.double = true;
+    } else if (value >= 1 && value <= 5) {
+      hitFor(tick, Math.min(value, 4) - 1);
+    }
+  }
+  for (const line of noteLines || []) {
+    const tick = cleanTick(line?.[0]);
+    const value = Math.round(Number(line?.[1]));
+    if (value >= 66 && value <= 68) {
+      const hit = bySlot.get(slotKey(tick, value - 65));
+      if (hit) hit.cymbal = true;
+    } else if (value >= ACCENT_BASE && value < ACCENT_BASE + 4) {
+      const hit = bySlot.get(slotKey(tick, value - ACCENT_BASE));
+      if (hit) hit.dynamic = "accent";
+    } else if (value >= GHOST_BASE && value < GHOST_BASE + 4) {
+      const hit = bySlot.get(slotKey(tick, value - GHOST_BASE));
+      if (hit) hit.dynamic = "ghost";
+    }
+  }
+  return sortHits([...bySlot.values()]);
+}
+
+// Engine Inpaint phrase lines: `[tick, code, length]` with 65 a roll and 66 a
+// swell, parsed into the doc's range shape ({ id, tick, length }).
+export function phrasesFromDrumLines(phraseLines) {
+  const rolls = [];
+  const swells = [];
+  let counter = 0;
+  for (const line of phraseLines || []) {
+    const tick = cleanTick(line?.[0]);
+    const code = Math.round(Number(line?.[1]));
+    const length = Math.max(0, Math.round(Number(line?.[2]) || 0));
+    if (code === 65) rolls.push({ id: `r${counter++}`, tick, length });
+    else if (code === 66) swells.push({ id: `w${counter++}`, tick, length });
+  }
+  rolls.sort((a, b) => a.tick - b.tick);
+  swells.sort((a, b) => a.tick - b.tick);
+  return { rolls, swells };
+}
+
+// The next free numeric id suffix on a doc (readDrumDoc keeps one in
+// nextId; compute it from the ids when a doc lacks it).
+function nextIdOf(doc) {
+  if (Number.isInteger(doc?.nextId)) return doc.nextId;
+  let max = 0;
+  const scan = (id) => {
+    const m = /^([a-z]+)(\d+)$/.exec(String(id || ""));
+    if (m) max = Math.max(max, Number(m[2]));
+  };
+  for (const hit of doc?.hits || []) scan(hit.id);
+  for (const kind of RANGE_KINDS) for (const range of doc?.[kind] || []) scan(range.id);
+  return max + 1;
+}
+
+// The ticks whose hits (or rolls and swells) differ between two docs, added to
+// `touched` — the hand edits an OverwriteConfirm warns about before a
+// regenerate writes over them.
+function hitSignature(hit) {
+  return `${hit.tick}|${hit.lane}|${hit.cymbal ? 1 : 0}${hit.double ? 1 : 0}|${hit.dynamic || ""}`;
+}
+function rangeSignature(range) {
+  return `${range.tick}|${range.length}`;
+}
+function touchedAfter(before, after, keyOf, itemsOf) {
+  const counts = new Map();
+  for (const item of itemsOf(before)) {
+    const key = keyOf(item);
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  const ticks = new Set(before.touched || []);
+  for (const item of itemsOf(after)) {
+    const key = keyOf(item);
+    const left = counts.get(key) || 0;
+    if (left) counts.set(key, left - 1);
+    else ticks.add(item.tick);
+  }
+  for (const [key, left] of counts) if (left) ticks.add(Number(key.slice(0, key.indexOf("|"))));
+  return ticks;
+}
+export function withDrumTouched(before, after) {
+  if (before === after) return after;
+  const ticks = touchedAfter(before, after, hitSignature, (d) => d.hits || []);
+  for (const tick of touchedAfter(before, after, rangeSignature, (d) => [...(d.rolls || []), ...(d.swells || [])])) ticks.add(tick);
+  return { ...after, touched: [...ticks].sort((a, b) => a - b) };
+}
+
+// A regenerate clears the touched ticks of the bars it rewrote.
+export function untouchDrumRegions(doc, regions) {
+  const touched = doc?.touched;
+  if (!touched?.length || !regions?.length) return doc;
+  const next = touched.filter((tick) => !regions.some((r) => tick >= r.startTick && tick < r.endTick));
+  return next.length === touched.length ? doc : { ...doc, touched: next };
+}
+
+const sortRanges = (list) => [...list].sort((a, b) => a.tick - b.tick);
+
+// A redo record's stored pieces: the region's hits and rolls/swells as they
+// were (original) and as each try made them. Star power, fills and solos are
+// never part of a redo: a regenerate leaves them alone.
+function makePiece(hits, rolls, swells) {
+  return { hits: sortHits(hits), rolls: sortRanges(rolls), swells: sortRanges(swells) };
+}
+
+/**
+ * Applies an Inpaint run to the doc, the way editorReducer's `applyRedo` does
+ * for notes: one run record in `doc.runs`, and one redo record per area's
+ * entry span in `doc.redos` ({ id, region, label, original, takes, seams,
+ * active, picked, runId, takeRuns, runPicks }). Each area is
+ * { region, entry?, label, tries: [{ hits, rolls, swells }], seams, pick }:
+ * its bars' hits and rolls/swells are replaced with the chosen try's, and the
+ * record's `active` try is what the doc shows. Everything outside the areas,
+ * and star power, fills and solos inside them, stay untouched.
+ */
+export function applyDrumRedo(doc, areas) {
+  if (!doc || !Array.isArray(areas) || !areas.length) return doc;
+  let redos = [...(doc.redos || [])];
+  let runs = [...(doc.runs || [])];
+  let hits = doc.hits;
+  let rolls = doc.rolls || [];
+  let swells = doc.swells || [];
+  let nextId = nextIdOf(doc);
+  const fresh = (prefix) => `${prefix}${nextId++}`;
+  const renumberHits = (list) => (list || []).map((hit) => ({ ...hit, id: fresh("h") }));
+  const renumberRanges = (list, prefix) => (list || []).map((range) => ({ ...range, id: fresh(prefix) }));
+  const run = { id: `run_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`, at: Date.now() };
+  const usedRegions = [];
+  for (const area of areas) {
+    const region = area.region;
+    if (!region || !(region.endTick > region.startTick)) continue;
+    const entry = area.entry || region;
+    const inRegion = (tick) => tick >= region.startTick && tick < region.endTick;
+    const inEntry = (tick) => tick >= entry.startTick && tick < entry.endTick;
+    let record = redos.find((r) => r.region.startTick === entry.startTick && r.region.endTick === entry.endTick);
+    if (!record) {
+      // A record over other records' bars (older saves) replaces them; its
+      // original keeps their originals.
+      const older = redos.filter((r) => r.region.startTick < entry.endTick && entry.startTick < r.region.endTick);
+      const underOlder = (tick) => older.some((r) => tick >= r.region.startTick && tick < r.region.endTick);
+      record = {
+        id: `redo_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`,
+        label: area.label || "",
+        region: { startTick: entry.startTick, endTick: entry.endTick },
+        original: makePiece(
+          [...hits.filter((h) => inEntry(h.tick) && !underOlder(h.tick)), ...older.flatMap((r) => r.original.hits.filter((h) => inEntry(h.tick)))],
+          [...rolls.filter((r) => inEntry(r.tick) && !underOlder(r.tick)), ...older.flatMap((r) => r.original.rolls.filter((r) => inEntry(r.tick)))],
+          [...swells.filter((r) => inEntry(r.tick) && !underOlder(r.tick)), ...older.flatMap((r) => r.original.swells.filter((r) => inEntry(r.tick)))],
+        ),
+        takes: [],
+        seams: [],
+        takeRuns: [],
+        runPicks: {},
+      };
+      redos = [...redos.filter((r) => !older.includes(r)), record];
+    }
+    const around = {
+      hits: hits.filter((h) => inEntry(h.tick) && !inRegion(h.tick)),
+      rolls: rolls.filter((r) => inEntry(r.tick) && !inRegion(r.tick)),
+      swells: swells.filter((r) => inEntry(r.tick) && !inRegion(r.tick)),
+    };
+    // Each try is the whole entry span with the area's bars swapped in, so
+    // earlier tries are never lost.
+    const tries = (area.tries || []).map((piece) => makePiece(
+      [...around.hits, ...renumberHits(piece.hits).filter((h) => inRegion(h.tick))],
+      [...around.rolls, ...renumberRanges(piece.rolls, "r").filter((r) => inRegion(r.tick))],
+      [...around.swells, ...renumberRanges(piece.swells, "w").filter((r) => inRegion(r.tick))],
+    ));
+    if (!tries.length) continue;
+    const pick = Math.max(0, Math.min(Math.round(Number(area.pick ?? 0)) || 0, tries.length - 1));
+    const at = record.takes.length + pick;
+    const next = {
+      ...record,
+      runId: run.id,
+      takes: [...record.takes, ...tries],
+      seams: [...(record.seams || []), ...(area.seams || [])],
+      takeRuns: [...(record.takeRuns || []), ...tries.map(() => run.id)],
+      runPicks: { ...(record.runPicks || {}), [run.id]: { index: at, matchedWith: area.matchedWith || null } },
+      picked: at,
+      active: at,
+      matchedWith: area.matchedWith || null,
+    };
+    redos = redos.map((r) => (r === record ? next : r));
+    hits = [...hits.filter((h) => !inEntry(h.tick)), ...next.takes[at].hits];
+    rolls = [...rolls.filter((r) => !inEntry(r.tick)), ...next.takes[at].rolls];
+    swells = [...swells.filter((r) => !inEntry(r.tick)), ...next.takes[at].swells];
+    usedRegions.push(region);
+  }
+  if (!usedRegions.length) return doc;
+  redos.sort((a, b) => a.region.startTick - b.region.startTick);
+  runs = [...runs, run];
+  return untouchDrumRegions({
+    ...doc,
+    hits: sortHits(hits),
+    rolls: sortRanges(rolls),
+    swells: sortRanges(swells),
+    redos,
+    runs,
+    touched: doc.touched || [],
+    nextId,
+  }, usedRegions);
+}
+
+/**
+ * Switches a redo record to another of its versions: `index` -1 is the
+ * original, 0..N-1 a try. The region's hits and rolls/swells are swapped for
+ * that version's; everything else stays.
+ */
+export function pickDrumRedoTake(doc, redoId, index) {
+  const redos = doc?.redos || [];
+  const redo = redos.find((r) => r.id === redoId);
+  if (!redo || redo.active === index) return doc;
+  const piece = index < 0 ? redo.original : redo.takes?.[index];
+  if (!piece) return doc;
+  const inArea = (tick) => tick >= redo.region.startTick && tick < redo.region.endTick;
+  const hits = [...(doc.hits || []).filter((h) => !inArea(h.tick)), ...(piece.hits || [])];
+  const rolls = [...(doc.rolls || []).filter((r) => !inArea(r.tick)), ...(piece.rolls || [])];
+  const swells = [...(doc.swells || []).filter((r) => !inArea(r.tick)), ...(piece.swells || [])];
+  const nextRedos = redos.map((r) => (r.id === redoId ? { ...r, active: index } : r));
+  return untouchDrumRegions({
+    ...doc,
+    hits: sortHits(hits),
+    rolls: sortRanges(rolls),
+    swells: sortRanges(swells),
+    redos: nextRedos,
+  }, [redo.region]);
+}
+
+// ---------- inpaint history on a saved take ----------
+
+// The redo records as plain JSON for `take.editHistory`: hits and ranges are
+// already plain data, so only their ids go (they are renumbered on restore).
+function cleanPiece(piece) {
+  if (!piece) return { hits: [], rolls: [], swells: [] };
+  return {
+    hits: (piece.hits || []).map((hit) => ({ tick: hit.tick, lane: hit.lane, cymbal: !!hit.cymbal, double: !!hit.double, dynamic: hit.dynamic || null })),
+    rolls: (piece.rolls || []).map((range) => ({ tick: range.tick, length: range.length })),
+    swells: (piece.swells || []).map((range) => ({ tick: range.tick, length: range.length })),
+  };
+}
+
+export function drumEditHistoryFromDoc(doc) {
+  if (!doc?.redos?.length && !doc?.touched?.length) return null;
+  return {
+    redos: (doc.redos || []).map((redo) => ({
+      ...redo,
+      original: cleanPiece(redo.original),
+      takes: (redo.takes || []).map(cleanPiece),
+    })),
+    touched: doc.touched || [],
+    runs: doc.runs || [],
+  };
+}
+
+// Puts a saved editHistory back on a freshly read doc, renumbering the stored
+// pieces' ids so they never collide with the doc's own. Tries saved before
+// presses were tracked count as one early press, as in the guitar editor.
+export function restoreDrumEditHistory(doc, history) {
+  if (!doc || !history || !Array.isArray(history.redos)) return doc;
+  let nextId = nextIdOf(doc);
+  const fresh = (prefix) => `${prefix}${nextId++}`;
+  const revivePiece = (piece) => ({
+    hits: (piece?.hits || []).map((hit) => ({ ...hit, id: fresh("h") })),
+    rolls: (piece?.rolls || []).map((range) => ({ ...range, id: fresh("r") })),
+    swells: (piece?.swells || []).map((range) => ({ ...range, id: fresh("w") })),
+  });
+  const runs = Array.isArray(history.runs) ? history.runs.filter((run) => run?.id) : [];
+  const early = { id: "run_early", at: 0 };
+  let needsEarly = false;
+  const redos = history.redos
+    .filter((redo) => redo?.region && Array.isArray(redo.takes))
+    .map((redo) => {
+      const takes = redo.takes.map(revivePiece);
+      const original = revivePiece(redo.original);
+      const inRange = (index) => Number.isInteger(index) && index >= -1 && index < takes.length;
+      const takeRuns = takes.map((_, i) => {
+        const id = redo.takeRuns?.[i];
+        if (runs.some((run) => run.id === id)) return id;
+        needsEarly = true;
+        return early.id;
+      });
+      return {
+        ...redo,
+        original,
+        takes,
+        takeRuns,
+        runPicks: redo.runPicks || (inRange(redo.picked) && redo.picked >= 0 ? { [takeRuns[redo.picked]]: { index: redo.picked, matchedWith: redo.matchedWith || null } } : {}),
+        seams: Array.isArray(redo.seams) ? redo.seams : [],
+        active: inRange(redo.active) ? redo.active : -1,
+        picked: inRange(redo.picked) ? redo.picked : 0,
+      };
+    });
+  const touched = Array.isArray(history.touched) ? history.touched.filter(Number.isFinite) : [];
+  return {
+    ...doc,
+    redos,
+    runs: needsEarly ? [early, ...runs] : runs,
+    touched,
+    nextId,
+  };
+}
