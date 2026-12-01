@@ -19,7 +19,7 @@ import StyleFader, { KNOB_COLORS } from "./StyleFader.jsx";
 import { changedSettingsSummary } from "./MoreSettings.jsx";
 import WorkTabs from "./WorkTabs.jsx";
 import { LyricsField } from "./vocals/LyricSets.jsx";
-import { BETA_MODELS, MODEL_FAMILIES, PART_BY_ID, isBetaGenerator } from "../../data/modelFamilies.js";
+import { PART_BY_ID, isBetaGenerator } from "../../data/modelFamilies.js";
 import { t } from "../../i18n/index.js";
 import { generatorDifficultyIds } from "../../services/projectRun.js";
 
@@ -148,6 +148,7 @@ export default function Console({ project, parts = null }) {
     busyAction,
     statusMsg,
     engineError,
+    modelsLoading,
     selectedGeneratorLabel,
     downloadSelectedModel,
     selectableGenerators,
@@ -177,7 +178,11 @@ export default function Console({ project, parts = null }) {
   const selectedGenerator = onPart ? partGenerator : project.selectedGenerator;
   const selectedGeneratorSetup = onPart ? partGenerator?.setup || null : project.selectedGeneratorSetup;
   const generatorId = onPart ? partGenerator?.id || "" : project.generatorId;
-  const modelDownload = onPart ? null : project.modelDownload;
+  // This part's model download offer (desktop): the part's own model when it's
+  // not on this computer yet, so every part's Generate can start its download.
+  // A part with no model at all (vocals on timed lyrics) has no generator and
+  // no offer.
+  const modelDownload = project.modelDownloadFor ? project.modelDownloadFor(part) : (onPart ? null : project.modelDownload);
   const reusedFrom = onPart ? null : project.reusedFrom;
 
   const generating = busyAction === "generating";
@@ -198,25 +203,28 @@ export default function Console({ project, parts = null }) {
   const hasKnobs = Boolean(selectedGenerator?.capabilities?.descriptorKnobs);
   const styleKnobs = descriptorKnobsForGenerator(selectedGenerator);
   const allKnobsAuto = styleKnobs.every((knob) => (generationControls[knob.key] ?? "auto") === "auto");
-  const showDifficulty = !onPart || visibleDifficulties.length > 1;
+  // A part with no model has nothing for these settings to steer.
+  const partModel = !onPart || Boolean(partGenerator);
+  const showDifficulty = !onPart || (partModel && visibleDifficulties.length > 1);
   const showStyle = !onPart || hasKnobs;
   const showNps = !onPart || generatorHasNps(selectedGenerator);
   const showDrumFlags = onPart && part === "drums" && generatorHasDrumFlags(selectedGenerator);
-  const showSampling = !onPart || selectedGenerator?.capabilities?.sampling !== false;
+  const showSampling = !onPart || (partModel && selectedGenerator?.capabilities?.sampling !== false);
   const generatorChoices = selectableGenerators || [];
   const partChoices = onPart ? project.partGeneratorChoicesFor?.(part) || [] : [];
   const changed = changedSettingsSummary(project);
   // The browser version downloads a model the first time it runs; Generate
   // says so, with the size, until it's in the browser.
   const pendingDownloadMb = selectedGeneratorSetup?.ready && selectedGeneratorSetup.downloaded === false
-    ? (MODEL_FAMILIES.find((family) => family.generatorId === generatorId
-      || family.id === BETA_MODELS.find((model) => model.generatorId === generatorId)?.familyId)?.downloadMb || 0)
+    ? selectedGeneratorSetup.downloadMb || 0
     : null;
   // ...and when it won't fit on this device, says that instead and holds
   // Generate until there's room (Settings can remove models).
   const spaceShort = selectedGeneratorSetup?.spaceShort || null;
   // What keeps this part from running at all, whatever the queue is doing.
-  const generateReason = !sourceAudioFile
+  const generateReason = modelsLoading
+    ? t("Checking models…")
+    : !sourceAudioFile
     ? t("Choose a media file first.")
     : !generatorId
       ? onPart
@@ -236,7 +244,9 @@ export default function Console({ project, parts = null }) {
       : busyElsewhere
         ? t("Wait for the current generation operation to finish.")
         : modelDownload
-          ? modelDownload.waiting ? t("Another model is downloading.") : ""
+          ? modelDownload.downloadable === false
+            ? t("Not available to download yet.")
+            : modelDownload.waiting ? t("Another model is downloading.") : ""
           : generateReason;
   const queuePart = () => project.queuePartRun(part, onVocals ? parts.lyrics.forModel : null);
 
@@ -272,7 +282,9 @@ export default function Console({ project, parts = null }) {
           <>
             <div className="model-plate">
               <div className="model-plate-top">
-                {onPart ? (
+                {modelsLoading ? (
+                  <div className="model-plate-name">{t("Checking models…")}</div>
+                ) : onPart ? (
                   partChoices.length > 1 ? (
                     <label className="model-plate-picker">
                       <select
@@ -312,7 +324,7 @@ export default function Console({ project, parts = null }) {
                   <div className="model-plate-name">{selectedGeneratorLabel}</div>
                 )}
               </div>
-              {selectedGeneratorSetup && !selectedGeneratorSetup.ready && (
+              {!modelsLoading && selectedGeneratorSetup && !selectedGeneratorSetup.ready && (
                 <div className="model-plate-warning">{modelDownload?.message || selectedGeneratorSetup.message}</div>
               )}
             </div>
@@ -527,7 +539,7 @@ export default function Console({ project, parts = null }) {
                     : queued
                       ? () => project.removeFromPartQueue(part)
                       : modelDownload
-                        ? downloadSelectedModel
+                        ? () => (project.downloadModel ? project.downloadModel(modelDownload.packId) : downloadSelectedModel())
                         : anotherRunning
                           ? queuePart
                           : onPart
@@ -540,7 +552,7 @@ export default function Console({ project, parts = null }) {
                     : queued
                       ? false
                       : modelDownload
-                        ? busyElsewhere || modelDownload.installing || modelDownload.waiting
+                        ? busyElsewhere || modelDownload.installing || modelDownload.waiting || modelDownload.downloadable === false
                         : busyElsewhere || Boolean(generateReason)
                 }
                 aria-describedby="generate-cta-reason"
@@ -550,7 +562,7 @@ export default function Console({ project, parts = null }) {
                     : anotherRunning ? t("Add to the queue")
                     : t("Generate a chart"))}
               >
-                {!generatorId && !runningHere && !queued ? (
+                {!modelsLoading && !generatorId && !runningHere && !queued ? (
                   onPart ? noPartModel : t("Engine unavailable")
                 ) : modelDownload?.installing && !runningHere && !queued ? (
                   <>
