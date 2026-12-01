@@ -38,8 +38,8 @@ function usage() {
   return `
 Usage: npm run release:verify -- [options]
 
-Runs every mandatory release gate, once, in fail-fast order. There are no
---skip-* options: a default verification never omits a named gate.
+Runs every mandatory release gate, once, in fail-fast order. A default
+verification never omits a named gate; --skip-yarg-core is the only opt-out.
 
 Options:
   --clean-install          Reinstall assets into new, marker-owned isolated paths.
@@ -54,6 +54,9 @@ Options:
                            Artifacts remain unsigned unless --require-signing is also set.
   --require-signing        Additionally require and verify paid platform signing/notarization.
                            Valid only together with --public-release.
+  --skip-yarg-core         Skip the YARG.Core export, notes.mid, and engine parity gates.
+                           Intended for CI runners without .NET or a pinned YARG.Core
+                           checkout; run those gates locally.
   --help                   Show this help.
 
 AUTOCHART_ASSETS_BASE_URL supplies the model host without placing it in process
@@ -69,6 +72,7 @@ function parseArgs(argv) {
     cleanInstall: false,
     publicRelease: false,
     requireSigning: false,
+    skipYargCore: false,
     modelsFolder: "",
     userData: "",
     cacheFolder: "",
@@ -87,6 +91,7 @@ function parseArgs(argv) {
     if (arg === "--clean-install") args.cleanInstall = true;
     else if (arg === "--public-release") args.publicRelease = true;
     else if (arg === "--require-signing") args.requireSigning = true;
+    else if (arg === "--skip-yarg-core") args.skipYargCore = true;
     else if (arg === "--models-folder") {
       args.modelsFolder = path.resolve(next());
     } else if (arg === "--user-data") {
@@ -168,6 +173,13 @@ function runNode(label, relativeScript, args = []) {
 // default location; scripts/yarg-engine/FORMAT.md). A public release can't go
 // without them; a local run warns and moves on.
 async function runYargCoreGates(options) {
+  if (options.skipYargCore) {
+    console.warn(
+      "[release] --skip-yarg-core: skipping the YARG.Core export, notes.mid, and engine parity " +
+      "checks. Run them locally where .NET and a pinned YARG.Core checkout are available."
+    );
+    return;
+  }
   const engineCore = process.env.AUTOCHART_YARG_ENGINE_CORE_PATH ||
     path.join(os.homedir(), ".local", "share", "autochart-tools", "YARG.Core-nightly");
   const missing = [
@@ -582,6 +594,10 @@ async function main() {
     await runNode("Live score song map", "scripts/test-live-score.cjs");
     await runNode("Browser audio formats", "scripts/test-web-audio.cjs");
     await runNode("Play session", "scripts/test-play-session.mjs");
+    await runNode("Usage counts worker", "cloudflare/usage-counts/test.mjs");
+    await runNode("Usage counts", "scripts/test-usage-counts.mjs");
+    await runNode("Web model store", "scripts/test-web-model-store.mjs");
+    await runNode("Web engine models", "scripts/test-web-engine-models.mjs");
     await runYargCoreGates(options);
     await run("Production renderer build", NPM, ["run", "build"]);
     const mediaElectron = electronHarnessCommand("scripts/test-media-protocol-electron.cjs", ["--no-sandbox"]);

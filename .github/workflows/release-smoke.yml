@@ -186,8 +186,11 @@ jobs:
             --projects-folder "$RUNNER_TEMP/autochart-release-projects"
           )
           if [[ "${{ inputs.distribution }}" != "personal" ]]; then
+            # GitHub Actions runners have no .NET and no pinned YARG.Core
+            # checkout, so the YARG.Core gates run locally instead.
             args+=(
               --public-release
+              --skip-yarg-core
             )
           fi
           if [[ "${{ inputs.distribution }}" == "public-signed" ]]; then
