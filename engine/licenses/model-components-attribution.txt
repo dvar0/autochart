@@ -1,0 +1,78 @@
+AUTOCHART MODEL COMPONENTS ATTRIBUTION
+Version 1.0.0
+
+This notice applies to the files pinned by engine/catalog.json for the
+components named below. Keep this file and the referenced license texts with
+every copy of a component.
+
+FRETFORMER 3 MODEL LICENSE 1.0 (repositories fretformer-3, autochart-audio
+and autochart-vocals)
+The seven Autochart-trained components stems-1, mel-80-1, f3-guitar-1,
+f3-bass-1, f3-drums-1, vocals-1.7b-1 and vocals-0.6b-1 are licensed under the
+Fretformer 3 Model License 1.0.
+License text: licenses/fretformer-3-model-license-1.0.txt (also at the
+repository root as LICENSE-MODELS.md)
+Notice: licenses/fretformer-3-notice.txt (also at the repository root as
+NOTICE)
+Copyright: 2026 Autochart contributors
+Non-commercial use only; show "Built with Autochart" with a link to
+https://github.com/dvar0/autochart. Derived models keep "Fretformer 3" in
+their name and this same license; Autochart claims no rights in the charts
+you make.
+Covered files: every file under stems-1/, mel-80-1/, f3-guitar-1/,
+f3-bass-1/, f3-drums-1/, vocals-1.7b-1/ and vocals-0.6b-1/.
+
+md-beat-1 (masked-diffusion beat tracker, repository autochart-audio)
+Title: Masked-diffusion beat tracker (md_beat_this) and ONNX export
+Creator: Francesco Foscarin, Filip Korzeniowski and Richard Vogl (Moises AI)
+License: Creative Commons Attribution-NonCommercial 4.0 International
+(CC BY-NC 4.0), licenses/cc-by-nc-4.0.txt
+License URI: https://creativecommons.org/licenses/by-nc/4.0/
+Converted to ONNX. Non-commercial use only, including predictions and
+activations. Its spectrogram frontend and architecture follow Beat This!
+(below), MIT.
+Covered files: every file under md-beat-1/.
+
+beat-this-ft4-1 (Beat This beat finder, repository autochart-audio)
+Title: Fine-tuned Beat This beat finder and ONNX export
+Creator: Autochart contributors, fine-tuned from Beat This! (JKU Linz)
+License: MIT, licenses/beat-this-mit.txt
+Covered files: every file under beat-this-ft4-1/.
+
+vocal-aligner-1 (syllable aligner, repository autochart-vocals)
+Title: Qwen3-ForcedAligner-0.6B converted to ONNX and quantized
+Creator: Alibaba Cloud (Qwen team)
+Copyright: 2026 Alibaba Cloud
+License: Apache License 2.0, licenses/apache-2.0.txt
+License URI: https://www.apache.org/licenses/LICENSE-2.0
+Converted to ONNX and quantized with no retraining.
+Covered files: every file under vocal-aligner-1/.
+
+vocals-1.7b-1 and vocals-0.6b-1 (vocals models, repository autochart-vocals)
+Fine-tuned from Qwen3-ASR (Alibaba Cloud / Qwen team, Copyright 2026 Alibaba
+Cloud, Apache License 2.0, licenses/apache-2.0.txt,
+https://github.com/QwenLM/Qwen3-ASR) and converted to ONNX. They are covered
+by the Fretformer 3 Model License 1.0 above.
+
+stems-1 (stem model, repository autochart-audio)
+Licensed under the Fretformer 3 Model License 1.0 above. It was trained by
+distillation from BS-RoFormer SW (6 stems), whose original license is unknown;
+no teacher weights are included. Its network code follows Music Source
+Separation Training by Roman Solovyev (ZFTurbo), Copyright (c) 2024, MIT,
+licenses/msst-mit.txt, https://github.com/ZFTurbo/Music-Source-Separation-Training
+
+Modification notice: the trained models were exported and adapted to the local
+ONNX Runtime graph/session format used by Autochart.
+
+BEAT THIS!
+Upstream: https://github.com/CPJKU/beat_this
+Copyright: 2024 Institute of Computational Perception, JKU Linz, Austria
+License: MIT (licenses/beat-this-mit.txt)
+Citation requested by upstream:
+Francesco Foscarin, Jan Schluter, and Gerhard Widmer, "Beat This! Accurate Beat
+Tracking Without DBN Postprocessing," ISMIR 2024.
+
+NO ENDORSEMENT; NO WARRANTY
+No upstream author or institution endorses Autochart. The materials are
+provided without warranty to the extent permitted by their respective
+licenses.

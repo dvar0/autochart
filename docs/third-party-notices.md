@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-Last updated: 2026-11-17
+Last updated: 2026-11-30
 
 Autochart includes the software and model artifacts listed below. Autochart's
 own license does not replace the licenses of these components.
@@ -163,6 +163,52 @@ The same terms as Fretformer apply. The complete attribution ships in
 `engine/licenses/fretformer-2-attribution.txt`, which setup installs the same
 way. Fretformer 2 separates with Demucs' six-source `htdemucs_6s` weights,
 covered by the Demucs notice below; Fretformer 2 Lite doesn't separate.
+
+## Fretformer 3 models
+
+- Title: Fretformer 3 Guitar, Bass, Drums, Vocals, Stem and Mel feature model
+  weights and ONNX exports (engine catalog components `stems-1`,
+  `mel-80-1`, `f3-guitar-1`, `f3-bass-1`, `f3-drums-1`, `vocals-1.7b-1` and
+  `vocals-0.6b-1`)
+- Creator and copyright: 2026 Autochart contributors
+- License: Fretformer 3 Model License 1.0; full text in `LICENSE-MODELS.md`
+  and `engine/licenses/fretformer-3-model-license-1.0.txt`, with the notice in
+  `NOTICE` and `engine/licenses/fretformer-3-notice.txt`
+- Use: separately downloaded Fretformer 3 model weights and their ONNX
+  exports. Non-commercial use only; anything using them must show "Built with
+  Autochart"; derived models keep "Fretformer 3" in their name and this same
+  license; Autochart claims no rights in the charts you make.
+
+The per-component model attribution ships in
+`engine/licenses/model-components-attribution.txt`.
+
+## Masked-diffusion beat tracker (md_beat_this)
+
+- Authors: Francesco Foscarin, Filip Korzeniowski and Richard Vogl (Moises AI)
+- License: Creative Commons Attribution-NonCommercial 4.0 International
+  (CC BY-NC 4.0); full text in `engine/licenses/cc-by-nc-4.0.txt`
+- Use: engine catalog component `md-beat-1`, converted to ONNX.
+  Non-commercial use only, including predictions and activations. Its
+  spectrogram frontend and architecture follow Beat This! (MIT, below).
+
+## Qwen3-ASR and Qwen3-ForcedAligner-0.6B
+
+- Upstream: https://github.com/QwenLM/Qwen3-ASR
+- Creator: Alibaba Cloud (Qwen team); Copyright 2026 Alibaba Cloud
+- License: Apache License 2.0; full text in `docs/apache-2.0.txt` and
+  `engine/licenses/apache-2.0.txt`
+- Use: `vocals-1.7b-1` and `vocals-0.6b-1` are fine-tuned from Qwen3-ASR and
+  converted to ONNX; `vocal-aligner-1` is Qwen3-ForcedAligner-0.6B converted
+  to ONNX and quantized with no retraining.
+
+## Music Source Separation Training
+
+- Upstream: https://github.com/ZFTurbo/Music-Source-Separation-Training
+- Copyright: 2024 Roman Solovyev (ZFTurbo)
+- License: MIT; full text in `engine/licenses/msst-mit.txt`
+- Use: network code of the `stems-1` stem model. The stem model was
+  trained by distillation from BS-RoFormer SW (6 stems), whose original
+  license is unknown; no teacher weights are included.
 
 ## Demucs / Hybrid Transformer Demucs
 

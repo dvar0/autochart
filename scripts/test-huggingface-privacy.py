@@ -151,6 +151,54 @@ class PrivacyTests(unittest.TestCase):
             self.assertFalse(failed.exists())
             self.assertEqual(list(self.root.glob(".model-pack-*")), [])
 
+    def test_onnx_metadata_props_license_url(self):
+        file = self.root / "model.onnx"
+        model = self.make_model()
+        model.metadata_props.add(key="license", value="Fretformer 3 Model License 1.0")
+        model.metadata_props.add(key="license_url",
+                                 value="https://github.com/dvar0/autochart/blob/main/LICENSE-MODELS.md")
+        model.metadata_props.add(key="notice", value="Non-commercial use only; see LICENSE-MODELS.md.")
+        file.write_bytes(model.SerializeToString())
+        self.assertGreater(pack.audit_onnx(file, self.terms)["textFields"], 0)
+        loaded = onnx.load(str(file), load_external_data=False)
+        self.assertEqual({entry.key: entry.value for entry in loaded.metadata_props}["license_url"],
+                         "https://github.com/dvar0/autochart/blob/main/LICENSE-MODELS.md")
+        bad = self.make_model()
+        bad.metadata_props.add(key="license_url", value="https://unreviewed.example.org/model")
+        file.write_bytes(bad.SerializeToString())
+        with self.assertRaisesRegex(ValueError, "unreviewed URL"):
+            pack.audit_onnx(file, self.terms)
+
+    def test_root_files_staging_and_allowlist(self):
+        license_md = self.root / "LICENSE-MODELS.md"
+        license_md.write_text("# Fretformer 3 Model License\nSee https://github.com/dvar0/autochart.\n")
+        notice = self.root / "NOTICE"
+        notice.write_text("Fretformer 3 models by the Autochart project.\n")
+        source = self.root / "engine/models-onnx/fretformer-v1/manifest.json"
+        source.parent.mkdir(parents=True)
+        original = self.root / "original.json"
+        original.write_bytes(b'{"public":true}\n')
+        source.symlink_to(original)
+        docs = self.root / "docs"
+        docs.mkdir()
+        (docs / "huggingface-model-card.md").write_text("# Public model\n")
+        files = [{"path": "fretformer-v1/manifest.json", "source": "remote",
+                  "size": original.stat().st_size, "sha256": pack.digest(original.read_bytes())}]
+        root_files = ("LICENSE-MODELS.md", "NOTICE")
+        output = self.root / "upload"
+        with patch.object(pack, "ROOT", self.root):
+            pack.prepare(output, files, self.terms, source.parents[1], root_files=root_files)
+            self.assertEqual((output / "LICENSE-MODELS.md").read_bytes(), license_md.read_bytes())
+            self.assertEqual((output / "NOTICE").read_bytes(), notice.read_bytes())
+            pack.audit_folder(output, files, self.terms, root_files=root_files)
+            (output / "NOTICE").unlink()
+            with self.assertRaisesRegex(ValueError, "allowlist"):
+                pack.audit_folder(output, files, self.terms, root_files=root_files)
+            (output / "NOTICE").write_bytes(notice.read_bytes())
+            (output / "NOTICE").write_bytes(b"private-person")
+            with self.assertRaisesRegex(ValueError, "identity"):
+                pack.audit_folder(output, files, self.terms, root_files=root_files)
+
 
 if __name__ == "__main__":
     unittest.main()

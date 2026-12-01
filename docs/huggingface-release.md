@@ -1,10 +1,39 @@
 # Hugging Face model pack preparation
 
-The public payload is generated from the exact file lists of every component
-in `engine/catalog.json` (Fretformer v1, Fretformer 2, Fretformer 2 Inpaint,
-Fretformer 2 Lite),
-read from the app's models folder (`--source`, or `AUTOCHART_MODELS_DIR`). It includes the model card, licenses, large-file
+The models are published in four repositories, listed in
+`scripts/model-components.json`:
+
+| Repo (`--repo`) | Hub name | Components |
+| --- | --- | --- |
+| `legacy` | `autochart-models` | Fretformer v1, Fretformer 2, Fretformer 2 Inpaint, Fretformer 2 Lite |
+| `audio` | `autochart-audio` | `stems-1`, `mel-80-1`, `md-beat-1`, `beat-this-ft4-1` |
+| `f3` | `fretformer-3` | `f3-guitar-1`, `f3-bass-1`, `f3-drums-1` |
+| `vocals` | `autochart-vocals` | `vocals-1.7b-1`, `vocals-0.6b-1`, `vocal-aligner-1` |
+
+Each component is one folder named after its id; the version is part of the
+id, so a changed file means a new component. Each repo's payload is generated
+from the exact file lists of its components in `engine/catalog.json`. The
+legacy repo is read from the app's models folder (`--source`, or
+`AUTOCHART_MODELS_DIR`); the others from `engine/models-onnx` (or
+`--source`). A payload includes the model card, licenses, large-file
 attributes, and checksums. Preparation never publishes anything.
+
+## Generate the catalog entries
+
+The catalog entries of the newer components are generated, not hand-edited:
+the script reads each component's `manifest.json` (graphs, device builds,
+external `.data` files, tables, tokenizer), refuses a file in the folder that
+no manifest references and any file over 2 GiB, and writes the files, sizes,
+hashes, device tags, pack totals and generator requirements:
+
+```bash
+uv run scripts/prepare-huggingface.py --catalog
+uv run scripts/prepare-huggingface.py --catalog --check   # fails if the catalog is out of date
+```
+
+After uploading a repo, pin it with `--catalog --revision audio=<commit sha>`
+(one `--revision` per repo). A repo with no revision isn't downloadable.
+`--hash-cache <file>` keeps hashes between runs.
 
 ## Prepare and audit
 
@@ -17,10 +46,12 @@ handles, hostnames, and other identifying strings. Do not put those values in
 the model card or upload folder. The local OS username is included automatically.
 
 ```bash
-uv run scripts/prepare-huggingface.py
+uv run scripts/prepare-huggingface.py              # legacy repo
+uv run scripts/prepare-huggingface.py --repo audio # or f3, vocals
 ```
 
-The default upload folder is:
+The default upload folder is `release-onboarding/huggingface/<hub name>/`,
+for example:
 
 ```text
 release-onboarding/huggingface/autochart-models/
@@ -35,7 +66,14 @@ uv run scripts/prepare-huggingface.py --verify-only
 
 Every catalog file must match its pinned bytes. Development symlinks are
 materialized as regular files. Unknown files, directories, symlinks, external
-ONNX tensor data, unexpected NPZ contents, and privacy findings fail the audit.
+ONNX tensor data other than a graph's own listed `<graph>.onnx.data`,
+unexpected NPZ contents, files over 2 GiB, and privacy findings fail the audit.
+The ONNX checker's structural check passes graphs ONNX Runtime accepts but the
+checker doesn't (nodes saved out of order, ONNX Runtime's own fused operators);
+the report marks them. External `.data` files hold only tensor bytes and aren't
+scanned for the configured identifiers (random weight bytes match a short term by chance); a language model's upstream
+tokenizer files are checked for the configured identifiers but not against the
+path and address patterns, which some of their word pieces resemble.
 All ONNX string fields, including nested graph metadata and string attributes,
 are checked. Numeric weights are preserved byte-for-byte. NPZ member names,
 headers, archive comments, and metadata are inspected, and the arrays must have

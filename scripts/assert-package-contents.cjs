@@ -192,6 +192,8 @@ function findResourcesDir(appOutDir) {
 function isAllowedAppFile(relative, platform, arch, distAllowlist = new Set()) {
   const exact = new Set([
     "LICENSE",
+    "LICENSE-MODELS.md",
+    "NOTICE",
     "package.json",
     "config/supported-targets.json",
     "config/supported-targets.cjs",
@@ -207,21 +209,33 @@ function isAllowedAppFile(relative, platform, arch, distAllowlist = new Set()) {
     "shared/chartDelay.js",
     "shared/timingSignature.js",
     "shared/librarySummary.js",
+    "shared/partTake.js",
     "shared/partTracks.js",
     "shared/songIni.js",
     "shared/jaLyrics.js",
     "shared/chartMidi.js",
     "shared/vocalsExport.js",
+    "shared/stemSplit.js",
+    "shared/stemTables.js",
+    "shared/modelCatalog.js",
+    "shared/usageEvents.js",
+    "shared/usageFields.js",
     "engine/lib/generationStages.cjs",
     "engine/lib/chartTiming.mjs",
     "engine/lib/transcriberSettings.mjs",
     "engine/lib/finishProcess.cjs",
     "engine/lib/onnx/package.json",
+    "engine/licenses/apache-2.0.txt",
     "engine/licenses/beat-this-mit.txt",
+    "engine/licenses/cc-by-nc-4.0.txt",
     "engine/licenses/cc-by-nc-sa-4.0.txt",
     "engine/licenses/demucs-mit.txt",
     "engine/licenses/fretformer-2-attribution.txt",
+    "engine/licenses/fretformer-3-model-license-1.0.txt",
+    "engine/licenses/fretformer-3-notice.txt",
+    "engine/licenses/model-components-attribution.txt",
     "engine/licenses/model-pack-attribution.txt",
+    "engine/licenses/msst-mit.txt",
     "docs/blueoak-1.0.0.txt",
     "docs/fs-minipass-isc.txt",
     "docs/lgpl-2.1.txt",
@@ -264,7 +278,7 @@ function isAllowedAppFile(relative, platform, arch, distAllowlist = new Set()) {
   ]);
   if (exact.has(relative)) return true;
   if (relative.startsWith("dist/")) return isAllowedPackagedDistFile(relative) && distAllowlist.has(relative);
-  if (/^electron\/[^/]+\.cjs$/.test(relative)) return true;
+  if (/^electron\/[^/]+\.(?:cjs|mjs)$/.test(relative)) return true;
   if (/^engine\/bin\/[^/]+\.cjs$/.test(relative)) return true;
   if (/^engine\/lib\/onnx\/[^/]+\.(?:cjs|mjs)$/.test(relative)) return true;
   if (/^node_modules\/onnxruntime-node\/dist\/[^/]+\.js$/.test(relative)) return true;
