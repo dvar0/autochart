@@ -9,8 +9,9 @@ import { t } from "../i18n/index.js";
 import { audioContainer, decodeAudioFile, unsupportedAudioFormat } from "../../engine/web/audio.mjs";
 import { unsupportedSongMessage } from "../services/browserAudio.js";
 import {
-  cachedModelSummary, clearModelCache, ensureModelFiles, fitsInRoom, loadModelManifest, modelFolderStatus,
-  removeModelFolder, storageRoom,
+  cachedModelSummary, clearModelCache, componentBaseUrl, downloadComponents, downloadCountUrls, ensureModelFiles, fitsInRoom,
+  getModelSource, isCatalogFolder, isComponentFolder, loadModelManifest, modelFolderStatus, modelInBrowser, partStatus, removalBytes,
+  removeModelFolder, removeModels as removeStoredModels, setModelSource, storageRoom,
 } from "../../engine/web/modelStore.mjs";
 import {
   clearLeftovers, clearStems, hasMelTables, loadMelTables, melTablesKeyOf, melTablesPath, readStoredAudio, removeStemsExcept,
@@ -18,44 +19,66 @@ import {
 } from "../../engine/web/stemStore.mjs";
 import { getAppSettings } from "../services/appSettings.js";
 import { tablesFileHeader } from "../../shared/projectFile.js";
-import { MODEL_FAMILIES } from "../data/modelFamilies.js";
+import { MODEL_FAMILIES, MODEL_GENERATIONS } from "../data/modelFamilies.js";
 import { LITE_FAMILY, browserNeedsLite } from "../pages/generate/liteOffer.js";
 import { deviceFromProbe } from "../components/DeviceFacts.jsx";
 import {
-  count, failureReason, minutesRange, modelName, runEnded, runStarted, runUpdate, songLengthRange, stageName,
+  count, difficultyName, failureReason, languageCode, minutesRange, modelName, partName, runEnded, runStarted, runUpdate, songLengthRange, stageName,
 } from "./usageCounts.js";
 
 const DEFAULT_DEMUCS_ID = "demucs_default";
 
-// The browser offers the Fretformer 2 family, plus Lite where it's needed;
-// Fretformer 1 stays in the desktop app.
-const WEB_FAMILY = MODEL_FAMILIES.find((family) => family.id === "fretformer-2");
-const WEB_GENERATORS = engineManifest.generators.filter((generator) =>
-  [WEB_FAMILY.generatorId, WEB_FAMILY.inpaintGeneratorId, LITE_FAMILY.generatorId].includes(generator.id));
+// The browser offers Fretformer 3 (guitar, bass, drums; new projects start on
+// it) and the small vocals model, each downloaded on its own. Fretformer 2
+// and its Inpaint model stay listed once they're in the browser, Lite where
+// it's needed; Fretformer 1 and the large vocals model stay in the desktop app.
+const F2_FAMILY = MODEL_FAMILIES.find((family) => family.id === "fretformer-2");
+const F3_GENERATOR_ID = "autochart.fretformer.v3-guitar-onnx";
+// What a download in Settings (by pack id) brings: a Fretformer 2 family, or
+// one line of the newer models. downloadMb is its size.
+const WEB_DOWNLOADS = [
+  ...MODEL_FAMILIES.filter((family) => !family.desktopOnly),
+  ...MODEL_GENERATIONS.flatMap((group) => group.boxes.flatMap((box) => box.lines)).filter((line) => line.packId && !line.desktopOnly),
+];
+// Vocals: only the small model runs in a browser (the large one is too big
+// for browser memory).
+const WEB_GENERATOR_IDS = [
+  F3_GENERATOR_ID, "autochart.fretformer.v3-bass-onnx", "autochart.fretformer.v3-drums-onnx",
+  "autochart.fretformer.v3-vocals-small-onnx",
+  F2_FAMILY.generatorId, F2_FAMILY.inpaintGeneratorId, LITE_FAMILY.generatorId,
+];
+// Fretformer 2's models are offered only once they're in the browser.
+const KEPT_ONCE_DOWNLOADED = new Set([F2_FAMILY.generatorId, F2_FAMILY.inpaintGeneratorId]);
+const WEB_GENERATORS = WEB_GENERATOR_IDS
+  .map((id) => engineManifest.generators.find((generator) => generator.id === id))
+  .filter(Boolean)
+  .map((generator) => (KEPT_ONCE_DOWNLOADED.has(generator.id) ? { ...generator, availability: "installed" } : generator));
 const MAX_LEAD_IN_MS = 30_000;
 
 // Where model folders are served from: the dev server's /models/ (your
-// installed models), or in a build the model host revision the desktop app
-// downloads from, so a model update reaches the browser with an app update.
-const MODELS_BASE = new URL(
-  import.meta.env.VITE_AUTOCHART_MODELS_URL || (import.meta.env.DEV ? "models/" : __AUTOCHART_MODEL_HOST__),
-  document.baseURI,
-).href;
+// installed models) or VITE_AUTOCHART_MODELS_URL, else each model repository
+// at the revision engine/catalog.json pins, the same files the desktop app
+// downloads, so a model update reaches the browser with an app update.
+const MODELS_OVERRIDE = import.meta.env.VITE_AUTOCHART_MODELS_URL || (import.meta.env.DEV ? "models/" : "");
+setModelSource(MODELS_OVERRIDE ? new URL(MODELS_OVERRIDE, document.baseURI).href : "");
 // See vite.web.config.js: only the dev server needs onnxruntime's files pointed at.
 const WASM_BASE = import.meta.env.DEV ? new URL("/ort/", document.baseURI).href : null;
 
 const listeners = new Set();
 const installListeners = new Set();
 
-// After a model downloads: our usage count, and one request for the model
+// After a model downloads: our usage count, and one request for each model
 // repository's download count file, the same one the desktop installer asks
 // for, so Hugging Face counts it (scripts/prepare-huggingface.py).
-function modelDownloaded(generatorId) {
+function modelDownloaded(generatorId, fetchedFrom = null) {
   // The model's status is "downloaded" from now on, so the next run doesn't
   // count as a first download again.
   generatorStatusCache = null;
   count("model_downloaded", { model: modelName(generatorId) });
-  fetch(new URL("meta.yaml", MODELS_BASE), { method: "HEAD", cache: "no-store" }).catch(() => {});
+  const urls = fetchedFrom
+    ? fetchedFrom.map((base) => `${base}/meta.yaml`)
+    : downloadCountUrls(folderOf(generatorById(generatorId)));
+  for (const url of urls) fetch(url, { method: "HEAD", cache: "no-store" }).catch(() => {});
 }
 
 function emit(jobId, event) {
@@ -69,8 +92,13 @@ function plainObject(value) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : {};
 }
 
+function folderOf(generator) {
+  return generator?.models?.onnxFolder || "fretformer-v1";
+}
+
+// A generator's model folder URL; null while its repository isn't published.
 function modelUrl(generator) {
-  return new URL(`${generator.models?.onnxFolder || "fretformer-v1"}/`, MODELS_BASE).href;
+  return componentBaseUrl(folderOf(generator));
 }
 
 function generatorById(generatorId) {
@@ -210,7 +238,7 @@ function next() {
   jobClocks.set(job.id, { startedAt: Date.now(), downloadMs: 0, downloadSince: 0 });
   if (!worker) startWorker();
   worker.postMessage(
-    { type: "job", id: job.id, kind: job.kind, job: job.job, wasmPaths: WASM_BASE },
+    { type: "job", id: job.id, kind: job.kind, job: job.job, wasmPaths: WASM_BASE, modelSource: getModelSource() },
     // Mono audio shares one buffer between channels; each goes once.
     [...new Set(job.transfer)]
   );
@@ -407,6 +435,13 @@ async function baseJob(jobId, payload) {
     difficulty: payload.difficulty || "expert",
     generation: generationWithSeed(payload.generation),
     device: await hardwareDevice(payload),
+    // A drums, bass or vocals run on a song with no sections yet also writes
+    // them, with Fretformer 3's section model.
+    ...(payload.songSections ? {
+      songSections: true,
+      sectionsGeneratorId: F3_GENERATOR_ID,
+      sectionsModelUrl: modelUrl(generatorById(F3_GENERATOR_ID)),
+    } : {}),
   };
   return { job, generator, transfer: [audio.left.buffer, ...(audio.right.buffer !== audio.left.buffer ? [audio.right.buffer] : [])] };
 }
@@ -424,7 +459,8 @@ function failedMessage(error, verb) {
 function runFields(jobId, payload) {
   return {
     model: modelName(generatorById(payload.generatorId).id),
-    difficulty: payload.difficulty || "expert",
+    difficulty: difficultyName(payload.inpaint?.difficulty || payload.difficulty),
+    part: partName(payload.part),
     engine: jobEngines.get(jobId) || "",
   };
 }
@@ -436,15 +472,30 @@ function countFailure(event, jobId, payload, err) {
   count(event, { ...runFields(jobId, payload), stage: stageName(err?.stage || "prepare"), reason, format });
 }
 
+// Where a vocals run's lyrics came from, counted once when it starts. The
+// words themselves never leave the page: only the fixed origin word.
+const LYRICS_ORIGINS = new Set(["pasted", "lookup", "lrc"]);
+
+function countVocalsLyrics(payload) {
+  const resolved = plainObject(plainObject(payload.generation).resolved);
+  const origin = LYRICS_ORIGINS.has(payload.lyricsOrigin) ? payload.lyricsOrigin : "pasted";
+  count("vocals_lyrics", {
+    kind: "generate",
+    language: languageCode(resolved.lyricsLanguage),
+    lyrics: String(resolved.lyrics || "") ? origin : "none",
+  });
+}
+
 function generateChart(payload = {}) {
   const jobId = payload.jobId || crypto.randomUUID();
   return preparingJob(jobId, () => generateChartJob(jobId, payload));
 }
 
 async function generateChartJob(jobId, payload) {
-  const { model, difficulty } = runFields(jobId, payload);
-  count("generate_started", { model, difficulty });
-  runStarted(jobId, { kind: "generate", model });
+  const { model, difficulty, part } = runFields(jobId, payload);
+  count("generate_started", { model, difficulty, part });
+  runStarted(jobId, { kind: "generate", model, part });
+  if (payload.part === "vocals") countVocalsLyrics(payload);
   try {
     const { job, generator, transfer } = await baseJob(jobId, payload);
     const songSeconds = job.audio.left.length / job.audio.sampleRate;
@@ -558,8 +609,8 @@ function inpaintChart(payload = {}) {
 
 async function inpaintChartJob(jobId, payload) {
   if (!payload.inpaint) throw new Error(t("Inpaint needs bars to rewrite."));
-  const { model } = runFields(jobId, payload);
-  runStarted(jobId, { kind: "inpaint", model });
+  const { model, difficulty, part } = runFields(jobId, payload);
+  runStarted(jobId, { kind: "inpaint", model, part });
   try {
     const { job, generator, transfer } = await baseJob(jobId, payload);
     runUpdate(jobId, { length: songLengthRange(job.audio.left.length / job.audio.sampleRate) });
@@ -570,7 +621,7 @@ async function inpaintChartJob(jobId, payload) {
     const minutes = workMinutes(jobId);
     if (await firstDownload) modelDownloaded(generator.id);
     const { engine } = runFields(jobId, payload);
-    count("inpaint_finished", { model, engine, minutes });
+    count("inpaint_finished", { model, part, difficulty, engine, minutes });
     return { jobId, status: result.status, chartText: result.chartText, inpaint: result.inpaint };
   } catch (err) {
     if (err?.code === "CANCELED") {
@@ -625,6 +676,7 @@ async function readDemucsStem({ path } = {}) {
 // ----- models: which generators the model host has, and what's downloaded -----
 
 let generatorStatusCache = null;
+let generatorStatusDevice = null;
 let needsLitePromise = null;
 
 // Whether this browser can't separate stems in reasonable time, so Lite is
@@ -642,46 +694,151 @@ async function liteOffered(status) {
   return settings.defaultGeneratorId === LITE_FAMILY.generatorId || (await deviceNeedsLite());
 }
 
-// Bytes of each cached model folder, by folder URL.
+// Bytes of a model folder cached by URL (one the catalog doesn't pin).
 function folderBytes(sizes, folderUrl) {
   return Object.entries(sizes).reduce((sum, [url, bytes]) => sum + (url.startsWith(folderUrl) ? bytes : 0), 0);
 }
 
+// The folders one download's models are in: a family's generator and its
+// Inpaint model, or one model line.
+function downloadFolders(family) {
+  return [...new Set([family.generatorId, family.inpaintGeneratorId].filter(Boolean))].map((id) => folderOf(generatorById(id)));
+}
+
+// What removing a generator's download frees: catalog models by their
+// content (shared bytes another model keeps don't count), others by URL.
+async function removeBytesOf(generator, sizes) {
+  const family = downloadOf(generator.id);
+  const folders = family ? downloadFolders(family) : [folderOf(generator)];
+  const pinned = folders.filter(isCatalogFolder);
+  const byUrl = folders.filter((folder) => !isCatalogFolder(folder)).map(componentBaseUrl).filter(Boolean);
+  return (pinned.length ? await removalBytes(pinned) : 0) + byUrl.reduce((sum, url) => sum + folderBytes(sizes, url), 0);
+}
+
+// The device the browser's runs load graphs for (a graph with a CPU and a
+// WebGPU build downloads the one it runs): Hardware Mode, read each time, on
+// a browser that has WebGPU.
+async function statusDevice() {
+  try {
+    const [{ webgpu }, settings] = await Promise.all([webgpuAdapter(), getAppSettings().catch(() => ({}))]);
+    return selectedHardwareMode(settings, webgpu);
+  } catch {
+    return "cpu";
+  }
+}
+
+function selectedHardwareMode(settings, webgpu) {
+  return String(settings?.hardwareMode || "auto") === "cpu" || !webgpu ? "cpu" : "webgpu";
+}
+
+// The browser's WebGPU adapter, asked once: { webgpu, info }.
+let adapterPromise = null;
+function webgpuAdapter() {
+  adapterPromise ??= (async () => {
+    let adapter = null;
+    try {
+      adapter = navigator.gpu ? await navigator.gpu.requestAdapter() : null;
+    } catch {
+      adapter = null;
+    }
+    return { webgpu: Boolean(adapter) && !adapter.info?.isFallbackAdapter, info: adapter?.info || {} };
+  })();
+  return adapterPromise;
+}
+
+const megabytesOf = (bytes) => Math.round((Number(bytes) || 0) / 1e6);
+
+// What's in the browser of a generator's model, and what it would still
+// download. Models in the catalog answer from it, offline and with nothing
+// fetched: own bytes and shared ones (the stem model, the beat finder) apart.
+async function folderStatus(generator, sizes) {
+  const url = modelUrl(generator);
+  if (!url) return null;
+  const folder = folderOf(generator);
+  const bytes = await removeBytesOf(generator, sizes);
+  if (isComponentFolder(folder)) {
+    const part = await partStatus(folder, { devices: await statusDevice() });
+    return {
+      status: part.status,
+      files: part.files,
+      cachedFiles: part.cachedFiles,
+      bytes,
+      missingBytes: part.missingBytes,
+      ownMb: megabytesOf(part.missingOwnBytes),
+      sharedMb: megabytesOf(part.missingSharedBytes),
+    };
+  }
+  let manifest = null;
+  try {
+    manifest = await loadModelManifest(url);
+  } catch {
+    return null;
+  }
+  const { files, cachedFiles } = await modelFolderStatus(manifest);
+  const downloaded = cachedFiles === files;
+  // Partly in only when some of its own files are: the mel graph it shares
+  // with the newer models doesn't count.
+  const started = isCatalogFolder(folder) ? await modelInBrowser(folder) : cachedFiles > 0;
+  const downloadMb = downloadOf(generator.id)?.downloadMb || 0;
+  return {
+    status: downloaded ? "ready" : started ? "partial" : "missing",
+    files,
+    cachedFiles,
+    bytes,
+    missingBytes: downloaded ? 0 : downloadMb * 1e6,
+  };
+}
+
 async function generatorStatuses({ fresh = false } = {}) {
-  if (generatorStatusCache && !fresh) return generatorStatusCache;
+  // Sizes and statuses depend on the device's builds, so a Hardware Mode
+  // change makes the kept ones stale.
+  const device = await statusDevice();
+  if (generatorStatusCache && !fresh && generatorStatusDevice === device) return generatorStatusCache;
   const [{ sizes }, room] = await Promise.all([cachedModelSummary(), storageRoom()]);
   const entries = await Promise.all(WEB_GENERATORS.map(async (generator) => {
-    let manifest = null;
-    try {
-      manifest = await loadModelManifest(modelUrl(generator));
-    } catch {
-      manifest = null;
-    }
-    if (!manifest) {
+    const folder = await folderStatus(generator, sizes);
+    if (!folder) {
       return [generator.id, { ready: false, status: "unsupported", message: t("Not available in the browser yet.") }];
     }
-    const { files, cachedFiles } = await modelFolderStatus(manifest);
-    const downloaded = cachedFiles === files;
+    const downloaded = folder.status === "ready";
+    const downloadMb = downloaded ? 0 : megabytesOf(folder.missingBytes);
     const status = {
       // Usable either way: a model that isn't downloaded yet downloads on first use.
       ready: true,
-      status: downloaded ? "ready" : cachedFiles ? "partial" : "missing",
+      status: folder.status,
       downloaded,
-      bytes: folderBytes(sizes, modelUrl(generator)),
+      bytes: folder.bytes,
+      ...(downloadMb ? { downloadMb } : {}),
+      ...(folder.ownMb != null && !downloaded ? { ownMb: folder.ownMb, sharedMb: folder.sharedMb } : {}),
       message: downloaded ? t("Downloaded.") : t("Downloads the first time you use it."),
     };
     // A model that won't fit says so before its download starts.
-    const neededMb = !cachedFiles && MODEL_FAMILIES.find((family) => family.generatorId === generator.id)?.downloadMb;
-    if (neededMb && !fitsInRoom(neededMb * 1e6, room)) {
-      status.spaceShort = { neededMb, freeMb: Math.floor(room.free / 1e6) };
+    if (!downloaded && downloadMb && !fitsInRoom(folder.missingBytes, room)) {
+      status.spaceShort = { neededMb: downloadMb, freeMb: Math.floor(room.free / 1e6) };
     }
     if (generator.id === LITE_FAMILY.generatorId && !(await liteOffered(status))) {
       return [generator.id, { ...status, ready: false, message: t("Offered on slower devices.") }];
     }
     return [generator.id, status];
   }));
-  generatorStatusCache = Object.fromEntries(entries);
+  const statuses = Object.fromEntries(entries);
+  // Fretformer 2 and its Inpaint model come as one: both are offered once
+  // either is in the browser (the Inpaint model then downloads on first use).
+  const f2Kept = [...KEPT_ONCE_DOWNLOADED].some((id) => statuses[id]?.downloaded || statuses[id]?.status === "partial");
+  for (const id of KEPT_ONCE_DOWNLOADED) {
+    if (statuses[id] && statuses[id].status !== "unsupported" && !f2Kept) {
+      statuses[id] = { ...statuses[id], ready: false, message: t("Download {model} in Settings first", { model: F2_FAMILY.label }) };
+    }
+  }
+  generatorStatusCache = statuses;
+  generatorStatusDevice = device;
   return generatorStatusCache;
+}
+
+// The download a generator comes in: its own line, or its family's.
+function downloadOf(generatorId) {
+  return WEB_DOWNLOADS.find((item) => item.generatorId === generatorId)
+    || WEB_DOWNLOADS.find((item) => item.inpaintGeneratorId === generatorId);
 }
 
 async function getManifest() {
@@ -705,17 +862,18 @@ async function getManifest() {
       message: ready ? t("At least one model is ready.") : t("No model is reachable right now."),
     },
     preferences: {
-      defaultGeneratorId: settings.defaultGeneratorId
-        || ((await deviceNeedsLite()) ? LITE_FAMILY.generatorId : WEB_FAMILY.generatorId),
+      defaultGeneratorId: settings.defaultGeneratorId || F3_GENERATOR_ID,
+      catalogDefaultGeneratorId: F3_GENERATOR_ID,
       fillInDrafts: settings.fillInDrafts === true,
       liteOfferDeclined: settings.liteOfferDeclined === true,
     },
   };
 }
 
-// The family the Models card offers to download, when the model host has it.
+// What the Models card offers to download first, when the model host has it.
 function downloadFamily(statuses) {
-  return statuses[WEB_FAMILY.generatorId]?.status !== "unsupported" ? WEB_FAMILY : null;
+  const main = downloadOf(F3_GENERATOR_ID);
+  return main && statuses[main.generatorId]?.status !== "unsupported" ? main : null;
 }
 
 async function scanModels({ fresh = false } = {}) {
@@ -754,50 +912,50 @@ function emitInstall(event) {
   }
 }
 
-// Downloads a chart model now instead of on first use: Fretformer 2 by
-// default, or the family a pack id names (Settings passes one). The Inpaint
-// model is a separate, opt-in download: pass inpaint to get it.
+// Downloads a model now instead of on first use: Fretformer 3 by default, or
+// what a pack id names (Settings passes one). Fretformer 2's Inpaint model is
+// a separate, opt-in download: pass inpaint to get it.
 async function installModels(request = {}) {
   const { inpaint = false } = plainObject(request);
   const statuses = await generatorStatuses({ fresh: true });
-  const named = typeof request === "string" && MODEL_FAMILIES.find((item) => item.packId === request);
+  const named = typeof request === "string" && WEB_DOWNLOADS.find((item) => item.packId === request);
   const family = named && statuses[named.generatorId] && statuses[named.generatorId].status !== "unsupported"
     ? named
     : downloadFamily(statuses);
   if (!family) throw new Error(t("No model is reachable right now."));
-  const ids = [inpaint ? family.inpaintGeneratorId : family.generatorId];
+  const ids = [inpaint && family.inpaintGeneratorId ? family.inpaintGeneratorId : family.generatorId];
   emitInstall({ phase: "starting", percent: 0, message: t("Preparing download.") });
   keepModelsStored();
+  const fetchedFrom = new Set();
   for (const [index, id] of ids.entries()) {
-    const manifest = await loadModelManifest(modelUrl(generatorById(id)));
-    await ensureModelFiles(manifest, {
-      onProgress: ({ loaded, total }) => {
-        const part = total ? loaded / total : 0;
-        emitInstall({
-          phase: "downloading",
-          percent: Math.floor(((index + part) / ids.length) * 100),
-          message: t("Downloading {model}.", { model: family.label }),
-        });
-      },
-    });
+    const generator = generatorById(id);
+    const onProgress = ({ loaded, total }) => {
+      const part = total ? loaded / total : 0;
+      emitInstall({
+        phase: "downloading",
+        percent: Math.floor(((index + part) / ids.length) * 100),
+        message: t("Downloading {model}.", { model: family.label }),
+      });
+    };
+    const url = modelUrl(generator);
+    if (!url) throw new Error(t("{model} can't be downloaded yet.", { model: family.label }));
+    // A catalog model downloads from the catalog's list: its own files, what
+    // it requires that isn't in yet, the builds this browser's device loads.
+    const result = isComponentFolder(folderOf(generator))
+      ? await downloadComponents(await partStatus(folderOf(generator)).then((part) => part.componentIds), { devices: await statusDevice(), onProgress })
+      : await ensureModelFiles(await loadModelManifest(url), { onProgress });
+    for (const base of result.fetchedFrom || []) fetchedFrom.add(base);
   }
   emitInstall({ phase: "complete", percent: 100, message: t("Downloaded.") });
-  for (const id of ids) modelDownloaded(id);
+  for (const id of ids) modelDownloaded(id, [...fetchedFrom]);
   return { setup: await scanModels({ fresh: true }) };
 }
 
 async function probeHardware() {
-  let adapter = null;
-  try {
-    adapter = navigator.gpu ? await navigator.gpu.requestAdapter() : null;
-  } catch {
-    adapter = null;
-  }
-  const webgpu = Boolean(adapter) && !adapter.info?.isFallbackAdapter;
-  const info = adapter?.info || {};
+  const { webgpu, info } = await webgpuAdapter();
   const settings = await getAppSettings().catch(() => ({}));
   const requestedMode = String(settings.hardwareMode || "auto");
-  const selectedMode = requestedMode === "cpu" || !webgpu ? "cpu" : "webgpu";
+  const selectedMode = selectedHardwareMode(settings, webgpu);
   return {
     platform: "web",
     platformLabel: "Browser",
@@ -829,18 +987,24 @@ async function clearBrowserCaches() {
   generatorStatusCache = null;
 }
 
-// Frees room: one family's models ({ packId }: its generator and Inpaint
-// model), or every model and stored separation ({ all: true }). Songs, charts
-// and the audio takes play on stay.
+// Frees room: one download's models ({ packId }: a family's generator and
+// Inpaint model, or one model line), or every model and stored separation
+// ({ all: true }). Songs, charts and the audio takes play on stay.
 async function removeModels(request = {}) {
   const { packId = "", all = false } = plainObject(request);
   if (all) {
     await Promise.all([clearModelCache(), removeStoredStems()]);
   } else {
-    const family = MODEL_FAMILIES.find((item) => item.packId === packId);
+    const family = WEB_DOWNLOADS.find((item) => item.packId === packId);
     if (!family) throw new Error(t("Unknown model."));
-    const ids = [...new Set([family.generatorId, family.inpaintGeneratorId].filter(Boolean))];
-    await Promise.all(ids.map((id) => removeModelFolder(modelUrl(generatorById(id)))));
+    const folders = downloadFolders(family);
+    // A catalog model's files go unless another model in the browser uses
+    // them (the stem model, the beat finder); other folders by URL.
+    await removeStoredModels(folders.filter(isCatalogFolder));
+    await Promise.all(folders.filter((folder) => !isCatalogFolder(folder)).map((folder) => {
+      const url = componentBaseUrl(folder);
+      return url ? removeModelFolder(url) : null;
+    }));
   }
   generatorStatusCache = null;
   return { setup: await scanModels({ fresh: true }) };

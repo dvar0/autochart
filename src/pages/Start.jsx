@@ -570,7 +570,7 @@ export default function Start({ onSong, onOpenChart, onOpenSettings, confirmClos
     >
       <div className="start-head">
         <h1 className="start-title">{t("Chart any song")}</h1>
-        <p className="start-sub">{t("Get a five-fret guitar chart for Clone Hero and YARG, right in your browser.")}</p>
+        <p className="start-sub">{t("Get guitar, bass, drums and vocals charts for Clone Hero and YARG, right in your browser.")}</p>
         <div className="start-feed-wrap">
           <SongFeed hot={hot} startAt={clockStart} />
           <StartHighway hot={hot} startAt={clockStart} />
