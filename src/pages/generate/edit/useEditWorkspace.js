@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { alikeRegenPicks, mostAlikeRecordPicks } from "./alike.js";
 import { buildEditorPreviewTrack, duplicateOffset, snapTicks } from "./chartEditor.js";
 import { handEditedRegions, noteKinds } from "./editorReducer.js";
-import { fitGrid, editShortcut } from "./editFrame.jsx";
+import { fitGrid, editShortcut, usePastePlacement } from "./editFrame.jsx";
 import useStagePlacing from "../useStagePlacing.js";
 import { loopMarkIndexAt } from "./rollFrame.js";
 import {
@@ -20,7 +20,8 @@ import {
   tryName,
 } from "./editRegions.js";
 import { versionLeadInMs } from "../../../../shared/projectFile.js";
-import { MAX_COMPARE_CHARTS, MIN_COMPARE_CHARTS } from "../useGenerateProject.js";
+import { fmtTime, MAX_COMPARE_CHARTS, MIN_COMPARE_CHARTS } from "../useGenerateProject.js";
+import { tn } from "../../../i18n/index.js";
 import { isEditTab } from "../WorkTabs.jsx";
 
 // Inpaint writes this many versions of each area (remembered per machine).
@@ -549,6 +550,10 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
     focusTick(span.startTick);
   };
 
+  const placing = usePastePlacement();
+  const { start: startPlacing, take: takePlacing, cancel: cancelPaste } = placing;
+  const pasting = Boolean(placing.paste);
+
   // ---- the stage edits too ----
   // On the Edit tab the highway works like the roll: the pointer shows the
   // note a click adds, a click on a gem picks its chord, a drag moves it and a
@@ -573,7 +578,7 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
     sustain: 0,
   });
   const selectedIdSet = useMemo(() => new Set(editor.selectedNoteIds), [editor.selectedNoteIds]);
-  useStagePlacing(highwayRef, stageEditing, {
+  useStagePlacing(highwayRef, stageEditing && !pasting, {
     selected: editor.selectedNoteIds.length > 0 || editor.selectedRangeIds.length > 0,
     lanes: 5,
     barLane: "open",
@@ -689,22 +694,64 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
     }
   }, [applyEditorChange, doc, editor.selectedNoteIds, selectedNotes.length, selectedRanges.length, snap, noteToolState, selectionSpan, covered]);
 
-  // Copy and paste: the copied notes keep their spacing and their types and
-  // land from the playhead, on the grid, as the new selection.
+  // Copy and paste: the copied notes keep their spacing and their types.
+  // Paste picks them up as a faint copy on the roll (from the playhead, on
+  // the grid) that follows the pointer until a click, Enter or Ctrl+V puts it
+  // down; the pasted notes are then the selection. `clipCount` says the
+  // Paste button has something to paste; `clipNotice` is the short line
+  // under the rail's Copy/Paste/Duplicate row ("Copied 3 notes", …).
   const clipRef = useRef([]);
-  const copyNotes = useCallback(() => {
+  const [clipCount, setClipCount] = useState(0);
+  const [clipNotice, setClipNotice] = useState("");
+  const clipNoticeTimer = useRef(null);
+  const showClipNotice = useCallback((text) => {
+    setClipNotice(text);
+    if (clipNoticeTimer.current) clearTimeout(clipNoticeTimer.current);
+    clipNoticeTimer.current = setTimeout(() => setClipNotice(""), 3500);
+  }, []);
+  useEffect(() => () => {
+    if (clipNoticeTimer.current) clearTimeout(clipNoticeTimer.current);
+  }, []);
+  const copyNotes = useCallback((kind = "copy") => {
     if (!selectedNotes.length) return false;
     const first = selectedNotes[0].tick;
     clipRef.current = selectedNotes.map((note) => ({ ...note, tick: note.tick - first, kind: noteKindMap.get(note.id)?.kind }));
+    const count = clipRef.current.length;
+    setClipCount(count);
+    showClipNotice(kind === "cut"
+      ? tn(count, "Cut {count} note", "Cut {count} notes")
+      : tn(count, "Copied {count} note", "Copied {count} notes"));
     return true;
-  }, [selectedNotes, noteKindMap]);
+  }, [selectedNotes, noteKindMap, showClipNotice]);
+  // Puts the picked-up copy down where its ghost is (or at `at`).
+  const commitPaste = useCallback((at) => {
+    const held = takePlacing();
+    if (!held || !doc) return;
+    const target = Math.max(0, Math.round(at ?? held.at));
+    applyEditorChange({ type: "pasteNotes", notes: held.items, at: target });
+    showClipNotice(tn(held.items.length, "Pasted {count} note at {time}", "Pasted {count} notes at {time}", { time: fmtTime(doc.tempoMap.tickToSeconds(target)) }));
+  }, [takePlacing, doc, applyEditorChange, showClipNotice]);
+  // Paste: picks the copy up at the playhead (or inside the visible roll when
+  // the playhead is off screen) with the old selection let go, so only the
+  // pasted notes move after; pressed again, puts it down.
   const pasteNotes = useCallback(() => {
+    if (pasting) {
+      commitPaste();
+      return;
+    }
     if (!doc || !clipRef.current.length) return;
     const step = snapTicks(doc.resolution, snap);
-    const raw = doc.tempoMap.secondsToTick(highwayRef.current?.getTime?.() ?? 0);
-    const at = step ? Math.round(raw / step) * step : Math.round(raw);
-    applyEditorChange({ type: "pasteNotes", notes: clipRef.current, at: Math.max(0, at) });
-  }, [doc, snap, highwayRef, applyEditorChange]);
+    const snapVal = (raw) => Math.max(0, step ? Math.round(raw / step) * step : Math.round(raw));
+    const playTick = doc.tempoMap.secondsToTick(highwayRef.current?.getTime?.() ?? 0);
+    const inView = !view || (playTick >= view.startTick && playTick <= view.endTick);
+    const at = snapVal(inView ? playTick : view.startTick + (view.endTick - view.startTick) * 0.25);
+    applyEditorChange({ type: "clearSelection" });
+    startPlacing(clipRef.current, at);
+  }, [pasting, commitPaste, doc, snap, highwayRef, applyEditorChange, startPlacing, view]);
+  // Leaving the Edit tab, or another take or difficulty, lets go of the copy.
+  useEffect(() => {
+    cancelPaste();
+  }, [active, tab, doc?.sectionName, editor.sourceVersion?.id, cancelPaste]);
   // Duplicate: a copy of the picked notes right after them (their span plus
   // a grid step, on the grid), picked in their place. One undo step.
   const duplicateNotes = useCallback(() => {
@@ -713,8 +760,13 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
     const first = Math.min(...ticks);
     const offset = duplicateOffset(Math.max(...ticks) - first, snapTicks(doc.resolution, snap), doc.resolution);
     const notes = selectedNotes.map((note) => ({ ...note, tick: note.tick - first, kind: noteKindMap.get(note.id)?.kind }));
-    applyEditorChange({ type: "pasteNotes", notes, at: first + offset });
-  }, [doc, snap, selectedNotes, noteKindMap, applyEditorChange]);
+    const at = first + offset;
+    applyEditorChange({ type: "pasteNotes", notes, at });
+    showClipNotice(tn(selectedNotes.length, "Duplicated {count} note", "Duplicated {count} notes"));
+    // The copy off the roll's right edge: bring it into view.
+    const end = at + Math.max(...ticks) - first;
+    if (view && (at < view.startTick || end > view.endTick)) rollApiRef.current?.scrollToTick(at, "start");
+  }, [doc, snap, selectedNotes, noteKindMap, applyEditorChange, showClipNotice, view]);
   // The arrows: left and right a grid step, up and down a fret (open notes
   // stay open; nothing moves past the edge frets).
   const nudgeNotes = useCallback((dir) => {
@@ -732,18 +784,20 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
     applyEditorChange({ type: "moveNotes", ids, deltaLane });
   }, [doc, selectedNotes, editor.selectedNoteIds, snap, applyEditorChange]);
   const editKey = useCallback((name) => {
+    // Any other edit key lets go of a copy being placed first.
+    if (name !== "paste" && pasting) cancelPaste();
     if (name === "selectAll") applyEditorChange({ type: "select", noteIds: doc ? doc.notes.map((note) => note.id) : [] });
     else if (name === "copy") copyNotes();
     else if (name === "cut") {
-      if (copyNotes()) applyEditorChange({ type: "deleteNotes", ids: editor.selectedNoteIds });
+      if (copyNotes("cut")) applyEditorChange({ type: "deleteNotes", ids: editor.selectedNoteIds });
     } else if (name === "paste") pasteNotes();
     else if (name === "duplicate") duplicateNotes();
     else nudgeNotes(name);
-  }, [applyEditorChange, doc, copyNotes, pasteNotes, duplicateNotes, nudgeNotes, editor.selectedNoteIds]);
+  }, [applyEditorChange, doc, copyNotes, pasteNotes, duplicateNotes, nudgeNotes, editor.selectedNoteIds, pasting, cancelPaste]);
 
   // ---- keyboard ----
   const keyActions = useRef({});
-  keyActions.current = { tab, canInpaint, togglePlay, noteAction, editKey, redoSelection, regions, pending, canLoop, clearSelection, loopMarks, setLoopMarks, toggleLoop, jumpSection, confirm, confirmOverwrite, cancelOverwrite, openWorkTab };
+  keyActions.current = { tab, canInpaint, togglePlay, noteAction, editKey, redoSelection, regions, pending, canLoop, clearSelection, loopMarks, setLoopMarks, toggleLoop, jumpSection, confirm, confirmOverwrite, cancelOverwrite, openWorkTab, pasting, commitPaste, cancelPaste };
   useEffect(() => {
     // Another part's editor (drums) has its own keys on the same tabs.
     if (!active || !keysOn) return undefined;
@@ -759,6 +813,13 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
         e.preventDefault();
         return;
       }
+      // Placing a paste: Enter puts it down where the ghost is, Esc lets go.
+      if (a.pasting && !mod && !e.altKey && (e.key === "Enter" || e.key === "Escape")) {
+        e.preventDefault();
+        if (e.key === "Enter") a.commitPaste();
+        else a.cancelPaste();
+        return;
+      }
       const shortcut = a.tab === "edit" ? editShortcut(e) : null;
       if (shortcut) {
         e.preventDefault();
@@ -767,10 +828,12 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
       }
       if (mod && key === "z") {
         e.preventDefault();
+        if (a.pasting) a.cancelPaste();
         if (e.shiftKey) redoEditorChange();
         else undoEditorChange();
       } else if (mod && key === "y") {
         e.preventDefault();
+        if (a.pasting) a.cancelPaste();
         redoEditorChange();
       } else if (mod || e.altKey) {
         return;
@@ -885,6 +948,16 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
     clearSelection,
     noteAction,
     noteToolState,
+    copyNotes,
+    pasteNotes,
+    duplicateNotes,
+    clipCount,
+    clipNotice,
+    // The copy being placed: { items, pos } (pos.current its tick) or null.
+    paste: placing.paste,
+    pasting,
+    commitPaste,
+    cancelPaste,
     redoSelection,
     pickRedoTake,
     canPickMostAlike: alikePicks.length > 0,

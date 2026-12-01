@@ -10,7 +10,7 @@ import { VOCAL_LANGUAGES } from "./LyricSets.jsx";
 import { isJapaneseText } from "../../../../shared/jaLyrics.js";
 import { toRomajiLyrics } from "../../../services/jaReadings.js";
 import { readLyric } from "./useVocalEditor.js";
-import { EditToolbar, useHighwayClock } from "../edit/editFrame.jsx";
+import { EditToolbar, HelpButton, useHighwayClock } from "../edit/editFrame.jsx";
 
 // The vocals Edit tab: the guitar editor's layout (toolbar and roll under the
 // stage, tools in the rail) with tools for words. A take's words come from
@@ -138,7 +138,6 @@ export function VocalEditTimeline({ project, ed, highwayRef, active }) {
           outTitle: t("Zoom out"),
           inTitle: t("Zoom in"),
         }}
-        help={{ open: ed.helpOpen, toggle: () => ed.setHelpOpen((v) => !v), content: <VocalHelp onClose={() => ed.setHelpOpen(false)} /> }}
         history={{ undo: ed.undo, redo: ed.redo, canUndo: ed.canUndo, canRedo: ed.canRedo }}
       />
       <div className="edit-roll vedit-roll">
@@ -148,17 +147,10 @@ export function VocalEditTimeline({ project, ed, highwayRef, active }) {
   );
 }
 
-function VocalHelp({ onClose }) {
+function VocalHelp() {
   const Kbd = ({ children }) => <kbd className="edit-kbd">{children}</kbd>;
-  useEffect(() => {
-    const onDown = (e) => {
-      if (!e.target.closest?.(".edit-menu-wrap")) onClose();
-    };
-    document.addEventListener("pointerdown", onDown);
-    return () => document.removeEventListener("pointerdown", onDown);
-  }, [onClose]);
   return (
-    <div className="edit-menu edit-help vedit-help">
+    <div className="edit-menu edit-help">
       <div className="insp-eyebrow">{t("MOUSE")}</div>
       <dl className="insp-keys">
         <dt>{t("Click an empty spot")}</dt><dd>{t("Add a note, or clear the selection")}</dd>
@@ -199,8 +191,9 @@ function VocalHelp({ onClose }) {
         <dt><Kbd>↑</Kbd> <Kbd>↓</Kbd></dt><dd>{t("Pitch up or down (Shift: an octave)")}</dd>
         <dt><Kbd>+</Kbd> <Kbd>#</Kbd></dt><dd>{t("Slide or Spoken on the selected notes")}</dd>
         <dt><Kbd>{t("Del")}</Kbd></dt><dd>{t("Delete the selected notes; their words move on")}</dd>
-        <dt><Kbd>Ctrl</Kbd> <Kbd>A</Kbd> <Kbd>C</Kbd> <Kbd>X</Kbd> <Kbd>V</Kbd></dt><dd>{t("Select all, copy, cut, paste at the playhead")}</dd>
+        <dt><Kbd>Ctrl</Kbd> <Kbd>A</Kbd> <Kbd>C</Kbd> <Kbd>X</Kbd> <Kbd>V</Kbd></dt><dd>{t("Select all, copy, cut, paste")}</dd>
         <dt><Kbd>Ctrl</Kbd> <Kbd>D</Kbd></dt><dd>{t("Duplicate the selection after itself")}</dd>
+        <dt>{t("Pasting")}</dt><dd>{t("The copy follows the pointer: click the roll to put it down, Enter puts it at the ghost, Esc or right-click lets go")}</dd>
         <dt><Kbd>L</Kbd></dt><dd>{t("Loop")}</dd>
         <dt><Kbd>+</Kbd> <Kbd>-</Kbd></dt><dd>{t("Zoom (nothing selected)")}</dd>
         <dt><Kbd>{t("Space")}</Kbd></dt><dd>{t("Play / pause")}</dd>
@@ -293,6 +286,9 @@ export function VocalEditRail({ project, ed }) {
             </span>
             <span className="insp-target-meta">{phrase ? t("Line {n}", { n: phrase.index + 1 }) : ""}</span>
           </div>
+          <HelpButton open={ed.helpOpen} onToggle={() => ed.setHelpOpen((v) => !v)}>
+            <VocalHelp />
+          </HelpButton>
         </div>
         <div className="insp-note-grid vedit-tools">
           {TOOLS.map((tool) => {
@@ -313,6 +309,38 @@ export function VocalEditRail({ project, ed }) {
               </button>
             );
           })}
+          <div className="insp-clip-row">
+            <button
+              onClick={() => ed.copy()}
+              disabled={!ed.take || !count}
+              title={t("Copy selection (Ctrl+C)")}
+            >
+              <I.copy /> {t("Copy")}
+            </button>
+            <button
+              className={ed.pasting ? "is-placing" : ed.clipCount ? "is-ready" : ""}
+              onClick={() => ed.paste()}
+              disabled={!ed.take || !ed.clipCount}
+              aria-pressed={ed.pasting}
+              title={ed.pasting ? t("Put the copy down at the ghost (Enter)") : t("Pick up the copy to place on the roll (Ctrl+V)")}
+            >
+              <I.paste /> {t("Paste")}
+            </button>
+            <button
+              onClick={() => ed.duplicate()}
+              disabled={!ed.take || !count}
+              title={t("Duplicate after selection (Ctrl+D)")}
+            >
+              <I.duplicate /> {t("Duplicate")}
+            </button>
+          </div>
+          {(ed.pasting || ed.clipNotice || ed.clipCount > 0) && (
+            <p className={"insp-clip-hint" + (ed.pasting ? " is-placing" : "")} role="status">
+              {ed.pasting
+                ? t("Click the roll to place · Enter at the ghost · Esc cancels")
+                : ed.clipNotice || tn(ed.clipCount, "{count} note copied", "{count} notes copied")}
+            </p>
+          )}
           <button
             className="insp-note-delete"
             data-tone="danger"

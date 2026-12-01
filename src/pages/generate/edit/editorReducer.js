@@ -300,8 +300,9 @@ function applyOperation(state, action) {
     }
     case "pasteNotes": {
       // Copies (ticks from 0) placed from `at`, each playing as the `kind`
-      // it had when copied; a copy on a note's tick joins it and the note
-      // keeps its type. The pasted notes become the selection.
+      // it had when copied. A copy on a note's tick replaces that note, so
+      // the paste lands exactly as copied (never merged into a chord), and
+      // only the pasted notes become the selection.
       const at = Math.max(0, Math.round(action.at || 0));
       const types = new Map();
       const copies = (action.notes || []).map(({ kind, ...note }) => {
@@ -316,11 +317,13 @@ function applyOperation(state, action) {
         };
       });
       if (!copies.length) return state;
-      const nextDoc = keepTypes(doc, withNotes(doc, [...doc.notes, ...copies]), types);
-      const ticks = new Set(copies.map((note) => note.tick));
+      const pastedTicks = new Set(copies.map((note) => note.tick));
+      const kept = doc.notes.filter((note) => !pastedTicks.has(note.tick));
+      const nextDoc = keepTypes(doc, withNotes(doc, [...kept, ...copies]), types);
+      const alive = new Set(nextDoc.notes.map((note) => note.id));
       return {
         ...commit(state, nextDoc),
-        selectedNoteIds: nextDoc.notes.filter((note) => ticks.has(note.tick)).map((note) => note.id),
+        selectedNoteIds: copies.map((note) => note.id).filter((id) => alive.has(id)),
         selectedRangeIds: [],
       };
     }

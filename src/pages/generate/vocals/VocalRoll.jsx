@@ -438,6 +438,67 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
     if (strokeNotes.length) ed.drawStroke(strokeNotes);
   };
 
+  // Placing a paste: the copy follows the pointer along the roll, on the
+  // grid, over notes too; a click puts it down there, a right-click lets go.
+  // These run before the notes' own handlers, so nothing is picked or moved
+  // while placing.
+  const pasteGhost = ed.pasteGhost;
+  const [pasteAt, setPasteAt] = useState(null);
+  const pointerClientXRef = useRef(null);
+  useEffect(() => {
+    if (!pasteGhost) {
+      setPasteAt(null);
+      return;
+    }
+    // Picked up from the keys or the rail: snap under the pointer if it's
+    // on the roll, else keep the playhead when visible, else put it in view.
+    let at = pasteGhost.pos.current;
+    const grid = ed.gridStep();
+    if (pointerClientXRef.current != null) {
+      at = Math.max(0, Math.round(ed.ticks(timeAt(pointerClientXRef.current)) / grid) * grid);
+      pasteGhost.pos.current = at;
+    } else {
+      const node = scrollRef.current;
+      if (node) {
+        const px = x(ed.seconds(at));
+        if (px < node.scrollLeft || px > node.scrollLeft + node.clientWidth - 40) {
+          const visibleTime = Math.max(0, (node.scrollLeft + node.clientWidth * 0.25 - 24) / pps);
+          at = Math.max(0, Math.round(ed.ticks(visibleTime) / grid) * grid);
+          pasteGhost.pos.current = at;
+        }
+      }
+    }
+    setPasteAt(at);
+    setGhost(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pasteGhost]);
+  const pasteClick = useRef(false);
+  const onPasteDown = (e) => {
+    if (!pasteGhost) return;
+    e.stopPropagation();
+    e.preventDefault();
+    pasteClick.current = true;
+    if (e.button === 2) ed.cancelPaste();
+    else if (e.button === 0) ed.commitPaste(Math.max(0, gridTick(e).tick));
+  };
+  const onPasteMove = (e) => {
+    pointerClientXRef.current = e.clientX;
+    if (!pasteGhost) return;
+    e.stopPropagation();
+    const { tick } = gridTick(e);
+    const at = Math.max(0, tick);
+    if (pasteGhost.pos.current !== at) {
+      pasteGhost.pos.current = at;
+      setPasteAt(at);
+    }
+  };
+  // The release of the click that put the copy down does nothing else.
+  const onPasteUp = (e) => {
+    if (!pasteClick.current) return;
+    pasteClick.current = false;
+    e.stopPropagation();
+  };
+
   // The empty spots: click, box, Shift+draw and right-drag.
   const onEmptyDown = (e) => {
     if (e.button === 2) {
@@ -726,7 +787,7 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
                   className={"vroll-line" + (issue ? " is-flag" : "") + (on ? " is-on" : "") + (words ? "" : " is-blank")}
                   style={{ left, width: Math.max(18, right - left) }}
                   title={issue ? `${words || t("No words")} · ${issueLabel(issue.kind)}` : words || t("No words")}
-                  onClick={() => ed.select(phrase.first, { reveal: true })}
+                  onClick={() => (pasteGhost ? ed.seek(ed.seconds(phrase.startTick)) : ed.select(phrase.first, { reveal: true }))}
                 >
                   {issue && <i aria-hidden="true" />}
                   <span>{words || t("No words")}</span>
@@ -765,13 +826,17 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
           <canvas ref={waveRef} className="vroll-wave" aria-hidden="true" />
           <div
             ref={pitchRef}
-            className={"vroll-pitch" + (erase ? " is-erasing" : "")}
+            className={"vroll-pitch" + (erase ? " is-erasing" : "") + (pasteGhost ? " is-pasting" : "")}
             style={{ height: pitchH, "--row": `${rowH}px`, transform: `translateY(${-pitchTop}px)` }}
+            onPointerDownCapture={onPasteDown}
+            onPointerMoveCapture={onPasteMove}
+            onPointerUpCapture={onPasteUp}
             onPointerDown={onEmptyDown}
             onPointerMove={onEmptyMove}
             onPointerUp={onEmptyUp}
             onPointerCancel={onEmptyCancel}
             onPointerLeave={() => {
+              pointerClientXRef.current = null;
               setCutHover(null);
               setGhost(null);
             }}
@@ -848,7 +913,30 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
                 aria-hidden="true"
               />
             ))}
-            {ghost && !stroke && !press && (
+            {pasteGhost && pasteAt != null && pasteGhost.items.map((copy, k) => {
+              const left = x(ed.seconds(pasteAt + copy.tick));
+              const lyric = readLyric(copy.lyric);
+              const height = lyric.slide ? 10 : BLOB_H;
+              return (
+                <div
+                  key={`paste-${k}`}
+                  className={"vnote vpaste" + (lyric.slide ? " is-slide" : "") + (lyric.text || lyric.slide ? "" : " is-empty")}
+                  style={{
+                    left,
+                    top: y(copy.pitch) - height / 2,
+                    width: Math.max(8, x(ed.seconds(pasteAt + copy.tick + copy.length)) - left - 2),
+                    height,
+                  }}
+                  aria-hidden="true"
+                >
+                  {!lyric.slide && lyric.text && <span>{lyric.text}</span>}
+                </div>
+              );
+            })}
+            {pasteGhost && pasteAt != null && (
+              <i className="vroll-paste-at" style={{ left: x(ed.seconds(pasteAt)) }} aria-hidden="true" />
+            )}
+            {ghost && !stroke && !press && !pasteGhost && (
               <div
                 className="vnote vghost is-empty"
                 style={{

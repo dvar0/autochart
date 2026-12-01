@@ -27,7 +27,7 @@ import { DIFF } from "../../../data/difficultyMetadata.js";
 import { useStageStems } from "../StageStems.jsx";
 import { alpha, drawRoundRect, drawStemWave, mixWithWhite } from "../../../highway/stemDraw.js";
 import { stemStyleFor, useStemStyles } from "../../../highway/stemStyle.js";
-import { GHOST_ALPHA } from "../../../highway/drumPick.js";
+import { GHOST_ALPHA, PASTE_ALPHA } from "../../../highway/drumPick.js";
 
 const NO_MARKS = [];
 
@@ -232,6 +232,7 @@ export default function PianoRollEditor({
   noteKinds = null,
   newType = "strum",
   newNoteKind = null,
+  paste = null,
 }) {
   const { editor, applyEditorChange } = project;
   // The star power and solo strips stay editable but dim, with a note on
@@ -256,17 +257,18 @@ export default function PianoRollEditor({
   });
   const dragRef = useRef(null);
   const hoverRef = useRef(null);
+  const pointerRef = useRef(null);
 
   // Fresh-prop refs so the once-bound pointer handlers never read stale state.
   const editorRef = useRef(editor);
-  const viewRef = useRef({ mode, bars, sections, regions, pending, loops, activeLoop, loopMarks, songEnd: 0, noteKinds, newType, newNoteKind });
+  const viewRef = useRef({ mode, bars, sections, regions, pending, loops, activeLoop, loopMarks, songEnd: 0, noteKinds, newType, newNoteKind, paste });
   const snapRef = useRef(snap);
   const gemCacheRef = useRef(null);
   const playheadRef = useRef(playhead);
   editorRef.current = editor;
   snapRef.current = snap;
   playheadRef.current = playhead;
-  viewRef.current = { mode, bars, sections, regions, pending, loops, activeLoop, loopMarks, songEnd: songEndBarTick(bars, songEndTick), noteKinds, newType, newNoteKind };
+  viewRef.current = { mode, bars, sections, regions, pending, loops, activeLoop, loopMarks, songEnd: songEndBarTick(bars, songEndTick), noteKinds, newType, newNoteKind, paste };
 
   // The stem picked on the stage, drawn faintly behind the lanes.
   const stems = useStageStems(project, {
@@ -540,9 +542,50 @@ export default function PianoRollEditor({
     for (const note of activeDoc.notes) if (!(pendingJob && inPending(note.tick))) drawNote(note);
     for (const note of pendingJob?.notes || []) drawNote(note);
 
+    // A paste being placed: the copied notes, faint, from where the pointer
+    // (or the playhead) puts the first one, with their sustains.
+    if (view.paste) {
+      const from = view.paste.pos.current;
+      ctx.globalAlpha = PASTE_ALPHA;
+      for (const item of view.paste.items) {
+        const x = tickToX(from + item.tick);
+        if (x < -200 || x > viewW + 200) continue;
+        const kind = item.kind || (item.tap ? "tap" : "strum");
+        if (item.open) {
+          const sustain = item.sustainsByLane?.open || 0;
+          if (sustain > 0) {
+            ctx.fillStyle = alpha(OPEN_COLOR, 0.22);
+            drawRoundRect(ctx, x, L.rulerH + 4, sustain * ppt, L.noteAreaH - 8, 4);
+          }
+          drawOpenBar(x, false, kind);
+          continue;
+        }
+        for (const lane of item.lanes) {
+          const cy = laneCenterY(L, lane);
+          const sustain = item.sustainsByLane?.[lane] || 0;
+          if (sustain > 0) {
+            ctx.fillStyle = alpha(LANE_COLORS[lane], 0.45);
+            drawRoundRect(ctx, x, cy - L.tailH / 2, sustain * ppt, L.tailH, L.tailH / 2);
+          }
+          drawNoteHead(x, cy, LANE_COLORS[lane], false, kind);
+        }
+      }
+      ctx.globalAlpha = 1;
+      // Where the first note lands, a line down the lanes.
+      const anchorX = tickToX(from);
+      ctx.strokeStyle = alpha(purpleBri, 0.8);
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(anchorX, L.rulerH);
+      ctx.lineTo(anchorX, L.rulerH + L.noteAreaH);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
     // Ghost note under the pointer: where a click would add one.
     const hover = hoverRef.current;
-    if (!drag && hover?.ghost) {
+    if (!drag && !view.paste && hover?.ghost) {
       const { tick, lane } = hover.ghost;
       const x = tickToX(tick);
       const kind = view.newNoteKind ? view.newNoteKind(tick, lane) : "strum";
@@ -552,7 +595,7 @@ export default function PianoRollEditor({
       ctx.globalAlpha = 1;
     }
     // The sustain handle on the hovered note's right end.
-    if (!drag && hover?.handle) drawHandle(hover.handle.x, hover.handle.cy);
+    if (!drag && !view.paste && hover?.handle) drawHandle(hover.handle.x, hover.handle.cy);
 
     // Pending range preview.
     if (drag?.kind === "range") {
@@ -657,7 +700,7 @@ export default function PianoRollEditor({
   const theme = useAppTheme();
   useEffect(() => {
     scheduleDraw();
-  }, [stems.stemGraph, stemStyle, doc, editor.revision, editor.selectedNoteIds, editor.selectedRangeIds, playhead, snap, pxPerBeat, layout, mode, bars, sections, regions, pending, loops, activeLoop, loopMarks, theme, spNote, soloNote, noteKinds, newType, scheduleDraw]);
+  }, [stems.stemGraph, stemStyle, doc, editor.revision, editor.selectedNoteIds, editor.selectedRangeIds, playhead, snap, pxPerBeat, layout, mode, bars, sections, regions, pending, loops, activeLoop, loopMarks, theme, spNote, soloNote, noteKinds, newType, paste, scheduleDraw]);
 
   // Keep the sweep animating while a redo is in flight.
   useEffect(() => {
@@ -896,6 +939,19 @@ export default function PianoRollEditor({
     const canvas = canvasRef.current;
     if (!canvas) return;
     const region = regionAtY(layoutRef.current, y);
+    // Placing a paste: the copy follows the pointer along the lanes, on the
+    // grid; nothing else lights up.
+    const placingPaste = viewRef.current.paste;
+    if (placingPaste && region.type !== "sections" && region.type !== "bars") {
+      canvas.style.cursor = "copy";
+      const at = snapTick(xToTick(x));
+      if (hoverRef.current) hoverRef.current = null;
+      if (placingPaste.pos.current !== at) {
+        placingPaste.pos.current = at;
+        scheduleDraw();
+      }
+      return;
+    }
     let next = null;
     let cursor = "default";
     const regen = viewRef.current.mode === "regen";
@@ -960,10 +1016,25 @@ export default function PianoRollEditor({
   };
 
   const onPointerLeave = () => {
+    pointerRef.current = null;
     if (!hoverRef.current) return;
     hoverRef.current = null;
     scheduleDraw();
   };
+
+  // Switching paste placing on/off updates a stationary pointer's cursor and
+  // ghost, and clears stale note handles immediately.
+  const pasting = Boolean(paste);
+  useEffect(() => {
+    hoverRef.current = null;
+    if (pointerRef.current && !dragRef.current) {
+      updateHover(pointerRef.current.x, pointerRef.current.y);
+    } else if (!pasting && canvasRef.current) {
+      canvasRef.current.style.cursor = "default";
+    }
+    scheduleDraw();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pasting]);
 
   const onPointerDown = (e) => {
     if (!doc || (e.button !== 0 && e.button !== 2)) return;
@@ -974,6 +1045,15 @@ export default function PianoRollEditor({
     const tick = xToTick(x);
     const erasing = e.button === 2;
     const regen = mode === "regen";
+
+    // Placing a paste: a click puts it down here, a right-click lets go.
+    // The ruler and section row keep working (to go somewhere first).
+    if (paste && (erasing || (region.type !== "sections" && region.type !== "bars"))) {
+      dragRef.current = { kind: "noop" };
+      if (erasing) paste.cancel();
+      else paste.commit(snapTick(tick));
+      return;
+    }
 
     if (erasing && regen && region.type !== "sections") {
       dragRef.current = { kind: "paint", erase: true, anchorTick: tick, curTick: tick, startX: x, moved: false, clickToggles: true };
@@ -1103,6 +1183,7 @@ export default function PianoRollEditor({
   const onPointerMove = (e) => {
     const drag = dragRef.current;
     const { x, y } = toLocal(e);
+    pointerRef.current = { x, y };
     if (!drag) {
       updateHover(x, y);
       return;

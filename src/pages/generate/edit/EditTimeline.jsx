@@ -1,7 +1,6 @@
 import { I } from "../../../icons.jsx";
 import EditOverview from "./EditOverview.jsx";
 import PianoRollEditor from "./PianoRollEditor.jsx";
-import EditHelp from "./EditHelp.jsx";
 import { MIN_COMPARE_CHARTS } from "../useGenerateProject.js";
 import { EditToolbar } from "./editFrame.jsx";
 import { usePlayhead } from "./useEditWorkspace.js";
@@ -62,7 +61,6 @@ export default function EditTimeline({ project, ws, empty = null, phrasesFrom = 
           outTitle: t("Zoom out (−)"),
           inTitle: t("Zoom in (+)"),
         }}
-        help={{ open: ws.helpOpen, toggle: () => ws.setHelpOpen((v) => !v), content: <EditHelp tab={ws.tab} canInpaint={ws.canInpaint} part={part} /> }}
         history={{ undo: undoEditorChange, redo: redoEditorChange, canUndo: editor.canUndo, canRedo: editor.canRedo }}
       >
         {/* Same button, same corner as the takes deck's. A part with no
@@ -113,6 +111,7 @@ export default function EditTimeline({ project, ws, empty = null, phrasesFrom = 
           noteKinds={ws.noteKindMap}
           newType={ws.newType}
           newNoteKind={ws.newNoteKind}
+          paste={ws.paste && ws.tab === "edit" ? { ...ws.paste, commit: ws.commitPaste, cancel: ws.cancelPaste } : null}
         />
       </div>
     </section>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { I } from "../../../icons.jsx";
 import { t } from "../../../i18n/index.js";
 import { fitSnap, snapFits } from "./chartEditor.js";
@@ -92,6 +92,79 @@ export function RailSegments({ label, items, value, onPick, disabled = false, cl
   );
 }
 
+// Paste placing, the same in every part: Ctrl+V (or Paste) picks the copied
+// notes up as a faint copy that follows the pointer along the roll, on the
+// grid, starting at the playhead; a click (or Enter, or Ctrl+V again) puts
+// them down there, Esc or a right-click lets go. `paste` is null or
+// { items, pos }: `items` the copied notes (ticks from 0), `pos.current` the
+// tick the copy's first note sits on. The roll moves `pos.current` and
+// repaints without a re-render; `take()` ends the placing and returns
+// { items, at } for the editor to apply.
+export function usePastePlacement() {
+  const [paste, setPaste] = useState(null);
+  const pasteRef = useRef(null);
+  pasteRef.current = paste;
+  const start = useCallback((items, at) => setPaste({ items, pos: { current: Math.max(0, Math.round(at)) } }), []);
+  const cancel = useCallback(() => setPaste(null), []);
+  const take = useCallback(() => {
+    const now = pasteRef.current;
+    if (!now) return null;
+    pasteRef.current = null;
+    setPaste(null);
+    return { items: now.items, at: now.pos.current };
+  }, []);
+  return { paste, start, cancel, take };
+}
+
+// The mouse-and-keys ? at the head of an editor's rail card. Its menu
+// (`children`, an .edit-menu.edit-help) is fixed to the window under the
+// button, so the scrolling rail never clips it, and scrolls inside itself
+// when the window is short.
+export function HelpButton({ open, onToggle, children }) {
+  const buttonRef = useRef(null);
+  const [pos, setPos] = useState(null);
+  useLayoutEffect(() => {
+    if (!open) {
+      setPos(null);
+      return undefined;
+    }
+    const measure = () => {
+      const rect = buttonRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const top = Math.round(rect.bottom + 6);
+      const right = Math.max(8, Math.round(window.innerWidth - rect.right));
+      setPos((now) => (now && now.top === top && now.right === right ? now : { top, right }));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    window.addEventListener("scroll", measure, true);
+    return () => {
+      window.removeEventListener("resize", measure);
+      window.removeEventListener("scroll", measure, true);
+    };
+  }, [open]);
+  return (
+    <div
+      className="edit-menu-wrap rail-help"
+      style={pos ? { "--help-top": `${pos.top}px`, "--help-right": `${pos.right}px` } : undefined}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <button
+        ref={buttonRef}
+        type="button"
+        className="rail-help-btn"
+        onClick={onToggle}
+        aria-expanded={open}
+        aria-label={t("Mouse and keys")}
+        title={t("Mouse and keys")}
+      >
+        ?
+      </button>
+      {open && children}
+    </div>
+  );
+}
+
 // The grid new and moved notes snap to, in the toolbar of every part.
 export function GridPick({ value, onChange, title, resolution = 192, disabled = false }) {
   return (
@@ -107,8 +180,10 @@ export function GridPick({ value, onChange, title, resolution = 192, disabled = 
 }
 
 // The bar above an editor's roll, the same in every part: transport, song
-// map, view controls and history. `loop`, `zoom` and `help` carry each
-// editor's own titles and handlers; `grid` is { value, onChange, title }
+// map, view controls and history. `loop` and `zoom` carry each editor's own
+// titles and handlers; `help` ({ open, toggle, content }) is optional — with
+// it, a ? button opens the mouse-and-keys menu (the editors whose ? sits in
+// their rail card pass nothing here); `grid` is { value, onChange, title }
 // for the snap grid; `before` and `children` add controls at the start and
 // end of the view controls, `afterLoop` one beside Loop.
 export function EditToolbar({ playing, onPlay, playDisabled, loop, afterLoop, time, map, duration, before, grid, zoom, help, history, children }) {
@@ -141,18 +216,20 @@ export function EditToolbar({ playing, onPlay, playDisabled, loop, afterLoop, ti
           <button onClick={zoom.out} disabled={zoom.disabled} aria-label={t("Zoom out")} title={zoom.outTitle}><I.minus /></button>
           <button onClick={zoom.in} disabled={zoom.disabled} aria-label={t("Zoom in")} title={zoom.inTitle}><I.plus /></button>
         </div>
-        <div className="edit-menu-wrap" onPointerDown={(e) => e.stopPropagation()}>
-          <button
-            className="edit-icon-btn"
-            onClick={help.toggle}
-            aria-expanded={help.open}
-            aria-label={t("Mouse and keys")}
-            title={t("Mouse and keys")}
-          >
-            ?
-          </button>
-          {help.open && help.content}
-        </div>
+        {help && (
+          <div className="edit-menu-wrap" onPointerDown={(e) => e.stopPropagation()}>
+            <button
+              className="edit-icon-btn"
+              onClick={help.toggle}
+              aria-expanded={help.open}
+              aria-label={t("Mouse and keys")}
+              title={t("Mouse and keys")}
+            >
+              ?
+            </button>
+            {help.open && help.content}
+          </div>
+        )}
         <div className="edit-history">
           <button onClick={history.undo} disabled={!history.canUndo} title={t("Undo (Ctrl+Z)")}><I.undo aria-hidden="true" /> {t("Undo")}</button>
           <button onClick={history.redo} disabled={!history.canRedo} title={t("Redo (Ctrl+Shift+Z)")}><I.redo aria-hidden="true" /> {t("Redo")}</button>

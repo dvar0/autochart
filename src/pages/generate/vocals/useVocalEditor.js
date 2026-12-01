@@ -29,9 +29,13 @@ import {
   splitNote,
   splitWord,
 } from "../../../lib/chart/lyrics.js";
-import { t } from "../../../i18n/index.js";
+import { t, tn } from "../../../i18n/index.js";
+import { fmtTime } from "../useGenerateProject.js";
 import { lyricSetPatch } from "./LyricSets.jsx";
-import { editShortcut, fitGrid, pushHistory, travelHistory } from "../edit/editFrame.jsx";
+import { editFlush, editOp } from "../../../services/usageCounts.js";
+import { registerPendingSave } from "../../../services/pendingSaves.js";
+import { partTakeCounts } from "../../../../shared/usageFields.js";
+import { editShortcut, fitGrid, pushHistory, travelHistory, usePastePlacement } from "../edit/editFrame.jsx";
 import { duplicateOffset, snapTicks } from "../edit/chartEditor.js";
 import { loopSpanAt } from "../edit/editRegions.js";
 import { loopMarkIndexAt } from "../edit/rollFrame.js";
@@ -98,6 +102,19 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
   const [loopMarks, setLoopMarksState] = useState([]);
   const [lyricsOpen, setLyricsOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  // The clipboard's size (the Paste button lights with it) and the short
+  // notice under the rail's Copy/Paste/Duplicate row ("Copied 3 notes", …).
+  const [clipCount, setClipCount] = useState(0);
+  const [clipNotice, setClipNotice] = useState("");
+  const clipNoticeTimer = useRef(null);
+  const showClipNotice = useCallback((text) => {
+    setClipNotice(text);
+    if (clipNoticeTimer.current) clearTimeout(clipNoticeTimer.current);
+    clipNoticeTimer.current = setTimeout(() => setClipNotice(""), 3500);
+  }, []);
+  useEffect(() => () => {
+    if (clipNoticeTimer.current) clearTimeout(clipNoticeTimer.current);
+  }, []);
   const [zoom, setZoom] = useState(1.5);
   // New notes and drags snap to this grid.
   const [snapPick, setSnap] = useState("1/16");
@@ -108,9 +125,22 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
 
   // A take picked in the deck (or another song) starts a new session; our own
   // edited copy taking over from its source keeps the one we have.
+  // The edit-saved session is keyed on the take's root, so the copy keeps it.
+  const editUsageKeyRef = useRef("");
+  const editUsageKey = (editedTake) => {
+    if (!editedTake) return "";
+    const root = editedTake.meta?.editedFromId || editedTake.parentId || editedTake.id;
+    return `edit:vocals:${root}`;
+  };
+  const endEditUsage = useCallback(() => editFlush(editUsageKeyRef.current), []);
   useEffect(() => {
     if (!take) return;
     if (take.id === sessionRef.current.key) return;
+    const nextKey = editUsageKey(take);
+    if (editUsageKeyRef.current !== nextKey) {
+      endEditUsage();
+      editUsageKeyRef.current = nextKey;
+    }
     const raw = take.vocals || null;
     setSession({ key: take.id, doc: raw, past: [], future: [] });
     setSelected(null);
@@ -149,6 +179,7 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
 
   const saveVocals = vocals.saveVocals;
   // One step: run `op` on the doc; a change goes in the history and is saved.
+  // Undo and redo aren't ops; every other applied step counts once.
   const apply = useCallback((op, extra = null) => {
     const current = sessionRef.current;
     if (!current.doc || !take) return false;
@@ -161,8 +192,22 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     const updated = pushHistory(current, next, id || current.key);
     sessionRef.current = updated;
     setSession(updated);
+    editUsageKeyRef.current = editUsageKey(take);
+    editOp(editUsageKeyRef.current, {
+      part: "vocals",
+      difficulty: "all",
+      ...partTakeCounts(take, vocals.takes),
+    });
     return true;
-  }, [take, saveVocals]);
+  }, [take, saveVocals, vocals.takes]);
+
+  useEffect(() => {
+    if (active) return undefined;
+    endEditUsage();
+    return undefined;
+  }, [active, endEditUsage]);
+  useEffect(() => () => endEditUsage(), [endEditUsage]);
+  useEffect(() => registerPendingSave(endEditUsage), [endEditUsage]);
 
   const travel = useCallback((back) => {
     const current = sessionRef.current;
@@ -588,15 +633,20 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
   // Copy and paste: the copied notes keep their spacing and words and land
   // from the playhead, on the grid, as the new selection.
   const clipRef = useRef([]);
-  const copyPicked = useCallback(() => {
+  const copyPicked = useCallback((kind = "copy") => {
     if (!picked.length) return false;
     const first = notes[picked[0]][0];
     clipRef.current = picked.map((index) => {
       const [tick, length, pitch, lyric] = notes[index];
       return { tick: tick - first, length, pitch, lyric: String(lyric ?? "") };
     });
+    const count = clipRef.current.length;
+    setClipCount(count);
+    showClipNotice(kind === "cut"
+      ? tn(count, "Cut {count} note", "Cut {count} notes")
+      : tn(count, "Copied {count} note", "Copied {count} notes"));
     return true;
-  }, [picked, notes]);
+  }, [picked, notes, showClipNotice]);
   const pasteClip = useCallback((clip, at) => {
     if (!clip.length || !doc) return false;
     const end = at + Math.max(...clip.map((copy) => copy.tick + copy.length));
@@ -618,14 +668,38 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
       setPrimary(made[0]);
       setGroup(made);
     }
-    return ok;
+    return ok ? made.length : 0;
   }, [doc, notes, apply]);
+  // Paste picks the copy up as a faint copy on the roll (from the playhead,
+  // on the grid) that follows the pointer; a click, Enter or Ctrl+V puts it
+  // down over the notes there, and only the pasted notes are picked. The old
+  // selection goes as soon as the copy is picked up.
+  const placing = usePastePlacement();
+  const { start: startPlacing, take: takePlacing, cancel: cancelPaste } = placing;
+  const pasting = Boolean(placing.paste);
+  const commitPaste = useCallback((atTick) => {
+    const held = takePlacing();
+    if (!held || !doc) return false;
+    const at = Math.max(0, Math.round(atTick ?? held.at));
+    const count = pasteClip(held.items, at);
+    if (count > 0) showClipNotice(tn(count, "Pasted {count} note at {time}", "Pasted {count} notes at {time}", { time: fmtTime(seconds(at)) }));
+    return count > 0;
+  }, [takePlacing, doc, pasteClip, seconds, showClipNotice]);
   const paste = useCallback(() => {
+    if (pasting) return commitPaste();
     if (!clipRef.current.length || !doc) return false;
     const step = gridStep();
     const at = Math.max(0, Math.round(ticks(highwayRef.current?.getTime?.() ?? 0) / step) * step);
-    return pasteClip(clipRef.current, at);
-  }, [doc, gridStep, ticks, highwayRef, pasteClip]);
+    setTyping(null);
+    setSelected(null);
+    // The roll places it under the pointer or inside the visible view when the playhead is off screen.
+    startPlacing(clipRef.current, at);
+    return true;
+  }, [pasting, commitPaste, doc, gridStep, ticks, highwayRef, setSelected, startPlacing]);
+  // Leaving the tab, or another take, lets go of the copy.
+  useEffect(() => {
+    cancelPaste();
+  }, [active, take?.id, cancelPaste]);
   // Duplicate: a copy of the picked notes right after them (their span plus a
   // grid step, on the grid), picked in their place.
   const duplicate = useCallback(() => {
@@ -635,8 +709,10 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     const span = Math.max(...chosen.map((note) => note[0] + note[1])) - first;
     const resolution = doc.resolution || 192;
     const clip = chosen.map(([tick, length, pitch, lyric]) => ({ tick: tick - first, length, pitch, lyric: String(lyric ?? "") }));
-    return pasteClip(clip, first + duplicateOffset(span, snapTicks(resolution, snap), resolution));
-  }, [picked, notes, doc, snap, pasteClip]);
+    const count = pasteClip(clip, first + duplicateOffset(span, snapTicks(resolution, snap), resolution));
+    if (count > 0) showClipNotice(tn(count, "Duplicated {count} note", "Duplicated {count} notes"));
+    return count > 0;
+  }, [picked, notes, doc, snap, pasteClip, showClipNotice]);
 
   // A new note where the roll was clicked: an eighth long (or up to the next
   // note), on the grid, typed on straight away.
@@ -685,7 +761,7 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
       const result = fitLyrics(d, text, { lang: lang || undefined, readings: extra?.readings || null });
       fitted = result;
       return result.vocals;
-    }, { lyrics: text, lyricsLang: lang || "", ...lyricSetPatch(project.songParts?.vocals, text, t("Fitted in the editor"), extra) });
+    }, { lyrics: text, lyricsLang: lang || "", ...lyricSetPatch(project.songParts?.vocals, text, t("Fitted in the editor"), extra, "pasted") });
     if (ok) {
       setSelected(null);
       setTyping(null);
@@ -759,11 +835,13 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key.toLowerCase() === "z") {
       e.preventDefault();
+      if (pasting) cancelPaste();
       travel(!e.shiftKey);
       return;
     }
     if (mod && e.key.toLowerCase() === "y") {
       e.preventDefault();
+      if (pasting) cancelPaste();
       travel(false);
       return;
     }
@@ -777,14 +855,23 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
       tool(e.key === "ArrowLeft" ? "pull" : "push");
       return;
     }
+    // Placing a paste: Enter puts it down where the ghost is, Esc lets go.
+    if (pasting && !mod && !e.altKey && (e.key === "Enter" || e.key === "Escape")) {
+      e.preventDefault();
+      if (e.key === "Enter") commitPaste();
+      else cancelPaste();
+      return;
+    }
     const shortcut = mod ? editShortcut(e) : null;
     if (shortcut) {
       e.preventDefault();
+      // Any other edit key lets go of a copy being placed first.
+      if (shortcut !== "paste" && pasting) cancelPaste();
       if (shortcut === "selectAll") pickMany(notes.map((_, index) => index));
       else if (shortcut === "copy") copyPicked();
       else if (shortcut === "cut") {
         // The cut words are on the clipboard, so they don't move on.
-        if (copyPicked()) removeNotes(picked, { withWords: true });
+        if (copyPicked("cut")) removeNotes(picked, { withWords: true });
       } else if (shortcut === "paste") paste();
       else if (shortcut === "duplicate") duplicate();
       return;
@@ -796,7 +883,12 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
       return;
     }
     if (e.key === "Escape") {
-      if (lyricsOpen || helpOpen) return;
+      // The help menu goes first; Esc clears the rest.
+      if (helpOpen) {
+        setHelpOpen(false);
+        return;
+      }
+      if (lyricsOpen) return;
       // The loop mark goes first; Esc clears the selection otherwise.
       if (loopMarks.length) {
         setLoopMarksState([]);
@@ -829,6 +921,7 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     const walk = { Tab: e.shiftKey ? -1 : 1, ArrowLeft: -1, ArrowRight: 1 }[e.key];
     if (walk) {
       e.preventDefault();
+      if (pasting) cancelPaste();
       if (selected == null) select(issues[0]?.first ?? 0, { reveal: true });
       else select(step(selected, walk), { reveal: true });
       return;
@@ -865,6 +958,16 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     return () => window.removeEventListener("keydown", onKey);
   }, [active]);
 
+  // The ? closes on a click anywhere else.
+  useEffect(() => {
+    if (!helpOpen) return undefined;
+    const close = (e) => {
+      if (!e.target.closest?.(".edit-menu-wrap")) setHelpOpen(false);
+    };
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [helpOpen]);
+
   // Leaving the tab ends the typing; a loop stops with it.
   useEffect(() => {
     if (active) return;
@@ -895,9 +998,17 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     pickedAre,
     moveNotes,
     removeNotes,
+    copy: copyPicked,
     copyPicked,
     paste,
     duplicate,
+    clipCount,
+    clipNotice,
+    // The copy being placed: { items, pos } (pos.current its tick) or null.
+    pasteGhost: placing.paste,
+    pasting,
+    commitPaste,
+    cancelPaste,
     snap,
     setSnap,
     gridStep,

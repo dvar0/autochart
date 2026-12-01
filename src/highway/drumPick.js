@@ -13,6 +13,9 @@ export const ON_LINE = 0.0005;
 
 // How strongly a note to be added (the pointer's preview) shows.
 export const GHOST_ALPHA = 0.62;
+// A paste being placed on an editor's roll: fainter than the one-note ghost,
+// so the copy reads as not there yet.
+export const PASTE_ALPHA = 0.5;
 
 // How a ghost and an accent draw, the same on both renderers and in the Edit
 // roll. A ghost is smaller and hushed (no silver, no gloss: a plain dull

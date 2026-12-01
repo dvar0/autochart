@@ -136,7 +136,17 @@ const chartWriter = require("../shared/chartWriter.js");
     const pasted = editorReducer(before, { type: "pasteNotes", at: 2000, notes: [{ ...pair.doc.notes[1], tick: 0, kind: "hopo" }] });
     assert.equal(kindAt(pasted, 2000), "hopo", "a pasted HOPO stays a HOPO far from other notes");
     const onto = editorReducer(pair, { type: "pasteNotes", at: 40, notes: [{ ...pair.doc.notes[0], lanes: [4], sustainsByLane: { 4: 0 }, tick: 0, kind: "strum" }] });
-    assert.equal(kindAt(onto, 40), "hopo", "a paste onto a note leaves that note's type");
+    // A paste onto a note replaces it: the pasted note lands as copied (its
+    // own frets and type, no chord with the old one), and only it is picked.
+    const ontoNotes = onto.doc.notes.filter((n) => n.tick === 40);
+    assert.equal(onto.doc.notes.length, 2, "a paste onto a note replaces it");
+    assert.equal(ontoNotes.length, 1, "…one note on that tick");
+    assert.deepEqual(ontoNotes[0].lanes, [4], "…with the pasted frets only, not merged into a chord");
+    assert.equal(kindAt(onto, 40), "strum", "…playing as the type it was copied as");
+    assert.notEqual(ontoNotes[0].id, pair.doc.notes[1].id, "…as a new note");
+    assert.deepEqual(onto.selectedNoteIds, [ontoNotes[0].id], "only the pasted note is picked");
+    const picked = editorReducer({ ...pair, selectedNoteIds: pair.doc.notes.map((n) => n.id) }, { type: "pasteNotes", at: 960, notes: [{ ...pair.doc.notes[0], tick: 0, kind: "strum" }] });
+    assert.deepEqual(picked.selectedNoteIds, [picked.doc.notes.find((n) => n.tick === 960).id], "a paste picks only the pasted notes, not what was picked before");
 
     // Duplicate: the span plus a grid step, on the grid; types and sustains
     // ride along, and one undo takes it back.
