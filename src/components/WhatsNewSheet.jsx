@@ -3,25 +3,34 @@ import { I } from "../icons.jsx";
 import { t } from "../i18n/index.js";
 import ProgressRing from "./ProgressRing.jsx";
 import ReleaseCard, { ReleaseContent, ReleaseNotesLink } from "./ReleaseCard.jsx";
-import { MODEL_FAMILIES } from "../data/modelFamilies.js";
+import { packDownloadSizeById } from "../data/generationCatalog.js";
+import { downloadableModelById } from "../data/modelFamilies.js";
 import { listGenerators } from "../services/generation.js";
 import { installAssets, subscribeModelInstallEvents } from "../services/modelSetup.js";
 
-// Outlives the window, so closing and reopening it mid-download keeps the
-// progress instead of offering the download twice.
-let modelInstall = { status: "", percent: 0, error: "" };
+// Outlives the window, keyed by packId so closing and reopening mid-download
+// keeps the progress without bleeding into a different release's action.
+const modelInstalls = new Map();
+
+function getModelInstall(packId) {
+  return modelInstalls.get(packId) || { status: "", percent: 0, error: "" };
+}
 
 // Downloads the release's model right here, the way Settings would.
 function ModelButton({ action }) {
-  const family = MODEL_FAMILIES.find((item) => item.id === action.familyId);
-  const [install, setInstall] = useState(modelInstall);
+  const packId = action.packId || "";
+  const family = downloadableModelById(action.familyId || packId);
+  const [install, setInstall] = useState(() => getModelInstall(packId));
   const update = (next) => {
-    modelInstall = { ...modelInstall, ...next };
-    setInstall(modelInstall);
+    const updated = { ...getModelInstall(packId), ...next };
+    modelInstalls.set(packId, updated);
+    setInstall(updated);
   };
 
   useEffect(() => {
-    if (modelInstall.status === "installing" || modelInstall.status === "done") return undefined;
+    const current = getModelInstall(packId);
+    setInstall(current);
+    if (current.status === "installing" || current.status === "done") return undefined;
     let active = true;
     listGenerators()
       .then((manifest) => {
@@ -32,12 +41,12 @@ function ModelButton({ action }) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [packId, family?.generatorId]);
 
   useEffect(() => subscribeModelInstallEvents((event) => {
-    if (modelInstall.status !== "installing") return;
+    if (getModelInstall(packId).status !== "installing") return;
     if (Number.isFinite(event?.percent)) update({ percent: Math.round(event.percent) });
-  }), []);
+  }), [packId]);
 
   const start = async () => {
     update({ status: "installing", percent: 0, error: "" });
@@ -50,6 +59,7 @@ function ModelButton({ action }) {
   };
 
   if (!family) return null;
+  const size = packDownloadSizeById(packId);
   if (install.status === "done") {
     return (
       <button type="button" className="btn-primary release-done" disabled>
@@ -64,11 +74,14 @@ function ModelButton({ action }) {
       </button>
     );
   }
+  const idleLabel = size
+    ? t("Download {model} · {size}", { model: family.label, size })
+    : t("Download {model}", { model: family.label });
   return (
     <>
       {install.status === "failed" && <span className="release-error" role="alert">{t("The download didn't finish.")}</span>}
       <button type="button" className="btn-primary" onClick={start} disabled={!install.status}>
-        <I.download /> {install.status === "failed" ? t("Try again") : t("Download {model}", { model: family.label })}
+        <I.download /> {install.status === "failed" ? t("Try again") : idleLabel}
       </button>
     </>
   );

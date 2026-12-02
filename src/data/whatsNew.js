@@ -15,6 +15,30 @@ import { msg } from "../i18n/index.js";
 
 export const WHATS_NEW = Object.freeze([
   {
+    version: "0.3.0",
+    headline: msg("Fretformer 3 is here"),
+    sub: msg("Full-band charting for guitar, bass, drums and vocals, drafted all at once and much faster."),
+    features: [
+      { icon: "music", title: msg("Bass, Pro Drums and Vocals"), text: msg("Generate bass, Pro Drums with cymbals, ghost notes and fills, and pitched vocals with lyrics — plus timed lyrics takes.") },
+      { icon: "bolt", title: msg("Faster model and sharper timing"), text: msg("Fretformer 3 uses a faster stem model, a Diffusion beat finder, and a notes-per-second fader. Watch the whole song draft live.") },
+      { icon: "gamepad", title: msg("Playable highway"), text: msg("Test charts right on the stage with a keyboard or controller, slow playback down to 25% without changing pitch, and solo or mute stems.") },
+      { icon: "pencil", title: msg("Redesigned editors"), text: msg("Dedicated editors for guitar, bass, drums and vocals with Copy, Paste and Duplicate, loop markers, song sections, and highway clicking.") },
+      { icon: "queue", title: msg("Full-band queue"), text: msg("Queue any mix of guitar, bass, drums and vocals across songs, or queue the other parts right from a song page while one runs.") },
+      { icon: "folder", title: msg("MIDI import and export"), text: msg("Import songs with a notes.mid file, and export pitched vocals as notes.mid alongside multi-track stems for Clone Hero and YARG.") },
+      { icon: "globe", title: msg("Lyrics lookup and Japanese readings"), text: msg("Find lyrics from LRCLIB inside the vocals tab, fit words to notes automatically, and switch Japanese vocals between romaji, kana and kanji.") },
+    ],
+    fixes: [
+      msg("Models are organized by instrument in Settings, and missing parts can download right from Generate."),
+      msg("Importing a song folder keeps every instrument and difficulty."),
+      msg("Exported star power, solos, fills and song sections carry across difficulties cleanly in Clone Hero and YARG."),
+      msg("Compare mode runs on one WebGL canvas for smoother playback, and drops to half rate automatically if frames slip."),
+      msg("Closing the app saves pending edits, and interrupted project saves recover from backup on next launch."),
+      msg("Fretformer 1 and Fretformer 2 stay available in Settings whenever you want them."),
+    ],
+    notesUrl: "https://github.com/dvar0/autochart/releases/tag/v0.3.0",
+    action: { kind: "install-model", familyId: "fretformer-3-guitar", packId: "fretformer-3-guitar" },
+  },
+  {
     version: "0.2.0",
     headline: msg("Fretformer 2 is here"),
     sub: msg("Better charts that follow the melody, with solos and sections. Up to 4× faster."),

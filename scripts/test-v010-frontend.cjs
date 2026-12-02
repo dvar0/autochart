@@ -79,6 +79,22 @@ function assert(condition, message) {
     const shippedCatalog = require("../engine/catalog.json");
     const standardPack = shippedCatalog.packs.find((pack) => pack.id === shippedCatalog.defaults.packId);
     assert(generationCatalog.generationDownloadSize() === generationCatalog.generationDownloadSize(standardPack), "download size fallback drifted from catalog");
+    const f3GuitarPack = shippedCatalog.packs.find((pack) => pack.id === "fretformer-3-guitar");
+    const f3BassPack = shippedCatalog.packs.find((pack) => pack.id === "fretformer-3-bass");
+    const f3DrumsPack = shippedCatalog.packs.find((pack) => pack.id === "fretformer-3-drums");
+    assert(
+      generationCatalog.packDownloadSizeById("fretformer-3-guitar") === generationCatalog.generationDownloadSize(f3GuitarPack),
+      "packDownloadSizeById does not match Fretformer 3 Guitar pack size"
+    );
+    assert(
+      generationCatalog.setupDownloadBytes(["fretformer-3-guitar"]) === f3GuitarPack.downloadBytes,
+      "setupDownloadBytes for guitar does not match Fretformer 3 Guitar downloadBytes"
+    );
+    const combinedBandBytes = generationCatalog.setupDownloadBytes(["fretformer-3-guitar", "fretformer-3-bass", "fretformer-3-drums"]);
+    assert(
+      combinedBandBytes > f3GuitarPack.downloadBytes && combinedBandBytes < f3GuitarPack.downloadBytes + f3BassPack.downloadBytes + f3DrumsPack.downloadBytes,
+      "setupDownloadBytes did not deduplicate shared audio across guitar, bass and drums"
+    );
     const modelFamilies = await bundle("src/data/modelFamilies.js", temp);
     const shippedManifest = require("../engine/manifest.json");
     const installed = (...names) => shippedManifest.generators.map((generator) => ({
@@ -87,27 +103,57 @@ function assert(condition, message) {
     }));
     const V1_ID = "autochart.fretformer.v1-onnx";
     const V2_ID = "autochart.fretformer.v2-onnx";
-    const freshInstall = installed(V2_ID, "autochart.fretformer.v2-inpaint-onnx");
+    const V3_ID = "autochart.fretformer.v3-guitar-onnx";
+    assert(modelFamilies.CATALOG_DEFAULT_GENERATOR_ID === V3_ID, "the catalog default is not Fretformer 3");
+    // A fresh install has no model files: Fretformer 3 is offered (Generate
+    // downloads it) and is the default; the installed-only models stay hidden.
+    const freshInstall = installed(V3_ID);
     assert(
-      modelFamilies.selectableGeneratorsFrom(freshInstall).map((generator) => generator.id).join() === V2_ID,
-      "a fresh install offers models it hasn't downloaded"
+      modelFamilies.selectableGeneratorsFrom(freshInstall).map((generator) => generator.id).join() === V3_ID,
+      "a fresh install doesn't offer Fretformer 3 as its only pick"
     );
-    assert(modelFamilies.defaultGeneratorIdFrom(freshInstall) === V2_ID, "a fresh install doesn't start on Fretformer 2");
-    const upgraded = installed(V1_ID);
-    assert(modelFamilies.defaultGeneratorIdFrom(upgraded) === V2_ID, "an update with only Fretformer v1 doesn't start new projects on Fretformer 2");
+    assert(modelFamilies.defaultGeneratorIdFrom(freshInstall) === V3_ID, "a fresh install doesn't start on Fretformer 3");
+    // An upgrade with Fretformer 2 already installed keeps it selectable, and
+    // new projects start on Fretformer 3.
+    const upgraded = installed(V1_ID, V2_ID);
+    assert(modelFamilies.defaultGeneratorIdFrom(upgraded) === V3_ID, "an update with Fretformer 2 installed doesn't start new projects on Fretformer 3");
+    assert(modelFamilies.selectableGeneratorsFrom(upgraded).some((generator) => generator.id === V2_ID), "an update with Fretformer 2 installed can't reach Fretformer 2");
     assert(
       modelFamilies.defaultGeneratorIdFrom(upgraded, { defaultGeneratorId: V1_ID }) === V1_ID,
       "new projects ignored the model picked in Settings"
     );
     assert(
       modelFamilies.defaultGeneratorIdFrom(upgraded.map((generator) =>
-        generator.id === V2_ID ? { ...generator, setup: { ready: false, status: "unsupported" } } : generator)) === V1_ID,
+        generator.id === V3_ID ? { ...generator, setup: { ready: false, status: "unsupported" } } : generator)) === V1_ID,
       "new projects start on a model this computer can't run"
     );
-    assert(modelFamilies.selectableGeneratorsFrom(upgraded).some((generator) => generator.id === V2_ID), "an update with only Fretformer v1 can't reach Fretformer 2");
     assert(modelFamilies.savedGeneratorChoice({ generatorId: V1_ID }) === "", "a project from 0.1.0 stays on Fretformer 1");
     assert(modelFamilies.savedGeneratorChoice({ generatorId: V1_ID, modelPicked: true }) === V1_ID, "a picked Fretformer 1 didn't stick");
-    assert(modelFamilies.savedGeneratorChoice({ generatorId: V2_ID }) === V2_ID, "a project on Fretformer 2 lost its model");
+    assert(modelFamilies.savedGeneratorChoice({ generatorId: V2_ID }) === "", "a project on the old default Fretformer 2 doesn't follow the new default");
+    assert(modelFamilies.savedGeneratorChoice({ generatorId: V2_ID, modelPicked: true }) === V2_ID, "a picked Fretformer 2 didn't stick");
+    assert(modelFamilies.savedGeneratorChoice({ generatorId: V3_ID }) === V3_ID, "a project on Fretformer 3 lost its model");
+    // Generate can offer the download of every chart model's pack.
+    const packOf = (id) => modelFamilies.downloadableModelForGenerator(id)?.packId || "";
+    assert(packOf(V3_ID) === "fretformer-3-guitar", "Fretformer 3's pack is not the guitar pack");
+    assert(packOf("autochart.fretformer.v3-bass-onnx") === "fretformer-3-bass", "the bass model has no download pack");
+    assert(packOf("autochart.fretformer.v3-drums-onnx") === "fretformer-3-drums", "the drums model has no download pack");
+    assert(packOf("autochart.fretformer.v3-vocals-large-onnx") === "vocals-large", "Vocals Large has no download pack");
+    assert(packOf("autochart.fretformer.v3-vocals-small-onnx") === "vocals-small", "Vocals Small has no download pack");
+    assert(packOf(V2_ID) === "fretformer-2" && packOf("autochart.fretformer.v2-inpaint-onnx") === "fretformer-2", "Fretformer 2 and its Inpaint don't share the family pack");
+    assert(packOf(V1_ID) === "standard-onnx", "Fretformer 1 has no download pack");
+    assert(packOf("autochart.fretformer.v2-lite-onnx") === "fretformer-2-lite", "Lite has no download pack");
+    assert(modelFamilies.downloadableModelForGenerator(V3_ID)?.label === "Fretformer 3 Guitar", "Fretformer 3's download is not labeled");
+    assert(modelFamilies.downloadableModelForGenerator("") === null && modelFamilies.downloadableModelForGenerator("nope") === null, "an unknown generator has a download");
+    // Vocals Large is desktop-only: the web app never offers it.
+    const vocalsLines = modelFamilies.MODEL_GENERATIONS.find((group) => group.id === "vocals").boxes.flatMap((box) => box.lines);
+    assert(vocalsLines.find((line) => line.id === "vocals-large")?.desktopOnly === true, "Vocals Large is not desktop-only");
+    assert(!vocalsLines.find((line) => line.id === "vocals-small")?.desktopOnly, "Vocals Small isn't offered on the web");
+    assert(modelFamilies.downloadableModelById("fretformer-3-guitar")?.generatorId === V3_ID, "Fretformer 3 guitar pack lookup failed");
+    assert(modelFamilies.downloadableModelById("fretformer-2")?.generatorId === V2_ID, "Fretformer 2 family lookup failed");
+    const whatsNew = await bundle("src/data/whatsNew.js", temp);
+    const notes = whatsNew.whatsNewBetween("0.2.1", "0.3.0");
+    assert(notes[0]?.version === "0.3.0", "0.3.0 entry missing from whatsNewBetween");
+    assert(modelFamilies.downloadableModelById(notes[0]?.action?.familyId)?.generatorId === V3_ID, "What's new action does not resolve to Fretformer 3");
     const generationGate = await bundle("src/pages/generate/generationGate.js", temp);
     const unsupportedState = await bundle("src/pages/generate/UnsupportedGenerationState.jsx", temp);
     const unsupportedPairs = [
@@ -328,7 +374,11 @@ function assert(condition, message) {
     }
     assert(hookSource.includes("defaultTimingDetectorFor(versions, importedSong)"), "opening a project does not apply its default timing detector");
     assert(hookSource.includes('lastPartSongIdRef.current = null'), "a new project keeps the previous song's part");
-    assert(hookSource.includes('setStemPart("guitar")'), "a new project does not open on guitar");
+    assert(
+      hookSource.includes("setStemPartState(defaultOpeningPart(generators))")
+        && /function defaultOpeningPart[\s\S]*return "guitar"/.test(hookSource),
+      "a new project does not reset to guitar or the installed part"
+    );
     assert(hookSource.includes("openingPartFor("), "opening a song does not pick the part that has a take");
     assert(!hookSource.includes("if (openPart !== stemPart)"), "the song effect reads back the part it sets");
     // The per-song queue: one waiting run per part, its settings snapshotted

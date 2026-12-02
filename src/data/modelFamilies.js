@@ -9,6 +9,7 @@ export const MODEL_FAMILIES = Object.freeze([
     id: "fretformer-2",
     label: "Fretformer 2",
     badge: "2",
+    about: msg("Writes charts note by note."),
     shortLabel: "Fretformer 2",
     generatorId: "autochart.fretformer.v2-onnx",
     inpaintGeneratorId: "autochart.fretformer.v2-inpaint-onnx",
@@ -20,6 +21,7 @@ export const MODEL_FAMILIES = Object.freeze([
     id: "fretformer-1",
     label: "Fretformer 1",
     badge: "1",
+    about: msg("Original chart model."),
     shortLabel: "Fretformer 1",
     generatorId: "autochart.fretformer.v1-onnx",
     packId: "standard-onnx",
@@ -29,10 +31,10 @@ export const MODEL_FAMILIES = Object.freeze([
   Object.freeze({
     id: "fretformer-2-lite",
     label: "Fretformer 2 Lite",
-    badge: "L",
+    badge: "2L",
     experimental: true,
     about: msg("Faster, less accurate."),
-    shortLabel: "Lite",
+    shortLabel: "Fretformer 2 Lite",
     generatorId: "autochart.fretformer.v2-lite-onnx",
     inpaintGeneratorId: "autochart.fretformer.v2-lite-onnx",
     packId: "fretformer-2-lite",
@@ -46,18 +48,20 @@ export const MODEL_FAMILIES = Object.freeze([
 export const BETA_MODELS = Object.freeze([
   Object.freeze({
     id: "fretformer-2-fill-in",
-    label: "Inpaint",
-    badge: "I",
+    label: "Fretformer 2 Inpaint",
+    badge: "2I",
     familyId: "fretformer-2",
-    shortLabel: "Inpaint",
+    shortLabel: "Fretformer 2 Inpaint",
     generatorId: "autochart.fretformer.v2-inpaint-onnx",
   }),
 ]);
 
-// Settings groups models by generation; a folded group shows its boxes only
-// on request. A box holds the model lines that go together: Fretformer 3 starts
-// guitar, bass and drums. Fretformer 3 and the vocals models have no download
-// pack, so they show only the status of the files already on the computer.
+// Settings groups models by instrument; a folded box shows its lines only on
+// request. A box holds the model lines that sit together (Fretformer 3's bass
+// and drums side by side). Each line names its download pack (packId); the
+// browser version downloads each line on its own, downloadMb being what it
+// downloads. A line marked desktopOnly (Vocals Large) is too big for browser
+// memory, so the web app never offers it.
 const family = (id) => MODEL_FAMILIES.find((item) => item.id === id);
 // `name` is the text shown (translated where it's drawn); `label` the model's
 // full name for titles.
@@ -69,66 +73,104 @@ const f3 = (id, name, badge, generatorId, extra) =>
 
 export const MODEL_GENERATIONS = Object.freeze([
   Object.freeze({
-    id: "fretformer-3",
-    label: "Fretformer 3",
-    info: msg("Drafts the whole song at once, then redraws the bars it's least sure of."),
-    recommended: true,
+    id: "guitar",
+    label: msg("Guitar"),
+    boxes: Object.freeze([
+      Object.freeze({
+        id: "fretformer-3",
+        lines: Object.freeze([
+          line("fretformer-3-guitar", msg("Fretformer 3"), "3", "autochart.fretformer.v3-guitar-onnx", {
+            label: "Fretformer 3 Guitar",
+            about: msg("Drafts the whole song at once"),
+            recommended: true,
+            packId: "fretformer-3-guitar",
+            downloadMb: 800,
+          }),
+        ]),
+      }),
+      Object.freeze({
+        id: "older-guitar",
+        label: msg("Older guitar models"),
+        folded: true,
+        lines: Object.freeze([family("fretformer-2"), BETA_MODELS[0], family("fretformer-2-lite"), family("fretformer-1")]),
+      }),
+    ]),
+  }),
+  // The only bass and drums models: nothing to pick.
+  Object.freeze({
+    id: "bass-drums",
+    label: msg("Bass & Drums"),
     boxes: Object.freeze([Object.freeze({
-      id: "fretformer-3",
-      label: "Fretformer 3",
+      id: "fretformer-3-parts",
       // Its parts sit side by side.
       across: true,
       lines: Object.freeze([
-        f3("fretformer-3-guitar", "Guitar", "G", "autochart.fretformer.v3-draft-onnx"),
-        // The only bass and drums models: nothing to pick.
-        f3("fretformer-3-bass", "Bass", "B", "autochart.fretformer.v3-bass-onnx", { fixed: true }),
-        f3("fretformer-3-drums", "Drums", "D", "autochart.fretformer.v3-drums-onnx", { fixed: true }),
+        f3("fretformer-3-bass", msg("Bass"), "B", "autochart.fretformer.v3-bass-onnx", { fixed: true, about: msg("Fretformer 3"), packId: "fretformer-3-bass", downloadMb: 680 }),
+        f3("fretformer-3-drums", msg("Drums"), "D", "autochart.fretformer.v3-drums-onnx", { fixed: true, about: msg("Fretformer 3 · Pro Drums"), packId: "fretformer-3-drums", downloadMb: 760 }),
       ]),
     })]),
-  }),
-  Object.freeze({
-    id: "fretformer-2",
-    label: "Fretformer 2",
-    info: msg("Writes charts note by note. Guitar only."),
-    folded: true,
-    boxes: Object.freeze([
-      Object.freeze({ id: "fretformer-2", lines: Object.freeze([family("fretformer-2")]) }),
-      Object.freeze({ id: "fretformer-2-fill-in", lines: Object.freeze([BETA_MODELS[0]]) }),
-      Object.freeze({ id: "fretformer-2-lite", lines: Object.freeze([family("fretformer-2-lite")]) }),
-    ]),
-  }),
-  Object.freeze({
-    id: "fretformer-1",
-    label: "Fretformer 1",
-    folded: true,
-    boxes: Object.freeze([Object.freeze({ id: "fretformer-1", lines: Object.freeze([family("fretformer-1")]) })]),
   }),
   // Its own pick, apart from the chart models.
   Object.freeze({
     id: "vocals",
-    label: "Vocals",
+    label: msg("Vocals"),
+    beta: true,
     info: msg("Hears the singer and writes notes with words. Reads lyrics you paste."),
     part: "vocals",
     boxes: Object.freeze([Object.freeze({
       id: "vocals",
       across: true,
       lines: Object.freeze([
-        line("vocals-large", msg("Large"), "L", "autochart.fretformer.v3-vocals-large-onnx", { label: "Vocals Large" }),
-        line("vocals-small", msg("Small"), "S", "autochart.fretformer.v3-vocals-small-onnx", { label: "Vocals Small" }),
+        line("vocals-small", msg("Small"), "S", "autochart.fretformer.v3-vocals-small-onnx", { label: "Vocals Small", about: msg("Faster, smaller"), packId: "vocals-small", downloadMb: 1950 }),
+        line("vocals-large", msg("Large"), "L", "autochart.fretformer.v3-vocals-large-onnx", { label: "Vocals Large", about: msg("More accurate"), packId: "vocals-large", downloadMb: 2930, desktopOnly: true }),
       ]),
     })]),
   }),
 ]);
 
-export const CATALOG_DEFAULT_GENERATOR_ID = "autochart.fretformer.v2-onnx";
+export const CATALOG_DEFAULT_GENERATOR_ID = "autochart.fretformer.v3-guitar-onnx";
 // The inpaint model a take falls back to when it has none of its own.
 export const DEFAULT_INPAINT_GENERATOR_ID = MODEL_FAMILIES[0].inpaintGeneratorId;
 
-// Fretformer 1 was the only model before 0.2.0, so a project having it saved
-// wasn't a choice: those projects follow the default unless it was picked.
+// Fretformer 1 (before 0.2.0) and Fretformer 2 were the defaults before
+// Fretformer 3, so a project having either saved wasn't necessarily a choice:
+// those projects follow the new default unless the model was picked.
 export function savedGeneratorChoice(generation) {
   const id = generation?.generatorId || "";
-  return id === "autochart.fretformer.v1-onnx" && !generation.modelPicked ? "" : id;
+  return (id === "autochart.fretformer.v1-onnx" || id === "autochart.fretformer.v2-onnx") && !generation.modelPicked ? "" : id;
+}
+
+// The downloadable model (its catalog pack) behind a generator: a family's
+// draft or inpaint generator, or one of the generation lines that carries a
+// packId (Fretformer 3's parts, the vocals models). Generate offers this
+// download when the generator's model isn't on this computer yet.
+export function downloadableModelForGenerator(generatorId) {
+  if (!generatorId) return null;
+  const family = MODEL_FAMILIES.find((item) => item.generatorId === generatorId || item.inpaintGeneratorId === generatorId);
+  if (family) return family;
+  for (const group of MODEL_GENERATIONS) {
+    for (const box of group.boxes) {
+      for (const line of box.lines) {
+        if (line.packId && (line.generatorId === generatorId || line.inpaintGeneratorId === generatorId)) return line;
+      }
+    }
+  }
+  return null;
+}
+
+// Lookup by family id, generation line id, or pack id (used by What's new).
+export function downloadableModelById(id) {
+  if (!id) return null;
+  const family = MODEL_FAMILIES.find((item) => item.id === id || item.packId === id);
+  if (family) return family;
+  for (const group of MODEL_GENERATIONS) {
+    for (const box of group.boxes) {
+      for (const item of box.lines) {
+        if (item.packId && (item.id === id || item.packId === id)) return item;
+      }
+    }
+  }
+  return null;
 }
 
 const BETA_GENERATOR_IDS = new Set(BETA_MODELS.map((model) => model.generatorId));
@@ -182,16 +224,18 @@ export function partGeneratorFrom(generators = [], part, pickedId = "") {
 
 // The generator new projects start on: the user's pick while it is usable, then
 // the catalog default even before it's downloaded (Generate offers the download),
-// then any downloaded generator.
+// then any downloaded generator. An engine can name its own catalog default
+// (preferences.catalogDefaultGeneratorId: the browser version's is Fretformer 3).
 export function defaultGeneratorIdFrom(generators = [], preferences = {}) {
   const usable = selectableGeneratorsFrom(generators, preferences);
   const ready = usable.filter((generator) => generator.setup?.ready);
   const preferred = preferences.defaultGeneratorId;
   if (preferred && usable.some((generator) => generator.id === preferred)) return preferred;
-  const catalogDefault = usable.find((generator) => generator.id === CATALOG_DEFAULT_GENERATOR_ID);
-  if (catalogDefault && catalogDefault.setup?.status !== "unsupported") return CATALOG_DEFAULT_GENERATOR_ID;
+  const catalogId = preferences.catalogDefaultGeneratorId || CATALOG_DEFAULT_GENERATOR_ID;
+  const catalogDefault = usable.find((generator) => generator.id === catalogId);
+  if (catalogDefault && catalogDefault.setup?.status !== "unsupported") return catalogId;
   if (ready.length) return ready[0].id;
-  return usable[0]?.id || CATALOG_DEFAULT_GENERATOR_ID;
+  return usable[0]?.id || catalogId;
 }
 
 // The parts of a song a person can chart. Each part has its own takes and
