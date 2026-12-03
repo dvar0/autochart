@@ -2,6 +2,7 @@
 
 const fs = require("fs/promises");
 const fsSync = require("fs");
+const path = require("path");
 const { Readable } = require("stream");
 const { mimeFromMediaFileName } = require("./mediaAssetPolicy.cjs");
 
@@ -24,6 +25,53 @@ function parseMediaAssetUrl(value) {
   const fileName = url.searchParams.get("file") || "";
   if (!projectId || !fileName) throw new Error("Incomplete Autochart media URL.");
   return { projectId, fileName };
+}
+
+// Engine-cache media (cached lead-in analysis audio and Demucs stems) streams
+// from the same Range-capable responses as project assets, addressed by its
+// path relative to the engine cache root. The main process resolves `p`
+// against the canonical cache roots and rejects anything that escapes them;
+// the lexical check here keeps malformed URLs from reaching the filesystem.
+function mediaCacheUrl(cacheRelativePath, revision = "") {
+  const url = new URL(`${MEDIA_SCHEME}://cache/`);
+  url.searchParams.set("p", String(cacheRelativePath || ""));
+  if (revision) url.searchParams.set("v", String(revision));
+  return url.href;
+}
+
+const CACHE_REL_SEGMENT = /^[A-Za-z0-9._~-]+$/;
+
+function parseMediaCacheUrl(value) {
+  const url = new URL(String(value || ""));
+  if (url.protocol !== `${MEDIA_SCHEME}:` || url.hostname !== "cache" || url.pathname !== "/") {
+    throw new Error("Invalid Autochart media cache URL.");
+  }
+  const relPath = url.searchParams.get("p") || "";
+  if (
+    !relPath ||
+    relPath.includes("\0") ||
+    relPath.includes("\\") ||
+    path.isAbsolute(relPath) ||
+    relPath.split("/").some((segment) => !CACHE_REL_SEGMENT.test(segment) || segment === "." || segment === "..")
+  ) {
+    throw new Error("Invalid Autochart media cache path.");
+  }
+  return { relPath };
+}
+
+// CORS-mode media loads (an <audio crossorigin> element) may ask first; the
+// answer is static because every response already allows any origin.
+function mediaPreflight() {
+  return new Response(null, {
+    status: 204,
+    headers: {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+      "Access-Control-Allow-Headers": "Range, If-Range, If-None-Match, Origin",
+      "Access-Control-Max-Age": "86400",
+      "Cache-Control": "no-store",
+    },
+  });
 }
 
 function mediaError(status, message) {
@@ -82,6 +130,8 @@ function responseHeaders(source, size) {
   return new Headers({
     "Accept-Ranges": "bytes",
     "Access-Control-Allow-Origin": "*",
+    // CORS-mode media range requests read these off the response.
+    "Access-Control-Expose-Headers": "Accept-Ranges, Content-Length, Content-Range",
     "Cache-Control": "private, max-age=31536000, immutable",
     "Content-Type": source.mime || mimeFromMediaFileName(source.name),
     "X-Content-Type-Options": "nosniff",
@@ -131,11 +181,12 @@ async function createMediaAssetResponse(source, request) {
   }
 }
 
-function createMediaProtocolHandler({ getSource, getPreviewSource, serveSource = createMediaAssetResponse }) {
+function createMediaProtocolHandler({ getSource, getPreviewSource, getCacheSource, serveSource = createMediaAssetResponse }) {
   if (typeof getSource !== "function" || typeof serveSource !== "function") {
     throw new Error("Media protocol dependencies are required.");
   }
   return async (request) => {
+    if (request.method === "OPTIONS") return mediaPreflight();
     if (request.method !== "GET" && request.method !== "HEAD") {
       return mediaError(405, "Method not allowed");
     }
@@ -144,6 +195,12 @@ function createMediaProtocolHandler({ getSource, getPreviewSource, serveSource =
       if (url.protocol === `${MEDIA_SCHEME}:` && url.hostname === "preview" && /^\/[a-f0-9]{64}$/.test(url.pathname)) {
         const source = await getPreviewSource?.(url.pathname.slice(1));
         if (!source) throw new Error("Unknown video preview.");
+        return await serveSource(source, request);
+      }
+      if (url.protocol === `${MEDIA_SCHEME}:` && url.hostname === "cache") {
+        const { relPath } = parseMediaCacheUrl(request.url);
+        const source = await getCacheSource?.(relPath);
+        if (!source) throw new Error("Unknown engine cache media.");
         return await serveSource(source, request);
       }
       const { projectId, fileName } = parseMediaAssetUrl(request.url);
@@ -160,6 +217,8 @@ module.exports = {
   createMediaAssetResponse,
   createMediaProtocolHandler,
   mediaAssetUrl,
+  mediaCacheUrl,
   parseByteRange,
   parseMediaAssetUrl,
+  parseMediaCacheUrl,
 };

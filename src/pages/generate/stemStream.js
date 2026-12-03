@@ -92,32 +92,45 @@ function binInterp(nMels, nFft, rate) {
 // song: { left, right } Float32Array at `rate` (44.1 kHz, or the tables' own
 // 22,050 Hz); leadIn: samples of silence before it (the separation's lead-in,
 // which its tables include). powers: stemTables.stemPowers output; heard: row
-// ids summed into the stem, or null for the song itself. Renders from sample
-// `start` on.
-export function createStemStream({ song, leadIn = 0, powers, heard, start = 0, rate = STREAM_RATE }) {
+// ids summed into the stem, or null for the song itself. A streaming (long)
+// song instead passes `source` (windowedSong.js: synchronous reads from
+// decoded windows) with `durationSamples`, and `gains` (stemGains.js) in
+// place of `powers`: the same per-(band, frame) mask, precomputed in a worker.
+// Renders from sample `start` on.
+export function createStemStream({ song, source, durationSamples = 0, leadIn = 0, powers, gains, heard, start = 0, rate = STREAM_RATE }) {
   const N_FFT = (2048 * rate) / TABLE_RATE;
   const HOP = (512 * rate) / TABLE_RATE;
   const HALF = N_FFT / 2;
   const RING = 2 * N_FFT; // indexes the overlap-add accumulator
   const setup = fftSetup(N_FFT);
   const { window, rev } = setup;
-  const { nMels, nFrames, mix } = powers;
-  const parts = heard ? heard.map((id) => powers.stems[id]).filter(Boolean) : null;
-  const total = leadIn + song.left.length;
+  const shape = gains || powers || { nMels: 0, nFrames: 0 };
+  const { nMels, nFrames } = shape;
+  const mix = powers ? powers.mix : null;
+  const parts = heard && powers ? heard.map((id) => powers.stems[id]).filter(Boolean) : null;
+  const masked = Boolean(parts || (gains && heard && heard.length));
+  const total = leadIn + (song ? song.left.length : Math.max(0, Math.round(durationSamples)));
   const accL = new Float64Array(RING);
   const accR = new Float64Array(RING);
   const re = new Float64Array(N_FFT);
   const im = new Float64Array(N_FFT);
   const bandGain = new Float64Array(nMels);
-  const { lower, upperWeight } = parts ? binInterp(nMels, N_FFT, rate) : {};
+  const { lower, upperWeight } = masked ? binInterp(nMels, N_FFT, rate) : {};
   let pos = Math.max(0, Math.floor(start));
   // The first frame reaching sample pos (padded index pos + HALF).
   let nextFrame = Math.max(0, Math.floor((pos + HALF - N_FFT) / HOP) + 1);
+  // A new stream from a new position (a seek, a pick): the windows decoded
+  // for the old one are stale — cancel them in the main process.
+  // The source is on the song's own timeline: stream samples minus leadIn.
+  if (source) source.retarget(Math.max(0, pos - leadIn - N_FFT), pos - leadIn + (source.aheadSamples || 0));
 
-  const at = (channel, s) => {
-    const i = s - leadIn;
-    return i >= 0 && i < channel.length ? channel[i] : 0;
-  };
+  const at = song
+    ? (ch, s) => {
+        const i = s - leadIn;
+        const channel = ch === 0 ? song.left : song.right;
+        return i >= 0 && i < channel.length ? channel[i] : 0;
+      }
+    : (ch, s) => source.at(ch, s - leadIn);
 
   // from: the first padded index still to be heard; a frame added on a cold
   // start reaches back before it, and those slots must stay clear.
@@ -126,12 +139,16 @@ export function createStemStream({ song, leadIn = 0, powers, heard, start = 0, r
     for (let n = 0; n < N_FFT; n += 1) {
       const w = window[n];
       const r = rev[n];
-      re[r] = at(song.left, base + n) * w;
-      im[r] = at(song.right, base + n) * w;
+      re[r] = at(0, base + n) * w;
+      im[r] = at(1, base + n) * w;
     }
     fft(re, im, -1, setup);
     for (let m = 0; m < nMels; m += 1) {
       const cell = m * nFrames + t;
+      if (gains) {
+        bandGain[m] = gains.data[cell] / 65535;
+        continue;
+      }
       let p = 0;
       for (const part of parts) p += part[cell];
       const g = Math.sqrt((p + 1e-20) / (mix[cell] + 1e-20));
@@ -180,15 +197,26 @@ export function createStemStream({ song, leadIn = 0, powers, heard, start = 0, r
       return pos;
     },
     total,
+    // A windowed source: the promise for the chunk at `start` (GameEngine
+    // waits for it before starting the voice, so the element stays audible
+    // until the stem's audio is there), and how many reads hit a missing
+    // chunk (0 for a whole-array song).
+    ready: source ? source.readyAt(pos - leadIn) : undefined,
+    get misses() {
+      return source ? source.misses : 0;
+    },
     // The next `count` samples as { left, right }.
     render(count) {
+      // Frames reaching the playhead look back almost a window (N_FFT), so
+      // the prefetch covers a little behind it as well.
+      if (source) source.ensureRange(Math.max(0, pos - leadIn - N_FFT), pos - leadIn + (source.aheadSamples || 0));
       const left = new Float32Array(count);
       const right = new Float32Array(count);
       for (let i = 0; i < count; i += 1, pos += 1) {
         if (pos >= total) break;
-        if (!parts) {
-          left[i] = at(song.left, pos);
-          right[i] = at(song.right, pos);
+        if (!masked) {
+          left[i] = at(0, pos);
+          right[i] = at(1, pos);
           continue;
         }
         const q = pos + HALF;

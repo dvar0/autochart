@@ -176,6 +176,7 @@ export function stretchOpened(opened, start, tempo, rate) {
   const total = Math.floor(Math.max(0, opened.total - start) / tempo);
   return {
     total,
+    get misses() { return opened.misses || 0; },
     render(count) {
       while (outFilled < count) piece();
       const l = outL.slice(0, count);

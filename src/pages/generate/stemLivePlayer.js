@@ -67,7 +67,10 @@ export default class StemLivePlayer extends EventTarget {
   }
 
   get duration() {
-    return this.source ? (this.source.leadIn + this.source.song.left.length) / STREAM_RATE : 0;
+    const src = this.source;
+    if (!src) return 0;
+    const samples = src.song ? src.song.left.length : src.durationSamples;
+    return (src.leadIn + samples) / STREAM_RATE;
   }
 
   get currentTime() {
@@ -79,7 +82,7 @@ export default class StemLivePlayer extends EventTarget {
 
   set currentTime(value) {
     const time = Math.max(0, Math.min(this.duration || 0, Number(value) || 0));
-    if (this.session) this.restart(time);
+    if (this.session) this.restart(time).catch(() => {});
     else this.pausedAt = time;
     this.emit("timeupdate");
   }
@@ -102,15 +105,27 @@ export default class StemLivePlayer extends EventTarget {
     this.applyVolume();
   }
 
-  // song: { left, right } at 44.1 kHz; leadIn: seconds of silence the
-  // separation put in front; powers: stemTables.stemPowers output. A playing
-  // stream carries on from the same moment.
-  setSource({ song, leadIn = 0, powers }) {
-    const next = { song, leadIn: Math.round(leadIn * STREAM_RATE), powers };
-    const same = this.source && this.source.song === next.song && this.source.leadIn === next.leadIn && this.source.powers === next.powers;
+  // song: { left, right } at 44.1 kHz, or — for a streaming (long) song —
+  // source (windowedSong.js) with durationSamples; leadIn: seconds of silence
+  // the separation put in front; powers: stemTables.stemPowers output, or
+  // gains (stemGains.js) in its place. A playing stream carries on from the
+  // same moment.
+  setSource({ song = null, source = null, durationSamples = 0, leadIn = 0, powers = null, gains = null }) {
+    const next = {
+      song,
+      source,
+      durationSamples,
+      leadIn: Math.round(leadIn * STREAM_RATE),
+      powers,
+      gains,
+    };
+    const cur = this.source;
+    const same = cur && cur.song === next.song && cur.source === next.source
+      && cur.durationSamples === next.durationSamples && cur.leadIn === next.leadIn
+      && cur.powers === next.powers && cur.gains === next.gains;
     if (same) return;
     this.source = next;
-    if (this.session) this.restart(this.currentTime);
+    if (this.session) this.restart(this.currentTime).catch(() => {});
     else this.pausedAt = Math.min(this.pausedAt, this.duration);
   }
 
@@ -119,7 +134,7 @@ export default class StemLivePlayer extends EventTarget {
     const next = !stem || stem === "mix" ? null : String(stem).split("+").filter(Boolean);
     if (String(next) === String(this.heard)) return;
     this.heard = next;
-    if (this.session) this.restart(this.currentTime);
+    if (this.session) this.restart(this.currentTime).catch(() => {});
   }
 
   async play() {
@@ -128,11 +143,14 @@ export default class StemLivePlayer extends EventTarget {
     if (this.ctx.state === "suspended") await this.ctx.resume();
     if (this.session) return;
     const from = this.pausedAt >= this.duration - 0.05 ? 0 : this.pausedAt;
-    this.restart(from);
-    this.emit("play");
+    await this.restart(from);
+    // A pause (or another play) while the window decoded: nothing started.
+    if (this.session) this.emit("play");
   }
 
   pause() {
+    // Also calls off a start still waiting for its window.
+    this._restartToken = (this._restartToken || 0) + 1;
     if (!this.session) return;
     this.pausedAt = this.currentTime;
     this.endSession(this.session, this.ctx.currentTime);
@@ -143,6 +161,7 @@ export default class StemLivePlayer extends EventTarget {
   }
 
   dispose() {
+    this._restartToken = (this._restartToken || 0) + 1;
     if (this.session) this.endSession(this.session, this.ctx.currentTime);
     this.session = null;
     this.stopTimer();
@@ -170,11 +189,27 @@ export default class StemLivePlayer extends EventTarget {
   }
 
   // A new stream from `time` (seconds), faded in over whatever was playing.
+  // A windowed source waits for its chunk at that moment first (the caller
+  // hears whatever was playing until then).
   restart(time) {
+    const token = (this._restartToken = (this._restartToken || 0) + 1);
+    return this._restart(time, token);
+  }
+
+  async _restart(time, token) {
     const { ctx } = this;
-    // On a sample frame, so the chunks after it line up exactly.
-    const startTime = Math.ceil((ctx.currentTime + START_DELAY) * STREAM_RATE) / STREAM_RATE;
     const startSample = Math.round(Math.max(0, time) * STREAM_RATE);
+    const src = this.source;
+    if (src?.source) {
+      const pending = src.source.readyAt(startSample - src.leadIn);
+      if (pending) {
+        try { await pending; } catch { /* decode failed; render reads silence */ }
+        if (token !== this._restartToken || this.ctx !== ctx) return;
+      }
+    }
+    // On a sample frame, so the chunks after it line up exactly; taken after
+    // any wait above, so the first chunk is never scheduled in the past.
+    const startTime = Math.ceil((ctx.currentTime + START_DELAY) * STREAM_RATE) / STREAM_RATE;
     const gain = ctx.createGain();
     gain.connect(this.master);
     const old = this.session;
@@ -189,7 +224,7 @@ export default class StemLivePlayer extends EventTarget {
       startTime,
       startSample,
       next: startSample,
-      stream: createStemStream({ ...this.source, heard: this.heard, start: startSample }),
+      stream: createStemStream({ ...src, heard: this.heard, start: startSample }),
     };
     this.pump();
     this.startTimer();

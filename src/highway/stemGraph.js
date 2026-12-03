@@ -1,5 +1,5 @@
 // A stem drawn on the highway, from its separation's mel tables
-// (src/pages/generate/stemTables.js stemPowers): what the renderer needs to
+// (shared/stemTables.js stemPowers): what the renderer needs to
 // lay the stem under the notes, one row per table frame.
 //
 //   level  how loud the stem is (0..1 against its own loud parts)
@@ -32,9 +32,16 @@ export function buildStemGraph(powers, ids, color = null) {
   if (!sources.length || !nFrames) return null;
   const power = new Float32Array(nMels * nFrames);
   for (const source of sources) for (let i = 0; i < power.length; i += 1) power[i] += source[i];
+  return stemGraphFromPower(power, nMels, nFrames, color);
+}
 
+// The same graph from the stems' summed power per (band, frame), band-major
+// (stemGains.js scanStemPower). `power` is turned into dB in place, so a long
+// song's graph needs no second array that size.
+export function stemGraphFromPower(power, nMels, nFrames, color = null) {
+  if (!nFrames) return null;
   // Loudness per frame, and the bands' dB for the flux and the graph.
-  const db = new Float32Array(nMels * nFrames);
+  const db = power;
   const frameDb = new Float32Array(nFrames);
   for (let f = 0; f < nFrames; f += 1) {
     let sum = 0;

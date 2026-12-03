@@ -115,10 +115,14 @@ function prepareRenderState(chart, node, index, surface = null) {
   };
 }
 
+// The base highway is rearmed by the engine's seek; the others notice a seek
+// here. Going back is measured against the last note already struck, not the
+// last frame, so a slow drag back (small steps) still rearms.
 function advanceVisualState(state, chartTime) {
+  const lastStruck = state.noteCursor > 0 ? state.renderNotes[state.noteCursor - 1]?.time : null;
   const jumped =
     state.lastChartTime == null ||
-    chartTime < state.lastChartTime - 0.2 ||
+    (lastStruck != null && lastStruck > chartTime + 0.05) ||
     chartTime > state.lastChartTime + 0.75;
   if (jumped) state.noteCursor = rearmVisualNotes(state.renderNotes, chartTime, state.renderer);
   state.lastChartTime = chartTime;
@@ -193,6 +197,11 @@ function JoinedHighwayCompare(
     // "side": all highways in one row. "grid": two per row, tiled.
     layout = "side",
     audioBuffer,
+    // Streamable URL for the audio (long songs stream instead of being
+    // decoded whole); used directly when there is no buffer, and as the
+    // fallback if a whole-file decode fails.
+    audioUrl = null,
+    audioDurationHint = 0,
     audioStream = null,
     background,
     muted = false,
@@ -231,6 +240,10 @@ function JoinedHighwayCompare(
   const [sharedFailed, setSharedFailed] = useState(false);
   const audioBufferRef = useRef(audioBuffer);
   audioBufferRef.current = audioBuffer;
+  const audioUrlRef = useRef(audioUrl);
+  audioUrlRef.current = audioUrl;
+  const audioDurationHintRef = useRef(audioDurationHint);
+  audioDurationHintRef.current = audioDurationHint;
   const audioStreamRef = useRef(audioStream);
   audioStreamRef.current = audioStream;
   const loadedAudioRef = useRef(null);
@@ -244,7 +257,7 @@ function JoinedHighwayCompare(
     ? Math.max(0, Number(videoOffset))
     : 0;
 
-  const hasAudio = Boolean(audioBuffer);
+  const hasAudio = Boolean(audioBuffer || audioUrl);
   const visibleCharts = charts.slice(0, 4).filter((chart) => chart?.track);
   // Vocals are bands across the top; the fret boards keep the chosen layout
   // below them. Each keeps its place in the pick order for its badge.
@@ -365,7 +378,7 @@ function JoinedHighwayCompare(
 
   const playPreview = useCallback(async () => {
     const engine = engineRef.current;
-    if (!engine || !engine.buffer || engine.running) return;
+    if (!engine || !engine.hasAudio || engine.running) return;
     await engine.play();
     setPlayingState(true);
     syncVideo(engine.songTime, true);
@@ -381,7 +394,7 @@ function JoinedHighwayCompare(
 
   const restartPreview = useCallback(async () => {
     const engine = engineRef.current;
-    if (!engine || !engine.buffer) return;
+    if (!engine || !engine.hasAudio) return;
     const wasRunning = engine.running;
     engine.stop();
     engine.reset();
@@ -399,7 +412,7 @@ function JoinedHighwayCompare(
   const seekPreview = useCallback(
     (value) => {
       const engine = engineRef.current;
-      if (!engine || !engine.buffer) return;
+      if (!engine || !engine.hasAudio) return;
       engine.seek(value);
       syncVideo(engine.songTime, engine.running);
     },
@@ -435,8 +448,10 @@ function JoinedHighwayCompare(
       cancelled = true;
     };
 
+    // Raw bytes for a normal (short) song, a streamable URL for a long one.
     const startAudio = audioBufferRef.current;
-    if (!startAudio) {
+    const startUrl = !startAudio ? audioUrlRef.current : null;
+    if (!startAudio && !startUrl) {
       setError(t("Audio is not loaded for this project."));
       return () => {
         cancelled = true;
@@ -468,10 +483,25 @@ function JoinedHighwayCompare(
 
     (async () => {
       try {
-        await engine.loadAudio(startAudio);
-        if (cancelled) return;
-        loadedAudioRef.current = startAudio;
-        decodedAudioRef.current.set(startAudio, { engine, decoded: engine.buffer });
+        if (startAudio) {
+          try {
+            await engine.loadAudio(startAudio);
+            loadedAudioRef.current = { kind: "buffer", value: startAudio };
+            decodedAudioRef.current.set(startAudio, { engine, decoded: engine.buffer });
+          } catch (err) {
+            // A whole-file decode that failed (e.g. the file is too large to
+            // decode at once) streams from the URL instead.
+            if (!audioUrlRef.current) throw err;
+            await engine.loadAudioUrl(audioUrlRef.current, { durationHint: audioDurationHintRef.current });
+            loadedAudioRef.current = { kind: "url", value: audioUrlRef.current };
+          }
+          if (cancelled) return;
+        } else {
+          // Streaming: ready as soon as the element's metadata loads.
+          await engine.loadAudioUrl(startUrl, { durationHint: audioDurationHintRef.current });
+          if (cancelled) return;
+          loadedAudioRef.current = { kind: "url", value: startUrl };
+        }
 
         let surface = null;
         if (useSharedRef.current) {
@@ -522,7 +552,9 @@ function JoinedHighwayCompare(
 
     return () => {
       cancelled = true;
-      engine.stop();
+      // Dispose (not just stop): releases the <audio> element and closes the
+      // AudioContext, so unmounting or changing chartsKey leaks neither.
+      engine.dispose();
       if (motionMq && onMotionPref) motionMq.removeEventListener("change", onMotionPref);
       if (engineRef.current === engine) engineRef.current = null;
       if (adapterRef.current === adapter) adapterRef.current = null;
@@ -537,28 +569,50 @@ function JoinedHighwayCompare(
   }, []);
 
   // A stem picked (or put back) swaps the audio in place: same time, still
-  // playing if it was. Its timing matches the song's, so nothing moves.
+  // playing if it was. Its timing matches the song's, so nothing moves. A
+  // buffer that fails to decode falls back to its streaming URL, if any.
   useEffect(() => {
     const engine = engineRef.current;
-    if (!ready || !engine || !audioBuffer || loadedAudioRef.current === audioBuffer) return undefined;
+    const loaded = loadedAudioRef.current;
+    const nextBuffer = audioBuffer || null;
+    const nextUrl = nextBuffer ? null : audioUrl || null;
+    const changed = nextBuffer
+      ? loaded?.kind !== "buffer" || loaded.value !== nextBuffer
+      : nextUrl && (loaded?.kind !== "url" || loaded.value !== nextUrl);
+    if (!ready || !engine || !changed) return undefined;
     let cancelled = false;
     (async () => {
       try {
-        const cached = decodedAudioRef.current.get(audioBuffer);
-        let decoded = cached?.engine === engine ? cached.decoded : null;
-        if (!decoded) {
-          decoded = await engine.decodeAudio(audioBuffer);
-          decodedAudioRef.current.set(audioBuffer, { engine, decoded });
+        if (nextBuffer) {
+          const cached = decodedAudioRef.current.get(nextBuffer);
+          let decoded = cached?.engine === engine ? cached.decoded : null;
+          if (!decoded) {
+            decoded = await engine.decodeAudio(nextBuffer);
+            decodedAudioRef.current.set(nextBuffer, { engine, decoded });
+          }
+          if (cancelled) return;
+          engine.swapBuffer(decoded);
+          loadedAudioRef.current = { kind: "buffer", value: nextBuffer };
+          return;
         }
+        await engine.swapStream(nextUrl, { durationHint: audioDurationHintRef.current });
         if (cancelled) return;
-        engine.swapBuffer(decoded);
-        loadedAudioRef.current = audioBuffer;
+        loadedAudioRef.current = { kind: "url", value: nextUrl };
       } catch (err) {
-        if (!cancelled) setError(err.message || String(err));
+        if (cancelled) return;
+        if (nextBuffer && audioUrlRef.current) {
+          try {
+            await engine.swapStream(audioUrlRef.current, { durationHint: audioDurationHintRef.current });
+            if (cancelled) return;
+            loadedAudioRef.current = { kind: "url", value: audioUrlRef.current };
+            return;
+          } catch { /* reported below */ }
+        }
+        setError(err.message || String(err));
       }
     })();
     return () => { cancelled = true; };
-  }, [audioBuffer, ready]);
+  }, [audioBuffer, audioUrl, ready]);
 
   useEffect(() => { engineRef.current?.setStream(audioStream); }, [audioStream, ready]);
 

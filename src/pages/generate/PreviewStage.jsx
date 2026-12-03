@@ -26,8 +26,12 @@ import { separationLeadInName } from "./separationNames.js";
 import StemMelStack from "./StemMelStack.jsx";
 import HighwaySettingsMenu, { loadHighwayVolume, saveHighwayVolume, useHighwaySettings } from "../../highway/HighwaySettingsMenu.jsx";
 import { StageStemChips, useStageStems } from "./StageStems.jsx";
-import { loadStemMelGraphs } from "./stemMelGraphs.js";
+import { loadStemMelGraphs, loadStemPowers } from "./stemMelGraphs.js";
 import StemLivePlayer, { decodeSongPcm } from "./stemLivePlayer.js";
+import { createWindowedSong } from "./windowedSong.js";
+import { STREAM_RATE } from "./stemStream.js";
+import { canDecodeAudioWindows, cancelAudioWindows, decodeAudioWindow } from "../../services/audioWindows.js";
+import { GAINS_SUPERSEDED, stemLookGains } from "./stemLook.js";
 import { MIX_GRAPH_COLOR } from "../../data/notePalette.js";
 import { stemParts, stemRowsFor } from "./stemSets.js";
 import { isEditTab } from "./WorkTabs.jsx";
@@ -119,9 +123,14 @@ function drawWaveform(canvas, peaks, progress = 0, active = false) {
   ctx.fillRect(Math.max(0, Math.round(playedX) - 1), 12, 2, height - 24);
 }
 
+// Whole-file decodes cap here: anything bigger (a long song's stem) gets the
+// fallback peaks instead of decodeAudioData, which would allocate the whole
+// uncompressed PCM at once.
+const WAVEFORM_DECODE_MAX_BYTES = 256 * 1024 * 1024;
+
 function decodeWaveformData(data) {
   const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-  if (!AudioContextClass || !data) {
+  if (!AudioContextClass || !data || (data.byteLength || data.size || 0) > WAVEFORM_DECODE_MAX_BYTES) {
     return Promise.resolve({ peaks: fallbackWavePeaks(), duration: 0 });
   }
   const ctx = new AudioContextClass();
@@ -304,8 +313,64 @@ function DemucsAuditionStage({ project }) {
   const [songPcm, setSongPcm] = useState(null);
   const live = showStack && auditionMode === "single";
   const liveAudition = Boolean(demucsAudition?.live);
-  const stackPowers = stackGraphs?.powers || null;
-  const liveReady = Boolean(songPcm && stackPowers);
+  // The powers for hearing a stem live, on this thread; a streaming song has
+  // no decoded song bytes to play through, so they are never needed then.
+  const [powers, setPowers] = useState(null);
+  useEffect(() => {
+    setPowers(null);
+    if (!melTablesPath || !songBytes || !showStack) return undefined;
+    let cancelled = false;
+    loadStemPowers(melTablesPath, stemChoices.map((row) => row.id))
+      .then((next) => { if (!cancelled) setPowers({ path: melTablesPath, powers: next }); })
+      .catch((err) => console.warn("[separation] Stem powers unavailable:", err));
+    return () => { cancelled = true; };
+  }, [melTablesPath, stemSetId, songBytes, showStack]);
+  const stackPowers = powers?.path === melTablesPath ? powers.powers : null;
+  // A streaming (long) song has no decoded bytes: its windows come from the
+  // main process on demand and its mask is precomputed in the worker.
+  const audioSource = project.audioSource?.kind === "project-asset" ? project.audioSource : null;
+  const windowKey = audioSource && !songBytes && canDecodeAudioWindows()
+    ? `${audioSource.projectId}|${audioSource.fileName}|${Math.round((project.audioDurationSeconds || 0) * STREAM_RATE)}`
+    : "";
+  const windowedSong = useMemo(() => {
+    if (!windowKey) return null;
+    const durationSamples = Math.round((project.audioDurationSeconds || 0) * STREAM_RATE);
+    if (!durationSamples) return null;
+    const source = audioSource;
+    return createWindowedSong({
+      rate: STREAM_RATE,
+      durationSamples: durationSamples + STREAM_RATE,
+      chunkSeconds: 12,
+      keepChunks: 6,
+      decodeWindow: (start, count) => decodeAudioWindow(source, start / STREAM_RATE, count / STREAM_RATE)
+        .then((buffer) => new Float32Array(buffer)),
+      cancelWindows: (ranges) => cancelAudioWindows(source, ranges),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [windowKey]);
+  const heardIds = heardStem && heardStem !== "mix" ? stemParts(heardStem) : null;
+  const gainKey = heardIds ? `${melTablesPath}|${heardIds.join("+")}` : "";
+  const [gainSet, setGainSet] = useState({ key: "", gains: null, failed: false });
+  useEffect(() => {
+    if (!melTablesPath || !windowedSong || !showStack || !heardIds) return undefined;
+    let cancelled = false;
+    const ask = (retried) => stemLookGains(melTablesPath, stemChoices.map((row) => row.id), heardIds, "separation")
+      .then((next) => { if (!cancelled) setGainSet({ key: gainKey, gains: next, failed: false }); })
+      .catch((err) => {
+        if (cancelled) return;
+        if (!retried && err?.message === GAINS_SUPERSEDED) { ask(true); return; }
+        console.warn("[separation] No stem gains:", err);
+        setGainSet({ key: gainKey, gains: null, failed: true });
+      });
+    ask(false);
+    return () => { cancelled = true; };
+  }, [gainKey, stemSetId, Boolean(windowedSong), showStack]);
+  const liveGains = windowedSong && heardIds && gainSet.key === gainKey ? gainSet.gains : null;
+  const gainsFailed = Boolean(windowedSong && heardIds && gainSet.key === gainKey && gainSet.failed);
+  const liveReady = Boolean((songPcm && stackPowers) || (windowedSong && (!heardIds || liveGains)));
+  // Stems are heard through the song's samples: decoded whole, or in windows
+  // (desktop). Without either (a long song in the browser) only the graphs show.
+  const canHear = Boolean(songBytes || windowedSong);
   const playWhenReadyRef = useRef(false);
 
   useEffect(() => () => player.dispose(), [player]);
@@ -337,18 +402,29 @@ function DemucsAuditionStage({ project }) {
   const leadInSeconds = separationLeadInSeconds(activeArtifact);
   useEffect(() => {
     if (!live || !liveReady) return;
-    player.setSource({ song: songPcm, leadIn: leadInSeconds, powers: stackPowers });
+    if (windowedSong) {
+      player.setSource({
+        source: windowedSong,
+        durationSamples: Math.round((project.audioDurationSeconds || 0) * STREAM_RATE) + STREAM_RATE,
+        leadIn: leadInSeconds,
+        gains: liveGains,
+      });
+    } else {
+      player.setSource({ song: songPcm, leadIn: leadInSeconds, powers: stackPowers });
+    }
     setDuration(player.duration);
     if (playWhenReadyRef.current && liveAudition) {
       playWhenReadyRef.current = false;
       player.setHeard(heardStem);
       player.play().catch((err) => console.warn("[separation] Couldn't play:", err));
     }
-  }, [live, liveReady, songPcm, stackPowers, leadInSeconds]);
+  }, [live, liveReady, songPcm, stackPowers, windowedSong, liveGains, leadInSeconds]);
 
   useEffect(() => {
-    if (liveAudition && heardStem) player.setHeard(heardStem);
-  }, [liveAudition, heardStem]);
+    // A windowed song waits for the picked stems' gains before switching, so
+    // the old mask is never heard under the new pick.
+    if (liveAudition && heardStem && (!windowedSong || heardStem === "mix" || liveGains)) player.setHeard(heardStem);
+  }, [liveAudition, heardStem, liveGains, Boolean(windowedSong)]);
 
   // Leaving the stack, or the audition ending, stops the live stream.
   useEffect(() => {
@@ -360,7 +436,10 @@ function DemucsAuditionStage({ project }) {
 
   const listenTo = (stem) => {
     listenLive(activeArtifact, stem);
-    if (!player.ready || !liveReady) {
+    // A windowed song switches once the new pick's mask is in (the effect
+    // above plays it then), never over the last pick's mask.
+    const maskPending = windowedSong && stem && stem !== "mix" && gainSet.key !== `${melTablesPath}|${stemParts(stem).join("+")}`;
+    if (!player.ready || !liveReady || maskPending) {
       playWhenReadyRef.current = true;
       return;
     }
@@ -368,6 +447,8 @@ function DemucsAuditionStage({ project }) {
     if (player.paused) player.play().catch((err) => console.warn("[separation] Couldn't play:", err));
   };
 
+  // The stack's graph images, drawn in the stem look worker so a long song's
+  // tables never block this thread.
   useEffect(() => {
     if (!melTablesPath) return undefined;
     let cancelled = false;
@@ -678,19 +759,19 @@ function DemucsAuditionStage({ project }) {
               id: "mix",
               label: t("Mix"),
               color: MIX_GRAPH_COLOR,
-              disabled: !songBytes,
+              disabled: !songBytes && !windowedSong,
               title: t("The song isn't loaded yet"),
             },
             ...stemChoices.map((stem) => ({
               id: stem.id,
               label: t(stem.label),
               color: stem.color,
-              disabled: !stackGraphs || !stackGraphs.images[stem.id],
-              title: stackGraphs ? t("This separation was made before {stem} had its own stem. Separate again to hear it.", { stem: t(stem.label).toLowerCase() }) : "",
+              disabled: !canHear || !stackGraphs || !stackGraphs.images[stem.id],
+              title: !canHear ? t("The song isn't loaded yet") : stackGraphs ? t("This separation was made before {stem} had its own stem. Separate again to hear it.", { stem: t(stem.label).toLowerCase() }) : "",
             })),
           ]}
           heard={heardStem}
-          loading={liveAudition && heardStem && !liveReady ? heardStem : ""}
+          loading={canHear && liveAudition && heardStem && !liveReady && !gainsFailed ? heardStem : ""}
           progress={stackGraphs?.seconds ? time / stackGraphs.seconds : 0}
           onPick={listenTo}
           onSeek={(fraction) => seekTo(fraction * (stackGraphs?.seconds || duration))}
@@ -810,6 +891,8 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
     background,
     baseTrack,
     audioBuffer,
+    audioUrl,
+    audioDurationHint,
     previewAudioError,
     activeVideoOffset,
     track,
@@ -1020,6 +1103,7 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
       seek: (time) => joinedCompareRef.current?.seek?.(time),
       isPlaying: () => Boolean(joinedCompareRef.current?.isPlaying?.()),
       getProgress: () => joinedCompareRef.current?.getProgress?.(),
+      getTime: () => joinedCompareRef.current?.getProgress?.()?.time ?? 0,
     };
     highwayRef.current = facade;
     return () => {
@@ -1138,35 +1222,11 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
     </div>
   );
 
-  // The empty stage: drop or pick a song, or, with one loaded, a nudge to
-  // generate. Drums or bass with no take yet show the same.
-  const renderEmptyStage = (forPart) => (
+  // The empty stage: drop or pick a song; with the media loaded it's only a
+  // nudge to generate. Drums or bass with no take yet show the same.
+  const renderEmptyStage = (forPart) => {
+    const body = (
       <>
-      <input
-        ref={folderInputRef}
-        type="file"
-        webkitdirectory=""
-        directory=""
-        multiple
-        hidden
-        onChange={(e) => {
-          const folders = songFoldersFromFileList(e.target.files);
-          e.target.value = "";
-          if (folders.length) openSongFolders(folders);
-        }}
-      />
-      <label
-        className={"dropzone" + (!sourceAudioFile ? " is-empty" : "") + (dropHot ? " hot" : "")}
-        onDragOver={handleMediaDragOver}
-        onDragLeave={handleMediaDragLeave}
-        onDrop={handleMediaDrop}
-      >
-        <input type="file" accept={MEDIA_ACCEPT} multiple={canOpenFolders} onChange={(e) => {
-          const picked = Array.from(e.target.files || []);
-          e.target.value = "";
-          if (picked.length > 1) openSongFolders(picked.map((file) => ({ name: file.name, file })));
-          else if (picked[0]) handleMediaFile(picked[0]);
-        }} hidden />
         <div className="dz-illu">
           <svg viewBox="0 0 132 110" fill="none">
             <path
@@ -1219,9 +1279,44 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
             <I.folder /> {folderBusy ? t("Opening…") : t("Open a Clone Hero song folder")}
           </button>
         )}
-      </label>
       </>
-  );
+    );
+    // Media loaded: a plain message. Neither a click nor a drop here may
+    // import another song.
+    return sourceAudioFile ? (
+      <div className="dropzone is-ready">{body}</div>
+    ) : (
+      <>
+        <input
+          ref={folderInputRef}
+          type="file"
+          webkitdirectory=""
+          directory=""
+          multiple
+          hidden
+          onChange={(e) => {
+            const folders = songFoldersFromFileList(e.target.files);
+            e.target.value = "";
+            if (folders.length) openSongFolders(folders);
+          }}
+        />
+        <label
+          className={"dropzone is-empty" + (dropHot ? " hot" : "")}
+          onDragOver={handleMediaDragOver}
+          onDragLeave={handleMediaDragLeave}
+          onDrop={handleMediaDrop}
+        >
+          <input type="file" accept={MEDIA_ACCEPT} multiple={canOpenFolders} onChange={(e) => {
+            const picked = Array.from(e.target.files || []);
+            e.target.value = "";
+            if (picked.length > 1) openSongFolders(picked.map((file) => ({ name: file.name, file })));
+            else if (picked[0]) handleMediaFile(picked[0]);
+          }} hidden />
+          {body}
+        </label>
+      </>
+    );
+  };
 
   return (
     <section className="gen-preview-card">
@@ -1318,6 +1413,8 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
                 stemShift: stemShiftForVersion(version),
               }))}
               audioBuffer={audioBuffer}
+              audioUrl={audioUrl}
+              audioDurationHint={audioDurationHint}
               audioStream={compareStems.audioStream}
               stemGraph={compareStems.stemGraph}
               videoOffset={activeVideoOffset}

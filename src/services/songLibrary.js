@@ -18,6 +18,7 @@ import {
   hasElectronLibrary,
   isWebApp,
 } from "./runtimeBridge.js";
+import { probeAudioUrlDuration, shouldStreamAudio } from "./audioStreamPolicy.js";
 
 const DB_NAME = "autochart";
 const DB_VERSION = 2;
@@ -260,25 +261,23 @@ async function getElectronAssetUrl(id, fileName) {
 // The audio's own length in seconds, or 0 when it can't be read. Most projects
 // have no length saved.
 export async function readSongAudioSeconds(record) {
-  if (!hasElectronLibrary()) return 0;
-  const url = await getElectronAssetUrl(record?.id, record?.assets?.audio);
+  const url = await getRecordAudioUrl(record);
   if (!url) return 0;
-  return new Promise((resolve) => {
-    const audio = new Audio();
-    const finish = (seconds) => {
-      clearTimeout(timer);
-      audio.onloadedmetadata = null;
-      audio.onerror = null;
-      audio.removeAttribute("src");
-      audio.load();
-      resolve(seconds);
-    };
-    const timer = setTimeout(() => finish(0), 5000);
-    audio.preload = "metadata";
-    audio.onloadedmetadata = () => finish(Number.isFinite(audio.duration) ? audio.duration : 0);
-    audio.onerror = () => finish(0);
-    audio.src = url;
-  });
+  return probeAudioUrlDuration(url);
+}
+
+// A streamable URL for the record's audio: an autochart-media:// asset URL in
+// Electron, a cached blob: URL in the browser. Cheap to make — no bytes are
+// read — so callers can always have one and fall back to it when a whole-file
+// decode is not wanted or fails.
+export async function getRecordAudioUrl(rec) {
+  if (!rec) return null;
+  if (hasElectronLibrary() && rec.assets?.audio) {
+    return getElectronAssetUrl(rec.id, rec.assets.audio);
+  }
+  const blob = rec._blobs?.audio?.blob || rec._blobs?.audio;
+  if (!blob) return null;
+  return cachedObjectUrl(cacheKey(rec.id, "audio", "idb"), [blob], blob.type || mimeFromFile(rec.assets?.audio, "audio/ogg"));
 }
 
 export async function getProjectDeletionDetails(id) {
@@ -425,9 +424,11 @@ export async function loadCoverBlob(rec) {
 
 async function loadAudioBuffer(rec) {
   if (hasElectronLibrary() && rec.assets?.audio) {
-    // GameEngine currently uses WebAudio decodeAudioData, so playback still
-    // needs one complete ArrayBuffer. The main-process media policy caps saved
-    // audio at 512 MB; unlike persistence, this read is required for playback.
+    // Short songs play through WebAudio decodeAudioData, which needs one
+    // complete ArrayBuffer. Long songs stream from their asset URL instead
+    // (see recordToImported), so this read is skipped for them. The
+    // main-process media policy caps saved audio at 512 MB; unlike
+    // persistence, this read is required for buffer-mode playback only.
     const url = await getElectronAssetUrl(rec.id, rec.assets.audio);
     const response = await fetch(url);
     if (!response.ok) throw new Error("Audio asset could not be loaded.");
@@ -438,8 +439,15 @@ async function loadAudioBuffer(rec) {
   return blob.arrayBuffer();
 }
 
+// Raw encoded bytes of a project's audio, loaded on demand for the operations
+// that genuinely need them (waveform decode, stem rendering, generation
+// input). Streaming-mode playback never calls this.
+export async function loadRecordAudioBuffer(rec) {
+  return loadAudioBuffer(migrateRecord(rec));
+}
+
 function audioFileForProject(rec, audioBuffer, audioSource) {
-  const blob = rec._blobs?.audio;
+  const blob = rec._blobs?.audio?.blob || rec._blobs?.audio;
   if (blob) return blob;
   if (hasElectronLibrary() && audioSource) {
     return {
@@ -449,6 +457,7 @@ function audioFileForProject(rec, audioBuffer, audioSource) {
       stored: true,
     };
   }
+  if (!audioBuffer) return null;
   return new Blob([audioBuffer], {
     type: mimeFromFile(rec.assets?.audio, "application/octet-stream"),
   });
@@ -549,10 +558,22 @@ export async function recordToImported(rec, { audioBuffer: providedAudioBuffer =
   const audioSource = r.assets?.audio
     ? await getStoredAssetSource(r.id, r.assets.audio)
     : null;
+  // A streamable URL is cheap (no bytes read), so it is always available:
+  // long songs play through it directly, and short songs can fall back to it
+  // if a whole-file decode fails. The encoded size comes from the stored
+  // asset source (Electron) or the blob (browser); the duration from a
+  // metadata-only probe of the URL.
+  const audioUrl = await getRecordAudioUrl(r);
+  const audioBytes = audioSource?.size ?? (r._blobs?.audio?.size || 0);
+  const audioDurationSeconds = audioUrl ? await probeAudioUrlDuration(audioUrl) : 0;
+  const streamAudio = Boolean(audioUrl) && shouldStreamAudio({ size: audioBytes, durationSeconds: audioDurationSeconds });
   // Source replacement has already read the selected file for immediate
   // playback. Reuse that buffer after reloading the persisted record instead
   // of retaining a second complete copy of a potentially large media file.
-  const audioBuffer = providedAudioBuffer || await loadAudioBuffer(r);
+  // A song that streams (long or large) is not read into an ArrayBuffer at
+  // all — its playback goes through audioUrl, and raw bytes stay available
+  // on demand through loadRecordAudioBuffer.
+  const audioBuffer = providedAudioBuffer || (streamAudio ? null : await loadAudioBuffer(r));
   const audioFile = audioFileForProject(r, audioBuffer, audioSource);
   const albumUrl =
     r.assets?.albumArt || r._blobs?.albumArt
@@ -574,6 +595,13 @@ export async function recordToImported(rec, { audioBuffer: providedAudioBuffer =
     sections: r.sections || null,
     activeVersionId: activeVersion?.id || null,
     audioBuffer,
+    // Streamable playback URL (autochart-media:// in Electron, blob: in the
+    // browser); null only when the project has no audio at all.
+    audioUrl,
+    // True when the song is long/large enough to play via the streaming
+    // <audio> path instead of decodeAudioData.
+    streamAudio,
+    audioDurationSeconds,
     audioFile,
     audioSource,
     audioName: audioFile?.name || r.assets?.audio || "audio.bin",

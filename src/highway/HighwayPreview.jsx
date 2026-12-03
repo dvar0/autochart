@@ -68,6 +68,11 @@ function HighwayPreview(
   {
     track,
     audioBuffer,
+    // A streamable URL for the audio (autochart-media:// in Electron, blob: in
+    // the browser). Used directly for long songs (which stream instead of
+    // being decoded whole) and as the fallback when a whole-file decode fails.
+    audioUrl = null,
+    audioDurationHint = 0,
     // A stem heard live in place of audioBuffer, on its timeline (see
     // GameEngine.setStream); null plays audioBuffer itself.
     audioStream = null,
@@ -116,9 +121,16 @@ function HighwayPreview(
   const onPlayingChangeRef = useRef(onPlayingChange);
   const latestTrackRef = useRef(track);
   const audioReadyRef = useRef(false);
+  const audioUrlRef = useRef(audioUrl);
+  audioUrlRef.current = audioUrl;
+  const audioDurationHintRef = useRef(audioDurationHint);
+  audioDurationHintRef.current = audioDurationHint;
   const resolvedCompareOffsetRef = useRef(0);
   const followRafRef = useRef(0);
   const loadedAudioLeadRef = useRef(0);
+  // The audio currently mounted on the engine ({ kind, value, leadIn }), so a
+  // re-render that selects the same source skips re-mounting it.
+  const loadedAudioRef = useRef(null);
   const videoOffsetRef = useRef(0);
   // Finished decodes per source buffer, so switching back to audio already
   // heard skips a full decode. Entries belong to the engine that decoded them
@@ -126,6 +138,8 @@ function HighwayPreview(
   const decodedAudioRef = useRef(new WeakMap());
 
   const [ready, setReady] = useState(false);
+  const readyRef = useRef(false);
+  readyRef.current = ready;
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState({ time: 0, duration: 0 });
   const [lyricPhrases, setLyricPhrases] = useState([]);
@@ -236,6 +250,7 @@ function HighwayPreview(
     const renderer = createHighwayRenderer(canvasRef.current, { zMax: highwayTilt(), effectProfile: inElectron ? "rich" : "lite", kind: lookRef.current });
     renderer.setKickDip?.(highwayKickDip());
     const engine = new GameEngine(renderer);
+    loadedAudioRef.current = null;
     const motionMq = window.matchMedia("(prefers-reduced-motion: reduce)");
     renderer.setReduceMotion(motionMq.matches);
     const onMotionPref = () => {
@@ -410,44 +425,95 @@ function HighwayPreview(
 
   useEffect(() => {
     const engine = engineRef.current;
-    if (!engine || !audioBuffer) {
+    // The audio comes either as raw bytes (decoded whole, the normal path for
+    // short songs) or as a streamable URL (long songs stream; ready as soon as
+    // the element's metadata loads, without decoding the whole file).
+    const source = audioBuffer
+      ? { kind: "buffer", value: audioBuffer }
+      : audioUrl
+        ? { kind: "url", value: audioUrl }
+        : null;
+    if (!engine || !source) {
+      return undefined;
+    }
+    // The same audio (and lead-in) is already mounted on the engine — e.g. the
+    // URL refreshed while the buffer is unchanged: nothing to re-mount.
+    const alreadyLoaded = loadedAudioRef.current;
+    if (alreadyLoaded
+      && alreadyLoaded.kind === source.kind
+      && alreadyLoaded.value === source.value
+      && alreadyLoaded.leadIn === (Number(audioLeadInSeconds) || 0)) {
       return undefined;
     }
     let cancelled = false;
+    // Re-mounting: the record is stale until the new audio actually lands.
+    loadedAudioRef.current = null;
     if (!audioReadyRef.current) setReady(false);
     setError(null);
     (async () => {
+      // Mount the new audio on the engine: decoded buffer, or a streaming
+      // element fed by the URL (loaded exactly once, where it's applied).
+      const mount = async () => {
+        if (source.kind === "buffer") {
+          // Decode in the background (deduplicating in-flight decodes so a
+          // re-render during a long audio decode never starts a second copy).
+          const cached = decodedAudioRef.current.get(source.value);
+          let decodePromise = cached?.engine === engine ? cached.promise : null;
+          if (!decodePromise) {
+            const started = engine.decodeAudio(source.value).catch((err) => {
+              if (decodedAudioRef.current.get(source.value)?.promise === started) {
+                decodedAudioRef.current.delete(source.value);
+              }
+              throw err;
+            });
+            decodedAudioRef.current.set(source.value, { engine, promise: started });
+            decodePromise = started;
+          }
+          return { kind: "buffer", decoded: await decodePromise };
+        }
+        return { kind: "url", value: source.value };
+      };
       try {
-        // Decode in the background. The current audio keeps playing, and an
-        // obsolete decode must never overwrite a newer buffer.
-        const cached = decodedAudioRef.current.get(audioBuffer);
-        let decoded = cached?.engine === engine ? cached.decoded : null;
-        if (!decoded) {
-          decoded = await engine.decodeAudio(audioBuffer);
-          decodedAudioRef.current.set(audioBuffer, { engine, decoded });
-        }
-        if (cancelled) return;
-        const replacingAudio = audioReadyRef.current;
-        // The same take's timeline (a stem picked, or put back): swap it in
-        // place, so playback carries on without a gap.
-        if (replacingAudio && (Number(audioLeadInSeconds) || 0) === loadedAudioLeadRef.current) {
-          engine.swapBuffer(decoded);
-          setProgress({ time: engine.songTime, duration: engine.duration });
-          return;
-        }
+        const replacingAudio = audioReadyRef.current
+          && (Number(audioLeadInSeconds) || 0) === loadedAudioLeadRef.current;
         const shouldPlay = replacingAudio ? engine.running : playOnReadyRef.current;
         const time = replacingAudio
           ? engine.songTime - loadedAudioLeadRef.current + (Number(audioLeadInSeconds) || 0)
           : initialTimeRef.current;
+        const loaded = await mount();
+        if (cancelled) return;
+        const leadIn = Number(audioLeadInSeconds) || 0;
+        // The same take's timeline (a stem picked, or put back): swap it in
+        // place, so playback carries on without a gap.
+        if (replacingAudio) {
+          if (loaded.kind === "buffer") engine.swapBuffer(loaded.decoded);
+          else {
+            await engine.swapStream(source.value, { durationHint: audioDurationHintRef.current });
+            if (cancelled) return;
+          }
+          loadedAudioRef.current = { kind: source.kind, value: source.value, leadIn };
+          if (!readyRef.current && latestTrackRef.current) {
+            applyTrack(latestTrackRef.current, { time: initialTimeRef.current });
+            setReady(true);
+          } else {
+            setProgress({ time: engine.songTime, duration: engine.duration });
+          }
+          return;
+        }
         if (engine.running) engine.pause();
-        engine.buffer = decoded;
-        loadedAudioLeadRef.current = Number(audioLeadInSeconds) || 0;
+        if (loaded.kind === "buffer") engine.swapBuffer(loaded.decoded);
+        else {
+          await engine.loadAudioUrl(source.value, { durationHint: audioDurationHintRef.current });
+          if (cancelled) return;
+        }
+        loadedAudioRef.current = { kind: source.kind, value: source.value, leadIn };
+        loadedAudioLeadRef.current = leadIn;
         audioReadyRef.current = true;
         const nextTrack = latestTrackRef.current;
         if (!nextTrack) return;
         applyTrack(nextTrack, { time });
         setReady(true);
-        // Completion during decode stays at EOF; play() would restart it.
+        // Completion during load stays at EOF; play() would restart it.
         if (shouldPlay && engine.songTime < engine.duration) {
           await engine.play();
           if (cancelled) return;
@@ -456,13 +522,40 @@ function HighwayPreview(
         } else setPlayingState(false);
       } catch (err) {
         if (cancelled) return;
+        // A whole-file decode that failed (e.g. the file is too large to
+        // decode at once) falls back to streaming from the URL.
+        if (source.kind === "buffer" && audioUrlRef.current) {
+          try {
+            if (engine.running) engine.pause();
+            await engine.loadAudioUrl(audioUrlRef.current, { durationHint: audioDurationHintRef.current });
+            if (cancelled) return;
+            const leadIn = Number(audioLeadInSeconds) || 0;
+            loadedAudioRef.current = { kind: "url", value: audioUrlRef.current, leadIn };
+            loadedAudioLeadRef.current = leadIn;
+            audioReadyRef.current = true;
+            if (latestTrackRef.current) applyTrack(latestTrackRef.current, { time: initialTimeRef.current });
+            setReady(true);
+            if (playOnReadyRef.current && engine.songTime < engine.duration) {
+              await engine.play();
+              if (cancelled) return;
+              setPlayingState(true);
+              syncVideo(engine.songTime, true);
+            } else setPlayingState(false);
+            return;
+          } catch (streamErr) {
+            if (cancelled) return;
+            setError(streamErr.message || String(streamErr));
+            if (latestTrackRef.current) applyTrack(latestTrackRef.current, { preserveTime: true });
+            return;
+          }
+        }
         setError(err.message || String(err));
         // A held-back take (see below) still has to show.
         if (latestTrackRef.current) applyTrack(latestTrackRef.current, { preserveTime: true });
       }
     })();
     return () => { cancelled = true; };
-  }, [audioBuffer, audioLeadInSeconds, applyTrack, setPlayingState, syncVideo]);
+  }, [audioBuffer, audioUrl, audioLeadInSeconds, applyTrack, setPlayingState, syncVideo]);
 
   useEffect(() => {
     latestTrackRef.current = track;
@@ -803,6 +896,10 @@ function HighwayPreview(
       } catch { /* the stage is going away */ }
     };
   }, [playMode, applyTrack, startHub, pausePreview, disposeSession, setPlayingState]);
+  // The live board hides the toggle, so a run starting ends play mode.
+  useEffect(() => {
+    if (hideControls) setPlayMode(false);
+  }, [hideControls]);
   // The hub follows the part on show.
   useEffect(() => {
     if (track?.part && hubRef.current?.running) hubRef.current.setPart(track.part).then((r) => { if (r?.midi) setMidiState(r.midi); }).catch(() => {});
@@ -977,7 +1074,8 @@ function HighwayPreview(
         {track && !ready && !error && !visualOnly && <div className="highway-empty highway-loading">{t("Loading chart…")}</div>}
         {error && <div className="highway-empty play-error" role="alert">{error}</div>}
         {typeof stageControls === "function" ? stageControls(fullscreen) : stageControls}
-        <span className="stage-play-wrap" title={playBlock && !playMode ? playBlock : playMode ? t("Leave play mode (Esc)") : t("Play this chart")}>
+        {/* The live board has its own Play button in this corner. */}
+        {!hideControls && <span className="stage-play-wrap" title={playBlock && !playMode ? playBlock : playMode ? t("Leave play mode (Esc)") : t("Play this chart")}>
           <button
             type="button"
             className={"stage-play-toggle" + (playMode ? " on" : "")}
@@ -988,7 +1086,7 @@ function HighwayPreview(
           >
             <I.gamepad aria-hidden="true" />
           </button>
-        </span>
+        </span>}
         {playMode && <PlayHud ref={hudRef} phase={playPhase} part={track?.part || "guitar"} />}
       </div>
       {!hideTransport && <div className="transport">

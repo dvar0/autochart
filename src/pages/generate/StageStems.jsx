@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { msg, t } from "../../i18n/index.js";
+import useDismiss from "../../hooks/useDismiss.js";
 import { MIX_GRAPH_COLOR } from "../../data/notePalette.js";
 import { generatorStemSetId } from "../../services/projectRun.js";
 import { STEM_FRAME_SECONDS } from "../../highway/stemGraph.js";
 import { stemStyleFor, useStemStyles, WAVE_STYLES } from "../../highway/stemStyle.js";
 import { decodeSongPcm } from "./stemLivePlayer.js";
 import { createStemStream, STREAM_RATE } from "./stemStream.js";
-import { loadStemMelGraphs } from "./stemMelGraphs.js";
-import { stemLookGraph, stemLookLevels, stemLookWave, stemLookWaveNow } from "./stemLook.js";
+import { createWindowedSong } from "./windowedSong.js";
+import { canDecodeAudioWindows, cancelAudioWindows, decodeAudioWindow } from "../../services/audioWindows.js";
+import { loadStemPowers } from "./stemMelGraphs.js";
+import { GAINS_SUPERSEDED, stemLookGains, stemLookGraph, stemLookLevels, stemLookWave, stemLookWaveNow } from "./stemLook.js";
 import { stemCombo, stemParts, stemRowsFor } from "./stemSets.js";
 import { separationLeadInSeconds } from "./useGenerateProject.js";
 import StemIcon from "../../highway/StemIcon.jsx";
@@ -19,19 +22,41 @@ import StemIcon from "../../highway/StemIcon.jsx";
 
 // The stem heard live from the song (stemStream.js), on the take's timeline:
 // the take's audio has `takeLead` seconds in front where the separation has
-// `separationLead`. What GameEngine.setStream plays.
-function liveStem({ key, song, powers, stem, separationLead, takeLead }) {
+// `separationLead`. What GameEngine.setStream plays. A short song passes
+// `song` (the decoded whole) with `powers`; a streaming (long) song passes
+// `source` (windowedSong.js, samples from decoded windows) with `gains` (the
+// mask precomputed in the worker) and `durationSamples`.
+function liveStem({ key, song, source, durationSamples, powers, gains, stem, separationLead, takeLead }) {
   const leadIn = Math.round(separationLead * STREAM_RATE);
   const shift = Math.round((takeLead - separationLead) * STREAM_RATE);
   const heard = stemParts(stem);
+  const innerStart = (sample) => Math.max(0, sample - shift);
   return {
     key,
     rate: STREAM_RATE,
+    // GameEngine asks before starting the voice: null when the window at
+    // this sample is already decoded.
+    readyAt(sample) {
+      return source ? source.readyAt(innerStart(sample) - leadIn) : null;
+    },
     open(start) {
-      const inner = createStemStream({ song, leadIn, powers, heard, start: Math.max(0, start - shift) });
+      const inner = createStemStream({
+        song,
+        source,
+        durationSamples,
+        leadIn,
+        powers,
+        gains,
+        heard,
+        start: innerStart(start),
+      });
       let silence = Math.max(0, shift - start);
-      return {
+      const opened = {
         total: inner.total + shift,
+        ready: source ? inner.ready : undefined,
+        get misses() {
+          return inner.misses;
+        },
         render(count) {
           if (!silence) return inner.render(count);
           const left = new Float32Array(count);
@@ -46,6 +71,7 @@ function liveStem({ key, song, powers, stem, separationLead, takeLead }) {
           return { left, right };
         },
       };
+      return opened;
     },
   };
 }
@@ -74,21 +100,24 @@ export function useStageStems(project, { takeLead = 0, chartOffset = 0, enabled 
 
   const rowIds = rows.map((row) => row.id);
 
-  // The tables' powers on this thread, for the stem heard live. A view that
-  // only draws the pick doesn't need them.
+  // The tables' powers on this thread, for the stem heard live. Live playback
+  // also needs the song's decoded bytes, which a streaming (long) song never
+  // has, so there is nothing to load then; otherwise they load only once a
+  // stem is actually picked to be heard, not on open. A view that only draws
+  // the pick doesn't need them.
   const [powers, setPowers] = useState(null);
   useEffect(() => {
     setPowers(null);
-    if (!tablesPath || !enabled || !wantAudio) return undefined;
+    if (!tablesPath || !enabled || !wantAudio || !project.songBytes || !picked || picked === "mix") return undefined;
     let cancelled = false;
-    loadStemMelGraphs(tablesPath, rows, MIX_GRAPH_COLOR)
-      .then((graphs) => { if (!cancelled) setPowers({ path: tablesPath, powers: graphs.powers }); })
+    loadStemPowers(tablesPath, rowIds)
+      .then((next) => { if (!cancelled) setPowers({ path: tablesPath, powers: next }); })
       .catch((err) => {
         console.warn("[stage stems] Stem tables unavailable:", err);
         if (!cancelled) project.noteTablesGone?.(artifact, stemSetId);
       });
     return () => { cancelled = true; };
-  }, [tablesPath, stemSetId, enabled, wantAudio]);
+  }, [tablesPath, stemSetId, enabled, wantAudio, picked, project.songBytes]);
   const tablePowers = powers?.path === tablesPath ? powers.powers : null;
 
   const [meters, setMeters] = useState({ path: "", levels: null });
@@ -153,7 +182,10 @@ export function useStageStems(project, { takeLead = 0, chartOffset = 0, enabled 
 
   // What's heard plays live from the song through the stem's mask, so a pick
   // starts at once; the song's decode is the only wait, and it starts with
-  // the tables.
+  // the tables. A streaming (long) song never has the song's bytes: its
+  // windows are decoded by the main process on demand (audioWindows.js),
+  // and its mask comes precomputed from the worker (stemLookGains), so the
+  // full-resolution powers are never built for it.
   const [songPcm, setSongPcm] = useState({ bytes: null, pcm: null });
   useEffect(() => {
     if (!wantAudio || !enabled || !tablesPath || !project.songBytes) return undefined;
@@ -164,11 +196,80 @@ export function useStageStems(project, { takeLead = 0, chartOffset = 0, enabled 
     return () => { cancelled = true; };
   }, [wantAudio, enabled, tablesPath, project.songBytes]);
   const song = songPcm.bytes === project.songBytes ? songPcm.pcm : null;
+
+  // The windowed song for a streaming take (desktop only): samples served
+  // from decoded windows of the project's audio file.
+  const audioSource = project.audioSource?.kind === "project-asset" ? project.audioSource : null;
+  const windowKey = audioSource ? `${audioSource.projectId}|${audioSource.fileName}|${Math.round((project.audioDurationSeconds || 0) * STREAM_RATE)}` : "";
+  const windowedSong = useMemo(() => {
+    if (!windowKey || !canDecodeAudioWindows() || project.songBytes) return null; // a decoded song uses the whole arrays
+    const source = audioSource;
+    const durationSamples = Math.round((project.audioDurationSeconds || 0) * STREAM_RATE);
+    if (!durationSamples) return null;
+    return createWindowedSong({
+      rate: STREAM_RATE,
+      durationSamples: durationSamples + STREAM_RATE,
+      chunkSeconds: 12,
+      keepChunks: 6,
+      decodeWindow: (start, count) => decodeAudioWindow(source, start / STREAM_RATE, count / STREAM_RATE)
+        .then((buffer) => new Float32Array(buffer)),
+      cancelWindows: (ranges) => cancelAudioWindows(source, ranges),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [windowKey]);
+
+  // The picked combination's mask, precomputed in the worker (a long song
+  // never holds its full powers on this thread).
+  // The mask is tagged with the tables and stems it was made for: a stream
+  // keyed by the new pick must never be built over the last pick's mask (the
+  // engine keeps a stream whose key it already has).
+  const gainKey = picked && picked !== "mix" ? `${tablesPath}|${stemParts(picked).join("+")}` : "";
+  // A mask that can't be made ends the pick's wait (failed) instead of
+  // leaving it loading; one superseded by another view's newer ask is asked
+  // for again.
+  const [gainSet, setGainSet] = useState({ key: "", gains: null, failed: false });
+  useEffect(() => {
+    if (!gainKey || !enabled || !wantAudio || !windowedSong) return undefined;
+    let cancelled = false;
+    const ask = (retried) => stemLookGains(tablesPath, rowIds, stemParts(picked), "stage")
+      .then((next) => { if (!cancelled) setGainSet({ key: gainKey, gains: next, failed: false }); })
+      .catch((err) => {
+        if (cancelled) return;
+        if (!retried && err?.message === GAINS_SUPERSEDED) { ask(true); return; }
+        console.warn("[stage stems] No stem gains:", err);
+        setGainSet({ key: gainKey, gains: null, failed: true });
+      });
+    ask(false);
+    return () => { cancelled = true; };
+  }, [gainKey, stemSetId, enabled, wantAudio, Boolean(windowedSong)]);
+  const gains = gainKey && gainSet.key === gainKey ? gainSet.gains : null;
+  const gainsFailed = Boolean(windowedSong && gainKey && gainSet.key === gainKey && gainSet.failed);
+
   const streamKey = picked && picked !== "mix" ? `${tablesPath}|${picked}|${takeLead}|${separationLead}` : "";
-  const audioStream = useMemo(
-    () => (streamKey && song && tablePowers ? liveStem({ key: streamKey, song, powers: tablePowers, stem: picked, separationLead, takeLead }) : null),
-    [streamKey, song, tablePowers]
-  );
+  const audioStream = useMemo(() => {
+    if (!streamKey) return null;
+    if (windowedSong && gains) {
+      return liveStem({
+        key: streamKey,
+        source: windowedSong,
+        durationSamples: Math.round((project.audioDurationSeconds || 0) * STREAM_RATE) + STREAM_RATE,
+        gains,
+        stem: picked,
+        separationLead,
+        takeLead,
+      });
+    }
+    if (song && tablePowers) {
+      return liveStem({ key: streamKey, song, powers: tablePowers, stem: picked, separationLead, takeLead });
+    }
+    return null;
+  }, [streamKey, windowedSong, gains, song, tablePowers]);
+
+  // A pick can only be heard where there are song samples to play through:
+  // the decoded bytes (short songs) or decoded windows (streaming songs on
+  // desktop). Elsewhere (the browser, which has no FFmpeg) the pick still
+  // draws its graph but never claims to be loading.
+  const canHear = Boolean(project.songBytes || windowedSong);
 
   // A stem frame's chart time: the take's audio runs chartOffset ahead of the
   // chart, and the separation has its own lead-in in place of the take's. The
@@ -181,10 +282,12 @@ export function useStageStems(project, { takeLead = 0, chartOffset = 0, enabled 
 
   return {
     rows,
-    ready: Boolean(tablePowers),
+    // The chips open once the separation's tables exist (the meters come from
+    // the worker); the powers for hearing a stem load with the pick itself.
+    ready: Boolean(tablesPath),
     available: Boolean(tablesPath),
     picked,
-    loading: wantAudio && streamKey && !audioStream ? picked : "",
+    loading: wantAudio && streamKey && canHear && !audioStream && !gainsFailed ? picked : "",
     levels,
     offset,
     stemGraph,
@@ -242,17 +345,7 @@ export function StageStemChips({ stems, highwayRef, inline = false }) {
   }, [levels, offset, highwayRef]);
 
   // The menu closes on a pick, outside, or Escape.
-  useEffect(() => {
-    if (!open) return undefined;
-    const away = (event) => { if (!rootRef.current?.contains(event.target)) setOpen(false); };
-    const key = (event) => { if (event.key === "Escape") setOpen(false); };
-    document.addEventListener("pointerdown", away);
-    document.addEventListener("keydown", key);
-    return () => {
-      document.removeEventListener("pointerdown", away);
-      document.removeEventListener("keydown", key);
-    };
-  }, [open]);
+  useDismiss(open, rootRef, () => setOpen(false));
 
   const off = !available || !ready;
   const titleFor = (row, on) =>

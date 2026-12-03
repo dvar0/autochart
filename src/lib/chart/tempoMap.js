@@ -31,12 +31,15 @@ export function buildTempoMap(sync, resolution) {
   }
 
   function tickToSeconds(tick) {
-    // Find the last segment whose tick is <= the queried tick.
-    let seg = segments[0];
-    for (let i = 1; i < segments.length; i++) {
-      if (segments[i].tick <= tick) seg = segments[i];
-      else break;
+    // Binary search for the last segment whose tick is <= the queried tick.
+    let lo = 0;
+    let hi = segments.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (segments[mid].tick <= tick) lo = mid;
+      else hi = mid - 1;
     }
+    const seg = segments[lo];
     return seg.time + (tick - seg.tick) * seg.secondsPerTick;
   }
 
@@ -44,12 +47,15 @@ export function buildTempoMap(sync, resolution) {
   // Used by the editor for click-to-place and seek-to-tick conversions.
   function secondsToTick(seconds) {
     const t = Number.isFinite(seconds) ? seconds : 0;
-    // Find the last segment whose start time is <= the queried time.
-    let seg = segments[0];
-    for (let i = 1; i < segments.length; i++) {
-      if (segments[i].time <= t) seg = segments[i];
-      else break;
+    // Binary search for the last segment whose start time is <= the queried time.
+    let lo = 0;
+    let hi = segments.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (segments[mid].time <= t) lo = mid;
+      else hi = mid - 1;
     }
+    const seg = segments[lo];
     if (!seg.secondsPerTick) return seg.tick;
     return seg.tick + (t - seg.time) / seg.secondsPerTick;
   }

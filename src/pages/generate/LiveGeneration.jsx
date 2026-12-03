@@ -146,9 +146,16 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
   // failed) fall back to whatever the preview is holding — usually the
   // unpadded original — and compensate via a negative compareOffset instead.
   const runAnalysisAudio = project.liveAnalysisAudioBuffer || null;
-  const liveAudioBuffer = runAnalysisAudio || project.audioBuffer;
+  const runAnalysisAudioUrl = project.liveAnalysisAudioUrl || null;
+  // A streaming padded analysis audio (URL only — the padded file too big to
+  // decode whole) still outranks the unpadded buffer: it is the run's timeline.
+  const hasRunAnalysisAudio = Boolean(runAnalysisAudio || runAnalysisAudioUrl);
+  const liveAudioBuffer = hasRunAnalysisAudio ? runAnalysisAudio : project.audioBuffer;
+  const liveAudioUrl = hasRunAnalysisAudio
+    ? (runAnalysisAudioUrl ? runAnalysisAudioUrl.url : null)
+    : project.audioUrl;
 
-  const liveAudioLead = runAnalysisAudio
+  const liveAudioLead = hasRunAnalysisAudio
     ? Number(project.genRun?.leadInSeconds) || 0
     : Number(project.audioLeadInSeconds) || 0;
   const handlePlayingChange = (playing) => {
@@ -223,7 +230,12 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
   const liveHighway = isLive && !underBoard;
   // A part's take plays over the song itself, with no lead-in.
   const onSong = Boolean(partTrack) || (underBoard && runPart !== "guitar");
-  const takeAudio = onSong ? project.songBytes || project.audioBuffer : project.audioBuffer;
+  // A streaming song's part take (bytes still null, a source URL instead)
+  // must not fall back to the padded guitar buffer — it has its own stream.
+  const takeAudio = onSong
+    ? (project.songBytes || (project.sourceAudioUrl ? null : project.audioBuffer))
+    : project.audioBuffer;
+  const takeAudioUrl = onSong ? project.sourceAudioUrl || project.audioUrl : project.audioUrl;
   const takeLead = onSong ? 0 : Number(project.audioLeadInSeconds) || 0;
 
   // Retain the transport while replacement audio loads, but stop it once the
@@ -246,6 +258,8 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
               track={underBoard ? null : shownTrack}
               instrument={underBoard ? runPart : ""}
               audioBuffer={liveHighway ? liveAudioBuffer : takeAudio}
+              audioUrl={liveHighway ? liveAudioUrl : takeAudioUrl}
+              audioDurationHint={liveHighway && runAnalysisAudioUrl ? runAnalysisAudioUrl.duration || 0 : project.audioDurationHint || 0}
               audioStream={isLive ? null : stems.audioStream}
               audioLeadInSeconds={liveHighway ? liveAudioLead : takeLead}
               videoOffset={liveHighway ? liveAudioLead : onSong ? 0 : project.activeVideoOffset}

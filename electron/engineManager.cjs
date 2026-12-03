@@ -4,6 +4,7 @@ const path = require("path");
 const crypto = require("crypto");
 const { spawn, spawnSync } = require("child_process");
 const runtimeSelection = require("./runtimeSelection.cjs");
+const usageCountsModule = require("./usageCounts.cjs");
 const { resolveFfmpegPath } = require("./ffmpegPath.cjs");
 const demucsWorkspace = require("./demucsWorkspace.cjs");
 const modelManager = require("./modelManager.cjs");
@@ -11,6 +12,7 @@ const { isStrictChild } = require("./pathSafety.cjs");
 const {
   ensureRealDirectoryTree,
   hashVerifiedFile,
+  identityFromStat,
   inspectVerifiedFile,
   openVerifiedFile,
   openVerifiedExclusiveOutput,
@@ -24,6 +26,7 @@ const {
   writeVerifiedAtomic,
   fsyncHandle,
 } = require("./fileSafety.cjs");
+const { mediaCacheUrl } = require("./mediaProtocol.cjs");
 
 const MANIFEST_NAME = "manifest.json";
 const CURRENT_PLATFORM = process.platform;
@@ -144,9 +147,24 @@ function rememberTerminalJob(jobId, entry) {
   }
 }
 
+// Model removal (Settings) and chart jobs never overlap: removal is refused
+// while a job runs (assetInstaller.removeModelPack), and a job doesn't start
+// while a removal runs, since it would open files being deleted.
+function modelsBeingRemoved() {
+  return require("./assetInstaller.cjs").isRemoving();
+}
+
+async function waitForModelRemoval() {
+  const installer = require("./assetInstaller.cjs");
+  while (installer.isRemoving()) await installer.whenRemovalDone();
+}
+
 function registerActiveJob(jobId, commandName = "generate", sender = null) {
   const existing = ACTIVE_JOBS.get(jobId);
   if (existing) return existing;
+  if (modelsBeingRemoved()) {
+    throw new Error("Models are being removed in Settings. Start the chart again when that finishes.");
+  }
   const pendingSender = PENDING_CANCELS.get(jobId);
   const pendingCancel = pendingSender != null && (!pendingSender || pendingSender === sender);
   if (pendingCancel) PENDING_CANCELS.delete(jobId);
@@ -234,6 +252,14 @@ let transcriberSettingsPromise = null;
 function loadTranscriberSettings() {
   transcriberSettingsPromise ||= import("../engine/lib/transcriberSettings.mjs");
   return transcriberSettingsPromise;
+}
+
+// Usage-count field helpers (shared/usageFields.js): fixed values only, so a
+// failure's own message never reaches them.
+let usageFieldsPromise = null;
+function loadUsageFields() {
+  usageFieldsPromise ||= import("../shared/usageFields.js");
+  return usageFieldsPromise;
 }
 
 function supportsCurrentPlatform(generator) {
@@ -947,7 +973,7 @@ function engineProcessEnv(manifest, job, entryEnv) {
   return env;
 }
 
-async function runEngineProcess({ sender, manifest, job, jobPath, commandName = "generate", pathState = null }) {
+async function runEngineProcess({ sender, manifest, job, jobPath, commandName = "generate", pathState = null, onForward = null }) {
   const parentOwnsActiveJob = ACTIVE_JOBS.has(job.jobId);
   const active = registerActiveJob(job.jobId, commandName, sender);
   const releaseChildOwnership = () => {
@@ -1084,6 +1110,7 @@ async function runEngineProcess({ sender, manifest, job, jobPath, commandName = 
     const forward = (event) => {
       if (event?.type === "stage" && event.stage === "done" && event.status === "completed") finished = true;
       sendJobEvent(sender, job.jobId, event);
+      onForward?.(event);
     };
 
     child.stdout.on("data", (chunk) => {
@@ -1336,6 +1363,12 @@ async function runEngineJob(userDataPath, sender, payload, options, config) {
   if (terminalJobRecord(jobId)) {
     throw new Error(`${config.jobLabel} job ${jobId} is already completed.`);
   }
+  // A job asked for while models are being removed starts once that ends
+  // (then finds its model, or says it isn't downloaded).
+  await waitForModelRemoval();
+  if (ACTIVE_JOBS.has(jobId)) {
+    throw new Error(`${config.jobLabel} job ${jobId} is already active.`);
+  }
   registerActiveJob(jobId, config.commandName, sender);
   let cancelNotified = false;
   const checkCanceled = ({ notify = true } = {}) => {
@@ -1346,7 +1379,49 @@ async function runEngineJob(userDataPath, sender, payload, options, config) {
     }
     throw canceledError();
   };
+  // Chart runs are counted (Inpaint included, as its own events); model
+  // preparation isn't. The note in usage-runs.json is updated as the run
+  // goes, so a quit or crash mid-run counts as interrupted at next start.
+  const usage = usageCountsModule.usage();
+  const isChartRun = config.commandName === "generate";
+  const isInpaint = isChartRun && Boolean(payload?.inpaint);
+  let runNote = null;
+  let lastStage = "";
+  let runStartedAt = 0;
+  let usageFields = null;
   try {
+    // Counting starts inside the try: a failure loading the helpers must not
+    // break the run or leave the job registered (the finally clears it).
+    if (usage && isChartRun) {
+      usageFields = await loadUsageFields();
+      const difficulty = usageFields.difficultyName(payload.inpaint?.difficulty || payload.difficulty);
+      runNote = {
+        kind: isInpaint ? "inpaint" : "generate",
+        model: usageFields.modelName(generator.id),
+        part: usageFields.partName(payload.part),
+        difficulty,
+        stage: "queued",
+        engine: "",
+        length: "",
+      };
+      if (!isInpaint) {
+        usage.count("generate_started", { model: runNote.model, difficulty, part: runNote.part });
+        if (payload.part === "vocals") {
+          // Where the run's lyrics came from, once; the words themselves stay.
+          const resolved = payload.generation?.resolved && typeof payload.generation.resolved === "object"
+            ? payload.generation.resolved
+            : {};
+          const lyricsText = String(resolved.lyrics || "");
+          const origin = ["pasted", "lookup", "lrc"].includes(payload.lyricsOrigin) ? payload.lyricsOrigin : "pasted";
+          usage.count("vocals_lyrics", {
+            kind: "generate",
+            language: usageFields.languageCode(resolved.lyricsLanguage),
+            lyrics: lyricsText ? origin : "none",
+          });
+        }
+      }
+      usage.noteRun(jobId, runNote);
+    }
     checkCanceled();
     const cachedAudio = await cacheAnalysisAudio(
       userDataPath,
@@ -1414,6 +1489,9 @@ async function runEngineJob(userDataPath, sender, payload, options, config) {
     checkCanceled();
     sendJobEvent(sender, jobId, { type: "stage", stage: "queued", status: "completed" });
 
+    // Working time only: from here, past the queue wait and any model work
+    // the run finds already done.
+    runStartedAt = Date.now();
     await runEngineProcess({
       sender,
       manifest,
@@ -1421,6 +1499,47 @@ async function runEngineJob(userDataPath, sender, payload, options, config) {
       jobPath,
       commandName: config.commandName,
       pathState,
+      onForward: (event) => {
+        if (!usage || !runNote || !usageFields) return;
+        // The note is only rewritten to disk when a field it sends changed:
+        // forward sees every log and progress line of the run.
+        let changed = false;
+        if (event?.type === "runtime_fallback") {
+          if (runNote.engine !== "cpu") {
+            runNote.engine = "cpu";
+            changed = true;
+          }
+        } else if (event?.type === "stage" && event.status === "running") {
+          if (event.stage && event.stage !== lastStage) {
+            runNote.stage = String(event.stage);
+            lastStage = String(event.stage);
+            changed = true;
+          }
+          if (event.device) {
+            const engine = String(event.device).toLowerCase();
+            if (engine !== runNote.engine) {
+              runNote.engine = engine;
+              changed = true;
+            }
+          }
+          if (Number(event.audioSeconds) > 0) {
+            const length = usageFields.songLengthRange(event.audioSeconds);
+            if (length !== runNote.length) {
+              runNote.length = length;
+              changed = true;
+            }
+          }
+        } else if (event?.type === "song_map" && event.kind === "mix" && Number(event.seconds) > 0) {
+          // Cached separation and timing steps say nothing in their stage
+          // events; the stored song map still knows the song's length.
+          const length = usageFields.songLengthRange(event.seconds);
+          if (length !== runNote.length) {
+            runNote.length = length;
+            changed = true;
+          }
+        }
+        if (changed) usage.noteRun(jobId, runNote);
+      },
     });
     await assertJobPathState(pathState);
 
@@ -1441,9 +1560,12 @@ async function runEngineJob(userDataPath, sender, payload, options, config) {
     if (!result) throw new Error(`Engine did not write result.json: ${resultPath}`);
     checkCanceled({ notify: !config.returnCanceled });
     if (result.status !== "completed") {
-      throw new Error(
+      const failure = new Error(
         `${config.failureLabel} failed${result.failedStage ? ` at ${result.failedStage}` : ""}: ${result.error || "unknown error"}`
       );
+      // Which step failed, as a count field: the error's own text never goes.
+      failure.stage = result.failedStage || lastStage || "";
+      throw failure;
     }
     const extra = await config.finalize({
       result,
@@ -1460,6 +1582,23 @@ async function runEngineJob(userDataPath, sender, payload, options, config) {
       checkCanceled,
     });
     sendJobEvent(sender, jobId, { type: "stage", stage: "saved", status: "completed" });
+    if (usage && runNote && usageFields && isChartRun) {
+      const base = {
+        model: runNote.model,
+        part: runNote.part,
+        difficulty: runNote.difficulty,
+        engine: runNote.engine,
+      };
+      const minutes = usageFields.minutesRange((Date.now() - runStartedAt) / 1000);
+      if (isInpaint) usage.count("inpaint_finished", { ...base, minutes });
+      else {
+        // A fully cached run may never have seen the song's length; the
+        // generation report still has it.
+        const length = runNote.length || usageFields.songLengthRange(extra?.report?.timing?.audioDuration);
+        usage.count("generate_finished", { ...base, minutes, length });
+      }
+      usage.forgetRun(jobId);
+    }
     return {
       ...result,
       jobId,
@@ -1473,12 +1612,39 @@ async function runEngineJob(userDataPath, sender, payload, options, config) {
     };
   } catch (err) {
     if (err?.code === "CANCELED" || isJobCanceled(jobId)) {
+      // A run stopped with Stop counts as cut short.
+      if (usage && runNote && usageFields && isChartRun) {
+        usage.count("run_interrupted", {
+          kind: runNote.kind,
+          model: runNote.model,
+          part: runNote.part,
+          stage: usageFields.stageName(runNote.stage),
+          engine: runNote.engine,
+          length: runNote.length,
+          how: "stopped",
+        });
+        usage.forgetRun(jobId);
+      }
       if (config.returnCanceled) return { jobId, status: "canceled" };
       if (!cancelNotified) {
         cancelNotified = true;
         sendJobEvent(sender, jobId, { type: "canceled" });
       }
       throw canceledError();
+    }
+    // A failed run: a fixed reason and the step, never the error's text.
+    if (usage && runNote && usageFields && isChartRun) {
+      const reason = usageFields.failureReason(err);
+      usage.count(isInpaint ? "inpaint_failed" : "generate_failed", {
+        model: runNote.model,
+        part: runNote.part,
+        difficulty: runNote.difficulty,
+        engine: runNote.engine,
+        stage: usageFields.stageName(err.stage || lastStage || "prepare"),
+        reason,
+        format: reason === "decode_failed" ? String(err?.format || "unknown") : "",
+      });
+      usage.forgetRun(jobId);
     }
     throw err;
   } finally {
@@ -1725,14 +1891,15 @@ function toUint8Array(data) {
   return new Uint8Array(0);
 }
 
-async function readDemucsStem(userDataPath, stemPath, options = {}) {
-  const raw = String(stemPath || "").trim();
-  if (!raw) throw new Error("No stem path was provided.");
-  const candidate = path.resolve(raw);
+// The canonical (realpath) roots an engine cache file may live under: the
+// configured cache folder's engine dir, the legacy cache folder's engine dir,
+// and the default userData cache. Shared by readDemucsStem and the streaming
+// cache-URL resolvers, which enforce the same path boundary.
+async function engineCacheRoots(userDataPath, settings = {}) {
   const roots = [
-    cacheRoot(userDataPath, options.settings),
-    options.settings?.legacyCacheFolder
-      ? path.join(options.settings.legacyCacheFolder, "engine")
+    cacheRoot(userDataPath, settings),
+    settings?.legacyCacheFolder
+      ? path.join(settings.legacyCacheFolder, "engine")
       : "",
     path.join(userDataPath, "cache", "engine"),
   ].filter(Boolean);
@@ -1744,6 +1911,14 @@ async function readDemucsStem(userDataPath, stemPath, options = {}) {
       /* unavailable cache root */
     }
   }
+  return canonicalRoots;
+}
+
+async function readDemucsStem(userDataPath, stemPath, options = {}) {
+  const raw = String(stemPath || "").trim();
+  if (!raw) throw new Error("No stem path was provided.");
+  const candidate = path.resolve(raw);
+  const canonicalRoots = await engineCacheRoots(userDataPath, options.settings);
   const opened = await openVerifiedFile(candidate, { label: "Engine cache stem" });
   try {
     const canonicalFile = await fs.realpath(opened.path);
@@ -1760,8 +1935,100 @@ async function readDemucsStem(userDataPath, stemPath, options = {}) {
   }
 }
 
+// Resolves an absolute engine cache path to its canonical file inside one of
+// the canonical cache roots (same boundary as readDemucsStem: O_NOFOLLOW open,
+// realpath, strict-child check), returning the opened handle and stat.
+async function resolveEngineCacheFile(userDataPath, rawPath, options = {}, label = "Engine cache file") {
+  const raw = String(rawPath || "").trim();
+  if (!raw) throw new Error("No engine cache path was provided.");
+  const candidate = path.resolve(raw);
+  const canonicalRoots = await engineCacheRoots(userDataPath, options.settings);
+  const opened = await openVerifiedFile(candidate, { label });
+  try {
+    const canonicalFile = await fs.realpath(opened.path);
+    const root = canonicalRoots.find((item) => isStrictChild(item, canonicalFile));
+    if (!root) throw new Error("Engine cache path is outside the Autochart engine cache.");
+    const stat = await opened.handle.stat();
+    if (!stat.isFile() || !sameIdentity(opened.identity, identityFromStat(stat))) {
+      throw new Error(`${label} changed while it was being resolved.`);
+    }
+    return { canonicalFile, root, stat };
+  } finally {
+    await opened.handle.close().catch(() => {});
+  }
+}
+
+// A safe autochart-media://cache/... streaming URL for an engine cache file
+// (e.g. cached padded lead-in analysis audio), with its size so the renderer
+// can decide streaming vs. an in-memory read without downloading the file.
+async function engineCacheUrl(userDataPath, rawPath, options = {}) {
+  const { canonicalFile, root, stat } = await resolveEngineCacheFile(userDataPath, rawPath, options, "Engine cache media");
+  const relPath = path.relative(root, canonicalFile).split(path.sep).join("/");
+  return {
+    url: mediaCacheUrl(relPath, `${stat.size}-${Math.round(stat.mtimeMs)}`),
+    name: path.basename(canonicalFile),
+    size: stat.size,
+    lastModified: stat.mtimeMs,
+  };
+}
+
+// The media-protocol source for a cache-relative path (from
+// autochart-media://cache/?p=...). The lexical shape was already checked by
+// parseMediaCacheUrl; here the resolved candidate must realpath to a strict
+// child of a canonical cache root, exactly like readDemucsStem.
+async function engineCacheMediaSource(userDataPath, relPath, options = {}) {
+  const rel = String(relPath || "");
+  if (
+    !rel ||
+    rel.includes("\0") ||
+    rel.includes("\\") ||
+    path.isAbsolute(rel) ||
+    rel.split("/").some((segment) => !segment || segment === "." || segment === "..")
+  ) {
+    throw new Error("Invalid engine cache media path.");
+  }
+  const canonicalRoots = await engineCacheRoots(userDataPath, options.settings);
+  for (const root of canonicalRoots) {
+    const candidate = path.resolve(root, rel);
+    let opened;
+    try {
+      opened = await openVerifiedFile(candidate, { label: "Engine cache media" });
+    } catch (error) {
+      if (error?.code === "ENOENT") continue;
+      throw error;
+    }
+    try {
+      const canonicalFile = await fs.realpath(opened.path);
+      if (!isStrictChild(root, canonicalFile)) {
+        throw new Error("Engine cache media path escaped the Autochart engine cache.");
+      }
+      const stat = await opened.handle.stat();
+      if (!stat.isFile() || !sameIdentity(opened.identity, identityFromStat(stat))) {
+        throw new Error("Engine cache media changed while it was being opened.");
+      }
+      return {
+        path: canonicalFile,
+        name: path.basename(canonicalFile),
+        size: stat.size,
+        lastModified: stat.mtimeMs,
+        device: stat.dev,
+        inode: stat.ino,
+      };
+    } finally {
+      await opened.handle.close().catch(() => {});
+    }
+  }
+  throw new Error("Engine cache media not found.");
+}
+
+function hasActiveJobs() {
+  return ACTIVE_JOBS.size > 0;
+}
+
 module.exports = {
   loadManifest,
+  hasActiveJobs,
+  __test: { registerActiveJob, deregisterActiveJob, waitForModelRemoval },
   generateChart,
   cancelJob,
   prepareDemucs,
@@ -1771,4 +2038,8 @@ module.exports = {
   cacheAnalysisAudio,
   resolveEntryProcess,
   rewriteJobForCpu,
+  engineCacheRoots,
+  resolveEngineCacheFile,
+  engineCacheUrl,
+  engineCacheMediaSource,
 };

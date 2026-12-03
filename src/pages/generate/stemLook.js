@@ -1,12 +1,13 @@
 // The highway's stem look, made in a worker (stemLook.worker.js): a pick's
-// graph, the chips' meters and the stem's waveform. Everything here is cached,
+// graph, the chips' meters, the separation cards' lanes, the Separation
+// stage's stack graphs and the stem's waveform. Everything here is cached,
 // so going back to a stem already seen shows it at once, and the stage, the
 // piano roll and the compare view share one of each.
 import StemLookWorker from "./stemLook.worker.js?worker&inline";
 import { readEngineCacheFile } from "../../services/generation.js";
 import { decodeSongPcm } from "./stemLivePlayer.js";
 import { songFingerprint } from "./songFingerprint.js";
-import { stemParts } from "./stemTables.js";
+import { stemParts } from "../../../shared/stemTables.js";
 
 const SONG_RATE = 44100;
 // The song goes to the worker in parts this long, one per idle moment, so
@@ -17,12 +18,18 @@ let worker = null;
 let nextId = 1;
 const graphJobs = new Map(); // id -> { resolve, reject }
 const levelJobs = new Map(); // path -> { resolve, reject }
+const stackJobs = new Map(); // id -> { resolve, reject }
+const laneJobs = new Map(); // id -> { resolve, reject }
+const gainJobs = new Map(); // id -> { resolve, reject }
 const waveJobs = new Map(); // key -> { resolve, reject }
 let sentTables = new Map(); // path -> Promise (posted)
 let sentSong = { key: "", ready: null };
 
 const graphs = new Map(); // `${path}|${ids}|${color}` -> Promise<graph>
 const levels = new Map(); // path -> Promise<levels>
+const stacks = new Map(); // `${path}|${mixColor}` -> Promise<stack>
+const laneLevels = new Map(); // `${path}|${rowIds}` -> Promise<levels>
+const gainSets = new Map(); // `${path}|${ids}` -> Promise<{ nMels, nFrames, gains }>
 const waves = new Map(); // key -> Promise<{ peaks, rate }>
 const doneWaves = new Map(); // key -> { peaks, rate }, for a look ready at once
 
@@ -34,7 +41,7 @@ function remember(map, key, value, size) {
 
 function failAll(message) {
   const err = new Error(message);
-  for (const jobs of [graphJobs, levelJobs, waveJobs]) {
+  for (const jobs of [graphJobs, levelJobs, stackJobs, laneJobs, gainJobs, waveJobs]) {
     for (const job of jobs.values()) job.reject(err);
     jobs.clear();
   }
@@ -44,8 +51,16 @@ function lookWorker() {
   if (!worker) {
     worker = new StemLookWorker();
     worker.onmessage = ({ data }) => {
-      const jobs = data.type === "graph" ? graphJobs : data.type === "levels" ? levelJobs : waveJobs;
-      const id = data.type === "graph" ? data.id : data.type === "levels" ? data.path : data.key;
+      const jobs =
+        data.type === "graph" ? graphJobs
+        : data.type === "levels" ? levelJobs
+        : data.type === "stack" ? stackJobs
+        : data.type === "lanes" ? laneJobs
+        : data.type === "gains" ? gainJobs
+        : waveJobs;
+      const id = data.type === "graph" || data.type === "stack" || data.type === "lanes" || data.type === "gains" ? data.id
+        : data.type === "levels" ? data.path
+        : data.key;
       const job = jobs.get(id);
       if (!job) return;
       jobs.delete(id);
@@ -61,6 +76,9 @@ function lookWorker() {
       failAll(event.message || "The stem look stopped.");
       graphs.clear();
       levels.clear();
+      stacks.clear();
+      laneLevels.clear();
+      gainSets.clear();
       waves.clear();
     };
   }
@@ -125,15 +143,84 @@ export function stemLookLevels(path, rowIds) {
 export function stemLookGraph(path, rowIds, ids, color) {
   const key = `${path}|${ids.join("+")}|${color}`;
   if (!graphs.has(key)) {
-    const pending = sendTables(path, rowIds).then(() => new Promise((resolve, reject) => {
-      const id = nextId++;
-      graphJobs.set(id, { resolve: (data) => resolve({ ...data.graph, color }), reject });
-      lookWorker().postMessage({ type: "graph", id, path, ids });
-    }));
+    const pending = tablesJob(path, rowIds, graphJobs, (id) => ({ type: "graph", id, path, rowIds, ids }))
+      .then((data) => ({ ...data.graph, color }));
     pending.catch(() => graphs.delete(key));
     remember(graphs, key, pending, 16);
   }
   return graphs.get(key);
+}
+
+// A job on a tables file. The worker keeps only the last two files it was
+// sent, so a song with more separations can ask for one it has let go: that
+// file is sent again and the job asked once more.
+const TABLES_GONE = "The stem tables aren't loaded.";
+function tablesJob(path, rowIds, jobs, message, retried = false) {
+  return sendTables(path, rowIds)
+    .then(() => new Promise((resolve, reject) => {
+      const id = nextId++;
+      jobs.set(id, { resolve, reject });
+      lookWorker().postMessage(message(id));
+    }))
+    .catch((err) => {
+      if (retried || err?.message !== TABLES_GONE) throw err;
+      sentTables.delete(path);
+      return tablesJob(path, rowIds, jobs, message, true);
+    });
+}
+
+// The Separation stage's stack graphs (one image per row plus the mix), drawn
+// in the worker: resolves to { seconds, channels, images: { [id | "mix"]: url } }.
+export function stemLookStack(path, rows, mixColor) {
+  const key = `${path}|${mixColor}`;
+  if (!stacks.has(key)) {
+    const pending = tablesJob(path, rows.map((row) => row.id), stackJobs, (id) => (
+      { type: "stack", id, path, rows: rows.map((row) => ({ id: row.id, color: row.color })), mixColor }
+    )).then((data) => {
+      const images = {};
+      for (const [name, blob] of Object.entries(data.images || {})) images[name] = URL.createObjectURL(blob);
+      return { seconds: data.seconds, channels: data.channels, images };
+    });
+    pending.catch(() => stacks.delete(key));
+    stacks.set(key, pending);
+    while (stacks.size > 4) {
+      const [oldKey, old] = stacks.entries().next().value;
+      stacks.delete(oldKey);
+      old.then((graphs) => Object.values(graphs.images).forEach((url) => URL.revokeObjectURL(url)), () => {});
+    }
+  }
+  return stacks.get(key);
+}
+
+// A separation card's lanes: each stem's loudness over the song in 64 steps,
+// 0..1 against the loudest stem. Resolves to { [row id]: Float32Array }.
+export function stemLookLanes(path, rowIds) {
+  const key = `${path}|${rowIds.join(",")}`;
+  if (!laneLevels.has(key)) {
+    const pending = tablesJob(path, rowIds, laneJobs, (id) => ({ type: "lanes", id, path, rowIds }))
+      .then((data) => data.levels);
+    pending.catch(() => laneLevels.delete(key));
+    remember(laneLevels, key, pending, 8);
+  }
+  return laneLevels.get(key);
+}
+
+// The mask a live stem stream applies, for hearing `ids` together:
+// { nMels, nFrames, data: Uint16Array } (gain * 65535 per band and frame),
+// computed in the worker in one streaming pass over the tables, so a long
+// song never holds its full powers on any thread. slot: the view asking (a
+// newer ask from the same view supersedes its last one, which rejects with
+// GAINS_SUPERSEDED).
+export const GAINS_SUPERSEDED = "Superseded.";
+export function stemLookGains(path, rowIds, ids, slot = "") {
+  const key = `${path}|${ids.join("+")}`;
+  if (!gainSets.has(key)) {
+    const pending = tablesJob(path, rowIds, gainJobs, (id) => ({ type: "gains", id, path, rowIds, ids, slot }))
+      .then((data) => ({ nMels: data.nMels, nFrames: data.nFrames, data: data.gains }));
+    pending.catch(() => gainSets.delete(key));
+    remember(gainSets, key, pending, 2);
+  }
+  return gainSets.get(key);
 }
 
 function waveKey(path, songBytes, leadInSeconds, stem) {

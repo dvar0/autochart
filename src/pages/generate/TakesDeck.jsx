@@ -32,7 +32,7 @@ import {
 } from "./useGenerateProject.js";
 import { leadInText } from "./separationNames.js";
 import { stemRowsFor } from "./stemSets.js";
-import { loadStemLevels } from "./stemMelGraphs.js";
+import { stemLookLanes } from "./stemLook.js";
 import { t, tn } from "../../i18n/index.js";
 
 const SLOT_LETTERS = { easy: "E", medium: "M", hard: "H", expert: "X" };
@@ -222,8 +222,8 @@ function RecipeValue({ row }) {
   );
 }
 
-// The stem channels a separation's tables hold (null until read).
-// Each stem's loudness over the song (see loadStemLevels), or null while it loads.
+// Each stem's loudness over the song (see stemLookLanes, made in the worker),
+// or null while it loads.
 function useStemLevels(tablesPath, rowIds, onGone) {
   const [levels, setLevels] = useState(null);
   const key = rowIds.join(",");
@@ -231,7 +231,7 @@ function useStemLevels(tablesPath, rowIds, onGone) {
     setLevels(null);
     if (!tablesPath) return undefined;
     let cancelled = false;
-    loadStemLevels(tablesPath, rowIds)
+    stemLookLanes(tablesPath, rowIds)
       .then((next) => {
         if (!cancelled) setLevels(next);
       })
@@ -276,7 +276,7 @@ function StemLanes({ rows, levels }) {
 // One lead-in's separation. Separating the same song again gives the same
 // stems, so a lead-in has one; it only needs redoing when it's missing a stem
 // this model has now (piano).
-function SeparationCard({ row, rows, stemSetId, onStage, separating, busy, canSeparate, showing, onView, onSeparate, onGone }) {
+function SeparationCard({ row, rows, stemSetId, onStage, separating, busy, canSeparate, modelsLoading, showing, onView, onSeparate, onGone }) {
   const tablesPath = row.artifact?.stemSets?.[stemSetId]?.melTables?.path || "";
   const levels = useStemLevels(row.separated ? tablesPath : "", rows.map((stem) => stem.id), onGone);
   const missing = levels ? rows.filter((stem) => !levels[stem.id]) : [];
@@ -332,11 +332,13 @@ function SeparationCard({ row, rows, stemSetId, onStage, separating, busy, canSe
             disabled={busy || !canSeparate}
             tabIndex={showing ? 0 : -1}
             title={
-              !canSeparate
-                ? t("Choose media first")
-                : row.separated
-                  ? t("Made before {stems} had its own stem", { stems: missing.map((stem) => t(stem.label)).join(", ") })
-                  : undefined
+              modelsLoading
+                ? t("Checking models…")
+                : !canSeparate
+                  ? t("Choose media first")
+                  : row.separated
+                    ? t("Made before {stems} had its own stem", { stems: missing.map((stem) => t(stem.label)).join(", ") })
+                    : undefined
             }
           >
             {action}
@@ -359,6 +361,7 @@ function DemucsPanel({ project, showing }) {
     separationLeadIns,
     sourceAudioFile,
     partGenerator,
+    modelsLoading,
   } = project;
   const [error, setError] = useState("");
   const [separatingKey, setSeparatingKey] = useState("");
@@ -398,7 +401,8 @@ function DemucsPanel({ project, showing }) {
             onStage={row.artifact?.id === shownId}
             separating={separatingNow && (separatingKey ? separatingKey === row.key : row.current)}
             busy={busy}
-            canSeparate={Boolean(sourceAudioFile)}
+            canSeparate={Boolean(sourceAudioFile) && !modelsLoading}
+            modelsLoading={modelsLoading}
             showing={showing}
             onView={() => setDemucsViewId(row.artifact.id)}
             onSeparate={() => separate(row)}
@@ -883,7 +887,9 @@ export default function TakesDeck({ project, parts = null }) {
           <p className="take-recipe-none">
             {v.source === "imported-chart"
               ? t("From the imported chart")
-              : v.vocals?.source === "lyrics" ? t("From lyrics with times, no model") : t("Made outside Autochart")}
+              : v.vocals?.source === "lyrics" ? t("From lyrics with times, no model")
+              : v.meta?.edited ? t("An edit of a chart made outside Autochart")
+              : t("Made outside Autochart")}
           </p>
         )}
         <div className="take-foot">
