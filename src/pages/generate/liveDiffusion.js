@@ -8,6 +8,10 @@
 //   check   a revision scoring every beat
 //   redraw  the bars a revision hands back to the model (the weakest, plus
 //           their exact repeats)
+//   window  a long song's sliding window: which window of the run (index of
+//           total), the song beats it charts [from, to), and a finished flag
+//           after the last one, so the board can show the stretch being worked
+//           on (score.window; the first step after it marks it started)
 //   done    the decode finished
 // Notes are [position in 48ths of the beat, fret bitmap (0 = open), sustain
 // in 48ths, flags (1 HOPO, 2 tap)]; a drum run's are pad hits [position, pads
@@ -121,6 +125,7 @@ function planScore(event, at) {
     lm: null,
     glide: null,
     redraw: null,
+    window: null,
     round: 0,
     step: 0,
     total: 0,
@@ -151,6 +156,27 @@ export function mergeScoreEvent(score, event, at = now()) {
     return next;
   }
   if (event.kind.startsWith("lm-")) return mergeLmEvent(score, next, event, at);
+  if (event.kind === "window") {
+    // a long song's sliding window: which stretch of the song the model is
+    // working on now (song beats [from, to)); finished after the last window.
+    // The last window's revision is over, so its bars stop showing and a new
+    // window reads as writing notes.
+    const fresh = !event.finished && (score.phase === "redraw" || score.phase === "check");
+    return {
+      ...next,
+      redraw: null,
+      ...(fresh ? { phase: "draft", phaseAt: at } : {}),
+      window: {
+        index: Number(event.index) || 0,
+        total: Number(event.total) || 0,
+        from: Math.max(0, Number(event.from) || 0),
+        to: Math.min(score.nBeats, Math.max(0, Number(event.to) || 0)),
+        at,
+        finished: Boolean(event.finished),
+        started: false,
+      },
+    };
+  }
   if (event.kind === "step") {
     const notes = score.notes.slice();
     const setAt = score.setAt.slice();
@@ -212,6 +238,8 @@ export function mergeScoreEvent(score, event, at = now()) {
       next.phase = phase;
       next.phaseAt = at;
     }
+    // the first step after a window event: the window's work has started
+    if (score.window && !score.window.finished && !score.window.started) next.window = { ...score.window, started: true, stepAt: at };
     return next;
   }
   if (event.kind === "check") {
@@ -247,7 +275,7 @@ export function mergeScoreEvent(score, event, at = now()) {
     };
   }
   if (event.kind === "done") {
-    return { ...next, phase: "done", phaseAt: at, redraw: null, next: [], ghosts: new Array(score.nBeats).fill(null), prev: new Array(score.nBeats).fill(null) };
+    return { ...next, phase: "done", phaseAt: at, redraw: null, window: null, next: [], ghosts: new Array(score.nBeats).fill(null), prev: new Array(score.nBeats).fill(null) };
   }
   return score;
 }

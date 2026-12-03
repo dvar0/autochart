@@ -12,6 +12,7 @@
 
 import { createGraphSession, tensor, runSession, sessionDevice } from "./runtime.mjs";
 import { fusedAttentionGraph } from "./fusedAttention.mjs";
+import { runChunkedMelGraph } from "./buildBeatMel.mjs";
 
 export const MD_FORMAT = "md_beat_this_v1";
 
@@ -311,9 +312,11 @@ export async function detectMdBeats(signal, manifest, sessions, { log = null, on
   const recipe = mdRecipe(manifest);
   const [start, end] = rmsTrimBounds(signal, recipe.sampleRate, recipe.trim);
   const wav = signal.subarray(start, end);
-  const melOut = await runSession(sessions.mel, { wav: tensor("float32", wav, [wav.length]) });
-  const spect = await melOut.logmel.getData(true);
-  const [frames, bins] = melOut.logmel.dims.slice(-2);
+  const { mel: spect, nFrames: frames, nMels: bins } = await runChunkedMelGraph(sessions.mel, wav, {
+    outName: "logmel",
+    layout: "TM",
+    hop: Math.round(recipe.sampleRate / recipe.fps),
+  });
   const starts = mdChunkStarts(frames, recipe);
   if (log) log(`beat (md): ${frames} frames from ${(start / recipe.sampleRate).toFixed(2)}s, ${starts.length} chunks`);
   const hop = recipe.chunkSize - recipe.overlap;

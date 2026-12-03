@@ -202,6 +202,44 @@ assert.equal(mergeSongMap(null, stage("demucs", { downloading: true }), 0).phase
   assert.equal(score.prev[0], null);
 }
 
+// A long song's sliding window: a window event sets score.window, the first
+// step after it marks it started, the next window replaces it, done clears it,
+// and a plan resets it.
+{
+  const beatTimes = Array.from({ length: 33 }, (_, i) => i / 2);
+  let score = mergeScoreEvent(null, { kind: "plan", nBeats: 32, beatTimes, bars: [0, 8, 16, 24], sectionTypes: null }, 0);
+  assert.equal(score.window, null, "a plan leaves no window");
+  score = mergeScoreEvent(score, { kind: "window", index: 0, total: 2, from: 0, to: 16 }, 1);
+  assert.deepEqual(
+    [score.window.index, score.window.total, score.window.from, score.window.to, score.window.at, score.window.finished, score.window.started],
+    [0, 2, 0, 16, 1, false, false],
+  );
+  const note = [0, 1, 0, 0];
+  score = mergeScoreEvent(score, { kind: "step", round: 0, step: 1, total: 4, set: [[0, [note]]], ghosts: [[1, [note], -1]] }, 2);
+  assert.equal(score.window.started, true, "the first step after a window marks it started");
+  assert.equal(score.window.stepAt, 2);
+  assert.equal(score.window.index, 0, "the step doesn't move the window");
+  score = mergeScoreEvent(score, { kind: "step", round: 0, step: 2, total: 4, set: [[1, [note]]], ghosts: [] }, 2.5);
+  assert.equal(score.window.stepAt, 2, "only the window's first step marks when it started");
+  // the window ends in a revision: its bars must not linger into the next window
+  score = mergeScoreEvent(score, { kind: "check", round: 1 }, 2.6);
+  score = mergeScoreEvent(score, { kind: "redraw", round: 1, picked: [[0, 8]], repeats: [[8, 16]] }, 2.7);
+  assert.ok(score.redraw && score.phase === "redraw");
+  score = mergeScoreEvent(score, { kind: "window", index: 1, total: 2, from: 16, to: 32 }, 3);
+  assert.deepEqual([score.window.index, score.window.from, score.window.to, score.window.started], [1, 16, 32, false], "the next window replaces it");
+  assert.equal(score.redraw, null, "the last window's revision bars leave with it");
+  assert.deepEqual([score.phase, score.phaseAt], ["draft", 3], "a new window reads as writing notes");
+  score = mergeScoreEvent(score, { kind: "window", index: 2, total: 2, from: 32, to: 32, finished: true }, 4);
+  assert.equal(score.window.finished, true, "the last window is flagged finished");
+  assert.equal(score.window.to, 32, "the finished window is clamped to the song");
+  score = mergeScoreEvent(score, { kind: "done" }, 5);
+  assert.equal(score.window, null, "done clears the window");
+  score = mergeScoreEvent(score, { kind: "window", index: 0, total: 3, from: 0, to: 12 }, 6);
+  assert.ok(score.window && score.window.total === 3);
+  score = mergeScoreEvent(score, { kind: "plan", nBeats: 32, beatTimes, bars: [0, 8, 16, 24], sectionTypes: null }, 7);
+  assert.equal(score.window, null, "a plan resets the window");
+}
+
 // A vocals run's beat: POS [PHRASE] (ONSET | TALKY LEN | NOTE p LEN | SLIDE p LEN)
 // becomes [position, pitch, length, kind (0 sung, 1 slide, 2 talky, 3 onset),
 // phrase start], the way the full grid reads it.

@@ -24,6 +24,7 @@ import { createTokenizer } from "./qwenTokenizer.mjs";
 import { asrFrames, cutSegments, logMel128, nextCut, segmentClip, vocalEnergy, vocalWave16 } from "./vocalLmAudio.mjs";
 import { beatIndex, endSegment, letters, loadAligner, oneVoice, segmentAligner, similarity, slotSeconds } from "./vocalAlign.mjs";
 import { makeRng } from "./transcribe.mjs";
+import { MAX_LONG_SONG_BEATS, windowParams, windowSchedule, sliceBeatMel } from "./slidingWindow.mjs";
 
 export const VOCAL_LM_FORMAT = "vocal_lm_v1";
 const LAYERS = 28;
@@ -434,6 +435,42 @@ async function guessLanguage(lm, decoder, { y16, beatTimes, segments, energyAt, 
   return pick;
 }
 
+// The ears' beat states for a song's beat_mel [1, nBeats, C, 80, 32]: one call
+// when the song fits the graph's beat limit (bit for bit what the model ran
+// before), else bar-aligned windows with overlap, each window's interior
+// kept and its overlap edges (where a window's attention runs out) dropped:
+// the boundary beats come from the window that centers them.
+export async function earsAudioStates(lm, { beatMel, beatMelShape, nBeats, maxBeats, log = null }) {
+  const channels = beatMelShape[2];
+  if (nBeats <= maxBeats) {
+    const out = await runSession(lm.sessions.ears, {
+      beat_mel: tensor("float32", beatMel, beatMelShape),
+    });
+    return Float32Array.from(await out.audio.getData(true));
+  }
+  if (nBeats > MAX_LONG_SONG_BEATS) throw new Error(`vocal LM: ${nBeats} beats is over the ${MAX_LONG_SONG_BEATS}-beat limit`);
+  const { windowSize, overlap } = windowParams(nBeats, { windowSize: 1024, overlap: 128, lookahead: 0 }, maxBeats);
+  const windows = windowSchedule(nBeats, { windowSize, overlap, lookahead: 0 });
+  const half = Math.floor(overlap / 2 / 4) * 4;
+  let states = null;
+  let hidden = 0;
+  let keepFrom = 0;
+  for (const w of windows) {
+    const slice = sliceBeatMel(beatMel, channels, w.offset, w.winLen);
+    const out = await runSession(lm.sessions.ears, {
+      beat_mel: tensor("float32", slice, [1, w.winLen, channels, 80, 32]),
+    });
+    const data = Float32Array.from(await out.audio.getData(true));
+    hidden = out.audio.dims[1];
+    if (!states) states = new Float32Array(nBeats * hidden);
+    const keepEnd = w.isFinal ? nBeats : Math.max(w.newStart, w.winEnd - half);
+    states.set(data.subarray((keepFrom - w.offset) * hidden, (keepEnd - w.offset) * hidden), keepFrom * hidden);
+    keepFrom = keepEnd;
+  }
+  if (log) log(`vocal LM: ears states over ${windows.length} windows of ${windowSize} beats`);
+  return states;
+}
+
 // A whole take. Inputs: the mix (22.05 kHz mono), the vocal and mix mels
 // (dB, [nMels * nFrames]), the beat grid and the beat mels for the ears.
 // settings: { lyrics (text), language ("en" | "es" | "pt" | "ja" | "" to guess), seed }.
@@ -465,9 +502,11 @@ export async function writeVocalTake({
     for (let i = i0; i < i1; i += 1) sum += energy[i];
     return sum / Math.max(1, i1 - i0);
   };
-  const audio = audioStates || Float32Array.from(await (await runSession(lm.sessions.ears, {
-    beat_mel: tensor("float32", beatMel, beatMelShape),
-  })).audio.getData());
+  const audio = audioStates || await earsAudioStates(lm, {
+    beatMel, beatMelShape, nBeats,
+    maxBeats: Number(manifest.stages.transcriber?.modelConfig?.maxBeats || 1280),
+    log: say,
+  });
   const lyrics = settings.lyrics ? lyricLines(settings.lyrics) : null;
   const hasLyrics = Boolean(lyrics && lyrics.length);
   const decoder = new LmDecoder(lm);

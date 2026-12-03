@@ -11,6 +11,9 @@ import { fmtTime } from "./useGenerateProject.js";
 // beat finder makes a pass and leaves its beats under the rows; the diffusion
 // beat finder lights one window of the song at a time instead and its beats
 // pop in across the window, the surest first, as it commits them. A diffusion
+// run over a long song charts it a sliding window at a time, and a soft band
+// marks the stretch being worked on, breathing until the window's first step
+// lands, then steady and faint. A diffusion
 // model (liveDiffusion.js) keeps the board: its writer goes through the song,
 // laying down sections and star power while the stems fold back into a quiet
 // waveform; then every beat's proposal shows at once, faintly, and settles into
@@ -358,6 +361,12 @@ function eachSpan(L, t0, t1, fn) {
     const b = Math.min(t1, start + L.rowSeconds);
     if (b > a) fn(L.rows[r], L.gutter + ((a - start) / L.rowSeconds) * L.rowW, L.gutter + ((b - start) / L.rowSeconds) * L.rowW);
   }
+}
+
+// A diffusion run's current sliding window on a long song, when there is one
+// to show: not finished, more than one window in the run, and the run not done.
+function scoreWindow(s) {
+  return s?.window && !s.window.finished && s.window.total > 1 && s.phase !== "done" ? s.window : null;
 }
 
 function timeX(L, t) {
@@ -1480,7 +1489,12 @@ export default function LiveScore({ map, score = null, writer = false, part = "g
       const working = Boolean(s) && ["layout", "check", "redraw", "draft", ...LM_WORKING].includes(s.phase);
       const busy = hushActive.length || pops.length || rangeMoving || glides.length || t - ghostsAt < GHOST_MS || t - freshAt < FRESH_MS || (quietAt !== null && !quietDone);
       const moving = busy || working;
-      if (!dirty && !splitting && !beating && !fadingIn && !warm && !moving && !barsActive.length && !ticksActive.length && t > windowBusyUntil && current.updatedAt === last.updatedAt && (s?.updatedAt ?? 0) === last.scoreAt) return;
+      // A long song's window band: while it breathes (before its first step) or
+      // fades in, it keeps the board drawing; once steady it only redraws when
+      // it changes (the score's updatedAt), so it doesn't keep the loop running.
+      const sw = scoreWindow(s);
+      const swLive = Boolean(sw && !reduced && (!sw.started || t - sw.at < 200));
+      if (!dirty && !splitting && !beating && !fadingIn && !warm && !moving && !swLive && !barsActive.length && !ticksActive.length && t > windowBusyUntil && current.updatedAt === last.updatedAt && (s?.updatedAt ?? 0) === last.scoreAt) return;
       // Between passes only the glow and shimmer move: 30 frames a second is plenty.
       const calm = !busy && !splitting && !beating && !barsActive.length && !ticksActive.length && s && ["draft", "redraw", ...LM_WORKING].includes(s.phase);
       if (t - last.t < (drawCost > COSTLY_DRAW_MS || calm ? SLOW_FRAME_MS : FRAME_MS) - 2) return;
@@ -1677,6 +1691,26 @@ export default function LiveScore({ map, score = null, writer = false, part = "g
       }
 
       if (s) {
+        // A long song's sliding window: a soft band over the stretch the model
+        // is working on, the same look as the beat finder's window band. It
+        // fades in as each new window starts, breathes gently until the
+        // window's first step lands (its fill writer runs first), then stays
+        // steady and faint.
+        if (sw) {
+          const a = instant ? 1 : easeOut(clamp01((t - sw.at) / 200));
+          const breath = !sw.started && !reduced ? 0.5 + 0.5 * Math.sin(((t - sw.at) / BREATH_MS) * 2 * Math.PI - Math.PI / 2) : 0;
+          const fill = (sw.started ? 0.04 : 0.06 + 0.03 * breath) * a;
+          const stroke = (sw.started ? 0.2 : 0.3 + 0.2 * breath) * a;
+          eachSpan(L, beatTime(s, sw.from), beatTime(s, sw.to), (row, x0, x1) => {
+            ctx.beginPath();
+            ctx.roundRect(x0, row.y - 2, x1 - x0, L.laneH * 5 + RAIL + 4, 6);
+            ctx.fillStyle = `rgba(${REDRAW_COLOR},${fill})`;
+            ctx.fill();
+            ctx.strokeStyle = `rgba(${REDRAW_COLOR},${stroke})`;
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+          });
+        }
         // A revision's bars: a band around what goes back to the model, what it
         // was faintly inside, and one pass of light when every bar is scored.
         const redraw = s.redraw;

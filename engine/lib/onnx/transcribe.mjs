@@ -11,6 +11,7 @@ import {
   EOS_TOKEN,
   BEAT_TOKEN,
 } from "./chartEventStream.mjs";
+import { barAlignDown } from "./slidingWindow.mjs";
 
 const NEG_INF = -Infinity;
 
@@ -525,6 +526,13 @@ async function generate({
   // Hand back the final self-attention cache (every token fed) as result.cache
   // instead of freeing it; the caller owns it (sliceCache, disposeCache).
   returnCache = false,
+  // Prefeed the prefix in multi-token chunks (the continuation windows of a
+  // long song) instead of one token per call. Only used when the decoder
+  // graph feeds n tokens of one stream with per-token step ids (verified
+  // against 1-by-1 by prefillChunkProbe; the exported single-position decoder
+  // graphs fall back to 1). Needs sampleOnlyAfterPrefix (a graph that samples
+  // while the prefix feeds appends predictions, which chunks would skip).
+  prefillChunk = 1,
 }) {
   const stage = (manifest && manifest.stages && manifest.stages.transcriber) || {};
   const modelConfig = (stage && stage.modelConfig) || {};
@@ -594,7 +602,7 @@ async function generate({
     else if (cacheMode === "batched") ({ k: batchedPastK, v: batchedPastV } = initialCache);
     else ({ condK: condPastK, condV: condPastV, uncondK: uncondPastK, uncondV: uncondPastV } = initialCache);
   }
-  const startStep = initialCache ? initialCache.length : 0;
+  let startStep = initialCache ? initialCache.length : 0;
   const uncondTokenList = uncondPrefixTokens ? uncondPrefixTokens.slice() : null;
   const prefixLen = prefixTokens.length;
   const uncondPrefixLen = uncondTokenList ? uncondTokenList.length : 0;
@@ -612,6 +620,35 @@ async function generate({
   const t0 = Date.now();
 
   let lastIsBeat = false, lastIsEos = false;
+
+  // Chunked prefix prefill (see the prefillChunk option): everything but the
+  // last prefix token goes through in multi-token calls, then the loop feeds
+  // the last one and samples from its logits, exactly as the 1-by-1 path does.
+  if (prefillChunk > 1 && startStep === 0 && !guidanceEnabled && sampleOnlyAfterPrefix && prefixLen > prefillChunk + 1) {
+    const nPrefix = prefixLen - 1;
+    const stepIds = new Array(nPrefix);
+    const beatIdxs = new Array(nPrefix);
+    for (let i = 0; i < nPrefix; i += 1) {
+      if (tokenList[i] === BEAT_TOKEN) beatsEmitted += 1;
+      stepIds[i] = i;
+      beatIdxs[i] = Math.min(Math.max(beatsEmitted - 1, 0), Math.max(nBeats - 1, 0));
+    }
+    for (let i = 0; i < nPrefix; i += prefillChunk) {
+      const take = Math.min(prefillChunk, nPrefix - i);
+      ({ presentK: singlePastK, presentV: singlePastV } = await feedTokensChunked(
+        decoderSession,
+        tokenList.slice(i, i + take),
+        stepIds.slice(i, i + take),
+        beatIdxs.slice(i, i + take),
+        ctx,
+        prefixBias,
+        singlePastK,
+        singlePastV,
+      ));
+    }
+    startStep = nPrefix;
+    stepsFed = nPrefix;
+  }
 
   try {
     for (let step = startStep; step < totalLimit; step += 1) {
@@ -746,6 +783,382 @@ async function generate({
     tokens: Int32Array.from(tokenList),
     stats: { generationSeconds: Math.round(elapsed * 100) / 100, nTokens: tokenList.length, nBeats },
     ...(cacheOut ? { cache: cacheOut } : {}),
+  };
+}
+
+// Feeds n tokens of one stream at positions length.. through a decoder
+// session that takes them (per-token step_id/beat_idx, the fill-in decoder's
+// convention). Only call this after prefillChunkProbe said the session
+// supports it: the exported single-position decoder graphs attend to the
+// past only, so a chunk through them computes the wrong logits (the probe
+// catches that and keeps them on 1-by-1). Returns the cache as generate's
+// paths hold it.
+async function feedTokensChunked(sess, tokenIds, stepIds, beatIdxs, ctx, prefixBias, pastK, pastV) {
+  const n = tokenIds.length;
+  const feeds = {
+    token_id: tensor("int64", BigInt64Array.from(tokenIds, BigInt), [n]),
+    step_id: tensor("int64", BigInt64Array.from(stepIds, BigInt), [n]),
+    beat_idx: tensor("int64", BigInt64Array.from(beatIdxs, BigInt), [n]),
+    aligned_memory: ctx.alignedMemory,
+    prefix_bias: tensor("float32", prefixBias, [1, prefixBias.length]),
+    mem_invalid: ctx.memInvalid,
+  };
+  if (layerKvDecoder(sess)) {
+    if (!isLayerKv(pastK)) pastK = pastV = await newLayerKv(ctx, 1);
+    await runLayerKv(sess, { ...feeds, cross_k: ctx.crossK, cross_v: ctx.crossV }, pastK, n);
+    return { presentK: pastK, presentV: pastV };
+  }
+  if (inPlaceDecoder(sess)) {
+    if (!isInPlaceKv(pastK)) throw new Error("decoder: chunked prefill needs an in-place cache");
+    const out = await runSession(sess, {
+      ...feeds,
+      ...kvFeeds(ctx, pastK, n),
+      ...crossLayers(ctx),
+    });
+    await appendKv(ctx, pastK, out, n);
+    return { presentK: pastK, presentV: pastK };
+  }
+  const pastLen = pastK.length / (ctx.nLayers * ctx.nHead * ctx.headDim);
+  const pastDims = [ctx.nLayers, 1, ctx.nHead, pastLen, ctx.headDim];
+  const out = await runSession(sess, {
+    ...feeds,
+    cross_k: ctx.crossK,
+    cross_v: ctx.crossV,
+    past_self_k: isTensorLike(pastK) ? pastK : tensor("float32", pastK, pastDims),
+    past_self_v: isTensorLike(pastV) ? pastV : tensor("float32", pastV, pastDims),
+  });
+  disposeGpuTensor(pastK);
+  disposeGpuTensor(pastV);
+  return { presentK: out.present_self_k, presentV: out.present_self_v };
+}
+
+// Whether a decoder session prefills a prefix in multi-token chunks with the
+// same logits as one token per call: a small synthetic prefix (the header's
+// tokens cycled) goes through both ways on a scratch cache and the final
+// logits are compared. Cached per session. Returns the chunk size to use
+// (1 = fall back to 1-by-1).
+const prefillChunkSupport = new WeakMap();
+async function prefillChunkProbe(sess, ctx, prefixBias, headerTokens, { chunk = 256, probeTokens = 64, tolerance = 1e-3 } = {}) {
+  if (prefillChunkSupport.has(sess)) return prefillChunkSupport.get(sess);
+  let supported = false;
+  // Only a chunk whose last-position logits matched 1-by-1 is used. Returning
+  // a larger size than the probe fed would trust a width the graph never showed.
+  const nProbe = Math.max(2, Math.min(Math.trunc(chunk) || 2, Math.trunc(probeTokens) || 64));
+  try {
+    const header = (Array.isArray(headerTokens) && headerTokens.length ? headerTokens : [1]).filter((t) => Number.isInteger(t) && t >= 0);
+    const ids = Array.from({ length: nProbe }, (_, i) => header[i % header.length]);
+    const stepIds = ids.map((_, i) => i);
+    const beatIdxs = new Array(ids.length).fill(0);
+    let logits1 = null;
+    {
+      let kvK;
+      let kvV;
+      if (layerKvDecoder(sess)) kvK = kvV = await newLayerKv(ctx, 1);
+      else if (inPlaceDecoder(sess)) kvK = kvV = newKv(ctx, 1);
+      else kvK = kvV = new Float32Array(0);
+      for (let i = 0; i < ids.length; i += 1) {
+        const r = await runDecoderStep(sess, ids[i], i, 0, ctx, prefixBias, kvK, kvV);
+        // The plain graph hands back new gpu-buffer caches; the in-place and
+        // per-layer caches are the same object the next step keeps using.
+        if (!isLayerKv(kvK) && !isInPlaceKv(kvK)) {
+          disposeGpuTensor(kvK);
+          disposeGpuTensor(kvV);
+        }
+        kvK = r.presentK;
+        kvV = r.presentV;
+        logits1 = r.logits;
+      }
+      if (isLayerKv(kvK)) disposeLayerKv(kvK);
+      else if (isInPlaceKv(kvK)) { /* plain JS arrays; nothing to free */ }
+      else { disposeGpuTensor(kvK); disposeGpuTensor(kvV); }
+    }
+    let logits2 = null;
+    {
+      let kvK;
+      let kvV;
+      if (layerKvDecoder(sess)) kvK = kvV = await newLayerKv(ctx, 1);
+      else if (inPlaceDecoder(sess)) kvK = kvV = newKv(ctx, 1);
+      else kvK = kvV = new Float32Array(0);
+      logits2 = await feedTokensChunkedRead(sess, ids, stepIds, beatIdxs, ctx, prefixBias, kvK, kvV);
+      if (isLayerKv(kvK)) disposeLayerKv(kvK);
+      else if (!isInPlaceKv(kvK)) { disposeGpuTensor(kvK); disposeGpuTensor(kvV); }
+    }
+    supported = logits1 != null && logits2 != null && logits1.length === logits2.length
+      && logits1.every((v, i) => Math.abs(v - logits2[i]) <= tolerance);
+  } catch {
+    supported = false;
+  }
+  const size = supported ? nProbe : 1;
+  prefillChunkSupport.set(sess, size);
+  return size;
+}
+
+// The probe's chunked read: all probe tokens in one call, the last position's
+// logits. Sessions whose graphs reject multi-token feeds throw (the probe
+// treats that as unsupported).
+async function feedTokensChunkedRead(sess, tokenIds, stepIds, beatIdxs, ctx, prefixBias, pastK, pastV) {
+  const n = tokenIds.length;
+  const feeds = {
+    token_id: tensor("int64", BigInt64Array.from(tokenIds, BigInt), [n]),
+    step_id: tensor("int64", BigInt64Array.from(stepIds, BigInt), [n]),
+    beat_idx: tensor("int64", BigInt64Array.from(beatIdxs, BigInt), [n]),
+    aligned_memory: ctx.alignedMemory,
+    prefix_bias: tensor("float32", prefixBias, [1, prefixBias.length]),
+    mem_invalid: ctx.memInvalid,
+  };
+  let logits;
+  if (layerKvDecoder(sess)) {
+    if (!isLayerKv(pastK)) pastK = pastV = await newLayerKv(ctx, 1);
+    const out = await runLayerKv(sess, { ...feeds, cross_k: ctx.crossK, cross_v: ctx.crossV }, pastK, n);
+    logits = Float32Array.from(await out.logits.getData());
+  } else if (inPlaceDecoder(sess)) {
+    if (!isInPlaceKv(pastK)) throw new Error("decoder: chunked prefill needs an in-place cache");
+    const out = await runSession(sess, { ...feeds, ...kvFeeds(ctx, pastK, n), ...crossLayers(ctx) });
+    logits = Float32Array.from(await out.logits.getData());
+  } else {
+    const pastLen = pastK.length / (ctx.nLayers * ctx.nHead * ctx.headDim);
+    const out = await runSession(sess, {
+      ...feeds,
+      cross_k: ctx.crossK,
+      cross_v: ctx.crossV,
+      past_self_k: isTensorLike(pastK) ? pastK : tensor("float32", pastK, [ctx.nLayers, 1, ctx.nHead, pastLen, ctx.headDim]),
+      past_self_v: isTensorLike(pastV) ? pastV : tensor("float32", pastV, [ctx.nLayers, 1, ctx.nHead, pastLen, ctx.headDim]),
+    });
+    logits = Float32Array.from(await out.logits.getData(true));
+    // The probe only needs logits. These presents are gpu-buffer on the plain
+    // WebGPU graph; leaving them leaks the device buffers. Never getData() them.
+    disposeGpuTensor(out.present_self_k);
+    disposeGpuTensor(out.present_self_v);
+  }
+  const vocab = logits.length / n;
+  return logits.subarray(logits.length - vocab);
+}
+
+// -----------------------------------------------------------------------
+// Long songs: the sliding-window autoregressive decode. The encoder reads at
+// most maxBeats beats and the decoder at most maxTokens tokens, so a song
+// past either is decoded a window at a time: window w encodes [offset,
+// winEnd) and generates from a teacher-forced prefix of the beats committed
+// before it ([offset, cutPrev)), committing up to cutNext = winEnd -
+// lookahead (the lookahead is generated for context and dropped, so markers
+// near the seam are placed knowing what follows; the next window re-charts
+// it). Every window's offset and commit point is bar-aligned (a multiple of
+// 4). A window that runs out of tokens commits the last bar-aligned beat it
+// can and the next window continues from there, so a dense song never hits
+// the 8192-token wall.
+
+function countBeats(tokens) {
+  let n = 0;
+  for (const t of tokens) if (t === BEAT_TOKEN) n += 1;
+  return n;
+}
+
+// Index of the BEAT token that opens beat b (the header holds none).
+function beatStartIndexOf(tokens, b) {
+  let seen = -1;
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (tokens[i] === BEAT_TOKEN) {
+      seen += 1;
+      if (seen === b) return i;
+    }
+  }
+  return tokens.length;
+}
+
+// How many of a window's local beats to keep. A window that emits EOS inside
+// its lookahead (or runs out of tokens after it) keeps the commit chunk. An
+// EOS or a token-limit stop before that chunk keeps only the beats actually
+// written, on a bar boundary, so the next window continues there instead of
+// skipping a gap.
+function windowCommitLocal({ offset, winLen, cutNext, isFinal, decodedBeats, endedEOS, lookahead }) {
+  const commitTarget = isFinal ? winLen : (cutNext - offset);
+  if (!endedEOS) return barAlignDown(offset + decodedBeats - lookahead) - offset;
+  if (decodedBeats >= commitTarget) return isFinal ? winLen : commitTarget;
+  return barAlignDown(offset + decodedBeats) - offset;
+}
+
+// The tokens covering beats [from, to): from BEAT(from) up to (not including)
+// BEAT(to), never past an EOS.
+function tokensOfBeats(tokens, from, to) {
+  const start = beatStartIndexOf(tokens, from);
+  let end = beatStartIndexOf(tokens, to);
+  const eos = tokens.lastIndexOf(EOS_TOKEN);
+  if (eos >= 0 && eos < end) end = eos;
+  return Array.from(tokens.slice(start, end));
+}
+
+export async function generateLong({
+  manifest,
+  encoderSession,
+  decoderSession,
+  beatMel,
+  beatMask,
+  nBeats,
+  prefixTokens,
+  prefixBias,
+  temperature,
+  topP,
+  rng,
+  guidanceScale = 1.0,
+  uncondPrefixTokens = null,
+  uncondPrefixBias = null,
+  maxTokens = null,
+  sampleOnlyAfterPrefix = false,
+  onProgress = null,
+  progressIntervalBeats = null,
+  log = null,
+  // A first pass that hit the token limit without an EOS (a dense song under
+  // the beat limit): its beats are the committed start.
+  initialTokens = null,
+  overlap = 128,
+  lookahead = 128,
+  windowSize = null,
+  prefillChunk = 256,
+}) {
+  const stage = (manifest && manifest.stages && manifest.stages.transcriber) || {};
+  const modelConfig = (stage && stage.modelConfig) || {};
+  const nLayers = Number(modelConfig.nLayers || 10);
+  const nHead = Number(modelConfig.nhead || 8);
+  const headDim = Number(modelConfig.headDim || 64);
+  const maxTokensLimit = maxTokens != null ? maxTokens : Number(modelConfig.maxTokens || 8192);
+  const maxBeats = Number(modelConfig.maxBeats || 1280);
+  const n = Math.trunc(Number(nBeats) || 0);
+  if (!sampleOnlyAfterPrefix) {
+    throw new Error("transcription: this model samples while its prefix feeds, so a song this long can't be charted past the model's beat limit");
+  }
+  const guidanceEnabled = guidanceScale != null && guidanceScale !== 1.0
+    && Array.isArray(uncondPrefixTokens) && uncondPrefixBias != null;
+  let W = barAlignDown(Math.min(Number(windowSize) || 1024, maxBeats));
+  let ov = barAlignDown(overlap);
+  let la = barAlignDown(lookahead);
+  if (ov > W / 2) ov = barAlignDown(W / 2);
+  if (la + ov >= W) la = Math.max(0, barAlignDown((W - ov) / 2));
+  if (la + ov >= W) ov = Math.max(0, W - la - 4);
+  const perBeat = n > 0 ? Math.floor(beatMel.length / n) : 0;
+  // The committed stream so far: one header, the beats committed, no EOS.
+  let committed = initialTokens ? Array.from(initialTokens) : prefixTokens.slice();
+  if (committed[committed.length - 1] === EOS_TOKEN) committed.pop();
+  const headerEnd = committed.findIndex((t) => t === BEAT_TOKEN);
+  const header = headerEnd >= 0 ? committed.slice(0, headerEnd) : committed.slice();
+  let committedBeats = countBeats(committed);
+  let cutPrev;
+  let offset;
+  if (initialTokens) {
+    cutPrev = barAlignDown(Math.max(0, committedBeats - la));
+    offset = barAlignDown(Math.max(0, cutPrev - ov));
+    committed = [...header, ...tokensOfBeats(committed, 0, cutPrev)];
+    committedBeats = cutPrev;
+  } else {
+    cutPrev = 0;
+    offset = 0;
+    committed = header.slice();
+  }
+  if (cutPrev < 1 && initialTokens) {
+    throw new Error(`transcription: the chart is too dense to chart past beat 0 within the model's ${maxTokensLimit}-token limit`);
+  }
+  const t0 = Date.now();
+  let chunkSize = 1;
+  let windows = 0;
+  while (cutPrev < n) {
+    const winEnd = Math.min(offset + W, n);
+    const isFinal = winEnd >= n;
+    const cutNext = isFinal ? n : barAlignDown(winEnd - la);
+    const winLen = winEnd - offset;
+    const carried = tokensOfBeats(committed, offset, cutPrev);
+    const windowPrefix = [...prefixTokens, ...carried];
+    const uncondWindowPrefix = guidanceEnabled ? [...uncondPrefixTokens, ...carried] : null;
+    const slice = beatMel.subarray(offset * perBeat, winEnd * perBeat);
+    const maskSlice = beatMask.subarray(offset, winEnd);
+    const ctx = { nLayers, nHead, headDim, ...(await runEncoder(encoderSession, slice, maskSlice, winLen)) };
+    if (windows === 0 && !guidanceEnabled) {
+      chunkSize = await prefillChunkProbe(decoderSession, ctx, prefixBias, prefixTokens, { chunk: prefillChunk });
+      if (log) log(`transcription: chunked prefill ${chunkSize > 1 ? `x${chunkSize}` : "off (1-by-1)"}`);
+    }
+    const prefixBeats = cutPrev - offset;
+    // progress never goes backwards, and never counts a window's lookahead
+    // (beats it generates for context and then drops): a window only ever
+    // reports up to its commit point
+    let progressFloor = cutPrev;
+    const result = await generate({
+      manifest,
+      encoderSession,
+      decoderSession,
+      beatMel: slice,
+      beatMask: maskSlice,
+      nBeats: winLen,
+      prefixTokens: windowPrefix,
+      prefixBias,
+      temperature,
+      topP,
+      rng,
+      guidanceScale,
+      uncondPrefixTokens: uncondWindowPrefix,
+      uncondPrefixBias,
+      sampleOnlyAfterPrefix,
+      progressIntervalBeats,
+      encoderCtx: ctx,
+      prefillChunk: chunkSize,
+      log: null,
+      onProgress: onProgress && ((ev) => {
+        const contStart = beatStartIndexOf(ev.tokens, prefixBeats);
+        const cont = contStart < ev.tokens.length ? Array.from(ev.tokens.slice(contStart)) : [];
+        const globalTokens = committed.concat(cont);
+        const committedSoFar = Math.min(ev.beatsEmitted + offset, isFinal ? n : cutNext);
+        progressFloor = Math.max(progressFloor, committedSoFar);
+        onProgress({
+          tokens: globalTokens,
+          beatsEmitted: ev.beatsEmitted + offset,
+          committedBeats: progressFloor,
+          totalBeats: n,
+          tokenCount: globalTokens.length,
+          done: Boolean(isFinal && ev.done),
+        });
+      }),
+    });
+    for (const t of [ctx.alignedMemory, ctx.crossK, ctx.crossV, ctx.memInvalid]) disposeGpuTensor(t);
+    const tokensW = Array.from(result.tokens);
+    const decodedBeats = countBeats(tokensW);
+    const endedEOS = tokensW[tokensW.length - 1] === EOS_TOKEN;
+    // An EOS before the commit point is the model stopping, not a finished
+    // lookahead: committing through cutNext would skip the beats it never wrote.
+    const commitLocal = windowCommitLocal({
+      offset, winLen, cutNext, isFinal, decodedBeats, endedEOS, lookahead: la,
+    });
+    if (commitLocal <= prefixBeats) {
+      throw new Error(`transcription: the chart is too dense to chart past beat ${cutPrev} within the model's ${maxTokensLimit}-token limit`);
+    }
+    committed = committed.concat(tokensOfBeats(tokensW, prefixBeats, commitLocal));
+    committedBeats = countBeats(committed);
+    windows += 1;
+    if (log) {
+      log(`transcription: window [${offset},${winEnd}) committed beats [${cutPrev},${Math.min(offset + commitLocal, n)}) ` +
+        `(${tokensW.length} tokens, ${decodedBeats} beats, EOS=${endedEOS})`);
+    }
+    if (offset + commitLocal >= n) break;
+    cutPrev = offset + commitLocal;
+    offset = barAlignDown(Math.max(cutPrev - ov, offset + 4));
+    // a window that ran out of tokens shrinks the next one to what fits
+    const contTokens = tokensW.length - windowPrefix.length;
+    if (!endedEOS && decodedBeats > prefixBeats && contTokens > 0) {
+      const perBeatTokens = contTokens / (decodedBeats - prefixBeats);
+      const fits = barAlignDown((maxTokensLimit - 64 - prefixTokens.length) / Math.max(perBeatTokens, 0.01));
+      const minW = Math.max(la + ov + 64, 64);
+      if (fits < W && fits >= minW) {
+        W = Math.max(minW, fits);
+        if (log) log(`transcription: dense chart (${perBeatTokens.toFixed(2)} tokens/beat); windows shrink to ${W} beats`);
+      }
+    }
+  }
+  const elapsed = (Date.now() - t0) / 1000;
+  const tokens = Int32Array.from([...committed, EOS_TOKEN]);
+  return {
+    tokens,
+    stats: {
+      generationSeconds: Math.round(elapsed * 100) / 100,
+      nTokens: tokens.length,
+      nBeats: n,
+      windows,
+    },
   };
 }
 
@@ -884,6 +1297,11 @@ export {
   loadEncoderSessions,
   loadDecoderSession,
   generate,
+  prefillChunkProbe,
+  windowCommitLocal,
+  tokensOfBeats,
+  countBeats,
+  beatStartIndexOf,
   makeRng,
   runEncoder,
   runDecoderStep,

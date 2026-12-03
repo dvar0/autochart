@@ -15,8 +15,9 @@ import { createGraphSession, createRawSession, tensor, runSession, loadTables, s
 import { kvCacheGatherGraph } from "./kvCacheGatherGraph.mjs";
 import { PAD_TOKEN, BOS_TOKEN, EOS_TOKEN, POS_BASE, NOTE_BASE, OPEN_TOKEN } from "./chartEventStream.mjs";
 import { joinStream, mergeLanes, barSpans, noteContent, roundHalfEven, splitBeatStream } from "./beatLanes.mjs";
-import { DRUM_INSTRUMENT, drumNoteLevelFor, mergeFillLane } from "./drumTokens.mjs";
+import { DRUM_INSTRUMENT, drumNoteLevelFor, mergeFillLane, splitDrumStream, splitFillLane } from "./drumTokens.mjs";
 import { disposeGpuTensor } from "./transcribe.mjs";
+import { sliceBeatMel, shiftBarStarts } from "./slidingWindow.mjs";
 
 export const BEAT_DIFFUSION_FORMAT = "beat_diffusion_v1";
 const BEAT_END_TOKEN = EOS_TOKEN;
@@ -282,6 +283,7 @@ export class BeatDiffusionDecoder {
     this.maxBeatTokens = Number(config.maxBeatTokens);
     this.maxLaneTokens = Number(config.maxLaneTokens);
     this.vocab = Number(config.vocabSize);
+    this.instrument = String(config.instrument || "guitar");
     this.structureLane = config.structureLane !== false;
     // the writer hears how many beats ago its last lane holding this token
     // was (the drum fill writer: its fill activations)
@@ -879,6 +881,9 @@ export class BeatDiffusionDecoder {
   // markers, is what the notes are charted in). Same draft and revise passes
   // as generate, but only bars that overlap a hole are ever redrawn, and only
   // beats inside a hole are ever re-hidden: nothing outside the holes changes.
+  // A model without a structure lane (bass: the markers sit inline in its
+  // note tokens) needs only `notes`; its beats are used as they are, as in
+  // generate.
   async inpaint({
     audioStates, nBeats, prefix, uncondPrefix = null, guidanceScale = 1.0,
     temperature = 0.95, topP = 0.98, rng = null, barStarts = null,
@@ -890,11 +895,14 @@ export class BeatDiffusionDecoder {
     gumbelScale = SAMPLER_DEFAULTS.gumbelScale,
     onProgress = null, onDetail = null, trace = null,
   }) {
-    if (!this.structureLane) throw new Error("beat diffusion: inpainting needs a structure-lane model");
-    if (!Array.isArray(notes) || !Array.isArray(lanes) || notes.length !== nBeats || lanes.length !== nBeats) {
+    if (!this.structureLane) {
+      if (!Array.isArray(notes) || notes.length !== nBeats) {
+        throw new Error("beat diffusion: inpainting needs the chart's notes for every beat");
+      }
+    } else if (!Array.isArray(notes) || !Array.isArray(lanes) || notes.length !== nBeats || lanes.length !== nBeats) {
       throw new Error("beat diffusion: inpainting needs the chart's notes and lanes for every beat");
     }
-    const condLanes = conditionLanes || lanes;
+    const condLanes = this.structureLane ? (conditionLanes || lanes) : new Array(nBeats).fill(null);
     const cond = prefix.filter((t) => t !== BOS_TOKEN);
     const guidance = uncondPrefix && guidanceScale !== 1.0 ? Number(guidanceScale) : 1.0;
     const prefixRows = guidance === 1.0 ? [cond] : [cond, uncondPrefix.filter((t) => t !== BOS_TOKEN)];
@@ -942,13 +950,13 @@ export class BeatDiffusionDecoder {
       ...kw, steps: draftSteps, gumbelScale,
       onStep: fillStep(0, (s, total, current) => report("draft", 0, (units.draft * s) / total, current)),
     });
-    const stream = (current) => joinStream(cond, this.mergeLanes(current, lanes));
+    const stream = (current) => joinStream(cond, this.structureLane ? this.mergeLanes(current, lanes) : current);
     if (trace) {
       trace.draft = stream(beats);
       trace.revisedBars = [];
     }
     const roundUnits = units.revise / Math.max(1, reviseRounds);
-    for (let round = 0; round < reviseRounds; round += 1) {
+    for (let round = 0; round < reviseRounds && holeBars.length; round += 1) {
       const before = units.draft + round * roundUnits;
       const fraction = reviseFraction / 2 ** round;
       detail({ kind: "check", round: round + 1 });
@@ -1015,10 +1023,22 @@ export class BeatDiffusionDecoder {
   async inpaintScored(options) {
     const { prefixes, batch, guidance } = this.prefixFeeds(options.prefix, options.uncondPrefix, options.guidanceScale);
     const tokens = await this.inpaint(options);
-    const { notes } = splitBeatStream(tokens);
-    const scores = await this.scoreBeats(
-      options.audioStates, notes, options.conditionLanes || options.lanes, prefixes, batch, guidance,
-    );
+    // Split the refilled stream back into per-beat notes (and lanes) the way
+    // this model's stream lays them out, so scoreBeats scores the exact
+    // generated tokens: drums keep each beat's fill lane apart, bass (no
+    // structure lane) keeps its inline markers inside the notes, guitar
+    // splits the markers into lanes.
+    let notes;
+    if (this.instrument === DRUM_INSTRUMENT) {
+      const beats = splitDrumStream(tokens);
+      notes = this.structureLane ? beats.map((b) => splitFillLane(b)[0]) : beats;
+    } else if (!this.structureLane) {
+      notes = splitDrumStream(tokens);
+    } else {
+      notes = splitBeatStream(tokens).notes;
+    }
+    const condLanes = this.structureLane ? (options.conditionLanes || options.lanes) : new Array(notes.length).fill(null);
+    const scores = await this.scoreBeats(options.audioStates, notes, condLanes, prefixes, batch, guidance);
     const holeScores = [];
     for (const hole of options.holes || []) {
       const start = Math.max(0, Math.trunc(Number(hole && hole[0])));
@@ -1029,6 +1049,255 @@ export class BeatDiffusionDecoder {
     }
     return { tokens, holeScores };
   }
+}
+
+// The write front a windowed run reports for window w at its own progress
+// `localFraction` (0..1): how many song beats are finished or being written,
+// w.newStart + localFraction * (w.winEnd - w.newStart), clamped to [0, nBeats].
+export function windowFront(w, localFraction, nBeats) {
+  const k = Math.max(0, Math.min(1, Number(localFraction) || 0));
+  const start = Math.max(0, Number(w && w.newStart) || 0);
+  const end = Math.max(start, Number(w && w.winEnd) || 0);
+  const n = Math.max(0, Number(nBeats) || 0);
+  return Math.max(0, Math.min(n, start + k * (end - start)));
+}
+
+// A song longer than the model reads, decoded a window at a time: every
+// window's slice of the beat mel is encoded on its own, the structure lanes
+// come either precomputed for the whole song (`lanes`/`conditionLanes`, the
+// windowed section model) or from the model's own writer run per window with
+// the committed overlap spliced in, and each window inpaints its fresh beats
+// with the committed beats before them as context. Window 0 charts its whole
+// window; window w > 0 locks [offset, newStart) and charts [newStart, winEnd).
+// The committed beats of all windows assemble one chart stream, token-exact
+// per window (splitBeatStream is mergeLanes' inverse).
+//
+// `notes` (per-beat, with `holes` in global beat spans) charts an existing
+// chart's holes instead of the whole song (the dev/test inpaint path);
+// without it every beat is charted fresh. onProgress gets the song's beats so
+// far (notes only, hidden beats null) plus `front`, how many beats from the
+// song's start are finished or being written (never going backwards), and a
+// `windowDone` flag on the report a finished window sends; onDetail gets the
+// writer/draft/revise events with global beat indexes, plus a `window` event
+// at each window's start and a finished one after the last, so the live board
+// runs unchanged and can show which stretch is being worked on.
+export async function generateWindowed(decoder, {
+  sessions, beatMel, channels, nBeats, windows,
+  prefix, uncondPrefix = null, guidanceScale = 1.0,
+  temperature = 0.95, topP = 0.98, rng = null, barStarts = null,
+  lanes = null, conditionLanes = null,
+  notes = null, holes = null,
+  laneTemperature = null, laneTopP = null,
+  draftSteps = SAMPLER_DEFAULTS.draftSteps,
+  reviseRounds = SAMPLER_DEFAULTS.reviseRounds,
+  reviseFraction = SAMPLER_DEFAULTS.reviseFraction,
+  reviseSteps = SAMPLER_DEFAULTS.reviseSteps,
+  gumbelScale = SAMPLER_DEFAULTS.gumbelScale,
+  onProgress = null, onDetail = null, log = null,
+}) {
+  const cond = prefix.filter((t) => t !== BOS_TOKEN);
+  const guidance = uncondPrefix && guidanceScale !== 1.0 ? Number(guidanceScale) : 1.0;
+  const prefixRows = guidance === 1.0 ? [cond] : [cond, uncondPrefix.filter((t) => t !== BOS_TOKEN)];
+  if (new Set(prefixRows.map((r) => r.length)).size !== 1) {
+    throw new Error("the cond and uncond prefixes must have the same length");
+  }
+  const batch = prefixRows.length;
+  const prefixes = int64(prefixRows.flat(), [batch, cond.length]);
+  const greedy = !(temperature > 0) && !(gumbelScale > 0);
+  if (!greedy && !rng) throw new Error("beat diffusion: sampling needs an rng");
+  const n = nBeats;
+  const drums = decoder.instrument === DRUM_INSTRUMENT;
+  const hasLane = decoder.structureLane;
+  const markerLanes = lanes || (hasLane ? new Array(n).fill(null) : null);
+  const condLanesAll = conditionLanes || markerLanes;
+  // The committed chart so far: per-beat note tokens (and lanes) as inpaint
+  // reads them, and the merged per-beat tokens the final stream holds.
+  const committedNotes = notes
+    ? notes.map((beat) => (beat == null ? null : beat))
+    : new Array(n).fill(null);
+  const committedLanes = hasLane ? (lanes ? lanes.slice() : new Array(n).fill(null)) : null;
+  const finalBeats = notes ? notes.slice() : new Array(n).fill(null);
+  // progress: the structure (precomputed lanes) plus every window's draft and revise
+  const windowUnits = windows.map((w) =>
+    draftSteps * Math.max(1, w.winLen / 8) + reviseRounds * (8 + reviseSteps) * Math.max(1, w.winLen / 16)
+    + (hasLane && lanes == null ? w.winLen : 0));
+  const structureUnits = lanes ? Math.max(1, n / 8) : 0;
+  const totalUnits = structureUnits + windowUnits.reduce((a, b) => a + b, 0);
+  // the write front so far: how many song beats are finished or being written
+  let maxFront = 0;
+  const report = (before, units, phase, fraction, localBeats, w, extra = null) => {
+    if (!onProgress) return;
+    const beats = new Array(n);
+    for (let b = 0; b < n; b += 1) {
+      if (b < w.newStart) beats[b] = committedNotes[b];
+      else if (b >= w.offset && b < w.winEnd && localBeats) beats[b] = localBeats[b - w.offset];
+      else beats[b] = null;
+    }
+    const want = extra && Number.isFinite(extra.front) ? extra.front : windowFront(w, fraction, n);
+    maxFront = Math.max(maxFront, Math.max(0, Math.min(n, want)));
+    onProgress({ phase, fraction: Math.min(1, (before + fraction * units) / totalUnits), beats, ...(extra || {}), front: maxFront });
+  };
+  const detail = (event) => { if (onDetail) onDetail(event); };
+  if (lanes) {
+    // the windowed section model wrote the structure: say so, as generate does
+    if (onProgress && structureUnits) onProgress({ phase: "structure", fraction: structureUnits / totalUnits, beats: null, front: 0 });
+    detail({ kind: "layout", written: n, total: n, lanes: markerLanes });
+  }
+  const laneKw = {
+    temperature: laneTemperature == null ? temperature : laneTemperature,
+    topP: laneTopP == null ? topP : laneTopP,
+    rng, guidance,
+  };
+  const kw = { temperature, topP, rng, guidance };
+  let before = structureUnits;
+  for (let wi = 0; wi < windows.length; wi += 1) {
+    const w = windows[wi];
+    if (windows.length > 1) detail({ kind: "window", index: wi, total: windows.length, from: w.newStart, to: w.winEnd });
+    let winPhase = "draft";
+    const winLen = w.winLen;
+    const ov = w.newStart - w.offset;
+    const slice = sliceBeatMel(beatMel, channels, w.offset, winLen);
+    const enc = await runSession(sessions.audio, {
+      beat_mel: tensor("float32", slice, [1, winLen, channels, 80, 32]),
+    });
+    decoder.calls.states += 1;
+    const audioStates = enc.audio_states;
+    let windowLanes = null;
+    try {
+      if (hasLane) {
+        if (lanes != null) {
+          windowLanes = markerLanes.slice(w.offset, w.winEnd);
+        } else {
+          // the model's own writer, on this window; the committed overlap wins
+          const written = await decoder.writeStructure(audioStates, new Array(winLen).fill(null), prefixes, batch, {
+            ...laneKw,
+            onStep: (t, total, lanesNow) => {
+              detail({
+                kind: "layout",
+                written: w.offset + t,
+                total: n,
+                lanes: (committedLanes.slice(0, w.offset)).concat(lanesNow.slice(0, t)),
+              });
+            },
+          });
+          windowLanes = written.map((lane, i) => (i < ov ? committedLanes[w.offset + i] : lane));
+          for (let b = w.newStart; b < w.winEnd; b += 1) {
+            committedLanes[b] = windowLanes[b - w.offset];
+          }
+        }
+      }
+      // this window's fresh beats: the whole window on a full chart, the
+      // hole beats of [newStart, winEnd) when refilling one
+      const localNotes = new Array(winLen);
+      for (let b = w.offset; b < w.winEnd; b += 1) {
+        const beat = committedNotes[b];
+        localNotes[b - w.offset] = beat == null ? null : beat;
+      }
+      const localHoles = [];
+      if (holes) {
+        for (const [start, end] of holes) {
+          const lo = Math.max(w.newStart, start);
+          const hi = Math.min(w.winEnd, end);
+          if (hi > lo) localHoles.push([lo - w.offset, hi - w.offset]);
+        }
+      } else {
+        localHoles.push(wi ? [ov, winLen] : [0, winLen]);
+      }
+      if (!localHoles.length) {
+        // nothing to chart in this window (an inpaint hole elsewhere)
+        before += windowUnits[wi];
+        report(before, 0, "draft", 0, localNotes, w, { front: w.winEnd, windowDone: true });
+        continue;
+      }
+      const localBars = shiftBarStarts(barStarts, w.offset, winLen);
+      // what the notes are charted in: the whole song's conditioning lanes
+      // when they were precomputed, else this window's written lanes
+      const localCondLanes = hasLane
+        ? (conditionLanes || lanes
+          ? condLanesAll.slice(w.offset, w.winEnd).map((lane) => (lane == null ? [] : lane))
+          : windowLanes)
+        : null;
+      const tokens = await decoder.inpaint({
+        audioStates,
+        nBeats: winLen,
+        prefix,
+        uncondPrefix,
+        guidanceScale,
+        temperature, topP, rng,
+        barStarts: localBars,
+        notes: localNotes,
+        lanes: hasLane ? (lanes != null ? windowLanes : windowLanes.map((lane) => (lane == null ? [] : lane))) : localNotes.map(() => null),
+        conditionLanes: hasLane ? localCondLanes : null,
+        holes: localHoles,
+        draftSteps, reviseRounds, reviseFraction, reviseSteps,
+        gumbelScale: greedy ? 0 : gumbelScale,
+        onProgress: (progress) => {
+          winPhase = progress.phase;
+          report(before, windowUnits[wi], progress.phase, progress.fraction, progress.beats, w);
+        },
+        onDetail: (event) => {
+          if (event.kind === "layout") {
+            if (lanes != null) return; // the whole structure was already laid out
+            detail({ kind: "layout", written: w.offset + event.written, total: n, lanes: committedLanes.slice(0, w.offset).concat(event.lanes) });
+          } else if (event.kind === "step") {
+            detail({
+              ...event,
+              hidden: event.hidden.map((b) => b + w.offset),
+              committed: event.committed.map((b) => b + w.offset),
+            });
+          } else if (event.kind === "redraw") {
+            detail({
+              ...event,
+              picked: event.picked.map(([s, e]) => [s + w.offset, e + w.offset]),
+              repeats: event.repeats.map(([s, e]) => [s + w.offset, e + w.offset]),
+            });
+          } else {
+            detail(event);
+          }
+        },
+      });
+      // split the window's stream back into notes and lanes, commit the fresh beats
+      let winNotes;
+      let winLanes = null;
+      if (hasLane && !drums) {
+        const split = splitBeatStream(tokens);
+        winNotes = split.notes;
+        winLanes = split.lanes;
+      } else if (drums && hasLane) {
+        const beats = splitDrumStream(tokens);
+        winNotes = beats.map((beat) => splitFillLane(beat)[0]);
+        winLanes = beats.map((beat) => splitFillLane(beat)[1]);
+      } else {
+        winNotes = splitDrumStream(tokens);
+      }
+      for (let b = w.offset; b < w.winEnd; b += 1) {
+        const local = b - w.offset;
+        if (b < w.newStart) continue;
+        committedNotes[b] = winNotes[local] || [];
+        finalBeats[b] = winNotes[local] || [];
+        if (hasLane && winLanes) committedLanes[b] = winLanes[local];
+      }
+      if (hasLane && winLanes) {
+        // markers the window wrote for its committed overlap are already ours
+        for (let b = w.offset; b < w.newStart; b += 1) {
+          committedLanes[b] = committedLanes[b] || winLanes[b - w.offset];
+        }
+      }
+      if (log) log(`beat diffusion: window [${w.offset},${w.winEnd}) charted [${w.newStart},${w.winEnd}) (${tokens.length} tokens)`);
+      before += windowUnits[wi];
+      // the window is done: report the front at its end, unthrottled, with its final beats
+      report(before, 0, winPhase, 0, winNotes, w, { front: w.winEnd, windowDone: true });
+    } finally {
+      disposeGpuTensor(audioStates);
+    }
+  }
+  if (windows.length > 1) detail({ kind: "window", index: windows.length, total: windows.length, from: n, to: n, finished: true });
+  const merged = hasLane && !drums
+    ? decoder.mergeLanes(finalBeats, committedLanes)
+    : drums && hasLane
+      ? finalBeats.map((beat, b) => mergeFillLane(beat, committedLanes[b]))
+      : finalBeats;
+  return joinStream(cond, merged);
 }
 
 // The audio states for a song's beat_mel [1, nBeats, C, 80, 32] (caller disposes).
