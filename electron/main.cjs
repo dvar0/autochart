@@ -32,7 +32,10 @@ const {
   waitForReleaseSmokeRenderer,
 } = require("./releaseSmoke.cjs");
 const { resolveNoticePath } = require("./noticePaths.cjs");
+const { windowDecoder } = require("./audioWindow.cjs");
 const appUpdatesModule = require("./appUpdates.cjs");
+const usageCountsModule = require("./usageCounts.cjs");
+const feedbackModule = require("./feedback.cjs");
 const { createLyricsLookup } = require("./lyricsLookup.cjs");
 const fileCapabilities = new FileCapabilityRegistry();
 const releaseSmokePaths = resolveReleaseSmokePaths();
@@ -225,6 +228,12 @@ function setupWindowSecurity(win) {
     return { action: "deny" };
   });
 
+  // A page that reloads or goes away no longer wants its audio windows.
+  win.webContents.on("did-start-navigation", (details) => {
+    if (details?.isMainFrame && !details.isSameDocument) windowDecoder.cancelAll();
+  });
+  win.webContents.on("destroyed", () => windowDecoder.cancelAll());
+
   win.webContents.on("will-navigate", (event, url) => {
     if (isAllowedNavigationUrl(url)) return;
     event.preventDefault();
@@ -359,15 +368,39 @@ async function chooseSettingsFolder(key, title, buttonLabel) {
   return { canceled: false, settings: settingsForRenderer(settings) };
 }
 
+// "Check files" bumps this so a scan that asked for a fresh hash doesn't join
+// one that already trusted the digest cache.
+let modelScanGeneration = 0;
+const modelScansInFlight = new Map();
+
+function modelScanKey(settings, manifest, developmentAssetRoot) {
+  return JSON.stringify({
+    settings,
+    engineRoot: manifest?.engineRoot || "",
+    manifestPath: manifest?.manifestPath || "",
+    developmentAssetRoot: developmentAssetRoot || "",
+    generation: modelScanGeneration,
+  });
+}
+
 async function scanModelSetup(settings = null, manifest = null) {
   const resolvedSettings = settings || (await readAppSettings());
   const resolvedManifest = manifest || (await engineManager.loadManifest());
   const hardware = await hardwareProbe.probeHardware(resolvedSettings);
-  return modelManager.scanModelSetup({
-    settings: settingsWithHardwareSelection(resolvedSettings, hardware),
+  const scanSettings = settingsWithHardwareSelection(resolvedSettings, hardware);
+  const developmentAssetRoot = isDev ? resolvedManifest.engineRoot : "";
+  const key = modelScanKey(scanSettings, resolvedManifest, developmentAssetRoot);
+  const existing = modelScansInFlight.get(key);
+  if (existing) return existing;
+  const pending = modelManager.scanModelSetup({
+    settings: scanSettings,
     manifest: resolvedManifest,
-    developmentAssetRoot: isDev ? resolvedManifest.engineRoot : "",
+    developmentAssetRoot,
+  }).finally(() => {
+    if (modelScansInFlight.get(key) === pending) modelScansInFlight.delete(key);
   });
+  modelScansInFlight.set(key, pending);
+  return pending;
 }
 
 function settingsWithHardwareSelection(settings, hardware) {
@@ -423,6 +456,10 @@ async function resolveEnginePayload(event, payload = {}) {
 // ---- app updates (see electron/appUpdates.cjs) ----
 let appUpdates = null;
 let appUpdatesReady = null;
+// Usage counts (electron/usageCounts.cjs): created once Electron is ready.
+let usageCounts = null;
+// In-app feedback (electron/feedback.cjs): created once Electron is ready.
+let feedback = null;
 // Automatic checks run in released builds, never in release smoke runs; a feed
 // override (for testing a staged feed) turns them on in development too.
 const updateFeedOverride = String(process.env.AUTOCHART_UPDATE_FEED_URL || "").trim();
@@ -563,6 +600,8 @@ function registerIpcHandlers() {
       settingsStore.assertRendererSettingsPatch(patch)
     );
     appUpdates?.setEnabled(settings.checkForUpdates);
+    // The notice answered or the switch flipped: the day counts right away.
+    usageCounts?.onSettingsChanged(settings);
     return settingsForRenderer(settings);
   });
 
@@ -651,7 +690,10 @@ function registerIpcHandlers() {
 
   ipcMain.handle("modelSetup:scan", async (_event, options = {}) => {
     // "Check files" re-verifies every file instead of trusting cached digests.
-    if (options?.fresh) modelManager.clearDigestCache();
+    if (options?.fresh) {
+      modelManager.clearDigestCache();
+      modelScanGeneration += 1;
+    }
     return scanModelSetup();
   });
 
@@ -663,13 +705,30 @@ function registerIpcHandlers() {
         if (!event.sender.isDestroyed?.()) event.sender.send("modelSetup:installEvent", payload);
       },
     };
-    const install = await assetInstaller.installAssets(settings, installOptions);
+    const install = await assetInstaller.installAssets(settings, {
+      ...installOptions,
+      isBusy: () => engineManager.hasActiveJobs(),
+    });
+    modelScanGeneration += 1;
     const setup = await scanModelSetup(settings);
     return { install, setup, settings: settingsForRenderer(setup?.settings || settings) };
   }
 
   ipcMain.handle("modelSetup:install", async (event, packId = "") => {
     return installModelPack(event, typeof packId === "string" && packId ? { packId } : {});
+  });
+
+  // Removes a part's model and whatever no remaining model needs.
+  ipcMain.handle("modelSetup:remove", async (_event, packId = "") => {
+    const settings = await readRuntimeSettings();
+    const removal = await assetInstaller.removeModelPack(settings, {
+      packId: typeof packId === "string" ? packId : "",
+      isBusy: () => engineManager.hasActiveJobs(),
+    });
+    modelManager.clearDigestCache();
+    modelScanGeneration += 1;
+    const setup = await scanModelSetup(settings);
+    return { removal, setup, settings: settingsForRenderer(setup?.settings || settings) };
   });
 
   // Answers instead of throwing, so the reason (offline, busy) reaches the page.
@@ -688,6 +747,24 @@ function registerIpcHandlers() {
 
   ipcMain.handle("hardware:probe", async () => {
     return hardwareProbe.probeHardware(await readAppSettings());
+  });
+
+  // Renderer counts (edit sessions, timed-lyrics takes): one payload from a
+  // known window, fire and forget; the gate is checked in usageCounts.
+  ipcMain.on("usage:count", (event, payload) => {
+    if (!BrowserWindow.fromWebContents(event.sender)) return;
+    const data = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
+    const { event: name, ...fields } = data;
+    usageCounts?.count(String(name || ""), fields);
+  });
+
+  // In-app feedback: one message from a known window. Unlike the counts it
+  // isn't gated by the usage-counts switch — sending it is the person's own
+  // request. electron/feedback.cjs checks the payload and sends it (a dev
+  // build with no endpoint override only logs it).
+  ipcMain.handle("feedback:send", async (event, payload) => {
+    if (!BrowserWindow.fromWebContents(event.sender)) throw new Error("Unknown sender.");
+    return feedback.send(payload);
   });
 
   ipcMain.handle("library:saveSong", async (event, payload) => {
@@ -790,6 +867,14 @@ function registerIpcHandlers() {
     };
   });
 
+  // An export landed: count it and its takes, from the same record the
+  // export wrote (fire and forget; a failed read counts nothing).
+  function countSongExport(context, songId, format) {
+    libraryStore.getSong(context, songId)
+      .then((record) => usageCounts?.recordExport(record, format))
+      .catch(() => {});
+  }
+
   ipcMain.handle("library:exportSong", async (_event, payload) => {
     const { songId, versionId, albumArt, labels } = normalizeExportPayload(payload);
     if (!songId) throw new Error("No project selected to export.");
@@ -810,7 +895,9 @@ function registerIpcHandlers() {
 
     const selectedRoot = await fs.realpath(path.resolve(result.filePaths[0]));
     const dest = strictChildPath(selectedRoot, defaultName);
-    const out = await libraryStore.exportSongToFolder(context, songId, dest, { versionId, albumArt });
+    const settings = await readAppSettings();
+    const out = await libraryStore.exportSongToFolder(context, songId, dest, { versionId, albumArt, exportStems: settings.exportStems === true });
+    countSongExport(context, songId, "folder");
     return {
       canceled: false,
       path: out.path,
@@ -840,7 +927,9 @@ function registerIpcHandlers() {
     if (!exportGrant || exportGrant.id !== grant || exportGrant.sender !== event.sender) {
       throw new Error("Choose the export folder again.");
     }
-    const out = await libraryStore.exportSongIntoFolder(await libraryContext(), songId, exportGrant.folder, exportGrant.taken, { versionId, albumArt });
+    const settings = await readAppSettings();
+    const out = await libraryStore.exportSongIntoFolder(await libraryContext(), songId, exportGrant.folder, exportGrant.taken, { versionId, albumArt, exportStems: settings.exportStems === true });
+    countSongExport(await libraryContext(), songId, "folder");
     return { path: out.path, format: out.format };
   });
 
@@ -857,8 +946,9 @@ function registerIpcHandlers() {
       await libraryContext(),
       songId,
       settings.cloneHeroLibraryFolder,
-      { versionId, albumArt }
+      { versionId, albumArt, exportStems: settings.exportStems === true }
     );
+    countSongExport(await libraryContext(), songId, "library");
     return {
       path: out.path,
       format: out.format,
@@ -1001,6 +1091,76 @@ function registerIpcHandlers() {
       throw new Error(err.message || "Could not read Demucs stem.");
     }
   });
+
+  // A Range-capable autochart-media://cache/... URL for an engine cache file
+  // (cached padded lead-in audio), validated against the canonical cache
+  // roots like readDemucsStem, so long takes stream instead of crossing IPC
+  // as a raw ArrayBuffer. Also reports the file's size and name.
+  ipcMain.handle("engine:engineCacheUrl", async (_event, payload = {}) => {
+    try {
+      const settings = await readAppSettings();
+      await prepareCacheDirectory(settings);
+      return await engineManager.engineCacheUrl(
+        userDataPath(),
+        payload.path || payload.stemPath,
+        { settings }
+      );
+    } catch (err) {
+      throw new Error(err.message || "Could not stream engine cache audio.");
+    }
+  });
+
+  // Decodes a time window of a project's audio (or an engine-cache audio
+  // file) to stereo float32 at 44,100 Hz with the bundled FFmpeg, for live
+  // stem playback on streaming (long) songs. The source is resolved with the
+  // same boundary rules as the media/cache handlers: a declared project
+  // asset, or a file inside the canonical engine cache roots — never an
+  // arbitrary path from the renderer.
+  async function resolveAudioWindowSource(source = {}) {
+    const kind = String(source.kind || "");
+    if (kind === "project-asset") {
+      const projectId = String(source.projectId || "");
+      const fileName = String(source.fileName || "");
+      if (!projectId || !fileName) throw new Error("A project audio asset is required.");
+      const asset = await libraryStore.getMediaAssetSource(await libraryContext(), projectId, fileName, "audio");
+      return { scope: `project:${asset.path}`, path: asset.path };
+    }
+    if (kind === "engine-cache") {
+      const settings = await readAppSettings();
+      await prepareCacheDirectory(settings);
+      const { canonicalFile } = await engineManager.resolveEngineCacheFile(
+        userDataPath(),
+        String(source.path || ""),
+        { settings },
+        "Engine cache audio"
+      );
+      return { scope: `cache:${canonicalFile}`, path: canonicalFile };
+    }
+    throw new Error("Unknown audio window source.");
+  }
+
+  ipcMain.handle("engine:decodeAudioWindow", async (_event, payload = {}) => {
+    try {
+      const resolved = await resolveAudioWindowSource(payload.source || {});
+      const buf = await windowDecoder.decode(resolved.scope, resolved.path, payload.startSeconds, payload.durationSeconds);
+      return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+    } catch (err) {
+      throw new Error(err.message || "Could not decode the audio window.");
+    }
+  });
+
+  // Kills the queued and running window decodes of one source that fall
+  // outside the keep ranges (seconds), so a seek supersedes stale windows.
+  ipcMain.handle("engine:cancelAudioWindows", async (_event, payload = {}) => {
+    try {
+      const resolved = await resolveAudioWindowSource(payload.source || {});
+      const keep = Array.isArray(payload.keep) ? payload.keep : [];
+      windowDecoder.cancel(resolved.scope, keep);
+      return { ok: true };
+    } catch (err) {
+      throw new Error(err.message || "Could not cancel audio windows.");
+    }
+  });
 }
 
 // How long a closing window waits for its renderer to save pending edits,
@@ -1127,6 +1287,13 @@ function registerMediaProtocol() {
       getPreviewSource: getVideoPreviewSource,
       getSource: async (songId, fileName) =>
         libraryStore.getMediaAssetSource(await libraryContext(), songId, fileName),
+      // Engine cache media (cached padded analysis audio, Demucs stems) gets
+      // the same Range-capable streaming as project assets, resolved against
+      // the canonical engine cache roots with the readDemucsStem boundary.
+      getCacheSource: async (relPath) =>
+        engineManager.engineCacheMediaSource(userDataPath(), relPath, {
+          settings: await readAppSettings(),
+        }),
     })
   );
 }
@@ -1161,10 +1328,22 @@ async function writeReleaseSmokeReadyMarker(win) {
 
 if (hasSingleInstanceLock) {
   app.whenReady().then(() => {
+    modelManager.setDigestCacheFile(path.join(userDataPath(), "model-digest-cache.json"));
     setupApplicationMenu();
     registerIpcHandlers();
     registerUpdateHandlers();
     startAppUpdates();
+    // Usage counts start with the app; their gate reads the settings fresh
+    // each time, so nothing goes out before the notice was answered.
+    usageCounts = usageCountsModule.createUsageCounts({
+      readSettings: readStoredSettings,
+      userDataPath: userDataPath(),
+      releaseSmoke: Boolean(releaseSmokePaths),
+    });
+    usageCountsModule.setActive(usageCounts);
+    usageCounts.start();
+    feedback = feedbackModule.createFeedback();
+    feedbackModule.setActive(feedback);
     registerMediaProtocol();
     createWindow();
     app.on("activate", () => {
@@ -1175,7 +1354,10 @@ if (hasSingleInstanceLock) {
 
   // Quitting closes each window, which holds for its saves (see
   // holdCloseForSaves) and quits again once they land.
-  app.on("before-quit", () => { quitRequested = true; });
+  app.on("before-quit", () => {
+    quitRequested = true;
+    windowDecoder.cancelAll();
+  });
 
   app.on("window-all-closed", () => {
     if (process.platform !== "darwin") app.quit();

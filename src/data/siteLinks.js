@@ -6,5 +6,7 @@ const HUB = (import.meta.env?.VITE_AUTOCHART_HUB_URL || "https://autochart.org")
 export const SITE_LINKS = Object.freeze({
   hub: HUB || "/",
   repo: "https://github.com/dvar0/autochart",
+  issues: "https://github.com/dvar0/autochart/issues",
+  docs: `${HUB}/docs`,
   privacy: `${HUB}/privacy`,
 });

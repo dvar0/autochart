@@ -133,6 +133,7 @@ contextBridge.exposeInMainWorld("autochart", {
     isAvailable: () => true,
     scan: (options) => invoke("modelSetup:scan", { fresh: Boolean(options?.fresh) }),
     install: (packId) => invoke("modelSetup:install", typeof packId === "string" ? packId : ""),
+    remove: (request) => invoke("modelSetup:remove", typeof request === "string" ? request : String(request?.packId || "")),
     onInstallEvent: (callback) => {
       const listener = (_event, payload) => callback(payload);
       ipcRenderer.on("modelSetup:installEvent", listener);
@@ -148,6 +149,23 @@ contextBridge.exposeInMainWorld("autochart", {
     isAvailable: () => true,
     probe: () => invoke("hardware:probe"),
   },
+  // Usage counts from the page: one payload, fire and forget; the main
+  // process checks the gate (electron/usageCounts.cjs).
+  usage: {
+    count: (payload) => {
+      try {
+        ipcRenderer.send("usage:count", payload);
+      } catch {
+        // Counting is best-effort.
+      }
+    },
+  },
+  // In-app feedback: one message at a time; the main process checks the
+  // payload and sends it (electron/feedback.cjs).
+  feedback: {
+    isAvailable: () => true,
+    send: (payload) => invoke("feedback:send", payload),
+  },
   engine: {
     isAvailable: () => true,
     getManifest: () => invoke("engine:getManifest"),
@@ -157,6 +175,9 @@ contextBridge.exposeInMainWorld("autochart", {
     keepAwake: (on) => invoke("engine:keepAwake", Boolean(on)),
     prepareDemucs: (payload) => invoke("engine:prepareDemucs", payload),
     readDemucsStem: (payload) => invoke("engine:readDemucsStem", payload),
+    readEngineCacheUrl: (payload) => invoke("engine:engineCacheUrl", payload),
+    decodeAudioWindow: (payload) => invoke("engine:decodeAudioWindow", payload),
+    cancelAudioWindows: (payload) => invoke("engine:cancelAudioWindows", payload),
     seedSeparation: (payload) => invoke("engine:seedSeparation", payload),
     onJobEvent: (callback) => {
       const listener = (_event, payload) => callback(payload);

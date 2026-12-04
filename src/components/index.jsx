@@ -3,6 +3,7 @@ import { isWebApp } from "../services/runtimeBridge.js";
 import { SITE_LINKS } from "../data/siteLinks.js";
 import { useState, useSyncExternalStore } from "react";
 import ProgressRing from "./ProgressRing.jsx";
+import HelpMenu from "./HelpMenu.jsx";
 import { getQueue, queueSummary, subscribeQueue } from "../services/generationQueue.js";
 import useCoverArt from "../hooks/useCoverArt.js";
 import { peekCoverArt } from "../lib/coverArt/index.js";
@@ -64,6 +65,7 @@ export function Rail({
   update = null,
   onUpdates,
   songTitle = "",
+  onFeedback,
 }) {
   // The browser version has no library and works on one song at a time:
   // Start takes the library's place, and the open song gets its own slot.
@@ -171,6 +173,7 @@ export function Rail({
       )}
 
       <div className="rail-spacer" />
+      <HelpMenu onFeedback={onFeedback} />
       <label className="rail-item quiet rail-theme" title={t("Color theme: {theme}", { theme: themeLabel })}>
         {theme === "system" ? <I.sunMoon aria-hidden="true" /> : theme === "light" ? <I.sun aria-hidden="true" /> : <I.moon aria-hidden="true" />}
         <span className="rail-item-label" aria-hidden="true">{themeLabel}</span>

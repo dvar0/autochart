@@ -1,7 +1,8 @@
 import { GAME_LIBRARY_NAME } from "../data/gameLibrary.js";
 import { t } from "../i18n/index.js";
 import { exportCover } from "../lib/coverArt/exportCover.js";
-import { getSongRecord, loadCoverBlob } from "./songLibrary.js";
+import { getSongRecord, loadCoverBlob, updateSongRecord } from "./songLibrary.js";
+import { partTakeUpdate, wantsSongSections } from "../../shared/partTake.js";
 import { noteInstalledGenerators } from "../data/generationSettings.js";
 import {
   electronEngine,
@@ -11,6 +12,13 @@ import {
   hasElectronEngine,
   hasElectronLibrary,
 } from "./runtimeBridge.js";
+import { noteExportForFeedback } from "./feedbackAsk.js";
+
+// A finished export counts toward the feedback ask; a canceled one doesn't.
+function countExport(result) {
+  if (!result?.canceled) noteExportForFeedback().catch(() => {});
+  return result;
+}
 
 // The browser version's engine takes the audio file itself; the desktop
 // engine reads files from disk, so it needs the audio saved or picked.
@@ -175,9 +183,16 @@ export function generateQueueChart(input) {
   return run;
 }
 
+const PART_RUNS = ["drums", "bass", "vocals"];
+
 async function startChart(input) {
   const audio = await audioPayloadFromInput(input);
-  return electronEngine().generateChart({
+  // The browser version keeps its songs here: a drums, bass or vocals take
+  // (input.part, of song input.songId) is saved in its song once the run ends,
+  // as the desktop app's main process does (shared/partTake.js).
+  const savesHere = engineAcceptsAudioBlobs() && PART_RUNS.includes(input.part) && input.songId;
+  const record = savesHere ? await getSongRecord(input.songId) : null;
+  const result = await electronEngine().generateChart({
     jobId: input.jobId,
     hardwareMode: input.hardwareMode === "cpu" ? "cpu" : undefined,
     generatorId: input.generatorId,
@@ -189,13 +204,25 @@ async function startChart(input) {
     parentVersionId: input.parentVersionId,
     replaceFinal: Boolean(input.replaceFinal),
     // "drums", "bass" or "vocals": the take is saved in that part of the song
-    ...(["drums", "bass", "vocals"].includes(input.part) ? { part: input.part } : {}),
+    ...(PART_RUNS.includes(input.part) ? { part: input.part } : {}),
+    // A song with no sections gets them from the run (the main process asks
+    // for itself).
+    ...(record && wantsSongSections(record, input.part) ? { songSections: true } : {}),
+    // Where the vocals run's lyrics came from: a count field only.
+    ...(input.lyricsOrigin ? { lyricsOrigin: input.lyricsOrigin } : {}),
     demucsSeparation: input.demucsSeparation,
     sourceTransform: input.sourceTransform,
     sourceChart: input.sourceChart,
     title: input.metadata?.title,
   });
+  if (!savesHere || result?.status !== "completed" || !result.chartText) return result;
+  const latest = await getSongRecord(input.songId);
+  if (!latest) return result;
+  const { savedVersion, patch } = partTakeUpdate(latest, result, input);
+  if (patch) await updateSongRecord(input.songId, patch);
+  return { ...result, savedVersion, savedProjectId: input.songId };
 }
+
 
 export function canInpaint() {
   return Boolean(hasElectronEngine() && electronEngine()?.inpaintChart);
@@ -216,6 +243,8 @@ export async function inpaintChart(input) {
       generatorId: input.generatorId,
       audio,
       difficulty: input.inpaint.difficulty,
+      // Which part's take is being rewritten (a count field; guitar sends none).
+      ...(input.part ? { part: input.part } : {}),
       generation: input.generation,
       demucsSeparation: input.demucsSeparation,
       sourceTransform: input.sourceTransform,
@@ -271,6 +300,15 @@ export async function readEngineCacheFile(path) {
   return toArrayBuffer(data);
 }
 
+// A Range-capable autochart-media://cache/... streaming URL for an engine
+// cache file (cached padded lead-in analysis audio), plus its encoded size —
+// so a long take can play through a streaming <audio> element instead of
+// crossing IPC as a raw ArrayBuffer. Null outside the Electron app.
+export async function readEngineCacheUrl(path) {
+  if (!hasElectronEngine() || !electronEngine()?.readEngineCacheUrl) return null;
+  return electronEngine().readEngineCacheUrl({ path });
+}
+
 
 // The square album art for the song folder, when the saved cover isn't one
 // already. A cover that can't be prepared leaves the export as it was.
@@ -301,7 +339,9 @@ async function invokeLibraryExport(action, payload) {
  */
 export async function exportChart(songId, versionId = null) {
   if (!songId) throw new Error("No project selected to export.");
-  if (webExport()) return webExport().download(songId, versionId);
+  if (webExport()) {
+    return countExport(await webExport().download(songId, versionId));
+  }
 
   if (hasElectronLibrary()) {
     const rec = await getSongRecord(songId);
@@ -310,6 +350,7 @@ export async function exportChart(songId, versionId = null) {
     if (result.canceled) {
       return { canceled: true, message: t("Export canceled.") };
     }
+    countExport(result);
     return result.path ? { ...result, message: t("Exported to {path}", { path: result.path }) } : result;
   }
 
@@ -327,6 +368,7 @@ export async function exportChart(songId, versionId = null) {
   a.download = "notes.chart";
   a.click();
   URL.revokeObjectURL(url);
+  countExport({});
 
   return {
     format: "clone-hero",
@@ -336,11 +378,13 @@ export async function exportChart(songId, versionId = null) {
 
 export async function saveChartToCloneHeroLibrary(songId, versionId = null) {
   if (!songId) throw new Error("No project selected to save.");
-  if (webExport()) return webExport().saveToFolder(songId, versionId);
+  if (webExport()) {
+    return countExport(await webExport().saveToFolder(songId, versionId));
+  }
   if (!hasElectronLibrary() || !electronLibrary()?.saveSongToCloneHeroLibrary) {
     throw new Error(`Saving to a ${GAME_LIBRARY_NAME} library folder requires the Electron app.`);
   }
-  return invokeLibraryExport("saveSongToCloneHeroLibrary", { songId, versionId });
+  return countExport(await invokeLibraryExport("saveSongToCloneHeroLibrary", { songId, versionId }));
 }
 
 // Export all: one folder picked once, then each song into it.
@@ -353,8 +397,8 @@ export function chooseExportFolder() {
   return electronLibrary().chooseExportFolder(exportFolderLabels());
 }
 
-export function exportChartToChosenFolder(songId, versionId, grant) {
-  return invokeLibraryExport("exportSongToChosenFolder", { songId, versionId, grant });
+export async function exportChartToChosenFolder(songId, versionId, grant) {
+  return countExport(await invokeLibraryExport("exportSongToChosenFolder", { songId, versionId, grant }));
 }
 
 // Holds off system sleep while the queue runs.

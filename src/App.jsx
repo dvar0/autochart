@@ -19,10 +19,14 @@ import { flushPendingSaves } from "./services/pendingSaves.js";
 import { ConfirmHost, askConfirm } from "./components/ConfirmDialog.jsx";
 import UpdateSheet from "./components/UpdateSheet.jsx";
 import WhatsNewSheet from "./components/WhatsNewSheet.jsx";
+import UsageNoticeSheet from "./components/UsageNoticeSheet.jsx";
+import FeedbackSheet from "./components/FeedbackSheet.jsx";
+import FeedbackNudge from "./components/FeedbackNudge.jsx";
 import {
   dismissUpdate, getUpdateState, markUpdateAnnounced, markWhatsNewSeen, onUpdateState, updatesAvailable,
 } from "./services/appUpdates.js";
-import { whatsNewBetween } from "./data/whatsNew.js";
+import { whatsNewBetween, WHATS_NEW } from "./data/whatsNew.js";
+import { subscribeFeedbackAsk, maybeShowAsk, markFeedbackSent, markNeverAskAgain } from "./services/feedbackAsk.js";
 import { setLanguagePreference, t, useLanguage } from "./i18n/index.js";
 
 export default function App() {
@@ -90,6 +94,92 @@ export default function App() {
     if (sheet?.kind === "whatsNew" && updateState?.whatsNewSince) markWhatsNewSeen().catch(() => {});
     if (sheet?.kind === "update" && updateState?.update && !updateState.dismissed) dismissUpdate().catch(() => {});
     setSheet(null);
+  };
+
+  // Desktop: the one-time usage counts notice, after setup is done and never
+  // on top of another sheet. It waits until the launch's update sheets are
+  // decided, and the render only shows it while no other sheet is open.
+  // Answered (or closed), it sets usageNoticeSeen and never opens again; the
+  // choice itself is never counted.
+  const [usageNoticeOpen, setUsageNoticeOpen] = useState(false);
+  // The feedback ask in the corner: shown at most twice in total, only after a
+  // good number of exports, and never while something else needs attention.
+  // The rules are pure and live in shared/feedbackAsk.js; the state is kept in
+  // settings (desktop) or localStorage (web) through services/feedbackAsk.js.
+  // In dev builds the card can also be opened by hand.
+  const [nudge, setNudge] = useState(null);
+  const nudgeShownSessionRef = useRef(false);
+  // What's new, the update sheet or the usage notice was shown this session:
+  // the ask waits for the next one.
+  const sessionNoticeRef = useRef(false);
+  useEffect(() => {
+    if (sheet?.kind === "whatsNew" || sheet?.kind === "update") sessionNoticeRef.current = true;
+  }, [sheet]);
+  useEffect(() => {
+    if (usageNoticeOpen) sessionNoticeRef.current = true;
+  }, [usageNoticeOpen]);
+  const runningVersion = updateState?.currentVersion
+    || (typeof __AUTOCHART_VERSION__ === "string" ? __AUTOCHART_VERSION__ : "");
+  // The context the ask rules need, read fresh each time they run.
+  const askContextRef = useRef({});
+  askContextRef.current = {
+    busy: queueRunning || projects.some((project) => project.busy),
+    sheetOpen: Boolean(sheet) || usageNoticeOpen,
+    setup: page === "setup",
+    sessionBlocked: sessionNoticeRef.current,
+    shownThisSession: nudgeShownSessionRef.current,
+    release: (() => {
+      const entry = WHATS_NEW.find((item) => item.version === runningVersion);
+      return entry ? { version: entry.version, asksFeedback: entry.asksFeedback === true } : null;
+    })(),
+  };
+  // It's only asked right after an export, so never at launch, before
+  // What's new, the update sheet or the usage notice had their turn.
+  useEffect(() => subscribeFeedbackAsk(async () => {
+    const show = await maybeShowAsk(() => askContextRef.current).catch(() => false);
+    if (show) {
+      nudgeShownSessionRef.current = true;
+      setNudge({});
+    }
+  }), []);
+  // A sheet or the usage notice opening closes it, as "not now".
+  useEffect(() => {
+    if (sheet || usageNoticeOpen) setNudge(null);
+  }, [sheet, usageNoticeOpen]);
+  // Ignored: the card is open and the person changes page or opens a song
+  // without touching it — it closes and counts as "not now".
+  const lastNavRef = useRef({ page, activeProject });
+  useEffect(() => {
+    const last = lastNavRef.current;
+    lastNavRef.current = { page, activeProject };
+    if (nudge && (last.page !== page || last.activeProject !== activeProject)) setNudge(null);
+  }, [page, activeProject, nudge]);
+  useEffect(() => {
+    if (!import.meta.env.DEV) return undefined;
+    window.__feedbackNudge = () => setNudge({});
+    return () => { delete window.__feedbackNudge; };
+  }, []);
+  const usageNoticeAnsweredRef = useRef(false);
+  useEffect(() => {
+    if (isWebApp() || sheet || page === "setup") return undefined;
+    if (usageNoticeAnsweredRef.current) return undefined;
+    // An update is on its way (What's new / update sheet may still open).
+    if (updatesAvailable() && !updateState) return undefined;
+    let active = true;
+    getAppSettings().then((settings) => {
+      if (active && settings?.setupComplete && settings.usageNoticeSeen !== true) setUsageNoticeOpen(true);
+    }).catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [sheet, page, updateState]);
+
+  const answerUsageNotice = (share) => {
+    usageNoticeAnsweredRef.current = true;
+    setUsageNoticeOpen(false);
+    updateAppSettings(share === null
+      ? { usageNoticeSeen: true }
+      : { usageNoticeSeen: true, shareUsageCounts: share === true }).catch(() => {});
   };
 
 
@@ -319,6 +409,7 @@ export default function App() {
           onToggleCollapse={handleToggleRail}
           update={updateState}
           onUpdates={() => setSheet({ kind: "update" })}
+          onFeedback={() => setSheet({ kind: "feedback" })}
           songTitle={projects.find((project) => project.key === activeProject)?.title || ""}
         />}
         <div className="ac-main" ref={mainRef} tabIndex="-1" aria-label={`${page} page`}>
@@ -375,6 +466,31 @@ export default function App() {
               : whatsNewBetween("0.0.0", updateState?.currentVersion).slice(0, 1)}
             onClose={closeSheet}
           />
+        )}
+        {sheet?.kind === "feedback" && (
+          <FeedbackSheet
+            version={updateState?.currentVersion}
+            initialText={sheet.text || ""}
+            onClose={closeSheet}
+            onSent={() => { markFeedbackSent().catch(() => {}); }}
+          />
+        )}
+        {nudge && !sheet && !usageNoticeOpen && (
+          <FeedbackNudge
+            onMore={(text) => {
+              setNudge(null);
+              setSheet({ kind: "feedback", text });
+            }}
+            onLater={() => setNudge(null)}
+            onNever={() => {
+              setNudge(null);
+              markNeverAskAgain().catch(() => {});
+            }}
+            onSent={() => { markFeedbackSent().catch(() => {}); }}
+          />
+        )}
+        {usageNoticeOpen && !sheet && page !== "setup" && (
+          <UsageNoticeSheet onAnswer={answerUsageNotice} />
         )}
       </div>
     </div>

@@ -16,3 +16,8 @@ enabled = false
 binding = "DB"
 database_name = "autochart-usage"
 database_id = "1af447c4-62cf-4dd2-a15a-12f88e71a632"
+
+# Daily cron: the Worker deletes feedback older than a year (worker.js
+# scheduled handler). Registered by the deploy; see Triggers in the dashboard.
+[triggers]
+crons = ["0 4 * * *"]

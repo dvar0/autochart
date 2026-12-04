@@ -1,5 +1,6 @@
 const fs = require("fs/promises");
 const path = require("path");
+const { normalizeFeedbackAsk } = require("../shared/feedbackAsk.js");
 
 const SETTINGS_NAME = "settings.json";
 const SETTINGS_RECOVERY_NAME = "settings-recovery.json";
@@ -45,8 +46,19 @@ const DEFAULT_SETTINGS = {
   liteOfferDeclined: false,
   // Keep the separated stems after their mel tables are stored (see engine/lib/onnx/melTables.mjs).
   keepStems: false,
+  // Exports write each charted part's sound as its own stem file, and song.ogg
+  // as the song minus them, so the games can mute a part on a miss (stemExport.cjs).
+  exportStems: false,
   // Once a day, look for a newer release (electron/appUpdates.cjs).
   checkForUpdates: true,
+  // The one-time usage counts notice was answered (components/UsageNoticeSheet.jsx).
+  usageNoticeSeen: false,
+  // Send anonymous usage counts (electron/usageCounts.cjs); on once the
+  // notice has been shown.
+  shareUsageCounts: true,
+  // The feedback ask's state (shared/feedbackAsk.js; the renderer reads and
+  // writes it through the settings bridge).
+  feedbackAsk: null,
 };
 
 function settingsPath(userDataPath) {
@@ -106,7 +118,11 @@ function normalizeSettings(settings = {}, defaults = {}) {
   next.fillInDrafts = next.fillInDrafts === true;
   next.liteOfferDeclined = next.liteOfferDeclined === true;
   next.keepStems = next.keepStems === true;
+  next.exportStems = next.exportStems === true;
   next.checkForUpdates = next.checkForUpdates !== false;
+  next.usageNoticeSeen = next.usageNoticeSeen === true;
+  next.shareUsageCounts = next.shareUsageCounts !== false;
+  next.feedbackAsk = normalizeFeedbackAsk(next.feedbackAsk);
 
   const storedVersion = Number(settings.cachePathVersion) || 0;
   const legacyCacheFolder = normalizePathSetting(settings.cacheFolder, "cacheFolder");

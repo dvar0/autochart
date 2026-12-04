@@ -1,6 +1,6 @@
 # Privacy
 
-Autochart is local-first. Your songs, charts and projects never leave your device, in the desktop app or in the browser version. The desktop app has no telemetry, analytics or crash reporting. The browser version counts a few things, such as how many charts are made and what failed, without anything about you or your songs; see [Browser version](#browser-version). Neither has advertising or a cloud generation service.
+Autochart is local-first. Your songs, charts and projects never leave your device, in the desktop app or in the browser version. Both apps send a few anonymous usage counts, on by default, so we can see what works and what to fix: the desktop app asks once before the first one and has a switch in Settings (**Help improve Autochart**), the browser version has the same switch in Settings and also turns off when your browser sends Do Not Track or Global Privacy Control; see [Usage counts](#usage-counts). Neither has advertising or a cloud generation service.
 
 ## What stays on this computer
 
@@ -10,7 +10,7 @@ Autochart is local-first. Your songs, charts and projects never leave your devic
 
 ## Network access
 
-Network access is limited to downloading the chart generation package files named by Autochart's shipped, pinned catalog from the package source configured by the user or release configuration, to checking for app updates, and to looking up lyrics when you ask for them. The catalog itself ships with Autochart; setup does not fetch or trust a remote catalog. Autochart does not upload songs, project files, charts, media, diagnostics, or identifiers. After the package is installed, generation runs against local model/runtime files.
+Network access is limited to downloading the chart generation package files named by Autochart's shipped, pinned catalog from the package source configured by the user or release configuration, to checking for app updates, to looking up lyrics when you ask for them, to sending usage counts (see [Usage counts](#usage-counts)), and to sending a feedback message when you write one (see [Feedback](#feedback)). The catalog itself ships with Autochart; setup does not fetch or trust a remote catalog. Autochart does not upload songs, project files, charts, media, diagnostics, or identifiers. The one thing it can send that you wrote yourself is a feedback message (see [Feedback](#feedback)). After the package is installed, generation runs against local model/runtime files.
 
 The default package source is the public Autochart model repository on Hugging
 Face, pinned to a fixed commit. Downloads do not require a Hugging Face account
@@ -58,42 +58,59 @@ and the open song lives in the tab's memory until you export it. Like any
 website, the host serving the page (Cloudflare) receives the connection's IP
 address and the requested URLs.
 
-### Usage counts
+## Usage counts
 
-The browser version sends a few counts so we can see what works and what
-breaks. Each one is an event and a handful of coarse fields. The server adds
-it to a total for that day and keeps nothing else: no single events, no times
-of day, no IP addresses, no IDs or cookies, nothing about the song, its file
-or its chart.
+Both apps send a few counts so we can see what works and what breaks, and
+which models to train next. Each one is an event and a handful of coarse
+fields. The server adds it to a total for that day and keeps nothing else: no
+single events, no times of day, no IP addresses, no IDs or cookies, nothing
+about the song, its file or its chart. Error messages are never sent: they
+can name your file.
 
 Every count carries:
 
-- **browser**: chrome, edge, firefox, safari or other (no version)
-- **device**: desktop or mobile
-- **version**: the Autochart version, such as 0.2.0
+- **app**: web or desktop
+- **version**: the Autochart version, such as 0.3.0
+- **os**: windows, mac, linux, chromeos, android, ios or other (no version)
+- in the browser: **browser** (chrome, edge, firefox, safari or other, no version) and **device** (desktop or mobile)
+- in the desktop app: **arch** (x64 or arm64)
 
 The events, and what each one adds:
 
 | Event | Also sends |
 | --- | --- |
-| The browser version was open that day (once per browser per day) | nothing else |
-| A chart started, finished or failed | the model, the difficulty; once it runs, WebGPU or CPU. Finished and failed runs add the operating system family (windows, mac, linux, chromeos, android, ios or other; no version), since whether WebGPU is on depends on it. Finished runs add the time taken (not counting waiting for another run or downloading the model) and the song's length as ranges (such as 2–5 minutes). Failed runs add the step it failed at and a fixed reason (out of memory, GPU lost, no WebGPU, download failed, file couldn't be decoded, engine crashed, storage full, other); when the file couldn't be decoded, the kind of file read from its header (such as mp3, mp4, wav, flac or alac), never its name |
-| An Inpaint finished or failed | the model, WebGPU or CPU; the time as a range, or the step and reason |
-| A run was cut short | generate or Inpaint, the model, the step, and whether it was stopped, the tab was closed or it crashed; once known, WebGPU or CPU and the song's length as a range |
-| A song was exported | .sng, .zip or a songs folder |
+| A day with the app open (once per browser, or per install, per day) | nothing else |
+| A chart started, finished or failed | the part (guitar, bass, drums or vocals), the model, and the difficulty; once it runs, WebGPU or CPU. Finished runs add the time taken (not counting waiting for another run or downloading a model) and the song's length as ranges (such as 2–5 minutes). Failed runs add the step it failed at and a fixed reason (out of memory, GPU lost, no WebGPU, download failed, file couldn't be decoded, engine crashed, storage full, other); when the file couldn't be decoded, the kind of file read from its header (such as mp3, mp4, wav), never its name |
+| An Inpaint finished or failed | the part, the model, the difficulty, and WebGPU or CPU; the time as a range, or the step it failed at and a fixed reason |
+| A run was cut short | generate or Inpaint, the part, the model, the step, and whether it was stopped, the tab or app was closed, or it crashed; once known, WebGPU or CPU and the song's length as a range |
+| A song was exported | .sng, .zip, a songs folder or the games' library folder, and which parts went out (guitar, bass, drums, vocals) |
+| A take went out in an export | the part and the difficulty it fills, and where it came from: as the model made it, hand-edited, with Inpaint areas kept, from an imported chart, or made from timed lyrics; and which model made it (none for imported and lyrics takes) |
+| An edit session that changed a take | the part and difficulty, how many edits (as a range), and the take's source and model |
+| A vocals run with lyrics, or a take made from lyrics with times | the language (English, Spanish, Portuguese, Japanese) and where the words came from (pasted, found on LRCLIB, an .lrc file, or none). The words themselves never leave the device |
 | A model was downloaded | which model |
 | Fretformer 2 Lite was offered, taken or declined | nothing else |
 
-Error messages are never sent: they can name your file. To count runs a
-crashed or closed tab cut short, each run keeps a small note in this
-browser's local storage (what the count would send) and deletes it when it
-ends. A note left behind is counted once and deleted, the next time the
-browser version is open. To count each day once, the browser also keeps the
-date it last counted.
-
-The number of charts made in the browser may be shown on autochart.org.
-
-Turn the counts off with **Share usage counts** in Settings. They're also off
-when your browser sends Do Not Track or Global Privacy Control. The page
-code is `src/web/usageCounts.js`, the list of events and fields is
+Turn the counts off with **Help improve Autochart** in Settings. The desktop
+app asks once, before ever sending one, and unpackaged development builds
+send nothing at all. No count is ever sent about the answer to that ask. To
+count runs a quit, crash or closed tab cut short, each run keeps a small note
+on this computer (the browser's local storage, or the desktop app's settings
+folder) holding only what the count would send, and deletes it when the run
+ends; a note left behind is counted once and deleted at the next start. To
+count each day once, the app keeps the date it last counted. The browser's
+code is `src/web/usageCounts.js`, the desktop app's is
+`electron/usageCounts.cjs`, the list of events and fields is
 `shared/usageEvents.js`, and the server is `cloudflare/usage-counts/`.
+
+The number of charts made may be shown on autochart.org.
+
+## Feedback
+
+**Send feedback** in the app's Help and feedback menu (or the corner ask that appears once in a while after a number of exports) sends one message to the developer, when you choose to send it. What goes out:
+
+- the message itself, and whether it is an idea, a problem or something else
+- where to reply, only if you typed one (an email or a Discord name)
+- the app's language, so a reply can match it
+- the Autochart version and the operating system (Linux, Windows, macOS or Browser), only while **Include version and system** is on — turn it off and they are left out
+
+Never sent: songs, charts, project files, file names, error messages (they can name your file), IP addresses (the server does not record them) or anything else about your computer or the song. Messages are read only by the developer, to fix and improve Autochart, and are deleted after a year. The code is public: `src/services/feedback.js` (what the app sends), `electron/feedback.cjs` (the desktop app's sender), and `cloudflare/usage-counts/worker.js` (what the server keeps).
