@@ -4,6 +4,21 @@ Checks for changes made since the last public release. Clear every item before
 publishing, then delete the section once the update ships. The general release
 gates are in [release-checklist.md](release-checklist.md).
 
+## Usage counts
+
+Both apps now send anonymous usage counts, on by default (the desktop app
+asks once before the first one; `shared/usageEvents.js`,
+`cloudflare/usage-counts/`).
+
+- [ ] Redeploy the counts Worker **before** the release ships
+  (`npx wrangler deploy --config cloudflare/usage-counts/wrangler.toml`):
+  an old Worker drops the new events and fields.
+- [ ] Leave the stats out of the in-app What's new: people updating see the
+  notice right after it, and it would say the same thing twice.
+- [ ] The desktop app shows the notice once after setup (and once, on the
+  next launch, for people updating), and **Help improve Autochart** works in
+  Settings, next to Check for updates.
+
 ## Library queue
 
 - [ ] Queue ten songs of mixed length, some already separated, with two
@@ -116,8 +131,6 @@ Check before publishing:
 - [ ] Projects using imported chart sync are unaffected (no smoother runs).
 - [ ] Release notes say timing is tighter and that regenerating a take gets the
   new beat map. Don't call it a "new smoother".
-- [ ] Spot-check a few songs in Beat Lab (`scripts/dev/beat-lab.html`, open
-  through a local web server): tap along and compare with the generated chart.
 
 Known leftovers, decide before or after this update:
 

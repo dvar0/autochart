@@ -1,7 +1,28 @@
 # Beta testing status
 
-Updated 2026-09-26. This summarizes automated release verification and maintainer
+Updated 2026-11-30. This summarizes automated release verification and maintainer
 playtesting. Automated results and hands-on checks are recorded separately below.
+
+## v0.3.0 preparation status
+
+While `0.3.0` is being prepared on this branch, automated contract, catalog,
+packaging, editor, web-store, MIDI, and compatibility harnesses pass locally
+(`test:i18n`, `test:package-allowlist`, `test:release-docs`, `test:notice-paths`,
+`test:usage-counts`, `test:web-model-store`, `test:v010:frontend`,
+`test:v010:backend`, `test:installer`, `test:drum-edit`, `test:vocal-lyrics`,
+`test:chart-interoperability`, plus Vite desktop & web builds and Hugging Face
+catalog/privacy checks).
+
+Pending before shipping `0.3.0`:
+- Redeploying `cloudflare/usage-counts` and uploading/pinning the Hugging Face
+  model repositories (`autochart-audio`, `fretformer-3`, `autochart-vocals`).
+- Final native packaged builds (`dist:linux`, `dist:win`, `dist:mac`), Electron
+  GUI suites (`test:generation-queue`, `test:generation-navigation`,
+  `test:library-folder-prompt`), full `npm run release:verify` /
+  `npm run smoke:generate` on tagged artifacts, and `.NET 10` / `YARG.Core`
+  `test:yarg-export`, `test:midi-export`, and `test:midi-import` runs.
+- Hands-on desktop, web, Clone Hero, and YARG verification on the final `0.3.0`
+  packages.
 
 ## Game compatibility
 
