@@ -90,7 +90,8 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
   // How far down the pitches the view is scrolled, in pixels.
   const [pitchTop, setPitchTop] = useState(0);
   const clampTop = (top) => Math.max(0, Math.min(pitchH - viewH, top));
-  const scrollPitch = (dy) => setPitchTop((top) => clampTop(top + dy));
+  // The wheel moves the pitches a few rows a notch, not a whole view.
+  const scrollPitch = (dy) => setPitchTop((top) => clampTop(top + dy * 0.4));
   // A take opens on where most of its notes are, so one stray note far off
   // doesn't pull the view away.
   useLayoutEffect(() => {
@@ -308,6 +309,47 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
   };
   const onKeysUp = () => {
     keysDrag.current = null;
+  };
+
+  // The pitch scrollbar, left of the note names it scrolls. The thumb follows
+  // pitchTop; a drag maps pointer movement to it, a click on the track jumps
+  // one view.
+  const vbarRef = useRef(null);
+  useEffect(() => {
+    const node = vbarRef.current;
+    if (!node) return undefined;
+    const onWheel = (e) => {
+      e.preventDefault();
+      scrollPitch(e.deltaY || e.deltaX);
+    };
+    node.addEventListener("wheel", onWheel, { passive: false });
+    return () => node.removeEventListener("wheel", onWheel);
+  });
+  const vbarDrag = useRef(null);
+  const [vbarGrab, setVbarGrab] = useState(false);
+  const scrollable = pitchH > viewH;
+  const maxTop = pitchH - viewH;
+  const thumbH = scrollable ? Math.max(24, (viewH / pitchH) * viewH) : 0;
+  const thumbTop = scrollable ? (pitchTop / maxTop) * (viewH - thumbH) : 0;
+  const onVbarDown = (e) => {
+    if (e.button !== 0 || !scrollable) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    const at = e.clientY - e.currentTarget.getBoundingClientRect().top;
+    if (at >= thumbTop - 4 && at <= thumbTop + thumbH + 4) {
+      vbarDrag.current = { y: e.clientY, top: pitchTop };
+      setVbarGrab(true);
+      return;
+    }
+    setPitchTop(clampTop(pitchTop + (at < thumbTop ? -viewH : viewH)));
+  };
+  const onVbarMove = (e) => {
+    if (!vbarDrag.current) return;
+    const by = (e.clientY - vbarDrag.current.y) * (maxTop / (viewH - thumbH));
+    setPitchTop(clampTop(vbarDrag.current.top + by));
+  };
+  const onVbarUp = () => {
+    vbarDrag.current = null;
+    setVbarGrab(false);
   };
 
   const timeAt = (clientX) => {
@@ -750,6 +792,24 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
         <div className="vroll-side-head" style={{ height: LINES_H + RULER_H }}>
           <span>{t("Lines")}</span>
         </div>
+        <div className="vroll-side-body">
+        <div
+          className="vroll-vbar"
+          ref={vbarRef}
+          style={{ height: viewH }}
+          onPointerDown={onVbarDown}
+          onPointerMove={onVbarMove}
+          onPointerUp={onVbarUp}
+          onPointerCancel={onVbarUp}
+          role="scrollbar"
+          aria-orientation="vertical"
+          aria-valuemin={0}
+          aria-valuemax={Math.round(maxTop)}
+          aria-valuenow={Math.round(pitchTop)}
+          aria-label={t("Pitch")}
+        >
+          {scrollable && <div className={"vroll-vbar-thumb" + (vbarGrab ? " is-drag" : "")} style={{ height: thumbH, transform: `translateY(${thumbTop}px)` }} />}
+        </div>
         <div
           className="vroll-keys"
           ref={keysRef}
@@ -770,6 +830,7 @@ export default function VocalRoll({ ed, highwayRef, active, stem = null }) {
             );
           })}
           </div>
+        </div>
         </div>
       </div>
       <div className="vroll-scroll" ref={scrollRef}>

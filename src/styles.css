@@ -8660,7 +8660,7 @@ html.is-dragging-take * { cursor: grabbing !important; }
 }
 .vroll-side {
   flex: none;
-  width: 44px;
+  width: 56px;
   display: flex;
   flex-direction: column;
   background: var(--surface);
@@ -8688,6 +8688,24 @@ html.is-dragging-take * { cursor: grabbing !important; }
   color: var(--text-dim);
 }
 .vroll-keys span.is-black { background: color-mix(in srgb, var(--text) 5%, transparent); }
+/* The pitch scrollbar, left of the note names it scrolls, with the native
+   scrollbar's look (an 8px pill on a transparent track). */
+.vroll-side-body { display: flex; }
+.vroll-side-body .vroll-keys { flex: 1; min-width: 0; }
+.vroll-vbar { flex: none; width: 12px; position: relative; touch-action: none; }
+.vroll-vbar-thumb {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  border-radius: var(--r-pill);
+  background-color: color-mix(in srgb, var(--text-faint) 55%, transparent);
+  background-clip: padding-box;
+  border: 2px solid transparent;
+  pointer-events: none;
+}
+.vroll-vbar:hover .vroll-vbar-thumb,
+.vroll-vbar-thumb.is-drag { background-color: var(--purple-bri); }
 .vroll-scroll {
   flex: 1;
   min-width: 0;

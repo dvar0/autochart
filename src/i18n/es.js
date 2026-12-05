@@ -1376,6 +1376,7 @@ export default {
   "Some notes have no word": "Algunas notas no tienen palabra",
   "Words were guessed here": "Aquí se adivinaron palabras",
   "Syllable": "Sílaba",
+  "Pitch": "Tono",
 
   // Vocals in compare
   "Vocals · {take}": "Voz · {take}",
