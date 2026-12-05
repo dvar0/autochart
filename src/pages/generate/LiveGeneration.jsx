@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import HighwayPreview from "../../highway/HighwayPreview.jsx";
 import useSpaceToPlay from "../../hooks/useSpaceToPlay.js";
 import LiveNoteStrip from "./LiveNoteStrip.jsx";
-import LiveScore from "./LiveScore.jsx";
+import LiveScore, { LyricsMatchLayer } from "./LiveScore.jsx";
 import { StageSignal } from "./StageAnimations.jsx";
 import { scoreStatus } from "./liveDiffusion.js";
 import { describeRunStage, runDownload, runHeadline, runProgressPercent, runIsStreaming, runIsSeparating } from "./GenerationProgress.jsx";
@@ -410,6 +410,33 @@ export function LiveGenerationTakeCard({ project, selected = false, onClick }) {
           <span className="take-tag mod">{statusLabel(project)}</span>
         </div>
       )}
+    </div>
+  );
+}
+
+// Timing the words of a lyrics take (useGenerateProject startLyricsAlign): the
+// same board as a run, the song's stems while the voice is found, then the
+// voice and its words (LiveScore.jsx LyricsMatchLayer).
+export function LyricsMatchStage({ run }) {
+  const total = run?.total || 0;
+  const done = run?.done || 0;
+  const step = total && done >= total
+    ? t("Words timed")
+    : total
+    ? t("Timing words {done}/{total}", { done: Math.min(done + 1, total), total })
+    : run?.separating
+      ? t("Finding the voice…")
+      : t("Starting engine…");
+  return (
+    <div className="live-gen-stage">
+      <div className="live-stage-board">
+        <LiveScore map={run?.map || null} part="vocals" />
+        <LyricsMatchLayer map={run?.map || null} lines={run?.lines || []} found={run?.found || []} clips={run?.clips || []} />
+        <div className="live-stage-head">
+          <span className="live-stage-step" aria-hidden="true">{step}</span>
+          <span className="live-stage-pct" aria-hidden="true">{total ? Math.round((done / total) * 100) : 0}%</span>
+        </div>
+      </div>
     </div>
   );
 }

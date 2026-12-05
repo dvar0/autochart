@@ -39,7 +39,7 @@ export function DrumEditTimeline({ project, ed, highwayRef, active, phrasesFrom 
   const mapColors = useMemo(() => [...DRUM_COLORS, KICK_COLOR], []);
 
   return (
-    <section className="edit-timeline drum-edit-timeline">
+    <section className="edit-timeline drum-edit-timeline" data-keeps-sheets>
       <EditToolbar
         playing={clock.playing}
         onPlay={ed.togglePlay}

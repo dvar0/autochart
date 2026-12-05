@@ -16,12 +16,12 @@ export default function EditTimeline({ project, ws, empty = null, phrasesFrom = 
   const { editor, undoEditorChange, redoEditorChange } = project;
   const playhead = usePlayhead(ws.playhead);
   const doc = ws.doc;
-  if (!doc) return empty ? <section className="edit-timeline"><div className="edit-roll">{empty}</div></section> : null;
+  if (!doc) return empty ? <section className="edit-timeline" data-keeps-sheets><div className="edit-roll">{empty}</div></section> : null;
   const regen = ws.tab === "regen";
   const playheadTick = doc.tempoMap.secondsToTick(playhead.time);
 
   return (
-    <section className="edit-timeline">
+    <section className="edit-timeline" data-keeps-sheets>
       <EditToolbar
         playing={ws.playing}
         onPlay={ws.togglePlay}

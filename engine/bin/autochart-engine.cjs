@@ -280,8 +280,8 @@ function failedEngineResult(job, jobPath, error, failedStage = "audio") {
 
 async function main() {
   const [command, ...args] = process.argv.slice(2);
-  if (!["generate", "prepare-demucs"].includes(command)) {
-    throw new Error("Usage: autochart-engine <generate|prepare-demucs> --job <job.json>");
+  if (!["generate", "prepare-demucs", "align-lyrics"].includes(command)) {
+    throw new Error("Usage: autochart-engine <generate|prepare-demucs|align-lyrics> --job <job.json>");
   }
   const jobIndex = args.indexOf("--job");
   if (jobIndex === -1 || !args[jobIndex + 1]) {
@@ -303,11 +303,14 @@ async function main() {
   try {
     result = command === "prepare-demucs"
       ? await prepareDemucsOnnx(job, jobPath, { lifecycle })
-      // the fill-in command carries chartText/regions; a beat-diffusion
-      // inpaint carries tokensPath/holes and runs as a generate
-      : job.inpaint && !job.inpaint.tokensPath
-        ? await inpaintOnnx(job, jobPath, { lifecycle })
-        : await generateOnnx(job, jobPath, { lifecycle });
+      // matching an LRC's words to the singing (the vocals rail's Lyrics tab)
+      : command === "align-lyrics"
+        ? await alignLyricsOnnx(job, jobPath, { lifecycle })
+        // the fill-in command carries chartText/regions; a beat-diffusion
+        // inpaint carries tokensPath/holes and runs as a generate
+        : job.inpaint && !job.inpaint.tokensPath
+          ? await inpaintOnnx(job, jobPath, { lifecycle })
+          : await generateOnnx(job, jobPath, { lifecycle });
   } catch (error) {
     const failedStage = lifecycle.stage;
     lifecycle.fail(error, failedStage);
@@ -1712,6 +1715,137 @@ async function inpaintOnnx(job, jobPath, { lifecycle = createGenerationLifecycle
   } catch (err) {
     const failure = lifecycle.fail(err, activeStage);
     return { ...failedEngineResult(job, jobPath, err, failure.stage), executionProvider };
+  }
+}
+
+// Word by word: an LRC's lines force-aligned to the song's vocal (the
+// vocals models' aligner), so a take from timed lyrics can use the times the
+// words are actually sung. job.alignLyrics:
+// { lines: [{ start, end, syllables }] } (seconds; end = a following empty
+// stamp, else null). Returns the lines with per-syllable times and ends.
+async function alignLyricsOnnx(job, jobPath, { lifecycle = createGenerationLifecycle({ emit }) } = {}) {
+  const onnxLib = require("../lib/onnx");
+  const generator = await resolveGeneratorConfig(job.generatorId, job);
+  const outputDir = path.resolve(job.outputDir);
+  const request = plainObject(job.alignLyrics);
+  const rawLines = Array.isArray(request.lines) ? request.lines : [];
+  const audioPath = path.resolve(job.audioPath);
+  let activeStage = "audio";
+  let executionProvider = null;
+  try {
+    await lifecycle.runStage("audio", async () => {
+      emit({ type: "stage", stage: "audio", status: "running", backend: "onnxruntime-node" });
+      await assertFileExists(audioPath, "Audio for word timing");
+      emit({ type: "stage", stage: "audio", status: "completed", backend: "onnxruntime-node" });
+    });
+    activeStage = "demucs";
+    const demucsStage = await lifecycle.runStage("demucs", () =>
+      onnxSeparate(job, jobPath, { command: "generate", generator })
+    );
+    activeStage = "transcription";
+    const result = await lifecycle.runStage("transcription", async () => {
+      emit({ type: "stage", stage: "transcription", status: "running", backend: "onnxruntime-node", phase: "separating" });
+      const manifest = await onnxLib.loadModelsManifest(ENGINE_ROOT, job);
+      const runtime = await resolveOnnxTranscriberDevice(job, onnxLib, manifest, resolveOnnxDevice(job));
+      emit({
+        type: "log",
+        stage: "transcription",
+        stream: "stdout",
+        message: `align: sessions requested on ${runtime.device}${runtime.note ? ` (${runtime.note})` : ""}`,
+      });
+      const t0 = Date.now();
+      const fullMono = await decodeFullMono(onnxLib, audioPath);
+      const vocalTable = demucsStage.melTables?.mels?.vocals || null;
+      if (!vocalTable) throw new Error("align: the separation holds no vocal stem");
+      // The stored tables can hold more frames than the mix's own mel (they
+      // were made from padded stems): both are cut to the shorter one, so a
+      // band's row lines up in each.
+      const melSession = await onnxLib.loadMelSession(manifest, "cpu");
+      const fullMel = await onnxLib.runMelGraph(melSession, fullMono);
+      const nMels = fullMel.nMels;
+      const nFrames = Math.min(fullMel.nFrames, vocalTable.nFrames);
+      const restride = (mel, from) => {
+        if (from === nFrames) return mel;
+        const out = new Float32Array(nMels * nFrames);
+        for (let m = 0; m < nMels; m += 1) out.set(mel.subarray(m * from, m * from + nFrames), m * nFrames);
+        return out;
+      };
+      const y16 = onnxLib.vocalWave16({
+        mono: fullMono,
+        vocalDb: restride(vocalTable.mel, vocalTable.nFrames),
+        fullDb: restride(fullMel.mel, fullMel.nFrames),
+        nMels,
+        nFrames,
+      });
+      const separated = Math.round((Date.now() - t0) / 100) / 10;
+      emit({ type: "log", stage: "transcription", stream: "stdout", message: `align: vocal ${(y16.length / 16000).toFixed(1)}s in ${separated}s` });
+      const session = await onnxLib.loadAligner(manifest, runtime.device);
+      const lines = rawLines.map((line) => ({
+        start: Number(line?.start),
+        end: line?.end == null ? null : Number(line.end),
+        syllables: (Array.isArray(line?.syllables) ? line.syllables : []).map(String),
+      })).filter((line) => Number.isFinite(line.start) && line.syllables.length);
+      if (!lines.length) throw new Error("The lyrics have no timed lines to match.");
+      const t1 = Date.now();
+      let fellBack = false;
+      const matched = await onnxLib.matchLyrics({
+        session,
+        y16,
+        lines,
+        onProgress: (done, total, clip = {}) => emit({
+          type: "align_progress",
+          phase: "matching",
+          done,
+          total,
+          ...(clip.clip ? { clip: clip.clip.map((time) => Math.round(time * 100) / 100) } : {}),
+          ...(clip.lines ? {
+            lines: clip.lines.map((line) => ({
+              index: line.index,
+              times: line.times.map((time) => (time == null ? null : Math.round(time * 100) / 100)),
+            })),
+          } : {}),
+        }),
+        fallbackSession: runtime.device === "cpu" ? null : () => onnxLib.loadAligner(manifest, "cpu"),
+        log: (message) => emit({ type: "log", stage: "transcription", stream: "stdout", message }),
+        onFallback: () => { fellBack = true; },
+      });
+      executionProvider = fellBack ? "cpu" : sessionDeviceOf(onnxLib, session, runtime.device);
+      const elapsed = Math.round((Date.now() - t1) / 100) / 10;
+      emit({ type: "log", stage: "transcription", stream: "stdout", message: `align: ${matched.length} lines matched in ${elapsed}s` });
+      emit({ type: "stage", stage: "transcription", status: "completed", backend: "onnxruntime-node", device: executionProvider });
+      return {
+        schemaVersion: 1,
+        jobId: job.jobId,
+        status: "completed",
+        generatorId: job.generatorId,
+        generatorLabel: generator.label,
+        engineVersion: job.engineVersion || ENGINE_VERSION,
+        outputDir,
+        chartPath: null,
+        reportPath: null,
+        logPath: path.join(outputDir, "engine.log"),
+        alignLyrics: { lines: matched.map((line) => ({ start: line.start, end: line.end, times: line.times })) },
+        provenance: {
+          kind: "autochart-engine-onnx-align-lyrics",
+          jobPath,
+          generatorId: job.generatorId,
+          runtime: { platform: CURRENT_PLATFORM, backend: "onnxruntime-node", executionProvider, cachedStages: demucsStage.cacheHit ? ["demucs"] : [] },
+        },
+        createdAt: Date.now(),
+      };
+    });
+    return result;
+  } catch (err) {
+    const failure = lifecycle.fail(err, activeStage);
+    return { ...failedEngineResult(job, jobPath, err, failure.stage), executionProvider };
+  }
+}
+
+function sessionDeviceOf(onnxLib, session, fallback) {
+  try {
+    return onnxLib.sessionDevice(session, fallback) || fallback;
+  } catch {
+    return fallback;
   }
 }
 

@@ -1047,6 +1047,25 @@ function registerIpcHandlers() {
     )
   );
 
+  // Word by word: an LRC's timed lines aligned to the song's vocal.
+  // Nothing is saved here; the Lyrics tab makes its take from the times.
+  ipcMain.handle("engine:alignLyrics", (event, payload) =>
+    runEngineCommand(
+      event,
+      payload,
+      {
+        command: "align-lyrics",
+        requireGeneratorId: true,
+        fallbackError: "Matching the singing failed.",
+        beforeResolve: (raw) => {
+          if (!raw?.alignLyrics) throw new Error("Matching needs lyrics with times.");
+        },
+      },
+      async ({ enginePayload, settings }) =>
+        engineManager.alignLyrics(userDataPath(), event.sender, enginePayload, { settings })
+    )
+  );
+
   let queueSleepBlock = null;
   ipcMain.handle("engine:keepAwake", (_event, on) => {
     if (on && queueSleepBlock == null) queueSleepBlock = powerSaveBlocker.start("prevent-app-suspension");

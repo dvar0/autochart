@@ -255,6 +255,33 @@ export async function inpaintChart(input) {
   });
 }
 
+export function canAlignLyrics() {
+  return Boolean(hasElectronEngine() && electronEngine()?.alignLyrics);
+}
+
+/**
+ * Word by word: an LRC's timed lines aligned to the song's vocal with an
+ * installed vocals model. Nothing is saved; the Lyrics tab builds its take.
+ * @param {{ audioSource: object, audioFile?: Blob, generatorId: string, alignLyrics: { lines: object[] }, jobId?: string }} input
+ * @returns {Promise<{ jobId: string, status: string, alignLyrics?: { lines: { start: number, end: number, times: number[] }[] } }>}
+ */
+export async function alignLyrics(input) {
+  if (!canAlignLyrics()) throw new Error("Matching the singing requires the Electron app.");
+  return projectTurn(input.jobId, async () => {
+    const audio = await audioPayloadFromInput(input);
+    return electronEngine().alignLyrics({
+      jobId: input.jobId,
+      hardwareMode: input.hardwareMode === "cpu" ? "cpu" : undefined,
+      generatorId: input.generatorId,
+      audio,
+      sourceTransform: input.sourceTransform,
+      metadata: input.metadata,
+      title: input.metadata?.title,
+      alignLyrics: input.alignLyrics,
+    });
+  });
+}
+
 export async function prepareDemucs(input) {
   if (!hasElectronEngine() || !electronEngine()?.prepareDemucs) {
     throw new Error("Demucs separation requires the Electron app.");

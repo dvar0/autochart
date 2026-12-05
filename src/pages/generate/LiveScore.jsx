@@ -1899,3 +1899,282 @@ export default function LiveScore({ map, score = null, writer = false, part = "g
     </div>
   );
 }
+
+// Timing a lyrics take's words (useGenerateProject startLyricsAlign): once
+// the voice is found the board turns to it. Rows of the song again, more and
+// wider-spaced than the stems' (about fifteen seconds each), each holding the
+// voice's waveform, a mark per syllable under it and the line's words under
+// those. Every syllable first sits where "Line by line" would put it, spread
+// evenly over its line, faint. The stretch being listened to is lit and its
+// guesses breathe; when it is done, each syllable glides to where it is sung,
+// left to right, and brightens, the ones that move far flashing. The words
+// flow along their line, each at its first syllable unless the word before
+// needs the room, so they move with the marks. `lines`: { start, syllables,
+// spread } per line, the spread in seconds; `found`: per line { times, at }
+// once its stretch is done; `clips`: { clip: [from, to], at, doneAt } per
+// stretch, in order; `map`: the song map (the voice's levels).
+const LYRIC_ROW_SECONDS = 15;
+const LYRIC_ROW_MIN_H = 46;
+const LYRIC_ROW_MAX_H = 74;
+const LYRIC_GUESS = "rgba(232,236,250,0.3)";
+const LYRIC_FAR_S = 0.25;
+const LYRIC_FADE_MS = 300;
+
+function lyricWords(syllables) {
+  const words = [];
+  let word = null;
+  syllables.forEach((syllable, i) => {
+    const raw = String(syllable);
+    if (!word) word = { first: i, text: "" };
+    word.text += raw.replace(/[-=]$/u, "");
+    if (!/[-=]$/u.test(raw)) {
+      words.push(word);
+      word = null;
+    }
+  });
+  if (word) words.push(word);
+  return words;
+}
+
+function lyricLayout(seconds, W, H) {
+  const gutter = W < 560 ? 46 : 52;
+  const rowW = W - gutter - (W < 560 ? 10 : 16);
+  const room = H - TOP - BOTTOM;
+  let count = Math.max(1, Math.ceil(seconds / LYRIC_ROW_SECONDS));
+  let rowH = Math.min(LYRIC_ROW_MAX_H, room / count);
+  if (rowH < LYRIC_ROW_MIN_H) {
+    count = Math.max(1, Math.floor(room / LYRIC_ROW_MIN_H));
+    rowH = room / count;
+  }
+  const gap = Math.round(rowH * 0.16);
+  const top = TOP + Math.max(0, (room - rowH * count) / 2);
+  const rows = Array.from({ length: count }, (_, i) => ({ index: i, y: top + i * rowH }));
+  return { W, H, gutter, rowW, rows, rowH: rowH - gap, rowSeconds: seconds / count, seconds };
+}
+
+function lyricX(L, time) {
+  const t = Math.min(L.seconds - 0.001, Math.max(0, time));
+  const r = Math.min(L.rows.length - 1, Math.floor(t / L.rowSeconds));
+  return { row: L.rows[r], x: L.gutter + ((t - r * L.rowSeconds) / L.rowSeconds) * L.rowW };
+}
+
+export function LyricsMatchLayer({ map, lines, found, clips }) {
+  const wrapRef = useRef(null);
+  const canvasRef = useRef(null);
+  const stateRef = useRef(null);
+  stateRef.current = { map, lines, found, clips };
+
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    const canvas = canvasRef.current;
+    if (!wrap || !canvas) return undefined;
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const style = getComputedStyle(wrap);
+    const font = style.getPropertyValue("--font-mono").trim() || "monospace";
+    const uiFont = style.getPropertyValue("--font-ui").trim() || "sans-serif";
+    // Each line's words (and which syllables start one), and text widths, so
+    // a frame measures nothing it measured before.
+    const wordsOf = new WeakMap();
+    const widths = new Map();
+    let widthsFont = "";
+    let frame = 0;
+    let lastDraw = -Infinity;
+    let shownAt = null;
+
+    // Where a syllable is at time t: its guess until its stretch is done, then
+    // gliding there (staggered left to right over the stretch).
+    const place = (s, li, si, t) => {
+      const guess = s.lines[li].spread[si];
+      const hit = s.found[li];
+      const to = hit?.times?.[si];
+      if (to == null || t < hit.at) return { time: guess, k: hit && t >= hit.at ? 1 : 0, far: false, since: null };
+      const clip = s.clips.find((item) => item.doneAt === hit.at && guess >= item.clip[0] - 0.01 && guess <= item.clip[1] + 0.01);
+      const lead = clip ? clamp01((guess - clip.clip[0]) / Math.max(0.1, clip.clip[1] - clip.clip[0])) : 0;
+      const since = t - hit.at - lead * GLIDE_SPREAD_MS;
+      const k = reduced ? 1 : easeOut(clamp01(since / GLIDE_MS));
+      return { time: lerp(guess, to, k), k, far: Math.abs(to - guess) > LYRIC_FAR_S, since };
+    };
+
+    const tick = (t) => {
+      frame = requestAnimationFrame(tick);
+      if (t - lastDraw < FRAME_MS - 2) return;
+      lastDraw = t;
+      const s = stateRef.current;
+      const seconds = s.map?.seconds || 0;
+      const W = wrap.clientWidth;
+      const H = wrap.clientHeight;
+      if (!seconds || !s.clips.length || W < 40 || H < 40) {
+        wrap.style.opacity = "0";
+        return;
+      }
+      if (shownAt === null) shownAt = t;
+      wrap.style.opacity = String(reduced ? 1 : easeOut(clamp01((t - shownAt) / LYRIC_FADE_MS)));
+      const dpr = window.devicePixelRatio || 1;
+      if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
+        canvas.width = Math.round(W * dpr);
+        canvas.height = Math.round(H * dpr);
+        canvas.style.width = `${W}px`;
+        canvas.style.height = `${H}px`;
+      }
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+      const L = lyricLayout(seconds, W, H);
+      const waveH = Math.round(L.rowH * 0.34);
+      const markH = Math.max(7, Math.round(L.rowH * 0.2));
+      const fontPx = Math.max(10.5, Math.min(13, L.rowH * 0.21));
+      const waveMid = (row) => row.y + 4 + waveH / 2;
+      const markMid = (row) => row.y + 4 + waveH + 3 + markH / 2;
+      const textTop = (row) => row.y + 4 + waveH + 3 + markH + 4;
+
+      // The rows, their times, and the voice in each.
+      const voice = s.map.stems?.vocals || null;
+      const pitch = 4;
+      const bars = Math.floor(L.rowW / pitch);
+      ctx.textBaseline = "top";
+      for (const row of L.rows) {
+        ctx.fillStyle = PANEL_COLOR;
+        ctx.beginPath();
+        ctx.roundRect(L.gutter - 4, row.y, L.rowW + 8, L.rowH, 8);
+        ctx.fill();
+        ctx.fillStyle = TIME_COLOR;
+        ctx.font = `600 10.5px ${font}`;
+        ctx.textAlign = "right";
+        ctx.fillText(fmtTime(row.index * L.rowSeconds), L.gutter - 10, row.y + 2);
+        if (!voice) continue;
+        ctx.fillStyle = STEM_COLORS.vocals;
+        ctx.globalAlpha = 0.5;
+        ctx.beginPath();
+        for (let b = 0; b < bars; b += 1) {
+          const t0 = row.index * L.rowSeconds + (b / bars) * L.rowSeconds;
+          const level = barLevel(voice, s.map.rate, t0, t0 + L.rowSeconds / bars);
+          if (level < 0.04) continue;
+          capsule(ctx, L.gutter + (b + 0.5) * pitch, waveMid(row), waveH * level, 2);
+        }
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+
+      // The stretches: lit while listened to (breathing), faint once done.
+      // A stretch is done once its glide starts (which can wait for the one
+      // before it); its band then fades away.
+      const done = (item) => item.doneAt && t >= item.doneAt;
+      const listening = s.clips.find((item) => !done(item));
+      for (const item of s.clips) {
+        const gone = done(item) ? (reduced ? 1 : clamp01((t - item.doneAt) / (GLIDE_SPREAD_MS + GLIDE_MS))) : 0;
+        if (gone >= 1) continue;
+        const a = (reduced ? 1 : easeOut(clamp01((t - item.at) / 200))) * (1 - gone);
+        const breath = !done(item) && !reduced ? 0.5 + 0.5 * Math.sin(((t - item.at) / BREATH_MS) * 2 * Math.PI - Math.PI / 2) : 0;
+        const fill = (done(item) ? 0.05 : 0.06 + 0.04 * breath) * a;
+        const stroke = (done(item) ? 0.3 : 0.3 + 0.25 * breath) * a;
+        let r = Math.max(0, Math.floor(item.clip[0] / L.rowSeconds));
+        for (; r < L.rows.length; r += 1) {
+          const start = r * L.rowSeconds;
+          if (start >= item.clip[1]) break;
+          const x0 = L.gutter + ((Math.max(item.clip[0], start) - start) / L.rowSeconds) * L.rowW;
+          const x1 = L.gutter + ((Math.min(item.clip[1], start + L.rowSeconds) - start) / L.rowSeconds) * L.rowW;
+          ctx.beginPath();
+          ctx.roundRect(x0, L.rows[r].y - 2, Math.max(2, x1 - x0), L.rowH + 4, 6);
+          ctx.fillStyle = `rgba(${REDRAW_COLOR},${fill})`;
+          ctx.fill();
+          ctx.strokeStyle = `rgba(${REDRAW_COLOR},${stroke})`;
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+      }
+      const breathAll = listening && !reduced ? 0.5 + 0.5 * Math.sin(((t - listening.at) / (BREATH_MS * 0.6)) * 2 * Math.PI) : 0;
+      const heard = (time) => listening && time >= listening.clip[0] - 0.01 && time <= listening.clip[1] + 0.01;
+
+      // Each syllable's mark, then the words flowing along under them.
+      ctx.font = `600 ${fontPx}px ${uiFont}`;
+      if (widthsFont !== ctx.font) {
+        widthsFont = ctx.font;
+        widths.clear();
+      }
+      const widthOf = (text) => {
+        let w = widths.get(text);
+        if (w === undefined) {
+          w = ctx.measureText(text).width;
+          widths.set(text, w);
+        }
+        return w;
+      };
+      ctx.textAlign = "left";
+      const firstOf = s.lines.map((_, li) => lyricX(L, place(s, li, 0, t).time));
+      s.lines.forEach((line, li) => {
+        // found, and its stretch's glide has started
+        const hit = s.found[li] && t >= s.found[li].at ? s.found[li] : null;
+        let entry = wordsOf.get(line);
+        if (!entry) {
+          const list = lyricWords(line.syllables);
+          entry = { words: list, firsts: new Set(list.map((word) => word.first)) };
+          wordsOf.set(line, entry);
+        }
+        const { words, firsts } = entry;
+        const lit = !hit && heard(line.spread[0]);
+        const spots = line.syllables.map((_, si) => {
+          const p = place(s, li, si, t);
+          const at = lyricX(L, p.time);
+          const first = firsts.has(si);
+          const h = first ? markH : markH * 0.6;
+          const w = first ? 3 : 2;
+          ctx.fillStyle = hit ? INK : LYRIC_GUESS;
+          ctx.globalAlpha = hit ? 0.35 + 0.6 * p.k : lit ? 0.7 + 0.3 * breathAll : 0.8;
+          ctx.beginPath();
+          ctx.roundRect(at.x - w / 2, markMid(at.row) - h / 2, w, h, w / 2);
+          ctx.fill();
+          // One that moved far lands with a flash.
+          if (hit && p.far && p.since != null && p.since > 0 && p.since < GLIDE_MS + FLASH_MS && !reduced) {
+            const f = p.since / (GLIDE_MS + FLASH_MS);
+            ctx.globalAlpha = 0.85 * (1 - f) ** 2;
+            ctx.fillStyle = REDRAW_HEX;
+            ctx.beginPath();
+            ctx.roundRect(at.x - w * 1.5, markMid(at.row) - h * 0.8, w * 3, h * 1.6, w * 1.5);
+            ctx.fill();
+          }
+          return at;
+        });
+        // The words: each at its first syllable, or right after the word
+        // before when that one needs the room; cut at the next line.
+        const next = firstOf[li + 1];
+        let end = -Infinity;
+        let endRow = null;
+        const k = hit ? place(s, li, 0, t).k : 0;
+        ctx.globalAlpha = hit ? 0.5 + 0.45 * k : lit ? 0.45 + 0.3 * breathAll : 0.4;
+        ctx.fillStyle = INK;
+        const space = widthOf(" ");
+        for (const word of words) {
+          const at = spots[word.first];
+          const x = endRow === at.row ? Math.max(at.x, end + space) : at.x;
+          const w = widthOf(word.text);
+          const limit = next && next.row === at.row && next.x > at.x - 1 ? next.x - 6 : L.gutter + L.rowW + 4;
+          if (x + w > limit) {
+            // what fits of it, fading out
+            const room = limit - x;
+            if (room > 10) {
+              ctx.save();
+              ctx.beginPath();
+              ctx.rect(x, textTop(at.row) - 2, room, fontPx + 6);
+              ctx.clip();
+              ctx.fillText(word.text, x, textTop(at.row));
+              ctx.restore();
+            }
+            break;
+          }
+          ctx.fillText(word.text, x, textTop(at.row));
+          end = x + w;
+          endRow = at.row;
+        }
+      });
+      ctx.globalAlpha = 1;
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, []);
+
+  return (
+    <div className="live-score live-lyrics-layer" ref={wrapRef} style={{ opacity: 0 }}>
+      <canvas ref={canvasRef} aria-hidden="true" />
+    </div>
+  );
+}

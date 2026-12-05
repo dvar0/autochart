@@ -153,9 +153,10 @@ export function LyricsFindSheet({ lyrics, project }) {
   else if (state.status === "idle" && !query.trim()) note = t("Type the song's title and artist.");
 
   return (
-    <div className="more-settings vedit-sheet lyric-sheet lyric-find" ref={panelRef} role="dialog" aria-label={t("Find lyrics")}>
+    <div className="more-settings vedit-sheet lyric-sheet lyric-find" ref={panelRef} role="dialog" aria-label={t("Find lyrics online")}>
       <div className="ms-head">
-        <h2>{t("Find lyrics")}</h2>
+        <h2>{t("Find lyrics online")}</h2>
+        <span className="lyric-find-site" title={t("Sends the title, artist and length to lrclib.net.")}><I.globe /> lrclib.net</span>
         <button className="ms-close" onClick={() => close.current()} aria-label={t("Close")} title={t("Close (Esc)")}><I.plus /></button>
       </div>
       <div className="vedit-sheet-body">
@@ -234,7 +235,7 @@ export function LyricsFindSheet({ lyrics, project }) {
             ? picked.timed
               ? tn(lineCount(picked.plain), "{count} line with times, from LRCLIB.", "{count} lines with times, from LRCLIB.")
               : tn(lineCount(picked.plain), "{count} line, from LRCLIB.", "{count} lines, from LRCLIB.")
-            : t("Lyrics shared by LRCLIB's users.")}
+            : t("Sends the title, artist and length to lrclib.net.")}
         </span>
       </div>
     </div>

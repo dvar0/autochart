@@ -84,12 +84,12 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
     onSongTitle?.(workspaceKey, songTitle);
   }, [workspaceKey, songTitle, onSongTitle]);
 
-  // The project stays mounted while a run is on, and while parts are still
-  // queued for it: the queue lives in the page and carries on in the
-  // background.
+  // The project stays mounted while a run is on, while a lyrics alignment
+  // is still going, and while parts are still queued for it: the queue lives
+  // in the page and carries on in the background.
   useEffect(() => {
-    onBusyChange?.(workspaceKey, project.busy || project.partsQueued);
-  }, [workspaceKey, project.busy, project.partsQueued, onBusyChange, active]);
+    onBusyChange?.(workspaceKey, project.busy || project.partsQueued || Boolean(project.lyricsAlignRun && !project.lyricsAlignRun.settled));
+  }, [workspaceKey, project.busy, project.partsQueued, project.lyricsAlignRun, onBusyChange, active]);
 
   // Keep the project and its job subscription alive while away. Unmount the
   // playback surfaces so hidden projects don't keep playing audio or rendering.
@@ -153,7 +153,7 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
             <>
               <VocalEditTimeline project={project} ed={vocalEd} highwayRef={highwayRef} active={vocalEditing} />
               <VocalEditRail project={project} ed={vocalEd} />
-              {vocalEd.lyricsOpen && <LyricsSheet ed={vocalEd} />}
+              {vocalEd.lyricsOpen && <LyricsSheet ed={vocalEd} highwayRef={highwayRef} />}
             </>
           ) : editing && editor === "drums" ? (
             <>
@@ -173,7 +173,7 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
                 : <Console project={project} parts={parts} />}
               {project.hasMedia && project.advancedSettingsOpen && <MoreSettings project={project} />}
               {project.hasMedia && editor === "vocals" && parts.lyrics.editing && (
-                <LyricSetSheet key={parts.lyrics.editingId} lyrics={parts.lyrics} />
+                <LyricSetSheet key={parts.lyrics.editingId} lyrics={parts.lyrics} highwayRef={highwayRef} />
               )}
               {project.hasMedia && editor === "vocals" && parts.lyrics.finding && (
                 <LyricsFindSheet lyrics={parts.lyrics} project={project} />

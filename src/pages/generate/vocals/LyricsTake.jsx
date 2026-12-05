@@ -1,10 +1,11 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { I } from "../../../icons.jsx";
 import { t } from "../../../i18n/index.js";
-import { parseLyrics } from "../../../lib/chart/lyrics.js";
+import { parseLyrics, timedLyricLines } from "../../../lib/chart/lyrics.js";
 import { parseChart } from "../../../lib/chart/parseChart.js";
 import { versionLeadInMs } from "../../../../shared/projectFile.js";
 import { FINAL_SLOT_ORDER } from "../../../services/finalChart.js";
+import { canAlignLyrics } from "../../../services/generation.js";
 import { timedLyricsTake } from "../../../services/runInput.js";
 import { count } from "../../../services/usageCounts.js";
 import { languageCode } from "../../../../shared/usageFields.js";
@@ -42,11 +43,23 @@ function songBeatMap(project, parts) {
   return {};
 }
 
+// Why "Word by word" can't run: it listens with an installed vocals
+// model, in the desktop app.
+function matchedBlockedReason(project) {
+  if (!canAlignLyrics()) return t("Desktop app only");
+  const vocalsGenerator = project.partGenerators?.vocals;
+  if (!vocalsGenerator || (vocalsGenerator.setup && !vocalsGenerator.setup.ready)) {
+    return t("Needs Vocals Small or Large. Get it in Settings.");
+  }
+  return "";
+}
+
 // The vocals rail's Lyrics tab: a take from lyrics with times (LRCLIB's, or
-// an .lrc), with no model. Each line starts at its time and its syllables
-// spread out until the next line; the words have no pitch, so the games show
-// them as lyrics with nothing to sing. The take lands in the deck like any
-// other, and the Edit tab moves its words.
+// an .lrc). "Line by line" puts each line at its time, with no model; "Word
+// by word" listens with a vocals model and starts each word where it is
+// sung. The words have no pitch either way, so the games show them as lyrics
+// with nothing to sing. The take lands in the deck like any other, and the
+// Edit tab moves its words.
 export default function LyricsTakeRail({ project, parts }) {
   const { lyrics, vocals } = parts;
   const picked = lyrics.picked;
@@ -58,16 +71,58 @@ export default function LyricsTakeRail({ project, parts }) {
     }
   }, [picked]);
   const busy = project.busy;
-  const reason = !project.hasMedia
-    ? t("Choose a media file first.")
-    : busy
-      ? t("Wait for the current generation operation to finish.")
-      : !picked || !timed
-        ? t("Pick lyrics with times, or find them on LRCLIB.")
-        : "";
+  const matched = lyrics.timing === "matched";
+  const matchedBlocked = useMemo(() => matchedBlockedReason(project), [project.partGenerators]);
+  const [error, setError] = useState("");
+  // The run is the hook's: it builds and saves its take when it ends, even
+  // with this tab (or the part, or the page) gone. Only Stop ends it. The
+  // run shows here only while it's the open song's.
+  const alignRun = project.lyricsAlignRun;
+  const running = alignRun && !alignRun.settled && alignRun.songId === project.songId ? alignRun : null;
+  const reason = running
+    ? ""
+    : !project.hasMedia
+      ? t("Choose a media file first.")
+      : busy || (project.lyricsAlignRun && !project.lyricsAlignRun.settled)
+        ? t("Wait for the current generation operation to finish.")
+        : !picked || !timed
+          ? t("Pick lyrics with times, or find them on LRCLIB.")
+          : matched && matchedBlocked
+            ? matchedBlocked
+            : "";
+  const countLyrics = () => count("vocals_lyrics", {
+    kind: matched ? "matched" : "timed",
+    language: languageCode(lyrics.guessedLanguage),
+    lyrics: ["pasted", "lookup", "lrc"].includes(picked.origin) ? picked.origin : "pasted",
+  });
 
   const make = () => {
     if (reason) return;
+    const lines = matched
+      ? timedLyricLines(picked.text, {
+          lang: lyrics.guessedLanguage,
+          readings: lyrics.japanese ? picked.readings || null : null,
+        })
+      : null;
+    if (matched && !lines) return;
+    if (matched) {
+      setError("");
+      try {
+        if (typeof project.startLyricsAlign !== "function") throw new Error(t("Desktop app only"));
+        // The hook runs the alignment and saves the take when it ends; this
+        // tab only starts it and counts the use.
+        project.startLyricsAlign({
+          lines: lines.lines,
+          lang: lines.lang,
+          beatMap: songBeatMap(project, parts),
+          lyricsId: picked.id,
+          onMade: countLyrics,
+        });
+      } catch (err) {
+        setError(err?.message || t("Timing the words failed. Try again."));
+      }
+      return;
+    }
     const take = timedLyricsTake({
       text: picked.text,
       lang: lyrics.guessedLanguage,
@@ -78,13 +133,22 @@ export default function LyricsTakeRail({ project, parts }) {
     if (!take) return;
     // The take was made, so its lyrics count (the words themselves never
     // leave the device).
-    count("vocals_lyrics", {
-      kind: "timed",
-      language: languageCode(lyrics.guessedLanguage),
-      lyrics: ["pasted", "lookup", "lrc"].includes(picked.origin) ? picked.origin : "pasted",
-    });
+    countLyrics();
     vocals.addTake(take);
   };
+
+  const ctaLabel = running
+    ? running.separating || !running.total
+      ? t("Finding the voice…")
+      : t("Timing words {done}/{total}", { done: Math.min(running.done + 1, running.total), total: running.total })
+    : matched
+      ? t("Generate lyrics take")
+      : t("Make lyrics take");
+  const ctaTitle = running
+    ? t("Stop")
+    : matched
+      ? matchedBlocked || reason || t("Make a take with each word timed to the voice")
+      : reason || t("Make a take from these lyrics");
 
   return (
     <aside className="console-rail">
@@ -95,18 +159,58 @@ export default function LyricsTakeRail({ project, parts }) {
             <div className="model-plate-name">{t("Timed lyrics")}</div>
           </div>
         </div>
-        <LyricsField lyrics={lyrics} disabled={busy} timed />
+        <LyricsField lyrics={lyrics} disabled={busy || Boolean(running)} timed />
+        <div className="variant-field">
+          <div className="field-line">
+            <label>{t("Timing")}</label>
+          </div>
+          <div className="lyric-list lyric-timing" role="radiogroup" aria-label={t("Timing")}>
+            <div className={"lyric-row" + (!matched ? " active" : "")}>
+              <button
+                type="button"
+                className="lyric-row-pick"
+                role="radio"
+                aria-checked={!matched}
+                onClick={() => lyrics.setTiming("written")}
+                disabled={busy || Boolean(running)}
+                title={t("Each line starts at the file's time, its words spread across it")}
+              >
+                <span className="lyric-dot" aria-hidden="true" />
+                <b>{t("Line by line")}</b>
+                <small>{t("Instant, from the file's times")}</small>
+              </button>
+            </div>
+            <div className={"lyric-row" + (matched ? " active" : "")}>
+              <button
+                type="button"
+                className="lyric-row-pick"
+                role="radio"
+                aria-checked={matched}
+                onClick={() => lyrics.setTiming("matched")}
+                disabled={busy || Boolean(running) || Boolean(matchedBlocked)}
+                title={matchedBlocked || t("Listens to the song and starts each word where it's sung")}
+              >
+                <span className="lyric-dot" aria-hidden="true" />
+                <b>{t("Word by word")}</b>
+                <small>{t("Times each word to the voice")}</small>
+              </button>
+            </div>
+          </div>
+        </div>
         <div className="generation-actions">
           <button
-            className="gen-cta"
-            onClick={make}
-            disabled={Boolean(reason)}
+            className={"gen-cta" + (running ? " is-stop" : "")}
+            onClick={running ? () => project.cancelLyricsAlign?.() : make}
+            disabled={running ? false : Boolean(reason)}
             aria-describedby="lyrics-cta-reason"
-            title={reason || t("Make a take from these lyrics")}
+            title={ctaTitle}
           >
-            <I.list /> {t("Make lyrics take")}
+            {running
+              ? <><span className="cta-spinner" aria-hidden="true" /> {ctaLabel}</>
+              : <>{matched ? <I.boltFill /> : <I.list />} {ctaLabel}</>}
           </button>
-          <span id="lyrics-cta-reason" className="sr-only">{reason}</span>
+          <span id="lyrics-cta-reason" className="sr-only">{running ? t("Stop") : reason}</span>
+          {error && <span className="reused-name is-warn lyric-error" role="alert">{error}</span>}
         </div>
       </section>
     </aside>

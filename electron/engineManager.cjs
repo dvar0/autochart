@@ -1848,6 +1848,52 @@ async function prepareDemucs(userDataPath, sender, payload, options = {}) {
   });
 }
 
+// Word by word: an LRC's timed lines aligned to the song's vocal with
+// the installed vocals model's aligner. Nothing is saved here; the Lyrics tab
+// makes its take from the matched times.
+function alignLyricsRequest(value, plainObject) {
+  const request = plainObject(value);
+  const lines = (Array.isArray(request.lines) ? request.lines : []).slice(0, 4096).map((line) => ({
+    start: Number(line?.start),
+    // No end (null) stays null: Number(null) is 0, which would end the line
+    // before it starts.
+    end: line?.end != null && Number(line.end) > Number(line?.start) ? Number(line.end) : null,
+    syllables: (Array.isArray(line?.syllables) ? line.syllables : []).slice(0, 128)
+      .map((syllable) => String(syllable ?? "").slice(0, 160))
+      .filter(Boolean),
+  })).filter((line) => Number.isFinite(line.start) && line.start >= 0 && line.syllables.length);
+  if (!lines.length) throw new Error("Word by word needs lyrics with times.");
+  return { lines };
+}
+
+async function alignLyrics(userDataPath, sender, payload, options = {}) {
+  const ts = await loadTranscriberSettings();
+  return runEngineJob(userDataPath, sender, payload, options, {
+    commandName: "align-lyrics",
+    jobLabel: "Lyrics match",
+    failureLabel: "Lyrics match",
+    missingAudioMessage: "Choose path-backed audio before matching lyrics.",
+    returnCanceled: true,
+    resolveSettings: (jobPayload, jobOptions) =>
+      jobPayload?.hardwareMode === "cpu"
+        ? { ...jobOptions.settings, hardwareMode: "cpu", effectiveHardwareMode: "cpu" }
+        : jobOptions.settings || {},
+    buildJob: async ({ baseJob, cachedAudio, settings }) => ({
+      job: {
+        ...baseJob,
+        demucsWorkspace: await demucsWorkspaceForId(
+          userDataPath,
+          cachedAudio.sha256,
+          DEFAULT_DEMUCS_ID,
+          settings
+        ),
+        alignLyrics: alignLyricsRequest(payload.alignLyrics, ts.plainObject),
+      },
+    }),
+    finalize: async () => {},
+  });
+}
+
 // Stores mel tables brought in with a song (an exported project) as that
 // audio's default separation, so its takes regenerate without separating.
 // tables: [{ stemSet, bytes }]. Tables already stored for the audio stay.
@@ -2028,8 +2074,9 @@ function hasActiveJobs() {
 module.exports = {
   loadManifest,
   hasActiveJobs,
-  __test: { registerActiveJob, deregisterActiveJob, waitForModelRemoval },
+  __test: { registerActiveJob, deregisterActiveJob, waitForModelRemoval, alignLyricsRequest },
   generateChart,
+  alignLyrics,
   cancelJob,
   prepareDemucs,
   readDemucsStem,

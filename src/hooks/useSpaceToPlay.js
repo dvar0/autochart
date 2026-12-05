@@ -19,6 +19,8 @@ export default function useSpaceToPlay(enabled, toggle) {
   useEffect(() => {
     if (!enabled) return undefined;
     const onKey = (e) => {
+      // Another handler already answered (the lyrics sheet's Tap mode): leave it.
+      if (e.defaultPrevented) return;
       if (e.key !== " " || e.ctrlKey || e.metaKey || e.altKey || e.isComposing || isTyping(e.target)) return;
       e.preventDefault();
       if (!e.repeat) toggleRef.current?.();

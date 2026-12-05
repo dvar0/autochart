@@ -4026,6 +4026,8 @@ video.bg-layer {
   transform: scale(1.015);
 }
 .live-score canvas { display: block; }
+/* Timing a lyrics take's words: drawn over the song's rows. */
+.live-score.live-lyrics-layer { z-index: 2; transition: none; }
 /* Fading out after the run, over the take's highway. */
 .single-chart-shell > .live-score { border-radius: var(--r-card); }
 /* Play affordance for the live board. Bottom-left, matching where every
@@ -9150,6 +9152,7 @@ html.is-dragging-take * { cursor: grabbing !important; }
 .vedit-sheet-lang svg { position: absolute; right: 8px; width: 12px; height: 12px; pointer-events: none; color: var(--text-dim); }
 .vedit-sheet-file { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; }
 .vedit-sheet-file svg { width: 14px; height: 14px; }
+.vedit-sheet-file.active { color: var(--purple); background: var(--purple-bg); box-shadow: inset 0 0 0 1px var(--purple-bd); }
 .vedit-sheet-foot {
   display: flex;
   align-items: center;
@@ -9284,11 +9287,127 @@ html.is-dragging-take * { cursor: grabbing !important; }
 .lyric-sheet-delete svg { width: 13px; height: 13px; }
 .lyric-sheet-delete:hover:not(:disabled) { color: var(--red-solid); }
 
+/* The lyrics sheet's Lines / Text switch, and lrclib.net's chip. */
+.lyric-sheet-view { flex: none; }
+.lyric-sheet-view button { min-height: 26px; padding: 0 10px; }
+.lyric-find-site {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--text-dim);
+  font: 600 var(--fs-xs) var(--font-mono);
+}
+.lyric-find-site svg { width: 12px; height: 12px; color: var(--purple); }
+
+/* The Lines view: one row per line, its time chip at the left. */
+.lrc-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 0;
+  max-height: 300px;
+  overflow-y: auto;
+  border: var(--bw) solid var(--border-soft);
+  border-radius: var(--r-box);
+  background: var(--surface-2);
+  padding: 3px;
+}
+.lrc-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 1px 4px;
+  border-radius: calc(var(--r-box) - 2px);
+}
+.lrc-row.is-now { background: var(--purple-bg); }
+.lrc-row.is-now .lrc-time { color: var(--purple); }
+.lrc-row.is-tap { box-shadow: inset 0 0 0 1px var(--purple-bd); }
+.lrc-row.is-break { min-height: 24px; opacity: .75; }
+.lrc-time-wrap { position: relative; flex: none; display: inline-flex; }
+.lrc-time {
+  width: 66px;
+  height: 28px;
+  padding: 0 6px;
+  border: var(--bw) solid transparent;
+  border-radius: var(--r-box);
+  background: transparent;
+  color: var(--text-dim);
+  font: 600 var(--fs-xs) var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+.lrc-time::placeholder { color: var(--text-faint); }
+.lrc-time:hover { background: var(--surface); }
+.lrc-time:focus { border-color: var(--purple-bd); background: var(--surface); color: var(--text); }
+.lrc-time[readonly] { cursor: default; }
+.lrc-time-wrap.is-early .lrc-time { padding-right: 14px; }
+.lrc-row-keys { display: inline-flex; align-items: center; gap: 2px; flex: none; visibility: hidden; }
+.lrc-row:hover .lrc-row-keys,
+.lrc-row:focus-within .lrc-row-keys { visibility: visible; }
+.lrc-nudge,
+.lrc-now {
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  color: var(--text-dim);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  cursor: pointer;
+}
+.lrc-nudge { width: 20px; height: 20px; padding: 0; display: inline-grid; place-items: center; }
+.lrc-nudge svg { width: 10px; height: 10px; }
+.lrc-now { height: 20px; padding: 0 7px; font-size: 10px; }
+.lrc-nudge:hover:not(:disabled), .lrc-now:hover:not(:disabled) { color: var(--purple); }
+.lrc-warn {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--amber-solid);
+}
+.lrc-tap-key {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  font: 700 var(--fs-xs) var(--font-mono);
+  color: var(--text-dim);
+}
+.lrc-word {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 7px;
+  border: var(--bw) solid transparent;
+  border-radius: var(--r-box);
+  background: transparent;
+  color: var(--text);
+  font: 500 var(--fs-sm) var(--font-ui);
+  outline: none;
+}
+.lrc-word:hover { background: var(--surface); }
+.lrc-word:focus { border-color: var(--purple-bd); background: var(--surface); }
+.lrc-word[readonly] { cursor: default; }
+.lrc-break-tag { flex: none; font-size: var(--fs-xs); color: var(--text-faint); }
+.lyric-sheet-caption.is-tapping { color: var(--purple); }
+
 /* Add lyrics and Find lyrics, side by side under the versions. */
 .lyric-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .lyric-actions .lyric-add { min-width: 0; }
 .lyric-actions .lyric-add b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lyric-add.active { border-style: solid; }
+/* Find online is a plain button, not a place for something new. */
+.lyric-add.is-online { border-style: solid; border-color: transparent; background: color-mix(in srgb, var(--purple-bg) 80%, var(--purple) 10%); }
+.lyric-add.is-online:hover:not(:disabled),
+.lyric-add.is-online.active { border-color: var(--purple-bd); background: color-mix(in srgb, var(--purple-bg) 70%, var(--purple) 16%); }
 .lyric-actions.is-empty .lyric-add { justify-content: flex-start; min-height: 64px; padding: 10px 12px; text-align: left; }
 .lyric-actions.is-empty .lyric-add > svg { width: 18px; height: 18px; }
 .lyric-optional { display: block; font-size: var(--fs-xs); color: var(--text-dim); line-height: 1.35; }

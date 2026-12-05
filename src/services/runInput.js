@@ -8,7 +8,7 @@ import {
 } from "../data/generationSettings.js";
 import { PART_BY_ID } from "../data/modelFamilies.js";
 import { parseChart } from "../lib/chart/parseChart.js";
-import { guessLanguage, parseLyrics, timedLyricsVocals } from "../lib/chart/lyrics.js";
+import { guessLanguage, matchedLyricsVocals, parseLyrics, timedLyricsVocals } from "../lib/chart/lyrics.js";
 import { hasVocalNotes, importedSource, partSlotIds } from "../../shared/partTracks.js";
 import { versionLeadInMs } from "../../shared/projectFile.js";
 import { FINAL_SLOT_ORDER, emptyFinalSlots } from "./finalChart.js";
@@ -281,4 +281,30 @@ export function buildTimedLyricsTake({ record, lyricSet, language = "" }) {
     beatMap: songBeatMapFromRecord(record),
     lyricsId: lyricSet.id,
   });
+}
+
+// The name a take made from lyrics matched to the singing is saved with
+// (shown translated, see takeNames.js).
+export const MATCHED_LYRICS_NAME = "Word-timed lyrics";
+
+// A vocals take from timed lyrics whose words were matched to the singing
+// (the Lyrics tab's "Word by word"): the timed take's shape, with the
+// times the aligner heard. lines: timedLyricLines' lines; matched: one
+// { times, end } per line. Null when they don't fit each other.
+export function matchedLyricsTake({ lines, matched, lang = "", beatMap = {}, lyricsId = "" }) {
+  const made = matchedLyricsVocals(lines, matched, { lang, ...beatMap });
+  if (!made?.vocals) return null;
+  const now = Date.now();
+  return {
+    id: newVersionId("lyrics"),
+    name: MATCHED_LYRICS_NAME,
+    source: "generated",
+    status: "charted",
+    part: "vocals",
+    createdAt: now,
+    updatedAt: now,
+    settings: { difficulty: "expert", model: MATCHED_LYRICS_NAME },
+    meta: { noteCount: made.vocals.lines?.[0]?.notes?.length || 0, durationSec: 0, lyricsId },
+    vocals: made.vocals,
+  };
 }

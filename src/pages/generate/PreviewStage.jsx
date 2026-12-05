@@ -9,7 +9,7 @@ import { dragHasFiles, readDrop, songFoldersFromFileList } from "../../services/
 import { SongArchiveError } from "../../services/songArchives.js";
 import { I } from "../../icons.jsx";
 import { takeCardName, takeTitle } from "./takeNames.js";
-import { GenerationPreviewStage } from "./LiveGeneration.jsx";
+import { GenerationPreviewStage, LyricsMatchStage } from "./LiveGeneration.jsx";
 import { PART_BY_ID } from "../../data/modelFamilies.js";
 import { StemSeparationStage } from "./StageAnimations.jsx";
 import {
@@ -1136,6 +1136,9 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
   const showingDemucsStage = deckTab === "demucs";
   const other = parts && !parts.isGuitar ? parts.other : null;
   const onPart = Boolean(other);
+  // Timing a lyrics take's words: the vocals stage shows its board, but
+  // only while the run is this project's own song's.
+  const aligningLyrics = other?.id === "vocals" && Boolean(project.lyricsAlignRun) && project.lyricsAlignRun.songId === project.songId && !showingLiveStage;
   // A part the guitar editor edits (bass) plays its edit session's track.
   const rollEdit = onPart && editing && PART_BY_ID[other.id].editor === "roll" && ws?.previewTrack;
   const partTake = onPart ? other.takes.find((take) => take.id === other.selectedId) || null : null;
@@ -1319,13 +1322,16 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
   };
 
   return (
-    <section className="gen-preview-card">
+    <section className="gen-preview-card" data-keeps-sheets>
       {/* What's on stage sits on the highway; the stage itself gets the room. */}
       <div className="stage-overlay">
         {showingDemucsStage ? (
           <div className="stage-label" title={demucsAudition?.label || t("Audio separation")}>
             <span className="stage-label-name">{demucsAudition?.label || t("Audio separation")}</span>
           </div>
+        ) : aligningLyrics ? (
+          // The board's own head says what it's doing.
+          <span />
         ) : onPart && !inCompare && !showingLiveStage ? (
           partTake ? (
             <div className="stage-label" title={partTake.name}>
@@ -1345,12 +1351,12 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
           {/* The stems' pill: the single highway puts it here too (a portal),
               so it is in the same spot on every stage. */}
           <div className="stage-stem-slot" ref={setStemSlot}>
-            {!showingDemucsStage && compareHasCharts && !compareFullscreen && <StageStemChips inline stems={compareStems} highwayRef={joinedCompareRef} />}
+            {!showingDemucsStage && !aligningLyrics && compareHasCharts && !compareFullscreen && <StageStemChips inline stems={compareStems} highwayRef={joinedCompareRef} />}
           </div>
-          {!showingDemucsStage && compareHasCharts && !compareFullscreen && compareActions}
+          {!showingDemucsStage && !aligningLyrics && compareHasCharts && !compareFullscreen && compareActions}
         </div>
       </div>
-      {!showingDemucsStage && previewMode === "compare" && compareLyric && !compareVocalBand && (
+      {!showingDemucsStage && !aligningLyrics && previewMode === "compare" && compareLyric && !compareVocalBand && (
         <div className="compare-head-lyrics" title={compareLyric.text}>
           {compareLyric.text}
         </div>
@@ -1360,6 +1366,8 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
         <StemSeparationStage />
       ) : showingDemucsStage ? (
         <DemucsAuditionStage project={project} />
+      ) : aligningLyrics ? (
+        <LyricsMatchStage run={project.lyricsAlignRun} />
       ) : onPart && !inCompare && !showingLiveStage && !partTake?.track ? (
         renderEmptyStage(other.id)
       ) : showingLiveStage || (onPart && !inCompare) || (track && !inCompare) ? (

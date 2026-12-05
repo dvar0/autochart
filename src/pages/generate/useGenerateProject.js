@@ -19,6 +19,7 @@ import { isUnsupportedGenerationTarget } from "./generationGate.js";
 import { canRetryUsingCpu } from "./hardwareRecovery.js";
 import { mergeScoreEvent } from "./liveDiffusion.js";
 import { mergeSongMap } from "./liveScore.js";
+import { spreadLines } from "../../lib/chart/lyrics.js";
 import {
   beginExclusiveMediaTransaction,
   beginMediaRequest,
@@ -73,8 +74,10 @@ import {
   versionSourceVariantKey,
 } from "../../services/finalChart.js";
 import {
+  alignLyrics,
   exportChart,
   cancelGeneration,
+  canAlignLyrics,
   canInpaint,
   generateChart,
   holdProjectTurn,
@@ -106,7 +109,7 @@ import {
 } from "../../services/songLibrary.js";
 import { DEFAULT_DEMUCS_ID, newSongId } from "../../services/songSchema.js";
 import { registerPendingSave } from "../../services/pendingSaves.js";
-import { withLyrics } from "../../services/runInput.js";
+import { initialPartSlots, matchedLyricsTake, withLyrics } from "../../services/runInput.js";
 import { queueJobFor, queueJobIdFor, queueRunByJob, stopQueue, subscribeQueue, subscribeQueueRecords } from "../../services/generationQueue.js";
 import {
   generatorDifficultyIds,
@@ -134,6 +137,11 @@ const FILL_IN_FAMILIES = MODEL_FAMILIES.filter((family) => family.inpaintGenerat
 // The Inpaint model's style knobs, for the browser preview where no generator is listed.
 const INPAINT_FALLBACK_KNOBS = descriptorKnobsForGenerator({ capabilities: { descriptorKnobs: ["speed", "chords", "hopos", "taps", "movement"] } });
 const EMPTY_DETAILS = { title: "", artist: "", album: "", year: "", genre: "", charter: "Autochart" };
+// Timing a lyrics take's words: how far apart stretches done together start
+// their glides on the board, and how long the board stays after the last one
+// starts (LiveScore.jsx LyricsMatchLayer: its stagger, glide and flash).
+const LYRICS_SWEEP_MS = 1100;
+const LYRICS_BOARD_HOLD_MS = 2400;
 export const MIN_COMPARE_CHARTS = 2;
 export const MAX_COMPARE_CHARTS = 4;
 export const COMPARE_SLOT_LABELS = ["A", "B", "C", "D"];
@@ -789,6 +797,14 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   // deck clears it so the user can get back to their existing chart; the live
   // stage's own "Chart" pill does the same.
   const [liveStageFocused, setLiveStageFocused] = useState(false);
+  // Timing the words of a lyrics take (startLyricsAlign): the song map the
+  // stage draws while it runs, the clip being listened to lit, each word's
+  // time landing as a mark.
+  const [lyricsAlignRun, setLyricsAlignRun] = useState(null);
+  // The word-timing job in flight, so Stop can end it from anywhere: the tab
+  // that started it may be gone when the run ends.
+  const lyricsAlignJobRef = useRef(null);
+  const cancelLyricsAlign = () => lyricsAlignJobRef.current?.cancel();
   // Whether the single-take preview is audibly playing right now. A ref, not
   // state: it's only read at generate time to decide whether the live board
   // may take over the stage — starting a generation must not interrupt a
@@ -868,6 +884,12 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const lastPartSongIdRef = useRef(null);
   // The song's other parts as saved: { drums: { takes, slots, removed, meta }, bass: ... }.
   const [songParts, setSongParts] = useState({});
+  // The latest parts and song, for a run that ends later (the lyrics align)
+  // to save against what's on screen then, not what was when it started.
+  const songPartsRef = useRef(songParts);
+  songPartsRef.current = songParts;
+  const songIdRef = useRef(songId);
+  songIdRef.current = songId;
   // The song's own sections (record.sections), which a part's run can write.
   const [songSections, setSongSections] = useState(null);
   const [sourceArtifacts, setSourceArtifacts] = useState(() => emptySourceArtifacts());
@@ -3419,6 +3441,153 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     };
   };
 
+  // The word-timed take lands in the song's vocals part the way the queue's
+  // timed-lyrics take does: appended to its takes, every slot still empty
+  // filled with it, everything else of the part kept. The part is read when
+  // the run ends, so takes made meanwhile are not lost. A run whose song is
+  // no longer open writes to that song's own record and leaves the open one
+  // alone.
+  const saveMatchedLyricsTake = async (take, runSongId) => {
+    const record = runSongId ? await getSongRecord(runSongId) : null;
+    // The song went away while the run was going: the take has nowhere to land.
+    if (runSongId && !record) return;
+    // The open song's parts are ahead of its record while a save is writing.
+    const open = songIdRef.current === runSongId;
+    const saved = (open ? songPartsRef.current?.vocals : null) || record?.parts?.vocals || {};
+    const takes = Array.isArray(saved.takes) ? saved.takes : [];
+    const baseSlots = saved.slots || initialPartSlots(record, "vocals") || {};
+    const next = {
+      ...saved,
+      takes: [...takes, take],
+      slots: Object.fromEntries(FINAL_SLOT_ORDER.map((difficulty) => [difficulty, baseSlots[difficulty] || take.id])),
+    };
+    if (open) {
+      await saveSongPart("vocals", next);
+      flashJustGenerated(take.id);
+      return;
+    }
+    // An unsaved project has no record to write; another song is open, so the
+    // run's own song keeps the take in its saved record.
+    if (!runSongId) return;
+    await updateSongRecord(runSongId, { parts: { vocals: next } });
+    onSaved?.();
+  };
+
+  // Word by word: the picked lyrics' timed lines aligned to the vocal
+  // with the vocals model's aligner. onProgress gets { separating: true } or
+  // { done, total } while it runs. When it ends, the hook builds the take
+  // from lines, lang, beatMap and lyricsId, saves it into the song's vocals
+  // part and calls onMade with it. The run outlives the tab that started it;
+  // only cancel (or cancelLyricsAlign) stops it.
+  const startLyricsAlign = ({ lines, lang = "", beatMap = {}, lyricsId = "", onMade, onProgress } = {}) => {
+    const jobId = crypto.randomUUID();
+    const runSongId = songId;
+    const vocalsGenerator = partGenerators.vocals;
+    let unsubscribe = () => {};
+    let canceled = false;
+    let boardUntil = 0;
+    const blocked = modelsLoading
+      ? t("Checking models…")
+      : !canAlignLyrics()
+        ? t("Word timing needs the desktop app.")
+        : !vocalsGenerator || (vocalsGenerator.setup && !vocalsGenerator.setup.ready)
+          ? t("Needs Vocals Small or Large. Get it in Settings.")
+          : "";
+    const promise = (async () => {
+      if (blocked) throw new Error(blocked);
+      // The board's lines: each syllable first where "Line by line" puts it.
+      const boardLines = spreadLines(lines).map(({ start, end, at }, i) => ({
+        start,
+        syllables: lines[i].syllables,
+        spread: at.slice(0, -1).map((share) => start + (end - start) * share),
+      }));
+      setLyricsAlignRun({ jobId, songId: runSongId, map: null, done: 0, total: 0, separating: false, lines: boardLines, found: [], clips: [] });
+      const onRun = (change) => setLyricsAlignRun((run) => (run?.jobId === jobId ? { ...run, ...change(run) } : run));
+      // Stretches done close together still land one after another, so the
+      // board reads left to right.
+      let sweepAt = -Infinity;
+      unsubscribe = subscribeGenerationEvents((event) => {
+        if (event?.jobId !== jobId) return;
+        if (event.type === "stage" || event.type === "song_map") {
+          onRun((run) => ({ map: mergeSongMap(run.map, event), separating: run.separating || (event.type === "stage" && event.stage === "demucs" && event.status === "running") }));
+        }
+        if (event.type === "align_progress" && Array.isArray(event.clip)) {
+          // A stretch starts (lit while it's listened to), or is done: its
+          // lines' syllables glide to where they were found.
+          const now = performance.now();
+          const at = Array.isArray(event.lines) ? Math.max(now, sweepAt + LYRICS_SWEEP_MS) : now;
+          if (Array.isArray(event.lines)) {
+            sweepAt = at;
+            boardUntil = at + LYRICS_BOARD_HOLD_MS;
+          }
+          onRun((run) => {
+            if (!Array.isArray(event.lines)) {
+              return { clips: [...run.clips, { clip: event.clip, at, doneAt: 0 }], done: event.done, total: event.total };
+            }
+            const found = run.found.slice();
+            for (const line of event.lines) {
+              if (line.index >= 0 && line.index < run.lines.length) found[line.index] = { times: line.times, at };
+            }
+            const clips = run.clips.map((item, i) => (i === run.clips.length - 1 && !item.doneAt ? { ...item, doneAt: at } : item));
+            return { clips, found, done: event.done, total: event.total };
+          });
+        }
+        if (event.type === "stage" && event.status === "running") {
+          if (event.stage === "demucs") onProgress?.({ separating: true });
+          else if (event.stage === "transcription" && event.phase === "separating") onProgress?.({ separating: true });
+          return;
+        }
+        if (event.type !== "align_progress") return;
+        onProgress?.({ done: event.done, total: event.total });
+      });
+      const result = await alignLyrics({
+        jobId,
+        generatorId: vocalsGenerator?.id,
+        audioSource: importedSong.audioSource,
+        audioFile: importedSong.audioFile,
+        // The lyrics' times are the song's own: no lead-in.
+        sourceTransform: null,
+        metadata: { title: details.title, artist: details.artist },
+        alignLyrics: { lines },
+      });
+      if (canceled || result.status === "canceled") throw new DOMException("Matching canceled", "AbortError");
+      return result.alignLyrics?.lines || [];
+    })()
+      .then(async (matched) => {
+        // The board stays until the last stretch's words have landed; the run
+        // itself is over.
+        setLyricsAlignRun((run) => (run?.jobId === jobId ? { ...run, settled: true } : run));
+        setTimeout(() => setLyricsAlignRun((run) => (run?.jobId === jobId ? null : run)), Math.max(0, boardUntil - performance.now()));
+        const take = matchedLyricsTake({ lines, matched, lang, beatMap, lyricsId });
+        if (!take) {
+          setStatusMsg(t("The words didn't fit the singing. Try again."));
+          return null;
+        }
+        onMade?.(take);
+        await saveMatchedLyricsTake(take, runSongId);
+        return take;
+      })
+      .catch((err) => {
+        // Stopping is quiet; anything else says why. The run owns its errors,
+        // so nothing is left for the caller to catch.
+        if (err?.name !== "AbortError") setStatusMsg(err.message || t("Timing the words failed. Try again."));
+        setLyricsAlignRun((run) => (run?.jobId === jobId ? null : run));
+      })
+      .finally(() => {
+        unsubscribe();
+        if (lyricsAlignJobRef.current?.jobId === jobId) lyricsAlignJobRef.current = null;
+      });
+    const job = {
+      promise,
+      cancel: () => {
+        canceled = true;
+        void cancelGeneration(jobId);
+      },
+    };
+    lyricsAlignJobRef.current = { jobId, cancel: job.cancel };
+    return job;
+  };
+
   const startInpaint = ({ regions, knobs, tries, seed, onProgress }) => {
     const doc = editorState.doc;
     const source = editorSourceVersion;
@@ -3479,6 +3648,9 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     // song & media
     songId,
     importedSong,
+    startLyricsAlign,
+    lyricsAlignRun,
+    cancelLyricsAlign,
     songSections,
     hasMedia,
     details,

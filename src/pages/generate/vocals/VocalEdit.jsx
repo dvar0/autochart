@@ -93,7 +93,7 @@ export function VocalEditTimeline({ project, ed, highwayRef, active }) {
   const voice = stems.picked === "vocals";
 
   return (
-    <section className="edit-timeline vedit-timeline">
+    <section className="edit-timeline vedit-timeline" data-keeps-sheets>
       <EditToolbar
         playing={clock.playing}
         onPlay={ed.togglePlay}
@@ -601,7 +601,10 @@ function lineText(notes, first, last) {
 
 // Paste the song's lyrics (or open an .lrc or .txt) and fit them to the
 // take's notes. It hangs off the rail over the stage, like More settings.
-export function LyricsSheet({ ed }) {
+// Clicks on the stage, the transport and this tab's roll leave it open (they
+// carry data-keeps-sheets), so words stay at hand while listening; while
+// typing, Ctrl+Space plays and pauses, Alt+Left / Alt+Right seek 3 s.
+export function LyricsSheet({ ed, highwayRef = null }) {
   const panelRef = useRef(null);
   const fileRef = useRef(null);
   const [text, setText] = useState(ed.lyricsDraft);
@@ -613,10 +616,26 @@ export function LyricsSheet({ ed }) {
       if (e.key === "Escape") {
         e.preventDefault();
         ed.setLyricsOpen(false);
+        return;
+      }
+      if (!panelRef.current?.contains(document.activeElement)) return;
+      const h = highwayRef?.current;
+      if (!h) return;
+      if (e.code === "Space" && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        if (h.isPlaying?.()) h.pause?.();
+        else h.play?.();
+      } else if (e.altKey && e.key === "ArrowLeft") {
+        e.preventDefault();
+        h.seek?.(Math.max(0, (h.getTime?.() ?? 0) - 3));
+      } else if (e.altKey && e.key === "ArrowRight") {
+        e.preventDefault();
+        h.seek?.((h.getTime?.() ?? 0) + 3);
       }
     };
     const onPointer = (e) => {
       if (panelRef.current?.contains(e.target) || e.target.closest?.(".vedit-lyrics-btn")) return;
+      if (e.target.closest?.("[data-keeps-sheets]")) return;
       ed.setLyricsOpen(false);
     };
     window.addEventListener("keydown", onKey);
@@ -657,7 +676,7 @@ export function LyricsSheet({ ed }) {
     <div className="more-settings vedit-sheet" ref={panelRef} role="dialog" aria-label={t("Lyrics")}>
       <div className="ms-head">
         <h2>{t("Lyrics")}</h2>
-        <button className="ms-close" onClick={close} aria-label={t("Close")} title={t("Close (Esc)")}><I.plus /></button>
+        <button className="ms-close" onClick={close} aria-label={t("Close")} title={t("Close (Esc). While typing: Ctrl+Space plays, Alt+Left or Right seeks 3 s")}><I.plus /></button>
       </div>
       <div className="vedit-sheet-body">
         <textarea

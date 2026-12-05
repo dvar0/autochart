@@ -171,6 +171,7 @@ contextBridge.exposeInMainWorld("autochart", {
     getManifest: () => invoke("engine:getManifest"),
     generateChart: (payload) => invoke("engine:generateChart", payload),
     inpaintChart: (payload) => invoke("engine:inpaintChart", payload),
+    alignLyrics: (payload) => invoke("engine:alignLyrics", payload),
     cancelJob: (payload) => invoke("engine:cancelJob", payload),
     keepAwake: (on) => invoke("engine:keepAwake", Boolean(on)),
     prepareDemucs: (payload) => invoke("engine:prepareDemucs", payload),

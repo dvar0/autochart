@@ -103,15 +103,23 @@ function countMatches(text, re) {
 }
 
 // English, Spanish, Portuguese or Japanese, from the writing and common
-// words. Japanese is kana or kanji. A guess; the person can pick the language.
+// words. Japanese is kana or kanji. Each word counts once, so a repeated
+// English chorus can't outvote the verses' Spanish. A guess; the person can
+// pick the language.
 export function guessLanguage(text) {
   if (isJapaneseText(text)) return "ja";
   const t = String(text ?? "").toLowerCase();
   const score = { en: 0, es: 0, pt: 0 };
   score.es += 3 * countMatches(t, /[ñ¿¡]/g);
   score.pt += 3 * countMatches(t, /[ãõ]/g) + 2 * countMatches(t, /ç/g) + countMatches(t, /[êôà]/g);
+  // Accented a, e, i, o, u are at home in both Spanish and Portuguese.
+  const accents = countMatches(t, /[áéíóú]/g);
+  score.es += accents;
+  score.pt += accents;
+  const seen = new Set();
   for (const word of t.split(/[^\p{L}']+/u)) {
-    if (!word) continue;
+    if (!word || seen.has(word)) continue;
+    seen.add(word);
     for (const lang of ["en", "es", "pt"]) if (WORD_SETS[lang].has(word)) score[lang] += 1;
   }
   let best = "en";
@@ -790,6 +798,64 @@ function syllableWeight(syllable, last) {
 }
 
 /**
+ * The timed lines of an LRC (or null when the lyrics have no times): same-time
+ * lines are one line, an empty stamp after a line is its end. Each line is
+ * { start, end, syllables } in seconds.
+ *
+ * @param {string} text the lyrics, as LRC or plain text
+ * @param {object} [options]
+ * @param {string} [options.lang] how words split into syllables ("" guesses)
+ * @param {object[]|null} [options.readings] a Japanese set's readings
+ */
+export function timedLyricLines(text, { lang = "", readings = null } = {}) {
+  const { timed, lang: useLang, lyricLines } = readLines(text, lang, readings);
+  if (!timed || !lyricLines.length) return null;
+  // Lines stamped at the same time are sung as one.
+  const lines = [];
+  for (const line of lyricLines) {
+    const last = lines[lines.length - 1];
+    if (last && line.time - last.start < 0.05) {
+      last.syllables = [...last.syllables, ...line.syl];
+      if (line.end != null) last.end = line.end;
+    } else {
+      lines.push({ start: line.time, end: line.end ?? null, syllables: [...line.syl] });
+    }
+  }
+  return { lines, lang: useLang };
+}
+
+/**
+ * Where "Line by line" puts timed lines' syllables: each line from its start
+ * to an end that leaves room for its words (never past the next line), and
+ * each syllable at a share of that span, longer words and the line's last
+ * taking more. Returns { start, end, at } per line, `at` the syllables'
+ * starts as fractions of the span with 1 appended.
+ *
+ * @param {Array} lines timedLyricLines' lines ({ start, end, syllables })
+ */
+export function spreadLines(lines) {
+  return lines.map((line, k) => {
+    const start = Math.max(0, line.start);
+    const next = lines[k + 1]?.start ?? Infinity;
+    let end = Math.min(next - TIMED_GAP, start + Math.max(MIN_LINE, line.syllables.length * SLOW_SYLLABLE));
+    if (line.end != null && line.end > start) end = Math.min(end, line.end);
+    // Room for every syllable, but never past the next line's start.
+    end = Math.max(end, start + 0.1 * line.syllables.length);
+    if (end > next - TIMED_GAP) end = Math.max(start + (next - start) / 2, next - TIMED_GAP);
+    const weights = line.syllables.map((syllable, i) => syllableWeight(syllable, i === line.syllables.length - 1));
+    const total = weights.reduce((sum, weight) => sum + weight, 0);
+    let sum = 0;
+    const at = weights.map((weight) => {
+      const share = sum / total;
+      sum += weight;
+      return share;
+    });
+    at.push(1);
+    return { start, end, at };
+  });
+}
+
+/**
  * A vocals take made from timed lyrics (LRC) alone, no model: each line is a
  * phrase starting at its time, its syllables spread across it as words with
  * no pitch (the games show them as lyrics; there's nothing to sing). Null
@@ -803,42 +869,23 @@ function syllableWeight(syllable, last) {
  * @param {number} [options.resolution]
  */
 export function timedLyricsVocals(text, { lang = "", readings = null, sync = null, resolution = 480 } = {}) {
-  const { timed, lang: useLang, lyricLines } = readLines(text, lang, readings);
-  if (!timed || !lyricLines.length) return null;
-  // Lines stamped at the same time are sung as one.
-  const lines = [];
-  for (const line of lyricLines) {
-    const last = lines[lines.length - 1];
-    if (last && line.time - last.time < 0.05) {
-      last.syl = [...last.syl, ...line.syl];
-      last.end = line.end ?? last.end;
-    } else {
-      lines.push({ time: line.time, end: line.end ?? null, syl: [...line.syl] });
-    }
-  }
+  const made = timedLyricLines(text, { lang, readings });
+  if (!made) return null;
+  const useLang = made.lang;
+  const lines = made.lines;
   const beats = sync?.bpms?.length ? sync : { bpms: [{ tick: 0, bpm: 120 }], timeSignatures: [] };
   const tempoMap = buildTempoMap(beats, resolution);
   const tickAt = (seconds) => Math.max(0, Math.round(tempoMap.secondsToTick(seconds)));
   const shortest = Math.max(1, Math.round(resolution / 16));
   const notes = [];
   const phrases = [];
-  lines.forEach((line, k) => {
-    const start = Math.max(0, line.time);
-    const next = lines[k + 1]?.time ?? Infinity;
-    let end = Math.min(next - TIMED_GAP, start + Math.max(MIN_LINE, line.syl.length * SLOW_SYLLABLE));
-    if (line.end != null && line.end > start) end = Math.min(end, line.end);
-    // Room for every syllable, but never past the next line's start.
-    end = Math.max(end, start + 0.1 * line.syl.length);
-    if (end > next - TIMED_GAP) end = Math.max(start + (next - start) / 2, next - TIMED_GAP);
-    const weights = line.syl.map((syllable, i) => syllableWeight(syllable, i === line.syl.length - 1));
-    const total = weights.reduce((sum, weight) => sum + weight, 0);
+  spreadLines(lines).forEach(({ start, end, at }, k) => {
+    const line = lines[k];
     const first = tickAt(start);
     const span = tickAt(end) - first;
-    let at = 0;
-    line.syl.forEach((syllable, i) => {
-      const tick = first + Math.round((span * at) / total);
-      at += weights[i];
-      const until = first + Math.round((span * at) / total);
+    line.syllables.forEach((syllable, i) => {
+      const tick = first + Math.round(span * at[i]);
+      const until = first + Math.round(span * at[i + 1]);
       // A small gap after each word, so they read as separate notes; a
       // squeezed word keeps what room it has.
       const room = until - tick;
@@ -857,6 +904,79 @@ export function timedLyricsVocals(text, { lang = "", readings = null, sync = nul
     },
     lang: useLang,
     lines: lines.length,
+  };
+}
+
+/**
+ * A vocals take from timed lyrics whose words were matched to the singing
+ * (engine alignLyrics): each syllable starts where it is sung and runs to the
+ * next one's start (90% of the room when there's more than an 1/8 beat), the
+ * line's last to its matched end. Same take shape as timedLyricsVocals. Null
+ * when the lines and times don't fit each other.
+ *
+ * @param {Array} lines timedLyricLines' lines ({ start, end, syllables })
+ * @param {Array} matched one { times, end } per line, in seconds
+ * @param {object} [options]
+ * @param {object|null} [options.sync] the beat map ({ bpms }); 120 BPM without one
+ * @param {number} [options.resolution]
+ * @param {string} [options.lang]
+ */
+export function matchedLyricsVocals(lines, matched, { sync = null, resolution = 480, lang = "" } = {}) {
+  if (!Array.isArray(lines) || !Array.isArray(matched) || lines.length !== matched.length || !lines.length) return null;
+  const beats = sync?.bpms?.length ? sync : { bpms: [{ tick: 0, bpm: 120 }], timeSignatures: [] };
+  const tempoMap = buildTempoMap(beats, resolution);
+  const tickAt = (seconds) => Math.max(0, Math.round(tempoMap.secondsToTick(seconds)));
+  const shortest = Math.max(1, Math.round(resolution / 16));
+  const notes = [];
+  const phrases = [];
+  // Every start after the one before, across lines too: a line matched a
+  // little late can't run into the next line's first word.
+  let after = -1;
+  const startsOf = lines.map((line, k) => {
+    const times = matched[k]?.times;
+    if (!line.syllables.length || !Array.isArray(times) || times.length !== line.syllables.length) return null;
+    return line.syllables.map((_, i) => {
+      after = Math.max(after + 1, tickAt(Math.max(0, Number(times[i]) || 0)));
+      return after;
+    });
+  });
+  lines.forEach((line, k) => {
+    const starts = startsOf[k];
+    if (!starts) return;
+    const nextIndex = startsOf.findIndex((other, j) => j > k && other);
+    const nextStart = nextIndex >= 0 ? startsOf[nextIndex][0] : Infinity;
+    let endTick = Number.isFinite(Number(matched[k]?.end))
+      ? tickAt(Math.max(0, Number(matched[k].end)))
+      : starts[starts.length - 1] + Math.max(1, Math.round(resolution / 4));
+    if (Number.isFinite(nextStart)) endTick = Math.min(endTick, Math.max(starts[0] + 1, nextStart - shortest));
+    line.syllables.forEach((syllable, i) => {
+      const start = starts[i];
+      let end = i + 1 < starts.length ? starts[i + 1] : Math.max(start + 1, endTick);
+      const room = end - start;
+      // A small gap after each word, so they read as separate notes; a
+      // squeezed word keeps what room it has.
+      notes.push([start, room > resolution / 8 ? Math.max(1, Math.round(room * 0.9)) : Math.max(1, room), -1, syllable]);
+    });
+    const last = notes[notes.length - 1];
+    phrases.push([starts[0], Math.max(1, last[0] + last[1] - starts[0])]);
+  });
+  if (!notes.length) return null;
+  // Phrases must not overlap: a line squeezed against the next one lets go.
+  for (let k = 0; k + 1 < phrases.length; k += 1) {
+    const room = phrases[k + 1][0] - phrases[k][0] - 1;
+    if (phrases[k][1] > room) phrases[k][1] = Math.max(1, room);
+  }
+  return {
+    vocals: {
+      format: VOCALS_FORMAT,
+      source: "lyrics",
+      resolution,
+      offset: 0,
+      sync: beats,
+      lines: [{ id: "lead", notes, percussion: [], phrases, star: [] }],
+    },
+    lang,
+    lines: phrases.length,
   };
 }
 

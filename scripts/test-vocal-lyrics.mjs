@@ -12,8 +12,9 @@ import {
   parseLyrics, guessLanguage, syllabify, lineSyllables, phraseRanges, fitLyrics, lyricsText,
   setLyric, pushWords, deleteNote, placeNote, splitWord, pullWords, mergeNext, splitNote, setHold, setTalky, setPitch, clearGuesses, lineIssues,
   setTiming, timingBounds, joinNext, placeStroke, strokeSegments, cutNote, fitRest, stretchNote, stretchBounds,
-  lineWords, fitLine, joinBack, timedLyricsVocals,
+  lineWords, fitLine, joinBack, timedLyricsVocals, timedLyricLines, matchedLyricsVocals,
 } from "../src/lib/chart/lyrics.js";
+import { lrcRows, lrcText, chipText, readTime, rowAtTime, rowStamp } from "../src/lib/chart/lrcRows.js";
 import { buildVocalTrack, plainLyric } from "../src/lib/chart/vocals.js";
 import { stripForLyrics, stripForVocals } from "../src/lib/play/yarg/chart/tracks/lyrics/lyricSymbols.js";
 import { stripRichTextTags, RichTextTags } from "../src/lib/play/yarg/utility/richTextUtils.js";
@@ -84,6 +85,12 @@ eq(guessLanguage("Não sei o que você quer de mim, coração"), "pt", "portugue
 eq(guessLanguage("I will always love you and you know it"), "en", "english");
 eq(guessLanguage("mañana será otro día"), "es", "enye");
 eq(guessLanguage("la la la"), "en", "no signal falls back to english");
+// Each word counts once, so a chorus repeated over and over can't outvote
+// the verses.
+const verses = "Camino solo por la ciudad\nNo queda nada de ayer\nOh baby! no\nOh baby!\nMi voz se pierde en el mar\nY nadie sabe por qué\n";
+eq(guessLanguage(verses), "es", "the spanish around an english chorus");
+eq(guessLanguage(`${verses}${"Oh baby! no\n".repeat(13)}`), "es", "a repeated english chorus doesn't win");
+eq(guessLanguage("Qué más da, si todo se acabó"), "es", "accented vowels lean spanish");
 
 // --- syllabify -----------------------------------------------------------
 const SYLLABLES = [
@@ -813,6 +820,96 @@ eq(LM_PROMPT_LANGUAGE.ja, "Spanish", "japanese is prompted as Spanish");
   ok(joinBack(vocals(run(0, ["+", "b"]), [[0, 400]]), 1).lines[0].notes[0][3] === "+", "a slide before is left alone");
 }
 
+// --- lrcRows: the Lines view's parse/serialize -----------------------------
+{
+  const text = "[ar:Someone]\n[ti:Song]\n[00:12.50]First line\n[00:20.00][01:05.25]Chorus\n[00:30.00]\nplain words\n\n<00:12.80> word stamps stay";
+  const { headers, rows } = lrcRows(text);
+  eq(headers, ["[ar:Someone]", "[ti:Song]"], "header tags kept as they are");
+  eq(rows.map((r) => [r.time, r.text]), [
+    [12.5, "First line"], [20, "Chorus"], [65.25, "Chorus"], [30, ""], [null, "plain words"], [null, ""], [null, "<00:12.80> word stamps stay"],
+  ], "rows in file order, several stamps become rows, breaks and a blank line kept");
+  eq(lrcText(headers, rows), "[ar:Someone]\n[ti:Song]\n[00:12.50] First line\n[00:20.00] Chorus\n[01:05.25] Chorus\n[00:30.00]\nplain words\n\n<00:12.80> word stamps stay",
+    "rows serialize back as LRC, breaks as bare stamps");
+  eq(lrcRows(lrcText(headers, rows)).rows.map((r) => [r.time, r.text]), rows.map((r) => [r.time, r.text]), "a round trip keeps the rows");
+  eq(chipText(16.643), "0:16.64", "the chip's m:ss.xx");
+  eq(rowStamp(59.996), "[01:00.00]", "a stamp that rounds up carries into the minute");
+  eq(lrcRows("[00:00.00] Intro\n[00:05.00] Words\n[00:00.00]").rows.length, 3, "a last break at 0:00 is kept");
+  {
+    const opened = lrcRows("[00:05.00] One\n[00:09.00] Two");
+    const next = [...opened.rows, { time: null, text: "" }];
+    const written = lrcText(opened.headers, next);
+    eq(lrcRows(written).rows.length, 3, "a row added after the last one stays");
+    eq(lrcRows(written + "typed").rows.map((r) => r.text), ["One", "Two", "typed"], "and takes what is typed into it");
+  }
+  eq(readTime("1:02.5"), 62.5, "a typed m:ss.x");
+  eq(readTime("[01:02.50]"), 62.5, "a typed stamp");
+  eq(readTime("62,25"), 62.25, "typed seconds, comma decimal");
+  eq(readTime("0:75"), null, "seconds past 59 after minutes");
+  eq(readTime("abc"), null, "not a time");
+  eq(chipText(75.25), "1:15.25", "the chip past a minute");
+  eq(chipText(null), "", "no time, no chip text");
+  eq(rowStamp(75), "[01:15.00]", "file stamps pad minutes");
+  const mixed = lrcRows("uno\ndos\n[00:05.00] tres");
+  eq(mixed.rows.map((r) => r.text), ["uno", "dos", "tres"], "untimed rows kept in order");
+  eq(rowAtTime(mixed.rows, 6), 2, "the row being sung at 6 s");
+  eq(rowAtTime(mixed.rows, 2), -1, "before the first time");
+  // A row someone just split off (an empty untimed row inside) survives.
+  const withBlank = lrcText([], [{ time: null, text: "one" }, { time: null, text: "" }, { time: null, text: "two" }]);
+  eq(withBlank, "one\n\ntwo", "an empty row is a blank line");
+  eq(lrcRows(withBlank).rows.length, 3, "and it comes back");
+  // The text trims, which is why the sheet keeps a draft while a row is
+  // typed in: these are what would snap back or vanish without it.
+  eq(lrcRows(lrcText([], [{ time: 1, text: "Hello " }])).rows[0].text, "Hello", "a trailing space never reaches the text");
+  eq(lrcText([], [{ time: null, text: "" }, { time: null, text: "World" }]), "World", "an emptied untimed first row drops out of the text");
+}
+
+// --- timedLyricLines and matchedLyricsVocals -------------------------------
+{
+  const text = "[00:02.00] Es-pe-ran-do\n[00:05.00] ya no es-toy\n[00:07.00]\n[00:30.00] fin\n";
+  const made = timedLyricLines(text, { lang: "es" });
+  eq(made.lines.map((l) => l.start), [2, 5, 30], "one line per stamp");
+  eq(made.lines.map((l) => l.syllables.join("-")), ["Es=-pe=-ran=-do", "ya-no-es=-toy", "fin"], "syllables per line, with their join marks");
+  eq(made.lines[1].end, 7, "an empty stamp ends the line before it");
+  eq(made.lines[2].end, null, "the last line has no end");
+  eq(timedLyricLines("plain words", { lang: "es" }), null, "untimed lyrics make no lines");
+
+  const matched = [
+    { times: [2.04, 2.3, 2.6, 2.9], end: 4.1 },
+    { times: [5.02, 5.3, 5.6, 5.9], end: 6.5 },
+    { times: [30.1], end: 31 },
+  ];
+  const take = matchedLyricsVocals(made.lines, matched, { resolution: 192 });
+  const line = take.vocals.lines[0];
+  eq(take.lines, 3, "one phrase per line");
+  eq(line.notes.map((n) => n[3]), ["Es=", "pe=", "ran=", "do", "ya", "no", "es=", "toy", "fin"], "the words, in order");
+  ok(line.notes.every((n) => n[2] === -1 && n[1] > 0), "words with no pitch, each with a length");
+  const track = buildVocalTrack(take.vocals);
+  const [first, second, third] = track.vocals.lead.phrases;
+  eq(Math.round(first.start * 100), 204, "a word starts where it was matched");
+  ok(first.end <= 5 && first.end > 3.5, "the line ends at its matched end, not the next line");
+  eq(Math.round(second.start * 100), 502, "the next line starts at its own times");
+  ok(second.end <= 6.6, "its matched end, past its last word");
+  eq(Math.round(third.start * 100), 3010, "a line after a break");
+  for (let i = 1; i < line.notes.length; i += 1) ok(line.notes[i][0] >= line.notes[i - 1][0] + line.notes[i - 1][1], "words don't overlap");
+  eq(matchedLyricsVocals(made.lines, matched.slice(0, 2)), null, "a mismatched count makes no take");
+  // Room between words keeps a gap; squeezed words keep what there is.
+  const spaced = matchedLyricsVocals(
+    [{ start: 0, end: null, syllables: ["a", "b"] }],
+    [{ times: [0, 2], end: 3 }],
+    { resolution: 192 },
+  ).vocals.lines[0].notes;
+  eq(spaced.map((n) => [n[0], n[1]]), [[0, Math.round(768 * 0.9)], [768, Math.round(384 * 0.9)]], "each word runs to the next one's start, 90% of the room");
+  const tight = matchedLyricsVocals(
+    [{ start: 0, end: null, syllables: ["to-", "ma-", "to"] }],
+    [{ times: [0, 0.05, 0.1], end: 0.4 }],
+    { resolution: 192 },
+  );
+  ok(tight.vocals.lines[0].notes.every((n) => n[1] >= 1), "even squeezed words keep a length");
+  for (let i = 1; i < tight.vocals.lines[0].notes.length; i += 1) {
+    ok(tight.vocals.lines[0].notes[i][0] >= tight.vocals.lines[0].notes[i - 1][0] + tight.vocals.lines[0].notes[i - 1][1], "squeezed words don't overlap");
+  }
+}
+
 console.log(`${checks} checks`);
 
 // --- a real take (optional) -----------------------------------------------
@@ -826,6 +923,13 @@ if (!samplePath) {
   const takes = song?.parts?.vocals?.takes || [];
   const worded = takes.find((t) => t.name === process.env.VOCAL_LYRICS_TAKE);
   const model = takes.find((t) => String(t.id).startsWith("gen_"));
+  // The song's own lyrics guess their language even when an English chorus
+  // repeats through them.
+  const lyricSets = Array.isArray(song?.parts?.vocals?.lyricSets) ? song.parts.vocals.lyricSets : [];
+  if (lyricSets.length) {
+    const set = lyricSets[0];
+    console.log(`lyric set: "${set.name}" guesses ${guessLanguage(set.original || set.text)}`);
+  }
   if (!worded || !model) {
     console.log("real take: skipped (set VOCAL_LYRICS_TAKE to a take name with words; needs a gen_ take too)");
   } else {
