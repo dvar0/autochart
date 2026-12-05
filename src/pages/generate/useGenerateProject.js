@@ -1460,16 +1460,22 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     }
   }, [songId, onSaved]);
 
-  const buildRunSettings = (activeId = null, runGenerator = null) => {
+  // part: which part the run charts ("guitar" for a guitar run). A drums run
+  // samples with the drums preset table, resolved from the shared controls.
+  const buildRunSettings = (activeId = null, runGenerator = null, part = "guitar") => {
     const selectedRunGenerator = runGenerator || effectiveGenerator(generators, generatorId, generatorPreferences);
     // A part's model with one difficulty (vocals) makes that one, whatever
     // the guitar's difficulty is.
     const partDifficulties = runGenerator ? generatorDifficultyIds(runGenerator) : null;
+    // NPS is the guitar's control: a part run never sends a target, whatever
+    // the guitar's NPS setting says.
+    const runControls = runGenerator ? { ...generationControls, nps: "auto" } : generationControls;
     const generationSettings = buildGenerationSettings({
       generatorId: selectedRunGenerator?.id || generatorId || DEFAULT_GENERATOR_ID,
-      controls: partDifficulties?.length === 1 ? { ...generationControls, difficulty: partDifficulties[0] } : generationControls,
+      controls: partDifficulties?.length === 1 ? { ...runControls, difficulty: partDifficulties[0] } : runControls,
       generator: selectedRunGenerator,
       defaultTimingDetector: projectDefaultTimingDetector,
+      part,
     });
     const sourceTransform = generationSettings.generation.resolved.timingDetector === SOURCE_CHART_TIMING_DETECTOR_ID
       ? sourceTransformFromKey()
@@ -2039,7 +2045,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     // A snapshot keeps the recipe it was added with, vocals lyrics included;
     // without one, the console as it stands. Its lead-in picks the
     // separation, not whatever the console shows now.
-    let runSettings = settingsSnapshot || withLyrics(buildRunSettings(null, runPartGenerator), runPartGenerator, lyrics);
+    let runSettings = settingsSnapshot || withLyrics(buildRunSettings(null, runPartGenerator, part), runPartGenerator, lyrics);
     const runDemucsArtifact = settingsSnapshot
       ? demucsArtifactForKey(runSettings.sourceTransform?.key || currentSourceTransform.key, generatorStemSetId(runGenerator))
       : partRun ? partDemucsArtifactFor(part) : activeDemucsArtifact;
@@ -2096,7 +2102,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
             durationSec: 0,
             availableDifficulties: [],
           },
-          settings: buildRunSettings(null, runPartGenerator),
+          settings: buildRunSettings(null, runPartGenerator, part),
           chart: { text: "" },
           versions: [],
           arrangements: [],
@@ -2693,7 +2699,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     if (partQueue.some((item) => item.part === part) || runningPart === part) return;
     const settings = part === "guitar"
       ? buildRunSettings()
-      : withLyrics(buildRunSettings(null, partGenerators[part]), partGenerators[part], lyrics);
+      : withLyrics(buildRunSettings(null, partGenerators[part], part), partGenerators[part], lyrics);
     setPartQueue((current) => current.some((item) => item.part === part)
       ? current
       : [...current, { id: crypto.randomUUID(), part, settings, addedAt: Date.now() }]);

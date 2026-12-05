@@ -386,7 +386,7 @@ function assert(condition, message) {
     // turn held while the queue lasts.
     assert(/partQueue\.some\(\(item\) => item\.part === part\)/.test(hookSource), "the part queue took a part twice");
     assert(
-      /const queuePartRun = \(part, lyrics = null\) => \{[\s\S]{0,400}withLyrics\(buildRunSettings\(null, partGenerators\[part\]\), partGenerators\[part\], lyrics\)/.test(hookSource),
+      /const queuePartRun = \(part, lyrics = null\) => \{[\s\S]{0,400}withLyrics\(buildRunSettings\(null, partGenerators\[part\], part\), partGenerators\[part\], lyrics\)/.test(hookSource),
       "queueing a part doesn't snapshot its settings, lyrics included"
     );
     assert(

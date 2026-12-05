@@ -211,6 +211,8 @@ export function normalizeGenerationPayload(payload, generatorId, generator = nul
     generatorId,
     presetId: textValue(generation.presetId || controlsIn.presetId, "standard"),
     presetName: textValue(generation.presetName, "Standard"),
+    // A part run's presets are its part's (drums sample tighter).
+    ...(textValue(generation.part, "") ? { part: textValue(generation.part, "") } : {}),
     modified: Boolean(generation.modified),
     controls: {
       ...controlsIn,
@@ -303,6 +305,8 @@ export function effectiveTranscriberGeneration(job, settings) {
     generatorId: job.generatorId,
     presetId: textValue(generation.presetId, "standard"),
     presetName: textValue(generation.presetName, "Standard"),
+    // A part run's presets are its part's (drums sample tighter).
+    ...(textValue(generation.part, "") ? { part: textValue(generation.part, "") } : {}),
     modified: Boolean(generation.modified),
     controls: {
       difficulty: settings.difficulty,

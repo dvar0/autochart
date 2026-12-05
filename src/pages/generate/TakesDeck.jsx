@@ -14,6 +14,7 @@ import {
   formatNps,
   GENERATION_DIFFICULTIES,
   GENERATION_PRESETS,
+  generationPresetsFor,
   getGenerationPreset,
   resolveNpsControl,
   timingDetectorLabel,
@@ -132,12 +133,18 @@ function takeRecipe(version, generators = []) {
   const seed = resolved.seed ?? (controls.seedMode === "fixed" ? controls.seed : null);
   const leadIn = leadInTag(version)?.text || "0s";
 
-  const savedPreset = getGenerationPreset(generation.presetId || controls.presetId);
+  // A part take ran with its own sampling table (drums); older takes have
+  // no part and read the shared one.
+  const takePart = version.part || generation.part || "guitar";
+  const savedPreset = getGenerationPreset(generation.presetId || controls.presetId, takePart);
   const temperature = settingNumber(resolved.temperature ?? controls.temperature) ?? savedPreset.temperature;
   const topP = settingNumber(resolved.topP ?? controls.topP) ?? savedPreset.topP;
-  // Hand-typed values that land exactly on a preset read as that preset.
+  // Hand-typed values that land exactly on a preset read as that preset; a
+  // part's table is checked first, the shared one catches older part takes.
   const matches = (item) => Math.abs(temperature - item.temperature) < 0.000001 && Math.abs(topP - item.topP) < 0.000001;
-  const preset = matches(savedPreset) ? savedPreset : GENERATION_PRESETS.find(matches);
+  const preset = matches(savedPreset)
+    ? savedPreset
+    : [...generationPresetsFor(takePart), ...GENERATION_PRESETS].find(matches);
   const presetName = preset?.name || generation.presetName || savedPreset.name;
   const sampling = !preset
     ? {

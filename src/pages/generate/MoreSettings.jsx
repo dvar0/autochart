@@ -1,13 +1,21 @@
 import { useEffect, useRef } from "react";
 import {
   BEAT_FINDERS,
+  chartNps,
   DEFAULT_GENERATION_CONTROLS,
   descriptorKnobsForGenerator,
   effectiveBeatFinder,
+  formatNps,
   generatorHasMdTiming,
   generatorHasNps,
   generatorMarksSolos,
+  NPS_MAX,
+  NPS_MIN,
+  NPS_STEP,
   resolveNpsControl,
+  getGenerationPreset,
+  guidanceScaleValue,
+  typedGuidanceScale,
   TIMING_DETECTOR_OPTIONS,
   timingDetectorLabel,
 } from "../../data/generationSettings.js";
@@ -26,6 +34,109 @@ function sameNumber(value, target) {
   return !Number.isFinite(number) || Math.abs(number - target) < 0.000001;
 }
 
+// Same, but a value that isn't a finished number (empty, or half a decimal)
+// counts as not the same, so a field being typed in doesn't snap back.
+function sameTypedNumber(value, target) {
+  const text = String(value ?? "").trim();
+  if (!text) return false;
+  const number = Number(text);
+  return Number.isFinite(number) && Math.abs(number - target) < 0.000001;
+}
+
+// The NPS stepper's start from Auto with no take to lean on: about what
+// charts of each difficulty average.
+const NPS_START = { easy: 2, medium: 3, hard: 4.5, expert: 6 };
+
+// Notes-per-second target: Auto (the model decides) or a number the stepper
+// moves in the model's 0.5 steps. Typing any number in 1-12 works too. From
+// Auto the stepper leans on the selected take's density: + goes to the first
+// step above it, − to the first step below, and + stops a note per second
+// above the take, since the model handles going denser poorly.
+function NpsField({ generator, value, difficulty, baseline, disabled, onChange }) {
+  const on = generatorHasNps(generator);
+  const target = resolveNpsControl(value);
+  const auto = target == null;
+  // The first NPS_STEP multiple strictly above (or below) a density. The
+  // epsilon keeps a density a hair off a step from tripping the edge.
+  const stepAbove = (density) => (Math.floor(density / NPS_STEP + 0.000001) + 1) * NPS_STEP;
+  const stepBelow = (density) => (Math.ceil(density / NPS_STEP - 0.000001) - 1) * NPS_STEP;
+  // Where a step lands, clamped: the buttons' disabled checks read the same
+  // value they would move to.
+  const nextValue = (direction) => {
+    const next = !auto
+      ? Math.round((target + direction * NPS_STEP) / NPS_STEP) * NPS_STEP
+      : baseline != null
+        ? direction > 0 ? stepAbove(baseline) : stepBelow(baseline)
+        : NPS_START[difficulty] ?? 6;
+    return Math.max(NPS_MIN, Math.min(NPS_MAX, next));
+  };
+  const step = (direction) => onChange(formatNps(nextValue(direction)));
+  const diff = !auto && baseline != null ? target - baseline : null;
+  const hint = !on
+    ? t("Not on this model")
+    : baseline != null
+      ? (
+        <>
+          {t("This take")}{" "}
+          <b className="ms-nps-num">{formatNps(baseline)}</b>
+          {diff != null && Math.abs(diff) > 0.000001 && (
+            <b className={"ms-nps-diff " + (diff < 0 ? "is-below" : "is-above")}>
+              {diff < 0 ? "−" : "+"}{formatNps(Math.abs(diff))}
+            </b>
+          )}
+        </>
+      )
+      : auto
+        ? t("The model decides")
+        : t("Chart average");
+  return (
+    <Row label={t("Target")} hint={hint} disabled={!on}>
+      <div className="nps-control">
+        <button
+          type="button"
+          className={"nps-auto" + (auto && on ? " active" : "")}
+          onClick={() => onChange("auto")}
+          disabled={disabled || !on}
+          aria-pressed={auto && on}
+        >
+          {t("Auto")}
+        </button>
+        <div className={"nps-stepper" + (auto || !on ? " is-auto" : "")}>
+          <button
+            type="button"
+            onClick={() => step(-1)}
+            disabled={disabled || !on || (!auto && target <= NPS_MIN)}
+            aria-label={t("Fewer notes per second")}
+          >
+            −
+          </button>
+          <input
+            id="nps-target"
+            inputMode="decimal"
+            value={on && !auto ? value : ""}
+            placeholder="–"
+            disabled={disabled || !on}
+            onChange={(e) => onChange(e.target.value.replace(/[^\d.]/g, "") || "auto")}
+            onBlur={() => onChange(auto ? "auto" : formatNps(target))}
+            aria-label={t("Notes per second target")}
+          />
+          <button
+            type="button"
+            onClick={() => step(1)}
+            disabled={
+              disabled || !on || (!auto && target >= NPS_MAX)
+              || (baseline != null && nextValue(1) > baseline + 1 + 0.000001)
+            }
+            aria-label={t("More notes per second")}
+          >
+            +
+          </button>
+        </div>
+      </div>
+    </Row>
+  );
+}
+
 // Short labels for every More-settings value that differs from its default,
 // so the console row can show the popover's state without opening it.
 export function changedSettingsSummary(project) {
@@ -35,6 +146,7 @@ export function changedSettingsSummary(project) {
     partGenerator: selectedGenerator,
     usesSourceChartSync,
     projectDefaultTimingDetector,
+    stemPart,
   } = project;
   const items = [];
   if (projectDefaultTimingDetector && c.timingDetector !== projectDefaultTimingDetector) {
@@ -48,12 +160,25 @@ export function changedSettingsSummary(project) {
     if (c.solos === false) items.push(t("No solos"));
     else if (c.forceSolo) items.push(t("Forced solo"));
   }
-  if (!sameNumber(c.temperature, selectedPreset.temperature)) items.push(t("Temp {value}", { value: c.temperature }));
-  if (!sameNumber(c.topP, selectedPreset.topP)) items.push(t("Top-p {value}", { value: c.topP }));
+  // NPS is the guitar's control: a target counts here only on the guitar.
+  const npsTarget = (!stemPart || stemPart === "guitar") && generatorHasNps(selectedGenerator)
+    ? resolveNpsControl(c.nps)
+    : null;
+  if (npsTarget != null) items.push(t("{value} NPS", { value: formatNps(npsTarget) }));
+  // Drums sample with their own preset table's numbers: on drums, a value
+  // equal to either the shared or the drums preset's counts as unchanged.
+  const drumsPreset = stemPart === "drums" ? getGenerationPreset(c.presetId, "drums") : null;
+  if (!sameNumber(c.temperature, selectedPreset.temperature) && !(drumsPreset && sameNumber(c.temperature, drumsPreset.temperature))) {
+    items.push(t("Temp {value}", { value: c.temperature }));
+  }
+  if (!sameNumber(c.topP, selectedPreset.topP) && !(drumsPreset && sameNumber(c.topP, drumsPreset.topP))) {
+    items.push(t("Top-p {value}", { value: c.topP }));
+  }
   const knobsSet = (selectedGenerator?.capabilities?.descriptorKnobs
     && descriptorKnobsForGenerator(selectedGenerator).some((knob) => (c[knob.key] ?? "auto") !== "auto"))
-    || (generatorHasNps(selectedGenerator) && resolveNpsControl(c.nps) != null);
-  if (knobsSet && !sameNumber(c.guidanceScale, Number(DEFAULT_GENERATION_CONTROLS.guidanceScale))) {
+    || npsTarget != null;
+  // Auto picks the strength from what the run sets; only a typed number shows.
+  if (knobsSet && typedGuidanceScale(c) != null) {
     items.push(t("Strength {value}", { value: c.guidanceScale }));
   }
   return items;
@@ -92,12 +217,12 @@ function Row({ label, hint, info, children, disabled }) {
   );
 }
 
-// Everything that isn't on the console itself: separation, timing, solos and
-// raw sampling. A compact popover hanging off the console's left edge. On
-// guitar it keeps one fixed layout, so settings a model doesn't have are
-// disabled, not hidden; on drums, bass or vocals it leaves out what that
-// part's model doesn't read (solos, style strength). Esc or a click outside
-// closes it.
+// Everything that isn't on the console itself: separation, timing, solos,
+// the guitar's notes-per-second target, and raw sampling. A compact popover
+// hanging off the console's left edge. On guitar it keeps one fixed layout,
+// so settings a model doesn't have are disabled, not hidden; on drums, bass
+// or vocals it leaves out what that part's model doesn't read (solos, style
+// strength, NPS). Esc or a click outside closes it.
 export default function MoreSettings({ project }) {
   const {
     generationControls: c,
@@ -137,9 +262,26 @@ export default function MoreSettings({ project }) {
 
   const marksSolos = generatorMarksSolos(selectedGenerator);
   const hasKnobs = Boolean(selectedGenerator?.capabilities?.descriptorKnobs);
-  const npsSet = generatorHasNps(selectedGenerator) && resolveNpsControl(c.nps) != null;
-  const knobsSet = npsSet || (hasKnobs
-    && descriptorKnobsForGenerator(selectedGenerator).some((knob) => (c[knob.key] ?? "auto") !== "auto"));
+  // NPS is the guitar's: the selected take's own density is its reference.
+  const npsSet = !onPart && generatorHasNps(selectedGenerator) && resolveNpsControl(c.nps) != null;
+  const selectedTakeNps = !onPart ? chartNps(project.selectedSingleVersion?.track?.notes) : null;
+  const styleKnobsSet = hasKnobs
+    && descriptorKnobsForGenerator(selectedGenerator).some((knob) => (c[knob.key] ?? "auto") !== "auto");
+  const knobsSet = npsSet || styleKnobsSet;
+  // Style strength on auto: the field shows the number the run would use.
+  const guidanceTyped = typedGuidanceScale(c);
+  const guidancePlaceholder = String(guidanceScaleValue({}, { knobsActive: styleKnobsSet, npsSet }));
+  // Drums sample with their own preset table's numbers; the fields show
+  // those unless the controls hold a value the user typed (one off the
+  // shared preset's, which is what the controls carry until then).
+  const drumsSampling = stemPart === "drums";
+  const drumsPreset = getGenerationPreset(c.presetId, "drums");
+  const temperatureValue = drumsSampling && sameTypedNumber(c.temperature, selectedPreset.temperature)
+    ? drumsPreset.temperature.toFixed(2)
+    : c.temperature;
+  const topPValue = drumsSampling && sameTypedNumber(c.topP, selectedPreset.topP)
+    ? drumsPreset.topP.toFixed(2)
+    : c.topP;
   // Beat finder picks the automatic one; the Diffusion detector isn't a beat map of its own.
   const timingOptions = TIMING_DETECTOR_OPTIONS.filter((option) => !option.beatFinder && (!option.sourceChart || hasSourceChartSync));
   const hasMd = generatorHasMdTiming(selectedGenerator);
@@ -173,6 +315,7 @@ export default function MoreSettings({ project }) {
       timingDetector: projectDefaultTimingDetector,
       timingSmoothing: DEFAULT_GENERATION_CONTROLS.timingSmoothing,
       beatFinder: DEFAULT_GENERATION_CONTROLS.beatFinder,
+      nps: DEFAULT_GENERATION_CONTROLS.nps,
       solos: DEFAULT_GENERATION_CONTROLS.solos,
       forceSolo: DEFAULT_GENERATION_CONTROLS.forceSolo,
     }));
@@ -281,12 +424,26 @@ export default function MoreSettings({ project }) {
           </div>
         )}
 
+        {!onPart && (
+          <div className="ms-group">
+            <h3>{t("Notes per second")}</h3>
+            <NpsField
+              generator={selectedGenerator}
+              value={c.nps}
+              difficulty={c.difficulty}
+              baseline={selectedTakeNps}
+              disabled={lock}
+              onChange={(value) => updateGenerationControl("nps", value)}
+            />
+          </div>
+        )}
+
         <div className="ms-group">
           <h3>{t("Sampling")}</h3>
           <Row label={t("Temperature")} hint={t("Higher is more varied")}>
             <input
               inputMode="decimal"
-              value={c.temperature}
+              value={temperatureValue}
               disabled={lock}
               onChange={(e) => updateAdvancedNumberControl("temperature", e.target.value)}
               aria-label={t("Temperature")}
@@ -295,7 +452,7 @@ export default function MoreSettings({ project }) {
           <Row label="Top-p" hint={t("Lower is safer")}>
             <input
               inputMode="decimal"
-              value={c.topP}
+              value={topPValue}
               disabled={lock}
               onChange={(e) => updateAdvancedNumberControl("topP", e.target.value)}
               aria-label="Top-p"
@@ -309,7 +466,8 @@ export default function MoreSettings({ project }) {
             >
               <input
                 inputMode="decimal"
-                value={c.guidanceScale}
+                value={guidanceTyped == null ? "" : c.guidanceScale}
+                placeholder={guidancePlaceholder}
                 disabled={lock || !knobsSet}
                 onChange={(e) => updateAdvancedNumberControl("guidanceScale", e.target.value)}
                 aria-label={t("Style strength")}

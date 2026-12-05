@@ -62,7 +62,10 @@ export function takeCardName(version, generators = []) {
   const name = String(version?.name || "");
   const edit = name.match(/^(.*?)\s+Edit\s+(\d+)$/i);
   const base = edit ? edit[1] : name;
-  const generation = version?.settings?.generation;
+  // The take knows its part (drums sample from their own presets) even when
+  // its saved settings don't say.
+  const saved = version?.settings?.generation;
+  const generation = saved && version?.part && version.part !== "guitar" && !saved.part ? { ...saved, part: version.part } : saved;
   const number = base.match(/#(\d+)$/);
   const shown = madeElsewhere(version)
     ? IMPORTED_NAMES[base]?.() || base
@@ -78,4 +81,6 @@ const IMPORTED_NAMES = {
   "Edited outside Autochart": () => t("Edited outside Autochart"),
   // A vocals take made from lyrics with times (vocals/LyricsTake.jsx).
   "Timed lyrics": () => t("Timed lyrics"),
+  // The same, with each word timed to the singing.
+  "Word-timed lyrics": () => t("Word-timed lyrics"),
 };

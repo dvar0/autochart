@@ -239,6 +239,41 @@ export const GENERATION_PRESETS = [
   },
 ];
 
+// Drums sample tighter: a lower note temperature picks the right pad more
+// often. Same preset ids, names and blurbs, lower numbers. The generation
+// controls are shared across parts and carry the guitar table's numbers, so
+// a drums run resolves its temperature/top-p from this table instead (see
+// resolveGenerationSettings).
+export const DRUMS_GENERATION_PRESETS = [
+  {
+    id: "tight",
+    name: msg("Tight"),
+    summary: msg("Plays it safe"),
+    temperature: 0.2,
+    topP: 0.98,
+  },
+  {
+    id: "standard",
+    name: msg("Standard"),
+    summary: msg("A bit of variety"),
+    temperature: 0.4,
+    topP: 0.98,
+  },
+  {
+    id: "wild",
+    name: msg("Wild"),
+    summary: msg("Riskier, more surprising"),
+    temperature: 0.95,
+    topP: 0.98,
+  },
+];
+
+// The sampling presets a part runs with. Only drums has its own table;
+// guitar, bass and vocals use the shared one.
+export function generationPresetsFor(part = "guitar") {
+  return part === "drums" ? DRUMS_GENERATION_PRESETS : GENERATION_PRESETS;
+}
+
 export const DEFAULT_GENERATION_CONTROLS = {
   presetId: "standard",
   difficulty: "expert",
@@ -261,7 +296,8 @@ export const DEFAULT_GENERATION_CONTROLS = {
   flagFill: "auto",
   flagRoll: "auto",
   beatFinder: "auto",
-  guidanceScale: "2",
+  // "auto" picks the guidance from what the run sets (see guidanceScaleValue).
+  guidanceScale: "auto",
   solos: true,
   forceSolo: false,
 };
@@ -307,11 +343,12 @@ export function usesOlderTimingSmoother(generation = {}) {
     generation?.resolved?.timingSmoothing?.method !== TIMING_SMOOTHER_METHOD;
 }
 
-export function getGenerationPreset(presetId) {
+export function getGenerationPreset(presetId, part = "guitar") {
+  const presets = generationPresetsFor(part);
   return (
-    GENERATION_PRESETS.find((preset) => preset.id === presetId) ||
-    GENERATION_PRESETS.find((preset) => preset.id === "standard") ||
-    GENERATION_PRESETS[0]
+    presets.find((preset) => preset.id === presetId) ||
+    presets.find((preset) => preset.id === "standard") ||
+    presets[0]
   );
 }
 
@@ -388,6 +425,15 @@ export function controlsFromSavedGeneration(
     : savedTimingDetector === DEFAULT_TIMING_DETECTOR_ID ? "standard" : "auto";
   const savedNps = resolveNps(controls.nps ?? resolved.nps);
   const savedKnobs = plainObject(controls.knobs);
+  // A saved run stores the guidance it ran with; when that's the number auto
+  // would pick for those knobs and target, it goes back to auto.
+  const savedGuidance = controls.guidanceScale ?? resolved.guidanceScale;
+  const autoGuidance = guidanceScaleValue({}, {
+    knobsActive: ALL_DESCRIPTOR_KNOBS.some(
+      (knob) => savedKnobControl(savedKnobs[knob.id], controls[knob.key]) !== "auto"
+    ),
+    npsSet: savedNps != null,
+  });
   return {
     ...DEFAULT_GENERATION_CONTROLS,
     presetId: preset.id,
@@ -418,16 +464,33 @@ export function controlsFromSavedGeneration(
     solos: booleanValue(controls.solos ?? resolved.solos, DEFAULT_GENERATION_CONTROLS.solos),
     forceSolo: booleanValue(controls.forceSolo ?? resolved.forceSolo, DEFAULT_GENERATION_CONTROLS.forceSolo),
     guidanceScale:
-      controls.guidanceScale != null
-        ? String(controls.guidanceScale)
-        : resolved.guidanceScale != null
-          ? String(resolved.guidanceScale)
+      savedGuidance != null && Number(savedGuidance) === autoGuidance
+        ? "auto"
+        : savedGuidance != null
+          ? String(savedGuidance)
           : DEFAULT_GENERATION_CONTROLS.guidanceScale,
   };
 }
 
-export function resolveGenerationSettings(controls = DEFAULT_GENERATION_CONTROLS, generator = null) {
-  const preset = getGenerationPreset(controls.presetId);
+// A typed style strength (the guidanceScale control), clamped, or null on
+// "auto"/empty.
+export function typedGuidanceScale(controls = {}) {
+  return numberValue(controls.guidanceScale, null, { min: 1, max: 8 });
+}
+
+// The guidance a run uses: a typed number always wins; auto leans on what
+// the run sets — 2 with a style knob, 1.5 with only a notes-per-second
+// target, which lands closer to it at 1.5 than at 2.
+export function guidanceScaleValue(controls = {}, { knobsActive = false, npsSet = false } = {}) {
+  const typed = typedGuidanceScale(controls);
+  if (typed != null) return typed;
+  if (knobsActive) return DEFAULT_GUIDANCE_SCALE;
+  if (npsSet) return 1.5;
+  return DEFAULT_GUIDANCE_SCALE;
+}
+
+export function resolveGenerationSettings(controls = DEFAULT_GENERATION_CONTROLS, generator = null, part = "guitar") {
+  const preset = getGenerationPreset(controls.presetId, part);
   // Automatic timing runs the Diffusion beat finder when it's installed
   // (unless Beat finder is on Standard).
   const requestedOption = getTimingDetectorOption(controls.timingDetector);
@@ -438,6 +501,17 @@ export function resolveGenerationSettings(controls = DEFAULT_GENERATION_CONTROLS
     );
   const temperature = Number.parseFloat(String(controls.temperature ?? "").trim());
   const topP = Number.parseFloat(String(controls.topP ?? "").trim());
+  // Drums sample tighter: the shared controls carry the guitar preset's
+  // numbers until the user types their own, so on drums those inherited
+  // numbers give way to the drums table's (a value off the guitar preset's
+  // is one the user typed, and it stands).
+  const guitarPreset = getGenerationPreset(controls.presetId);
+  const sampledTemperature = part === "drums" && !changedFromPreset(controls.temperature, guitarPreset.temperature)
+    ? preset.temperature
+    : Number.isFinite(temperature) ? temperature : preset.temperature;
+  const sampledTopP = part === "drums" && !changedFromPreset(controls.topP, guitarPreset.topP)
+    ? preset.topP
+    : Number.isFinite(topP) ? topP : preset.topP;
   const sourceChartTiming = Boolean(timingOption.sourceChart);
   const leadInSilenceSeconds = sourceChartTiming ? 0 : normalizeLeadInSilenceSeconds(controls.leadInSilenceSeconds);
   const timingSmoothingDefaults = {
@@ -454,12 +528,12 @@ export function resolveGenerationSettings(controls = DEFAULT_GENERATION_CONTROLS
       };
   const knobs = resolveDescriptorKnobs(controls, generator);
   const knobsActive = Object.values(knobs).some((value) => value != null);
-  const guidanceScale = numberValue(controls.guidanceScale, DEFAULT_GUIDANCE_SCALE, { min: 1, max: 8 });
   const nps = generatorHasNps(generator) ? resolveNps(controls.nps) : null;
+  const guidanceScale = guidanceScaleValue(controls, { knobsActive, npsSet: nps != null });
   return {
     difficulty: getGenerationDifficulty(controls.difficulty).id,
-    temperature: Number.isFinite(temperature) ? temperature : preset.temperature,
-    topP: Number.isFinite(topP) ? topP : preset.topP,
+    temperature: sampledTemperature,
+    topP: sampledTopP,
     timingDetector: timingOption.id,
     detector: timingOption.detector,
     timingRaw: timingOption.raw,
@@ -502,13 +576,13 @@ export function generatorMarksSolos(generator = null) {
 export function isGenerationModified(
   controls = DEFAULT_GENERATION_CONTROLS,
   generator = null,
-  { defaultTimingDetector: projectDefault = DEFAULT_TIMING_DETECTOR_ID } = {}
+  { defaultTimingDetector: projectDefault = DEFAULT_TIMING_DETECTOR_ID, part = "guitar" } = {}
 ) {
   const defaultTimingDetector = projectDefault === DEFAULT_TIMING_DETECTOR_ID && generatorHasMdTiming(generator)
     ? MD_TIMING_DETECTOR_ID
     : projectDefault;
-  const preset = getGenerationPreset(controls.presetId);
-  const resolved = resolveGenerationSettings(controls, generator);
+  const preset = getGenerationPreset(controls.presetId, part);
+  const resolved = resolveGenerationSettings(controls, generator, part);
   const seed = normalizeGenerationSeed(controls);
   const defaultSeed = normalizeGenerationSeed(DEFAULT_GENERATION_CONTROLS);
   // Imported chart sync fixes smoothing off, so it is not a user change there.
@@ -536,16 +610,20 @@ export function buildGenerationSettings({
   controls = DEFAULT_GENERATION_CONTROLS,
   generator = null,
   defaultTimingDetector = DEFAULT_TIMING_DETECTOR_ID,
+  part = "guitar",
 } = {}) {
-  const preset = getGenerationPreset(controls.presetId);
-  const resolved = resolveGenerationSettings(controls, generator);
+  const preset = getGenerationPreset(controls.presetId, part);
+  const resolved = resolveGenerationSettings(controls, generator, part);
   return {
     difficulty: resolved.difficulty,
     generation: {
       generatorId,
       presetId: preset.id,
       presetName: preset.name,
-      modified: isGenerationModified(controls, generator, { defaultTimingDetector }),
+      // A part run stamps its part, so take names and recipes read the
+      // sampling table that part ran with.
+      ...(part !== "guitar" ? { part } : {}),
+      modified: isGenerationModified(controls, generator, { defaultTimingDetector, part }),
       controls: {
         difficulty: resolved.difficulty,
         temperature: resolved.temperature,
@@ -588,7 +666,8 @@ function generationDisplayParts(generation, { compact = false } = {}) {
   if (!generation) return [];
   const controls = generation.controls || {};
   const resolved = generation.resolved || {};
-  const preset = getGenerationPreset(generation.presetId || controls.presetId);
+  // A part run stamps its part; older takes have none and read the shared table.
+  const preset = getGenerationPreset(generation.presetId || controls.presetId, generation.part);
   const difficulty = controls.difficulty || resolved.difficulty;
   const timingDetector = controls.timingDetector || timingDetectorOptionFromResolved(resolved);
   const parts = [];

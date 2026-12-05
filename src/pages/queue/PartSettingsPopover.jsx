@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { GENERATION_PRESETS } from "../../data/generationSettings.js";
+import { generationPresetsFor } from "../../data/generationSettings.js";
 import { PART_BY_ID } from "../../data/modelFamilies.js";
 import { I } from "../../icons.jsx";
 import { t } from "../../i18n/index.js";
@@ -58,7 +58,7 @@ export default function PartSettingsPopover({ part, queue, anchor = null, onClos
       <div className="q-part-pop-body">
         {hasSampling && (
           <div className="preset-grid" role="group" aria-label={t("Sampling")}>
-            {GENERATION_PRESETS.map((preset) => (
+            {generationPresetsFor(part).map((preset) => (
               <button
                 key={preset.id}
                 type="button"

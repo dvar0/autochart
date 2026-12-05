@@ -1181,6 +1181,8 @@ export default {
   "Average notes per second, first note to last, chords count once": "Promedio de notas por segundo, de la primera nota a la última; un acorde cuenta como una",
   "Full song": "Canción completa",
   "{value} NPS": "{value} NPS",
+  "Target": "Objetivo",
+  "This take": "Esta toma",
   "Piano": "Piano",
   "Piano stem": "Pista de piano",
   "Made before {stems} had its own stem": "Hecha antes de que {stems} tuviera su propia pista",

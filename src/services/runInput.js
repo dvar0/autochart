@@ -94,6 +94,7 @@ export function buildPartRunSettings({
   controls = {},
   lyrics = null,
   sourceTransform = NO_LEAD_IN,
+  part = "guitar",
 }) {
   const versions = Array.isArray(record?.versions) ? record.versions : [];
   const sourceChart = sourceChartPayloadFromVersions(versions, record);
@@ -119,6 +120,7 @@ export function buildPartRunSettings({
     generator,
     defaultTimingDetector,
     controls: mergedControls,
+    part,
   });
   const effectiveTransform = built.generation.resolved.timingDetector === SOURCE_CHART_TIMING_DETECTOR_ID
     ? NO_LEAD_IN
@@ -185,6 +187,7 @@ export function buildPartJobInput({
     controls,
     lyrics,
     sourceTransform,
+    part,
   });
   const { title, artist, album, year, genre } = record?.meta || {};
   return {

@@ -5020,7 +5020,22 @@ video.bg-layer {
 .nps-stepper input::placeholder { color: var(--text-faint); font-family: var(--font-ui); font-weight: 600; }
 .nps-control button:disabled,
 .nps-stepper input:disabled { cursor: not-allowed; opacity: .55; }
-.nps-field.is-off { opacity: .7; }
+/* The NPS row's hint: the take's density and the target's distance from it,
+   in the same mono the take cards use for their readout. */
+.ms-nps-num {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.ms-nps-diff {
+  margin-left: 6px;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.ms-nps-diff.is-below { color: var(--green-fg); }
+.ms-nps-diff.is-above { color: var(--amber-fg); }
 /* The drum marks: one labelled group, a row per flag with its own Off / On / Auto. */
 .flag-field { gap: var(--sp-2); }
 .flag-row {
@@ -7105,8 +7120,9 @@ button.take-card.placeholder:disabled { opacity: .55; cursor: not-allowed; }
 .ms-info { display: inline-grid; color: var(--text-faint); cursor: help; }
 .ms-info svg { width: 13px; height: 13px; }
 .ms-row-control { display: flex; align-items: center; justify-content: flex-end; }
-.ms-row-control input,
-.ms-row-control select {
+/* Direct children only: a row may hold a stepper whose own input styles win. */
+.ms-row-control > input,
+.ms-row-control > select {
   height: 32px;
   border: var(--bw) solid var(--border);
   border-radius: var(--r-box);
@@ -7116,12 +7132,12 @@ button.take-card.placeholder:disabled { opacity: .55; cursor: not-allowed; }
   padding: 0 10px;
   outline: none;
 }
-.ms-row-control input { width: 76px; text-align: right; }
-.ms-row-control select { font-family: var(--font-ui); max-width: 180px; }
-.ms-row-control input:focus,
-.ms-row-control select:focus { border-color: var(--purple-bd); }
-.ms-row-control input:disabled,
-.ms-row-control select:disabled { opacity: .55; cursor: not-allowed; }
+.ms-row-control > input { width: 76px; text-align: right; }
+.ms-row-control > select { font-family: var(--font-ui); max-width: 180px; }
+.ms-row-control > input:focus,
+.ms-row-control > select:focus { border-color: var(--purple-bd); }
+.ms-row-control > input:disabled,
+.ms-row-control > select:disabled { opacity: .55; cursor: not-allowed; }
 @media (max-width: 1000px) {
   .more-settings {
     position: fixed;

@@ -1,16 +1,10 @@
 import {
   descriptorKnobsForGenerator,
   DRUM_FLAG_FIELDS,
-  formatNps,
   generatorHasDrumFlags,
-  generatorHasNps,
   generatorMarksSolos,
   GENERATION_DIFFICULTIES,
-  GENERATION_PRESETS,
-  NPS_MAX,
-  NPS_MIN,
-  NPS_STEP,
-  resolveNpsControl,
+  generationPresetsFor,
 } from "../../data/generationSettings.js";
 import { I } from "../../icons.jsx";
 import ProgressRing from "../../components/ProgressRing.jsx";
@@ -22,70 +16,6 @@ import { LyricsField } from "./vocals/LyricSets.jsx";
 import { PART_BY_ID, isBetaGenerator } from "../../data/modelFamilies.js";
 import { t } from "../../i18n/index.js";
 import { generatorDifficultyIds } from "../../services/projectRun.js";
-
-// Where the NPS stepper starts from auto: about what charts of each
-// difficulty average.
-const NPS_START = { easy: 2, medium: 3, hard: 4.5, expert: 6 };
-
-// Notes-per-second target: Auto (the model decides) or a number the stepper
-// moves in the model's 0.5 steps. Typing any number in 1-12 works too.
-function NpsField({ generator, value, difficulty, disabled, onChange }) {
-  const on = generatorHasNps(generator);
-  const target = resolveNpsControl(value);
-  const auto = target == null;
-  const step = (direction) => {
-    const from = auto ? NPS_START[difficulty] ?? 6 : target;
-    const next = auto ? from : Math.round((from + direction * NPS_STEP) / NPS_STEP) * NPS_STEP;
-    onChange(formatNps(Math.max(NPS_MIN, Math.min(NPS_MAX, next))));
-  };
-  return (
-    <div className={"variant-field generation-field lead-in-field nps-field" + (on ? "" : " is-off")}>
-      <div className="lead-in-label">
-        <label htmlFor="nps-target">{t("Notes per second")}</label>
-        <small>{!on ? t("Not on this model") : auto ? t("The model decides") : t("Chart average")}</small>
-      </div>
-      <div className="nps-control">
-        <button
-          type="button"
-          className={"nps-auto" + (auto && on ? " active" : "")}
-          onClick={() => onChange("auto")}
-          disabled={disabled || !on}
-          aria-pressed={auto && on}
-        >
-          {t("Auto")}
-        </button>
-        <div className={"nps-stepper" + (auto || !on ? " is-auto" : "")}>
-          <button
-            type="button"
-            onClick={() => step(-1)}
-            disabled={disabled || !on || (!auto && target <= NPS_MIN)}
-            aria-label={t("Fewer notes per second")}
-          >
-            −
-          </button>
-          <input
-            id="nps-target"
-            inputMode="decimal"
-            value={on && !auto ? value : ""}
-            placeholder="–"
-            disabled={disabled || !on}
-            onChange={(e) => onChange(e.target.value.replace(/[^\d.]/g, "") || "auto")}
-            onBlur={() => onChange(auto ? "auto" : formatNps(target))}
-            aria-label={t("Notes per second target")}
-          />
-          <button
-            type="button"
-            onClick={() => step(1)}
-            disabled={disabled || !on || (!auto && target >= NPS_MAX)}
-            aria-label={t("More notes per second")}
-          >
-            +
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
 
 // The drum model's prompt flags: whether the generated part marks ghost notes
 // and accents, fills, and rolls and swells. Each is Off / On / Auto (the model
@@ -131,11 +61,11 @@ function DrumFlagField({ values, disabled, onChange }) {
 // deck, not here. On drums, bass or vocals the same rail runs that part's
 // model and shows only what that model reads: lead-in always, sampling and
 // seed unless the model writes its one best guess (capabilities.sampling
-// false), difficulty when it has a choice, style and NPS where it has them
-// (bass does, drums and vocals don't), and the drum prompt flags where the
-// model reads them. Vocals add the song's lyrics and their language. Guitar
-// keeps one fixed layout, since its models switch in place: a setting one
-// lacks is disabled there.
+// false), difficulty when it has a choice, style where it has it (drums and
+// vocals don't), and the drum prompt flags where the model reads them. Notes
+// per second is the guitar's: it lives in the More settings sheet. Vocals add
+// the song's lyrics and their language. Guitar keeps one fixed layout, since
+// its models switch in place: a setting one lacks is disabled there.
 export default function Console({ project, parts = null }) {
   const onPart = Boolean(parts && !parts.isGuitar);
   const part = onPart ? parts.part : "guitar";
@@ -207,9 +137,10 @@ export default function Console({ project, parts = null }) {
   const partModel = !onPart || Boolean(partGenerator);
   const showDifficulty = !onPart || (partModel && visibleDifficulties.length > 1);
   const showStyle = !onPart || hasKnobs;
-  const showNps = !onPart || generatorHasNps(selectedGenerator);
   const showDrumFlags = onPart && part === "drums" && generatorHasDrumFlags(selectedGenerator);
   const showSampling = !onPart || (partModel && selectedGenerator?.capabilities?.sampling !== false);
+  // The sampling presets this part runs with; drums have their own table.
+  const samplingPresets = generationPresetsFor(part);
   const generatorChoices = selectableGenerators || [];
   const partChoices = onPart ? project.partGeneratorChoicesFor?.(part) || [] : [];
   const changed = changedSettingsSummary(project);
@@ -363,10 +294,10 @@ export default function Console({ project, parts = null }) {
               <div className="variant-field generation-field">
                 <div className="field-line">
                   <label>{t("Sampling")}</label>
-                  <small>{t(selectedPreset.summary)}</small>
+                  <small>{t(samplingPresets.find((preset) => preset.id === generationControls.presetId)?.summary || selectedPreset.summary)}</small>
                 </div>
                 <div className="preset-grid">
-                  {GENERATION_PRESETS.map((preset) => (
+                  {samplingPresets.map((preset) => (
                     <button
                       key={preset.id}
                       className={generationControls.presetId === preset.id ? "active" : ""}
@@ -415,16 +346,6 @@ export default function Console({ project, parts = null }) {
                   ))}
                 </div>
               </div>
-            )}
-
-            {showNps && (
-              <NpsField
-                generator={selectedGenerator}
-                value={generationControls.nps}
-                difficulty={generationControls.difficulty}
-                disabled={lock}
-                onChange={(value) => updateGenerationControl("nps", value)}
-              />
             )}
 
             {showDrumFlags && (
