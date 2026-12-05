@@ -35,9 +35,17 @@ export function PartIcon({ part, className = "" }) {
   );
 }
 
-// A part's four final slots as dots (E M H X), each in its difficulty's colour
+// A part's final slots as dots (E M H X), each in its difficulty's colour
 // when something fills it. `filled` maps a difficulty to whether it does.
-export function PartSlotDots({ filled }) {
+// `single` (vocals): one take serves every difficulty, so one dot instead.
+export function PartSlotDots({ filled, single }) {
+  if (single) {
+    return (
+      <span className="part-dots single" aria-hidden="true">
+        <i className={FINAL_SLOT_ORDER.some((difficulty) => filled[difficulty]) ? "on tone-purple" : ""} />
+      </span>
+    );
+  }
   return (
     <span className="part-dots" aria-hidden="true">
       {FINAL_SLOT_ORDER.map((difficulty) => (
@@ -50,8 +58,17 @@ export function PartSlotDots({ filled }) {
   );
 }
 
-// What a part's pill says on hover: its name and the difficulties it fills.
-export function partSlotTitle(partName, filled) {
+// What a part's pill says on hover: its name and the difficulties it fills
+// (on vocals, whether anything is in the final chart).
+export function partSlotTitle(partName, filled, single) {
+  if (single) {
+    return t("{part}: {summary}", {
+      part: partName,
+      summary: FINAL_SLOT_ORDER.some((difficulty) => filled[difficulty])
+        ? t("in the final chart")
+        : t("nothing in the final chart yet"),
+    });
+  }
   const names = FINAL_SLOT_ORDER.filter((difficulty) => filled[difficulty]).map((difficulty) => DIFF[difficulty]?.name || difficulty);
   return t("{part}: {summary}", { part: partName, summary: names.length ? names.join(", ") : t("nothing in the final chart yet") });
 }
@@ -188,6 +205,11 @@ function usePartTakes(project, part, imported, importedLeadInMs = 0) {
     setSlot: (difficulty, id) => {
       const next = Object.fromEntries(Object.entries(slots).map(([key, value]) => [key, value === id ? "" : value]));
       save({ slots: { ...next, [difficulty]: id } });
+    },
+    // One take serves every difficulty (vocals), so its Final button fills
+    // — or empties — all four slots at once, in one save.
+    setFinal: (id) => {
+      save({ slots: Object.fromEntries(FINAL_SLOT_ORDER.map((difficulty) => [difficulty, id])) });
     },
     updateMeta: (patchById) => {
       const meta = { ...(importedMeta || {}) };

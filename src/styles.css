@@ -5637,6 +5637,10 @@ video.bg-layer {
 .take-card.is-final.tone-amber { --slot: var(--amber-solid); }
 .take-card.is-final.tone-peach { --slot: var(--peach-solid); }
 .take-card.is-final.tone-red   { --slot: var(--red-solid); }
+/* Vocals: one take serves every difficulty, so its card, Final toggle and
+   Final chip wear the purple accent, not a difficulty tone. */
+.take-card.is-final.tone-purple { --slot: var(--purple); }
+.take-card.is-final.tone-purple .version-badge { color: var(--purple-fg); }
 .take-card.is-final { background: color-mix(in srgb, var(--slot) 15%, var(--surface)); }
 .take-card.is-final:hover {
   border-color: color-mix(in srgb, var(--slot) 45%, transparent);
@@ -5996,12 +6000,20 @@ button.take-card.placeholder:disabled { opacity: .55; cursor: not-allowed; }
 .take-pip.on.tone-amber { background: var(--amber-solid); color: #fff; }
 .take-pip.on.tone-peach { background: var(--peach-solid); color: #fff; }
 .take-pip.on.tone-red   { background: var(--red-solid);   color: #fff; }
+/* The vocals Final toggle and chip, filled in the accent. */
+.take-pip.on.tone-purple { background: var(--purple); color: var(--purple-fg); }
+.final-chip.filled.tone-purple { background: var(--purple); color: var(--purple-fg); }
+/* The mic drawing inside the vocals pip and its chip. */
+.take-pip .part-icon { width: 12px; height: 12px; }
+.final-chip.tone-purple { display: inline-grid; place-items: center; }
+.final-chip .part-icon { width: 13px; height: 13px; }
 /* Export with nothing assigned: the pips (and the Final strip) bounce once
    in their own colors, left to right, twice. */
 .take-pip.tone-green, .final-chip.tone-green { --pip: var(--green-solid); }
 .take-pip.tone-amber, .final-chip.tone-amber { --pip: var(--amber-solid); }
 .take-pip.tone-peach, .final-chip.tone-peach { --pip: var(--peach-solid); }
 .take-pip.tone-red,   .final-chip.tone-red   { --pip: var(--red-solid); }
+.take-pip.tone-purple, .final-chip.tone-purple { --pip: var(--purple); }
 .take-pips.is-nudged .take-pip:not(:disabled),
 .final-strip.is-nudged .final-chip {
   animation: pip-nudge .7s cubic-bezier(.3,1.4,.5,1) 2 both;
@@ -8196,6 +8208,9 @@ a.release-link svg { width: 12px; height: 12px; }
 .part-dots i.on.tone-amber { background: var(--amber-solid); }
 .part-dots i.on.tone-peach { background: var(--peach-solid); }
 .part-dots i.on.tone-red   { background: var(--red-solid); }
+/* Vocals: one take serves every difficulty, so the pill shows one dot. */
+.part-dots.single { grid-template-columns: repeat(1, 6px); }
+.part-dots i.on.tone-purple { background: var(--purple); }
 
 /* ── Take stacks: a take and its edits share one card ──────────────────────
    Closed, the versions behind it peek out as card edges on the right. Open,

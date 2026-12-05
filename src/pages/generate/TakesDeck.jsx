@@ -23,8 +23,10 @@ import {
 } from "../../data/generationSettings.js";
 import { I } from "../../icons.jsx";
 import { isGuitarTake } from "../../../shared/finalSlots.js";
+import { hasVocalNotes } from "../../../shared/partTracks.js";
 import { FINAL_SLOT_ORDER, getVersionDifficulty } from "../../services/finalChart.js";
 import { LiveGenerationTakeCard } from "./LiveGeneration.jsx";
+import { PartIcon } from "./parts.jsx";
 import { modelName, takeCardName } from "./takeNames.js";
 import {
   generatorStemSetId,
@@ -473,6 +475,9 @@ export default function TakesDeck({ project, parts = null }) {
   const showingDemucs = deckTab === "demucs";
   const other = parts && !parts.isGuitar ? parts.other : null;
   const onPart = Boolean(other);
+  // Vocals: one take serves every difficulty, so the deck offers one choice
+  // (a Final toggle per card, one chip in the strip), not four slots.
+  const vocalsPart = other?.id === "vocals";
   // A run in flight shows as a card on its own part's takes.
   const runOnThisPart = generating && (project.genRun?.part || "guitar") === (other?.id || "guitar");
   const liveCardShown = runOnThisPart && (onPart || Boolean(project.track));
@@ -500,6 +505,19 @@ export default function TakesDeck({ project, parts = null }) {
     ? previewMode === "single" && !showingLiveStage ? other.selectedId : ""
     : !showingLiveStage && previewMode === "single" ? selectedSingleVersion?.id : "";
   const holdsSlot = (version) => FINAL_SLOT_ORDER.some((difficulty) => partSlots[difficulty] === version.id);
+  // The strip's single vocals chip shows the take the export writes: the
+  // hardest filled slot's (shared/partTracks.js).
+  const finalChipTake = (() => {
+    if (!vocalsPart) return null;
+    for (const difficulty of [...FINAL_SLOT_ORDER].reverse()) {
+      const id = partSlots[difficulty];
+      if (id) return takesNewestFirst.find((v) => v.id === id) || null;
+    }
+    return null;
+  })();
+  const finalChipTitle = finalChipTake
+    ? t("Final vocals: {take}, click to preview", { take: finalChipTake.name })
+    : t("Final vocals: empty");
 
   const [openStacks, setOpenStacks] = useState(() => new Set());
   const updateMeta = onPart ? other.updateMeta : project.updateTakeMeta;
@@ -654,7 +672,13 @@ export default function TakesDeck({ project, parts = null }) {
   const [nudgedId, setNudgedId] = useState("");
   const nudgeRun = useRef(0);
   useEffect(() => () => { nudgeRun.current += 1; }, []);
-  const assignableTakes = takesNewestFirst.filter((v) => (onPart ? v.chart?.text : isGuitarTake(v)));
+  // A take can go in the final chart when it has something to export: its
+  // chart text, or, on vocals, sung notes (a Lyrics-tab take has those and
+  // no chart).
+  const isAssignable = (v) => (vocalsPart
+    ? Boolean(hasVocalNotes(v.vocals)) || Boolean(v.chart?.text)
+    : onPart ? Boolean(v.chart?.text) : isGuitarTake(v));
+  const assignableTakes = takesNewestFirst.filter(isAssignable);
   // The final chart can also be all parts: a song with no guitar difficulties
   // exports on its drums, bass or vocals slots.
   const finalHasSomething = finalFilledCount || project.finalHasParts;
@@ -663,7 +687,9 @@ export default function TakesDeck({ project, parts = null }) {
     const viewed = previewMode === "single" && !showingLiveStage ? selectedSingleVersion : null;
     const target = assignableTakes.find((v) => v.id === viewed?.id) || assignableTakes[0];
     if (!target) return;
-    project.setStatusMsg(t("Pick E, M, H or X on a take to put it in the final chart."));
+    project.setStatusMsg(vocalsPart
+      ? t("Click the mic on a take to put it in the final chart.")
+      : t("Pick E, M, H or X on a take to put it in the final chart."));
     const run = ++nudgeRun.current;
     setNudgedId("");
     const pulse = () => {
@@ -711,7 +737,7 @@ export default function TakesDeck({ project, parts = null }) {
 
   const renderCard = (v, { stack = null, member = false, unit = null } = {}) => {
     const removable = v.source !== "imported-chart";
-    const assignable = onPart ? Boolean(v.chart?.text) : isGuitarTake(v);
+    const assignable = isAssignable(v);
     const inCompare = compareSelection.includes(v.id);
     // Vocals compare too, as bands over the highways.
     const comparable = true;
@@ -725,7 +751,15 @@ export default function TakesDeck({ project, parts = null }) {
     const model = takeModel(v, project.generators || [], badgedGeneratorIds);
     const difficulty = getVersionDifficulty(v, project.diff);
     const reusable = v.source === "generated" && Boolean(v.settings?.generation) && !onPart;
-    const finalTone = assignedSlotTone(partSlots, v.id);
+    // Vocals wear the purple accent, not a difficulty tone, and their one
+    // choice is a Final toggle in place of the four pips.
+    const holds = holdsSlot(v);
+    const finalTone = vocalsPart ? (holds ? "purple" : null) : assignedSlotTone(partSlots, v.id);
+    const finalTitle = !assignable
+      ? t("This take has no exportable chart")
+      : holds
+        ? t("Take it out of the final chart")
+        : t("Use this take in the final chart");
     const stackOpen = stack && openStacks.has(stack.id);
     return (
       <div
@@ -848,7 +882,9 @@ export default function TakesDeck({ project, parts = null }) {
           </div>
         )}
         <div className="take-meta-line">
-          <span className={`take-tag tone-${slotTone(difficulty)}`}>{DIFF[difficulty]?.name || difficulty}</span>
+          {!vocalsPart && (
+            <span className={`take-tag tone-${slotTone(difficulty)}`}>{DIFF[difficulty]?.name || difficulty}</span>
+          )}
           {model && (
             <span className={"take-model" + (model.tone ? ` tone-${model.tone}` : "")} title={model.title}>
               {model.text}
@@ -887,9 +923,10 @@ export default function TakesDeck({ project, parts = null }) {
           <p className="take-recipe-none">
             {v.source === "imported-chart"
               ? t("From the imported chart")
-              : v.vocals?.source === "lyrics" ? t("From lyrics with times, no model")
-              : v.meta?.edited ? t("An edit of a chart made outside Autochart")
-              : t("Made outside Autochart")}
+              : v.vocals?.source === "lyrics"
+                ? v.settings?.model === "Word-timed lyrics" ? t("From lyrics, each word timed to the voice") : t("From lyrics with times, no model")
+                : v.meta?.edited ? t("An edit of a chart made outside Autochart")
+                : t("Made outside Autochart")}
           </p>
         )}
         <div className="take-foot">
@@ -906,7 +943,20 @@ export default function TakesDeck({ project, parts = null }) {
             </button>
           </div>
           <div className={"take-pips" + (nudgedId === v.id ? " is-nudged" : "")} onClick={(e) => e.stopPropagation()}>
-            {FINAL_SLOT_ORDER.map((slot) => {
+            {vocalsPart ? (
+              <button
+                type="button"
+                className={"take-pip tone-purple" + (holds ? " on" : "")}
+                onClick={() => other.setFinal(holds ? "" : v.id)}
+                disabled={busy || !assignable}
+                title={finalTitle}
+                aria-label={finalTitle}
+                aria-pressed={holds}
+                tabIndex={showingDemucs ? -1 : 0}
+              >
+                <PartIcon part="vocals" />
+              </button>
+            ) : FINAL_SLOT_ORDER.map((slot) => {
               const tone = slotTone(slot);
               const on = partSlots[slot] === v.id;
               return (
@@ -980,7 +1030,19 @@ export default function TakesDeck({ project, parts = null }) {
           <>
             <div className={"final-strip" + (nudgedId ? " is-nudged" : "")} title={t("Final chart · {count} assigned", { count: finalReadyLabel })}>
               <span className="final-strip-label">{t("Final")}</span>
-              {FINAL_SLOT_ORDER.map((difficulty) => {
+              {vocalsPart ? (
+                <button
+                  className={"final-chip tone-purple" + (finalChipTake ? " filled" : "")}
+                  onMouseEnter={() => finalChipTake && setHighlightVersionId(finalChipTake.id)}
+                  onMouseLeave={() => setHighlightVersionId("")}
+                  onClick={() => finalChipTake && previewTake(finalChipTake.id)}
+                  disabled={!finalChipTake}
+                  title={finalChipTitle}
+                  aria-label={finalChipTitle}
+                >
+                  <PartIcon part="vocals" />
+                </button>
+              ) : FINAL_SLOT_ORDER.map((difficulty) => {
                 const assigned = partSlotVersions[difficulty];
                 const tone = slotTone(difficulty);
                 return (

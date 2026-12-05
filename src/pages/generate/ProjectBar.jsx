@@ -126,6 +126,8 @@ function PartSwitch({ parts, project, disabled, compact }) {
     <div className={"part-switch" + (compact ? " compact" : "")} role="tablist" aria-label={t("Part")}>
       {PARTS.map((item) => {
         const slots = parts.slotsByPart[item.id] || {};
+        // Vocals have one final choice, so one dot, not four.
+        const single = item.id === "vocals";
         const running = project?.runningPart === item.id;
         const place = project ? project.partQueuePlace?.(item.id) || 0 : 0;
         const placeLabel = placeLabels[place] || String(place);
@@ -143,7 +145,7 @@ function PartSwitch({ parts, project, disabled, compact }) {
             className={"part-pill" + (parts.part === item.id ? " active" : "")}
             onClick={() => parts.setPart(item.id)}
             disabled={disabled}
-            title={[partSlotTitle(t(item.label), slots), queueNote].filter(Boolean).join(" · ")}
+            title={[partSlotTitle(t(item.label), slots, single), queueNote].filter(Boolean).join(" · ")}
           >
             <span className={"part-glyph" + (running ? " is-run" : "")}>
               {running && <ProgressRing value={runValue} className="part-ring" />}
@@ -151,7 +153,7 @@ function PartSwitch({ parts, project, disabled, compact }) {
               {!running && place > 0 && <span className="part-mark is-wait" aria-hidden="true">{place}</span>}
             </span>
             <span className="part-name">{t(item.label)}</span>
-            <PartSlotDots filled={slots} />
+            <PartSlotDots filled={slots} single={single} />
           </button>
         );
       })}
