@@ -5,7 +5,7 @@ import { t } from "../i18n/index.js";
 export const HARDWARE_MODES = Object.freeze([
   Object.freeze({ value: "auto", get label() { return t("Automatic"); } }),
   Object.freeze({ value: "webgpu", label: "WebGPU" }),
-  Object.freeze({ value: "cuda", label: "CUDA", platforms: ["linux", "win32"] }),
+  Object.freeze({ value: "cuda", label: "CUDA", platforms: ["linux"] }),
   Object.freeze({ value: "cpu", label: "CPU" }),
 ]);
 
@@ -20,7 +20,8 @@ export function normalizeHardwareMode(value) {
 export function hardwareModeForPlatform(value, platform) {
   const mode = normalizeHardwareMode(value);
   const option = HARDWARE_MODES.find((item) => item.value === mode);
-  return !option?.platforms || option.platforms.includes(platform) ? mode : "cpu";
+  // A mode this system doesn't offer (CUDA outside Linux) shows as Automatic.
+  return !option?.platforms || option.platforms.includes(platform) ? mode : "auto";
 }
 
 export function hardwareModesForPlatform(platform) {

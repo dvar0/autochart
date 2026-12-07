@@ -374,11 +374,13 @@ application-inspected before staged extraction and promotion. Missing or
 corrupt models or license files block Generate and direct the user back to
 Setup.
 
-Hardware mode controls the ONNX execution provider: Automatic, CUDA, WebGPU,
-or CPU. CUDA and WebGPU are opportunistic. If ONNX Runtime cannot initialize a
-selected accelerated provider—for example because cuDNN is unavailable—the
-session loader latches the job to CPU instead of failing generation. Automatic
-requests WebGPU and falls back to CPU when the provider cannot initialize.
+Hardware mode controls the ONNX execution provider: Automatic, WebGPU, or
+CPU. WebGPU is opportunistic. If ONNX Runtime cannot initialize a selected
+accelerated provider, the session loader latches the job to CPU instead of
+failing generation. Automatic requests WebGPU and falls back to CPU when the
+provider cannot initialize. On Linux, Settings also keeps a CUDA mode (Windows and macOS don't show it); it is not a
+release target, needs the user's own CUDA and cuDNN install, and only the Linux
+build carries ONNX Runtime's CUDA provider.
 There is no Core ML mode: on Apple Silicon it ran Demucs on CPU kernels, many
 times slower than WebGPU. A saved Core ML setting becomes WebGPU.
 

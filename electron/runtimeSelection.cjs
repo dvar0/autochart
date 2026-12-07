@@ -57,8 +57,9 @@ function chooseHardwareMode({
     return { mode: "webgpu", fallbackReason: "" };
   }
   if (requested === "cpu") return { mode: "cpu", fallbackReason: "" };
-  if (platform === "darwin") {
-    return { mode: "cpu", fallbackReason: "CUDA was requested, but macOS uses the CPU runtime." };
+  // Only the Linux build has a CUDA provider; elsewhere CUDA runs as Automatic.
+  if (platform !== "linux") {
+    return { mode: "webgpu", fallbackReason: "CUDA is only available on Linux, so WebGPU is used." };
   }
   if (nvidia.cudaAvailable) return { mode: "cuda", fallbackReason: "" };
   return {
@@ -71,7 +72,7 @@ function effectiveHardwareMode(settings = {}, platform = CURRENT_PLATFORM, arch 
   if (!isSupportedTarget(platform, arch)) return "cpu";
   const explicit = String(settings.effectiveHardwareMode || settings.selectedHardwareMode || "").trim().toLowerCase();
   if (explicit === "cpu" || explicit === "webgpu") return explicit;
-  if (explicit === "cuda") return platform === "darwin" ? "cpu" : "cuda";
+  if (explicit === "cuda") return platform === "linux" ? "cuda" : "webgpu";
   if (explicit === "coreml") return "webgpu";
   return chooseHardwareMode({
     platform,

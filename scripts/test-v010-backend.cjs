@@ -262,7 +262,15 @@ async function main() {
   assert.equal(runtimeSelection.chooseHardwareMode({ platform: "darwin", arch: "arm64", requestedMode: "macos" }).mode, "cpu");
   assert.equal(
     runtimeSelection.effectiveHardwareMode({ effectiveHardwareMode: "cuda" }, "darwin", "arm64"),
-    "cpu"
+    "webgpu"
+  );
+  assert.equal(
+    runtimeSelection.chooseHardwareMode({ platform: "win32", arch: "x64", requestedMode: "cuda", nvidia: { cudaAvailable: true } }).mode,
+    "webgpu"
+  );
+  assert.equal(
+    runtimeSelection.chooseHardwareMode({ platform: "linux", arch: "x64", requestedMode: "cuda", nvidia: { cudaAvailable: true } }).mode,
+    "cuda"
   );
   assert.equal(runtimeSelection.effectiveHardwareMode({ hardwareMode: "auto" }, "linux", "x64"), "webgpu");
   const rewrittenJob = engineManager.rewriteJobForCpu(
@@ -658,7 +666,9 @@ async function main() {
   transaction.release();
   assert.ok(sourceReplacement.beginExclusiveMediaTransaction(transactionRef));
 
-  assert.equal(hardwareUi.hardwareModeForPlatform("cuda", "darwin"), "cpu");
+  assert.equal(hardwareUi.hardwareModeForPlatform("cuda", "darwin"), "auto");
+  assert.equal(hardwareUi.hardwareModeForPlatform("cuda", "win32"), "auto");
+  assert.deepEqual(hardwareUi.hardwareModesForPlatform("win32").map((mode) => mode.value), ["auto", "webgpu", "cpu"]);
   assert.equal(hardwareUi.hardwareModeForPlatform("coreml", "darwin"), "webgpu");
   assert.equal(second.isCurrent(), true);
   const file = new Blob(["replacement-audio"], { type: "audio/ogg" });
