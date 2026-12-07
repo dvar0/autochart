@@ -301,6 +301,9 @@ function assert(condition, message) {
     assert(!generationSource.includes("Mock chart generated") && !generationSource.includes("Mock export"), "stale browser mock wording remains");
     assert(!librarySource.includes('useState("inok")'), "stale library selection id remains");
     assert(!hookSource.includes("draftVersionId: editorDraftVersionId") && !hookSource.includes("sourceVersionId: editorSourceVersionId"), "dead editor ids remain in project return");
+    // A song reloading keeps the takes its record brought back under the edits
+    // still waiting (shared/takeMerge.js): a spread would drop them.
+    assert(hookSource.includes("withStoredParts(pendingParts.parts, importedSong.parts)"), "a same-song reload hides the take a run just saved");
     // The public snapshot copies only listed files; an unlisted src/ module
     // would leave an unresolved import behind.
     const publicSources = new Set(JSON.parse(await fs.readFile(path.join(ROOT, "config/public-source-files.json"), "utf8")).files);

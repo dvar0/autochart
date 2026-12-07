@@ -551,12 +551,18 @@ function updateSong(context, id, update) {
 }
 
 function patchSong(context, payload) {
-  const patch = payload.record;
-  return updateSong(context, patch.id, (existing) => {
+  const { removedVersions = [], ...patch } = payload.record;
+  return updateSong(context, patch.id, async (existing) => {
+    // The rule for takes a patch didn't send (shared/takeMerge.js).
+    const { withStoredTakes, withStoredParts } = await import("../shared/takeMerge.js");
     const record = { ...existing, ...patch, updatedAt: Date.now() };
-    for (const key of ["meta", "settings", "chart", "assets", "parts"]) {
+    for (const key of ["meta", "settings", "chart", "assets"]) {
       if (patch[key]) record[key] = { ...existing[key], ...patch[key] };
     }
+    if (patch.versions !== undefined) {
+      record.versions = withStoredTakes(patch.versions, existing.versions, removedVersions);
+    }
+    if (patch.parts) record.parts = withStoredParts(patch.parts, existing.parts);
     return { ...payload, record };
   });
 }

@@ -329,18 +329,39 @@ export function updateSongRecord(id, patch) {
   return trackSave(patchSongRecord(id, patch));
 }
 
+// Browser storage has no main process queue: a patch is a read, a merge and a
+// write, so two at once would lose one of them. They run in turn, per song; a
+// failed one doesn't stop the next.
+const patchQueues = new Map();
+
+function queuePatch(id, run) {
+  const previous = patchQueues.get(id) || Promise.resolve();
+  const task = previous.then(run);
+  const settled = task.then(() => {}, () => {});
+  patchQueues.set(id, settled);
+  settled.then(() => {
+    if (patchQueues.get(id) === settled) patchQueues.delete(id);
+  });
+  return task;
+}
+
 async function patchSongRecord(id, patch) {
+  // Which takes the save removed: a replaced list can't say, and the record
+  // keeps it out of song.json (electron/libraryStore.cjs patchSong reads it).
+  const { removedVersions = [], ...rest } = patch;
   if (hasElectronLibrary() && electronLibrary().patchSong) {
-    const payload = await prepareElectronPayload({ ...patch, id });
+    const payload = await prepareElectronPayload({ ...rest, id });
     // Send only the requested fields. Sending a stale whole record for a
     // favorite toggle can overwrite a take committed by background generation.
-    payload.record = { ...stripBlobs(patch), id };
+    payload.record = { ...stripBlobs(rest), id, ...(removedVersions.length ? { removedVersions } : {}) };
     return migrateRecord(await electronLibrary().patchSong(payload));
   }
-  const existing = await getSongRecord(id);
-  if (!existing) throw new Error("Project not found in library storage.");
-  const merged = mergeSongRecord(existing, patch);
-  return saveSongRecord(merged);
+  return queuePatch(id, async () => {
+    const existing = await getSongRecord(id);
+    if (!existing) throw new Error("Project not found in library storage.");
+    const merged = mergeSongRecord(existing, rest);
+    return saveSongRecord(merged);
+  });
 }
 
 export async function setSongFavorite(id, favorite) {

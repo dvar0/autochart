@@ -1425,10 +1425,12 @@ if (hasSingleInstanceLock) {
   });
 
   // Quitting closes each window, which holds for its saves (see
-  // holdCloseForSaves) and quits again once they land.
+  // holdCloseForSaves) and quits again once they land. A run still going ends
+  // with the app: its engine child is killed instead of outliving it.
   app.on("before-quit", () => {
     quitRequested = true;
     windowDecoder.cancelAll();
+    engineManager.cancelAllJobs();
   });
 
   app.on("window-all-closed", () => {

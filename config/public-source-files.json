@@ -284,6 +284,7 @@
     "shared/projectFile.js",
     "shared/sng.js",
     "shared/songIni.js",
+    "shared/takeMerge.js",
     "shared/timingSignature.js",
     "shared/usageEvents.js",
     "shared/vocalsExport.js",

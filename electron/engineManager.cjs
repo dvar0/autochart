@@ -2071,9 +2071,26 @@ function hasActiveJobs() {
   return ACTIVE_JOBS.size > 0;
 }
 
+// Every active job is killed: quitting the app ends the runs it started. A
+// job still preparing has no child yet, so it's only marked canceled. Returns
+// at once (nothing to wait for) and never throws.
+function cancelAllJobs() {
+  for (const entry of ACTIVE_JOBS.values()) {
+    if (!entry) continue;
+    entry.canceled = true;
+    try {
+      killActiveChild(entry);
+    } catch {
+      /* a child that's already gone */
+    }
+  }
+  PENDING_CANCELS.clear();
+}
+
 module.exports = {
   loadManifest,
   hasActiveJobs,
+  cancelAllJobs,
   __test: { registerActiveJob, deregisterActiveJob, waitForModelRemoval, alignLyricsRequest },
   generateChart,
   alignLyrics,

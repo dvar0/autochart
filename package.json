@@ -148,6 +148,7 @@
       "shared/librarySummary.js",
       "shared/partTracks.js",
       "shared/partTake.js",
+      "shared/takeMerge.js",
       "shared/songIni.js",
       "shared/jaLyrics.js",
       "shared/chartMidi.js",

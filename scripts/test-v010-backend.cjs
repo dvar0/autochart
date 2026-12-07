@@ -5,19 +5,29 @@ const fs = require("fs/promises");
 const os = require("os");
 const path = require("path");
 const vm = require("vm");
+const { registerHooks } = require("node:module");
+const { pathToFileURL } = require("node:url");
 const chartEvents = require("../engine/lib/onnx/chartEventStream.mjs");
 const chartWriter = require("../shared/chartWriter.js");
+const takeMerge = require("../shared/takeMerge.js");
 const generationStages = require("../engine/lib/generationStages.cjs");
 const demucsWorkspace = require("../electron/demucsWorkspace.cjs");
 const hardwareProbe = require("../electron/hardwareProbe.cjs");
 const modelManager = require("../electron/modelManager.cjs");
 const runtimeSelection = require("../electron/runtimeSelection.cjs");
 const settingsStore = require("../electron/settingsStore.cjs");
+const libraryStore = require("../electron/libraryStore.cjs");
 // keep the production integrity helpers and the shared target matrix
 const engineManager = require("../electron/engineManager.cjs");
 const fileSafety = require("../electron/fileSafety.cjs");
 const sharedTargetMatrix = require("../config/supported-targets.json");
 const sharedTargetPredicates = require("../config/supported-targets.cjs");
+
+const CHART_TEXT = [
+  "[Song]", "{", "  Resolution = 192", "}",
+  "[SyncTrack]", "{", "  0 = B 120000", "}",
+  "[ExpertSingle]", "{", "  0 = N 0 0", "}", "",
+].join("\n");
 
 async function main() {
   // Exercise the real session-selection path without needing a Windows GPU.
@@ -321,6 +331,104 @@ async function main() {
     assert.equal(await scanStatus(), "corrupt");
   } finally {
     await fs.rm(modelsRoot, { recursive: true, force: true });
+  }
+
+  // Quitting the app ends every run: each engine child is killed, and a quit
+  // with nothing running neither throws nor waits.
+  engineManager.cancelAllJobs();
+  const killed = [];
+  const activeJob = engineManager.__test.registerActiveJob("11111111-2222-3333-4444-555555555555", "generate", null);
+  activeJob.child = { exitCode: null, signalCode: null, kill: (signal) => killed.push(signal || "") };
+  engineManager.cancelAllJobs();
+  assert.equal(activeJob.canceled, true);
+  assert.equal(killed.length, 1, "a run's engine child is killed on quit");
+  engineManager.__test.deregisterActiveJob("11111111-2222-3333-4444-555555555555");
+
+  // A save that sends a whole list of takes lands after a run may have
+  // committed another one: the take the save never saw stays (a rename can't
+  // drop it), and a take the save removed by name doesn't come back.
+  const patchRoot = await fs.mkdtemp(path.join(os.tmpdir(), "autochart-patch-takes-"));
+  try {
+    const context = {
+      userDataPath: path.join(patchRoot, "user-data"),
+      projectsFolder: path.join(patchRoot, "projects"),
+    };
+    await fs.mkdir(context.projectsFolder, { recursive: true });
+    const take = (id, name) => ({ id, name, source: "generated", status: "charted", chart: { text: CHART_TEXT }, meta: { noteCount: 1 } });
+    const patch = (record) => libraryStore.patchSong(context, { record: { id: "song_takes", ...record }, assets: {} });
+    await libraryStore.saveSong(context, {
+      record: { id: "song_takes", meta: { title: "Takes" }, chart: { text: CHART_TEXT }, versions: [take("a", "Take A")], assets: {} },
+      assets: {},
+    });
+    const generated = await patch({ versions: [take("a", "Take A"), take("b", "Take B")] });
+    assert.deepEqual(generated.versions.map((version) => version.id), ["a", "b"]);
+    const renamed = await patch({ versions: [take("a", "Renamed A")] });
+    assert.deepEqual(renamed.versions.map((version) => version.id), ["a", "b"], "a rename keeps the take it never saw");
+    assert.equal(renamed.versions[0].name, "Renamed A");
+    const removed = await patch({ versions: [take("a", "Renamed A")], removedVersions: ["b"] });
+    assert.deepEqual(removed.versions.map((version) => version.id), ["a"], "a removed take doesn't come back");
+    const stored = JSON.parse(await fs.readFile(path.join(context.projectsFolder, "song_takes", "song.json"), "utf8"));
+    assert.equal(stored.removedVersions, undefined, "the removal marker isn't saved with the project");
+    // A part's takes follow the same rule, and the part's `removed` list names
+    // the ones the user took away.
+    await patch({ parts: { drums: { takes: [take("d1", "Drums 1"), take("d2", "Drums 2")], slots: {} } } });
+    const keptPart = await patch({ parts: { drums: { takes: [take("d1", "Drums 1")], slots: { expert: "d1" } } } });
+    assert.deepEqual(keptPart.parts.drums.takes.map((item) => item.id), ["d1", "d2"]);
+    assert.deepEqual(keptPart.parts.drums.slots, { expert: "d1" });
+    const trimmedPart = await patch({ parts: { drums: { takes: [take("d1", "Drums 1")], slots: { expert: "d1" }, removed: ["d2"] } } });
+    assert.deepEqual(trimmedPart.parts.drums.takes.map((item) => item.id), ["d1"]);
+    // A part saved without its takes keeps them.
+    const slotsOnly = await patch({ parts: { drums: { slots: { hard: "d1" } } } });
+    assert.deepEqual(slotsOnly.parts.drums.takes.map((item) => item.id), ["d1"]);
+
+    // The rule itself (shared/takeMerge.js), on its own: the library above
+    // and the page below both write through it.
+    assert.deepEqual(
+      takeMerge.withStoredTakes([take("a", "Renamed A")], [take("a", "Take A"), take("b", "Take B")]).map((item) => item.id),
+      ["a", "b"],
+      "the shared rule keeps a take the list never sent"
+    );
+    assert.deepEqual(
+      takeMerge.withStoredTakes([take("a", "Renamed A")], [take("a", "Take A"), take("b", "Take B")], ["b"]).map((item) => item.id),
+      ["a"],
+      "the shared rule drops a take it was told was removed"
+    );
+    assert.equal(takeMerge.withStoredTakes(undefined, [take("b", "Take B")]), undefined);
+    // The page's own case: a run saved a drums take into song.json just before
+    // the page read the record back, and a debounced edit for drums is still
+    // waiting. Both are on screen, and so is the rest of the part.
+    const savedParts = {
+      guitar: { takes: [take("g1", "Guitar 1")], slots: { expert: "g1" } },
+      drums: { takes: [take("d1", "Drums 1"), take("d2", "Drums 2")], slots: { expert: "d2" }, meta: { imported: true } },
+    };
+    const shown = takeMerge.withStoredParts(
+      { drums: { takes: [take("d1", "Drums 1")], slots: { expert: "d1" } } },
+      savedParts
+    );
+    assert.deepEqual(shown.drums.takes.map((item) => item.id), ["d1", "d2"], "a reload keeps the take a run just saved");
+    assert.deepEqual(shown.drums.slots, { expert: "d1" }, "the pending slot stays over the record's");
+    assert.deepEqual(shown.drums.meta, { imported: true }, "a part's other fields keep what the record has");
+    assert.deepEqual(shown.guitar, savedParts.guitar, "a part without a pending change keeps the record's");
+    const partWithoutTakes = takeMerge.withStoredParts({ drums: { slots: { hard: "d1" } } }, savedParts);
+    assert.deepEqual(partWithoutTakes.drums.takes.map((item) => item.id), ["d1", "d2"], "a part sent without its takes keeps them");
+    const partRemoved = takeMerge.withStoredParts({ drums: { takes: [take("d1", "Drums 1")], removed: ["d2"] } }, savedParts);
+    assert.deepEqual(partRemoved.drums.takes.map((item) => item.id), ["d1"], "a take the page removed doesn't come back");
+    // The browser library merges by the same rule (src/services/songSchema.js):
+    // a save keeps the takes it never saw, and its `removed` still removes.
+    const { mergeSongRecord } = await import("../src/services/songSchema.js");
+    const browserSaved = mergeSongRecord(
+      { id: "browser_takes", parts: savedParts },
+      { parts: { drums: { takes: [take("d1", "Drums 1")], slots: { expert: "d1" } } } }
+    );
+    assert.deepEqual(browserSaved.parts.drums.takes.map((item) => item.id), ["d1", "d2"], "the browser merge keeps a take the save never saw");
+    assert.deepEqual(browserSaved.parts.drums.slots, { expert: "d1" });
+    const browserRemoved = mergeSongRecord(
+      { id: "browser_takes", parts: savedParts },
+      { parts: { drums: { takes: [take("d1", "Drums 1")], removed: ["d2"] } } }
+    );
+    assert.deepEqual(browserRemoved.parts.drums.takes.map((item) => item.id), ["d1"], "the browser merge drops a take named removed");
+  } finally {
+    await fs.rm(patchRoot, { recursive: true, force: true });
   }
 
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "autochart-demucs-workspace-"));
@@ -701,6 +809,38 @@ async function main() {
   assert.equal(reloadedReplacement.audioBuffer, replacementBuffer);
   assert.equal(storedAudioReads, 0, "source replacement loaded a second complete audio buffer");
 
+  // Browser storage: a patch is a read, a merge and a write, so two at once
+  // run in turn and both land. Without it the second overwrites the first.
+  const likedWindow = globalThis.window;
+  try {
+    globalThis.window = { autochart: { platform: "web" } };
+    await songLibrary.saveSongRecord({
+      id: "browser_patch",
+      schemaVersion: 2,
+      meta: { title: "Browser" },
+      settings: { difficulty: "expert" },
+      versions: [],
+      parts: {},
+    });
+    await Promise.all([
+      songLibrary.updateSongRecord("browser_patch", { meta: { title: "Renamed" } }),
+      songLibrary.updateSongRecord("browser_patch", { settings: { difficulty: "hard" } }),
+    ]);
+    const patched = await songLibrary.getSongRecord("browser_patch");
+    assert.equal(patched.meta.title, "Renamed", "a patch isn't lost to one saved at the same time");
+    assert.equal(patched.settings.difficulty, "hard");
+    // A failure doesn't stop the patches that follow it.
+    await assert.rejects(songLibrary.updateSongRecord("browser_missing", { meta: { title: "Gone" } }), /not found/);
+    await songLibrary.updateSongRecord("browser_patch", { meta: { album: "Album" } });
+    assert.equal((await songLibrary.getSongRecord("browser_patch")).meta.album, "Album");
+    // The removal marker isn't part of the record.
+    await songLibrary.updateSongRecord("browser_patch", { removedVersions: ["gone"] });
+    assert.equal((await songLibrary.getSongRecord("browser_patch")).removedVersions, undefined);
+  } finally {
+    if (likedWindow === undefined) delete globalThis.window;
+    else globalThis.window = likedWindow;
+  }
+
   for (const platform of ["win32", "linux", "darwin"]) {
     await fileSafety.fsyncHandle({ sync: async () => {} }, { platform });
     for (const code of ["EACCES", "EPERM", "EINVAL", "ENOTSUP", "EBADF", "EIO", "ENOSPC", "ENXIO"]) {
@@ -729,6 +869,87 @@ async function main() {
     assert.equal(closed, 2, "directory descriptors close even after failed flushes");
   } finally {
     fs.open = originalOpen;
+  }
+
+  // A browser run that falls back to the CPU reports the graphs that fallback
+  // downloads: the worker's reporter is still set while the second run loads
+  // them. engine/web/engine.worker.mjs runs here with its browser modules
+  // stubbed, so the run itself is the real one.
+  {
+    const stubs = await fs.mkdtemp(path.join(os.tmpdir(), "autochart-engine-worker-"));
+    const write = (name, lines) => fs.writeFile(path.join(stubs, name), `${lines.join("\n")}\n`);
+    try {
+      await write("host.mjs", [
+        "let reporter = null;",
+        "export function setModelDownloadReporter(fn) { reporter = typeof fn === \"function\" ? fn : null; }",
+        "export function isReporting() { return Boolean(reporter); }",
+        "export function reportDownload() { reporter?.({ loaded: 50, total: 100, file: \"cpu-graph.onnx\" }); }",
+        "export function installWebHost() { return { webgpu: false }; }",
+        "export function loadManifest() { return {}; }",
+        "export function setRuntimeFallbackCallback() {}",
+        "export function transcriberDevice(value) { return value; }",
+        "export async function releaseSessions() {}",
+        "export function isWebgpuRunFailure(err) { return Boolean(err?.webgpu); }",
+        "export function fallBackToCpu() {}",
+        "export async function takeWebgpuOutOfMemory() { return false; }",
+        "export function takeWebgpuError() { return \"\"; }",
+        "export function dropWebgpuDevice() {}",
+      ]);
+      await write("jobs.mjs", [
+        "import { isReporting, reportDownload } from \"./host.mjs\";",
+        "// Every run the worker starts, with whether a download could be reported.",
+        "export const runs = [];",
+        "const tick = () => new Promise((resolve) => setTimeout(resolve, 0));",
+        "export async function runGenerate(job, emit) {",
+        "  // Read after the run's first await, where a graph load reads it.",
+        "  await tick();",
+        "  runs.push({ device: job.device, reporting: isReporting() });",
+        "  if (String(job.device).toLowerCase() === \"webgpu\") throw Object.assign(new Error(\"no adapter\"), { webgpu: true });",
+        "  emit({ type: \"stage\", stage: \"charted\", status: \"running\" });",
+        "  reportDownload();",
+        "  return { ok: true };",
+        "}",
+        "export async function runPrepareDemucs() { return { ok: true }; }",
+        "export async function runInpaint() { return { ok: true }; }",
+      ]);
+      await write("generate.mjs", ["export async function generateChart() { return {}; }"]);
+      await write("modelStore.mjs", [
+        "export function setModelSource() {}",
+        "export function loadModelManifest() { return {}; }",
+      ]);
+      registerHooks({
+        resolve(specifier, context, next) {
+          if (!String(context.parentURL || "").endsWith("/engine/web/engine.worker.mjs")) return next(specifier, context);
+          const stub = {
+            "./host.mjs": "host.mjs",
+            "./jobs.mjs": "jobs.mjs",
+            "./generate.mjs": "generate.mjs",
+            "./modelStore.mjs": "modelStore.mjs",
+          }[specifier];
+          return stub ? { url: pathToFileURL(path.join(stubs, stub)).href, shortCircuit: true } : next(specifier, context);
+        },
+      });
+      const posted = [];
+      globalThis.self = { name: "backend-contract-worker", onmessage: null, postMessage: (message) => posted.push(message) };
+      await import(pathToFileURL(path.join(__dirname, "../engine/web/engine.worker.mjs")).href);
+      await globalThis.self.onmessage({ data: { type: "job", id: "fallback", kind: "generate", job: { device: "webgpu" }, wasmPaths: null } });
+      const jobs = await import(pathToFileURL(path.join(stubs, "jobs.mjs")).href);
+      const host = await import(pathToFileURL(path.join(stubs, "host.mjs")).href);
+      assert.deepEqual(
+        jobs.runs,
+        [{ device: "webgpu", reporting: true }, { device: "cpu", reporting: true }],
+        "the CPU fallback run starts with no model-download reporter set"
+      );
+      const downloads = posted.filter((message) => message.type === "event" && message.event?.downloading);
+      assert.equal(downloads.length, 1, "a graph the fallback downloads is not reported");
+      assert.equal(downloads[0].event.stage, "charted", "a fallback download is not reported on the run's stage");
+      assert.equal(downloads[0].event.downloadedBytes, 50);
+      assert.equal(host.isReporting(), false, "the reporter outlives the job");
+      assert.deepEqual(posted.at(-1), { type: "result", id: "fallback", result: { ok: true } });
+    } finally {
+      delete globalThis.self;
+      await fs.rm(stubs, { recursive: true, force: true });
+    }
   }
 
   console.log("v0.1.0 backend regressions passed");

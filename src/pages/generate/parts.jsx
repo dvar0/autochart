@@ -87,7 +87,7 @@ function takeFor(takes, slots, difficulty) {
 
 // One part's takes and slots. What the part holds is saved in the song
 // (project.songParts[part]): the model's takes, the final slots, and the
-// imported takes removed or renamed.
+// takes removed or renamed (imported ones are removed by this list alone).
 // `imported`: the takes the imported song has for the part, from a chart
 // with `importedLeadInMs` of lead-in.
 function usePartTakes(project, part, imported, importedLeadInMs = 0) {
@@ -252,7 +252,9 @@ function usePartTakes(project, part, imported, importedLeadInMs = 0) {
     remove: (list) => {
       const ids = new Set([].concat(list).map((take) => take.id));
       const removed = new Set(removedKey ? removedKey.split(",") : []);
-      for (const take of imported) if (ids.has(take.id)) removed.add(take.id);
+      // Every removed id is named, the model's takes too: a save that only
+      // left them out would read as takes it never saw, and keep them.
+      for (const take of [...imported, ...generated]) if (ids.has(take.id)) removed.add(take.id);
       save({
         takes: generated.filter((take) => !ids.has(take.id)),
         removed: [...removed],

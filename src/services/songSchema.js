@@ -1,6 +1,8 @@
 /** @typedef {'imported-chart' | 'generated'} SongSource */
 /** @typedef {'charted' | 'draft' | 'generating'} SongStatus */
 
+import { withStoredParts } from "../../shared/takeMerge.js";
+
 export const SCHEMA_VERSION = 2;
 export const DEFAULT_DEMUCS_ID = "demucs_default";
 
@@ -362,7 +364,9 @@ export function mergeSongRecord(existing, patch) {
   if (patch.arrangements) next.arrangements = patch.arrangements;
   if (patch.sourceArtifacts) next.sourceArtifacts = normalizeSourceArtifacts(patch.sourceArtifacts);
   if (patch.assets) next.assets = { ...base.assets, ...patch.assets };
-  if (patch.parts) next.parts = { ...base.parts, ...patch.parts };
+  // A part sent with its takes keeps the ones the stored part has that it
+  // doesn't list (shared/takeMerge.js); removals name theirs.
+  if (patch.parts) next.parts = withStoredParts(patch.parts, base.parts);
   if (patch._blobs || base._blobs) {
     next._blobs = { ...(base._blobs || {}), ...(patch._blobs || {}) };
   }

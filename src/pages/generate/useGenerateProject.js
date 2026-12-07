@@ -38,6 +38,7 @@ import { updateAppSettings } from "../../services/appSettings.js";
 import { count, editFlush, editOp } from "../../services/usageCounts.js";
 import { isWebApp } from "../../services/runtimeBridge.js";
 import { difficultyName, guitarTakeCounts } from "../../../shared/usageFields.js";
+import { withStoredParts } from "../../../shared/takeMerge.js";
 import { activeModelInstalls, installAssets, subscribeModelInstallEvents, subscribeModelInstalls } from "../../services/modelSetup.js";
 import { formatSize, generationDownloadSize } from "../../data/generationCatalog.js";
 import {
@@ -109,7 +110,7 @@ import {
   updateSongRecord,
 } from "../../services/songLibrary.js";
 import { DEFAULT_DEMUCS_ID, newSongId } from "../../services/songSchema.js";
-import { registerPendingSave } from "../../services/pendingSaves.js";
+import { flushPendingSaves, registerPendingSave } from "../../services/pendingSaves.js";
 import { initialPartSlots, matchedLyricsTake, withLyrics } from "../../services/runInput.js";
 import { queueJobFor, queueJobIdFor, queueRunByJob, stopQueue, subscribeQueue, subscribeQueueRecords } from "../../services/generationQueue.js";
 import {
@@ -144,6 +145,9 @@ const EMPTY_DETAILS = { title: "", artist: "", album: "", year: "", genre: "", c
 // starts (LiveScore.jsx LyricsMatchLayer: its stagger, glide and flash).
 const LYRICS_SWEEP_MS = 1100;
 const LYRICS_BOARD_HOLD_MS = 2400;
+// How long a part's takes wait for their next change before they're saved:
+// the Edit tabs make one per click, and every save rewrites the project.
+const PART_SAVE_DELAY_MS = 1200;
 export const MIN_COMPARE_CHARTS = 2;
 export const MAX_COMPARE_CHARTS = 4;
 export const COMPARE_SLOT_LABELS = ["A", "B", "C", "D"];
@@ -906,14 +910,219 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const [demucsViewId, setDemucsViewId] = useState("");
   const pendingAlbumUrlRef = useRef(null);
   const pendingBgUrlRef = useRef(null);
+  // What a save still has to write: the picked cover/background/audio and the
+  // details, as they are now (a run ends minutes after it started).
+  const pendingAlbumFileRef = useRef(null);
+  const pendingBgFileRef = useRef(null);
+  const pendingAudioFileRef = useRef(null);
+  const albumClearedRef = useRef(false);
+  const backgroundRef = useRef(null);
+  // Their writes, one chain each, so two quick changes land in order.
+  const albumSaveChainRef = useRef(Promise.resolve());
+  const bgSaveChainRef = useRef(Promise.resolve());
+  const detailsRef = useRef(details);
+  detailsRef.current = details;
+  const detailsDirtyRef = useRef(false);
+  const detailsSongIdRef = useRef(null);
+  const detailsSaveChainRef = useRef(Promise.resolve());
+  const partSaveTimerRef = useRef(0);
+  // The part changes waiting to be written: the song they were made on, then
+  // the latest of each part.
+  const pendingPartsRef = useRef(null);
+  const partSaveChainRef = useRef(Promise.resolve());
   const demucsAuditionUrlRef = useRef(null);
   const mediaRequestRef = useRef(0);
   const mediaTransactionRef = useRef(false);
   const busy = Boolean(busyAction);
 
+  const setPendingAlbum = (file) => {
+    pendingAlbumFileRef.current = file;
+    setPendingAlbumFile(file);
+  };
+  const setPendingBg = (file) => {
+    pendingBgFileRef.current = file;
+    setPendingBgFile(file);
+  };
+  const setPendingAudio = (file) => {
+    pendingAudioFileRef.current = file;
+    setPendingAudioFile(file);
+  };
+  const markAlbumCleared = (cleared) => {
+    albumClearedRef.current = cleared;
+    setAlbumCleared(cleared);
+  };
+  const setBackgroundMedia = (next) => {
+    backgroundRef.current = next;
+    setBackground(next);
+  };
+
+  // The song the details belong to: the one they were typed on, else a new
+  // project's seeded record. Never the song open now: details typed on a
+  // project that has no record yet belong to that project alone.
+  const detailsTargetSongId = () => detailsSongIdRef.current || pendingSeedSongIdRef.current || null;
+
+  // Errors from a save the user made are reported while its project is still
+  // the open one; a save that lands after another song opened stays quiet.
+  const reportSaveError = (targetSongId, err) => {
+    if ((songIdRef.current || pendingSeedSongIdRef.current) !== targetSongId) return;
+    setStatusMsg(err?.message || t("Save failed"));
+  };
+
+  // Persist cover/background changes on an already-saved project right away,
+  // serialized per channel so a quick clear or swap lands in order.
+  const persistMediaAsset = (chainRef, targetSongId, patch, onDone) => {
+    if (!targetSongId) return Promise.resolve();
+    const next = chainRef.current
+      .catch(() => {})
+      .then(async () => {
+        await updateSongRecord(targetSongId, patch);
+        onDone?.();
+        onSaved?.();
+      })
+      .catch((err) => reportSaveError(targetSongId, err));
+    chainRef.current = next;
+    return next;
+  };
+
+  const buildPendingMediaPatch = ({ includeAudio = true } = {}) => {
+    const blobPatch = {};
+    const assetPatch = {};
+    const audioFile = pendingAudioFileRef.current;
+    if (includeAudio && audioFile) {
+      blobPatch.audio = audioFile;
+      assetPatch.audio = audioFile.name || "song.bin";
+    }
+    const albumFile = pendingAlbumFileRef.current;
+    if (albumFile) {
+      blobPatch.albumArt = albumFile;
+      assetPatch.albumArt = albumFile.name || "album.bin";
+    } else if (albumClearedRef.current) {
+      blobPatch.albumArt = null;
+      assetPatch.albumArt = null;
+    }
+    const bgFile = pendingBgFileRef.current;
+    if (bgFile) {
+      const bgType = isVideoMedia(bgFile) ? "video" : "image";
+      blobPatch.background = { type: bgType, blob: bgFile };
+      assetPatch.background = { type: bgType, file: bgFile.name || "background.bin" };
+    } else if (!backgroundRef.current) {
+      blobPatch.background = null;
+      assetPatch.background = null;
+    }
+    if (!Object.keys(blobPatch).length) return null;
+    return { _blobs: blobPatch, assets: assetPatch };
+  };
+
+  const flushDetails = () => {
+    if (!detailsDirtyRef.current) return detailsSaveChainRef.current;
+    const targetSongId = detailsTargetSongId();
+    if (!targetSongId) return Promise.resolve();
+    const snapshot = {
+      title: detailsRef.current.title,
+      artist: detailsRef.current.artist,
+      album: detailsRef.current.album,
+      year: detailsRef.current.year,
+      genre: detailsRef.current.genre,
+      charter: detailsRef.current.charter,
+    };
+    detailsDirtyRef.current = false;
+    const next = detailsSaveChainRef.current
+      .catch(() => {})
+      .then(async () => {
+        await updateSongRecord(targetSongId, { meta: snapshot });
+        onSaved?.();
+      })
+      .catch((err) => {
+        // Still unsaved: the next flush writes it again.
+        if (detailsTargetSongId() === targetSongId) detailsDirtyRef.current = true;
+        reportSaveError(targetSongId, err);
+      });
+    detailsSaveChainRef.current = next;
+    return next;
+  };
+  const flushDetailsRef = useRef(flushDetails);
+  flushDetailsRef.current = flushDetails;
+
+  // Writes whatever part changes are waiting: the latest of each part, once,
+  // to the song they were changed on.
+  const flushSongParts = () => {
+    clearTimeout(partSaveTimerRef.current);
+    partSaveTimerRef.current = 0;
+    const pending = pendingPartsRef.current;
+    pendingPartsRef.current = null;
+    // A new project has no record yet: its parts go in with its first save.
+    if (!pending?.songId) return partSaveChainRef.current;
+    const targetSongId = pending.songId;
+    const next = partSaveChainRef.current
+      .catch(() => {})
+      .then(async () => {
+        await updateSongRecord(targetSongId, { parts: pending.parts });
+        onSaved?.();
+      })
+      .catch((err) => {
+        const queued = pendingPartsRef.current;
+        // Unsaved: kept for its own song, behind anything newer for it.
+        if (!queued || queued.songId === targetSongId) {
+          pendingPartsRef.current = {
+            songId: targetSongId,
+            parts: { ...pending.parts, ...(queued?.parts || {}) },
+          };
+          if ((songIdRef.current || pendingSeedSongIdRef.current) === targetSongId) {
+            setStatusMsg(err?.message || t("Could not save the take."));
+          }
+          return;
+        }
+        // Its song is no longer open and newer changes hold the slot: those
+        // keep their place, and this one is said rather than lost quietly.
+        setStatusMsg(err?.message || t("Could not save the take."));
+      });
+    partSaveChainRef.current = next;
+    return next;
+  };
+  const flushSongPartsRef = useRef(flushSongParts);
+  flushSongPartsRef.current = flushSongParts;
+
+  useEffect(() => {
+    const unregister = registerPendingSave(() => {
+      void flushSongPartsRef.current();
+      return Promise.all([
+        flushDetailsRef.current(),
+        albumSaveChainRef.current,
+        bgSaveChainRef.current,
+        partSaveChainRef.current,
+      ]);
+    });
+    return () => {
+      unregister();
+      void Promise.all([
+        flushDetailsRef.current(),
+        flushSongPartsRef.current(),
+        albumSaveChainRef.current,
+        bgSaveChainRef.current,
+      ]);
+    };
+  }, []);
+
+  // The editors' changes are written when the tab, the project or the window
+  // goes away, not only when their moment passes.
+  useEffect(() => {
+    if (!visible) void flushSongPartsRef.current();
+  }, [visible]);
+
+  useEffect(() => {
+    if (workTab !== "edit") void flushSongPartsRef.current();
+  }, [workTab]);
+
+  useEffect(() => {
+    if (!detailsDirtyRef.current || !detailsTargetSongId()) return undefined;
+    const timer = setTimeout(() => { void flushDetailsRef.current(); }, 800);
+    return () => clearTimeout(timer);
+  }, [details, songId]);
+
   useEffect(() => {
     if (!visible) {
       previewPlayingRef.current = false;
+      void flushDetailsRef.current();
     }
   }, [visible]);
 
@@ -1005,6 +1214,8 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     const reload = async (jobId = "") => {
       const watched = Boolean(jobId) && watchedJobRef.current === jobId;
       try {
+        // Part changes still waiting are in the record before it's read back.
+        await flushSongPartsRef.current();
         const record = await getSongRecord(songId);
         if (!record) return;
         const { playable: versions, unplayable } = readVersionsFromRecord(record);
@@ -1108,6 +1319,22 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   }, [songId]);
 
   useEffect(() => {
+    const nextSongId = importedSong?.id || null;
+    // Part changes still waiting belong to the song leaving: they're written
+    // to it here, before anything on this song is read or shown.
+    const pendingParts = pendingPartsRef.current;
+    void flushSongPartsRef.current();
+    // The same song reloaded (its record saved by a run, or by another
+    // window) keeps the details typed since: they're saved and left on
+    // screen. A different song, or none, takes what its record has.
+    const keepTypedDetails = Boolean(nextSongId)
+      && detailsDirtyRef.current
+      && detailsSongIdRef.current === nextSongId;
+    if (detailsDirtyRef.current) void flushDetailsRef.current();
+    if (!keepTypedDetails) {
+      detailsDirtyRef.current = false;
+      detailsSongIdRef.current = nextSongId;
+    }
     pendingSeedSongIdRef.current = null;
     mediaRequestRef.current += 1;
     setLiveAnalysisAudioBuffer(null);
@@ -1120,12 +1347,12 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       revokeObjectUrlRef(pendingAlbumUrlRef);
       revokeObjectUrlRef(pendingBgUrlRef);
       setDetails(EMPTY_DETAILS);
-      setPendingAudioFile(null);
-      setPendingAlbumFile(null);
-      setAlbumCleared(false);
+      setPendingAudio(null);
+      setPendingAlbum(null);
+      markAlbumCleared(false);
       setPendingAlbumUrl(null);
-      setBackground(null);
-      setPendingBgFile(null);
+      setBackgroundMedia(null);
+      setPendingBg(null);
       setPendingBgFromAudio(false);
       setGenerationControls(DEFAULT_GENERATION_CONTROLS);
       setAdvancedSettingsOpen(false);
@@ -1159,18 +1386,20 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     revokeObjectUrlRef(pendingAlbumUrlRef);
     revokeObjectUrlRef(pendingBgUrlRef);
     const m = importedSong.meta || {};
-    setDetails({
-      title: m.title || "",
-      artist: m.artist || "",
-      album: m.album || "",
-      year: m.year || "",
-      genre: m.genre || "",
-      charter: importedSong.source === "generated" ? "Autochart" : m.charter || "",
-    });
-    setBackground(importedSong.background || null);
-    setPendingAudioFile(null);
-    setPendingAlbumFile(null);
-    setAlbumCleared(false);
+    if (!keepTypedDetails) {
+      setDetails({
+        title: m.title || "",
+        artist: m.artist || "",
+        album: m.album || "",
+        year: m.year || "",
+        genre: m.genre || "",
+        charter: importedSong.source === "generated" ? "Autochart" : m.charter || "",
+      });
+    }
+    setBackgroundMedia(importedSong.background || null);
+    setPendingAudio(null);
+    setPendingAlbum(null);
+    markAlbumCleared(false);
     setPendingAlbumUrl(null);
     setPendingBgFromAudio(false);
     const versions = importedSong.versions || [];
@@ -1188,7 +1417,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     );
     setAdvancedSettingsOpen(false);
     setReusedFrom(null);
-    setPendingBgFile(null);
+    setPendingBg(null);
     setStatusMsg("");
     // The imported chart shows as its guitar takes: the one for the song's
     // difficulty, else its hardest.
@@ -1204,7 +1433,12 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     setLocalVersions(versions);
     setFinalSlots(finalSlotsFromRecord(importedSong, versions));
     setSourceArtifacts(normalizeSourceArtifactsState(importedSong.sourceArtifacts));
-    setSongParts(importedSong.parts || {});
+    // This song's own part changes were written after its record was read:
+    // the screen keeps them over what the record holds, and the takes the
+    // record brought back that they don't list stay (shared/takeMerge.js).
+    setSongParts(pendingParts?.songId === nextSongId
+      ? withStoredParts(pendingParts.parts, importedSong.parts)
+      : importedSong.parts || {});
     setSongSections(importedSong.sections || null);
     setSingleVersion(importedSong.activeVersionId || importedVersion?.id || "imported");
     setCompareVersionIds(initialCompareVersionIds(versions, importedVersion, generatedVersion));
@@ -1236,8 +1470,16 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     };
   }, []);
 
-  const setField = (key) => (e) =>
-    setDetails((d) => ({ ...d, [key]: e.target.value }));
+  const setField = (key) => (e) => {
+    const value = e.target.value;
+    detailsDirtyRef.current = true;
+    detailsSongIdRef.current = songId || pendingSeedSongIdRef.current || null;
+    setDetails((d) => {
+      const next = { ...d, [key]: value };
+      detailsRef.current = next;
+      return next;
+    });
+  };
 
   // Cover extraction follows video readiness without holding up import,
   // playback, or generation. A source change/unmount discards stale results.
@@ -1252,14 +1494,20 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         if (!active || !cover || pendingAlbumUrlRef.current) return;
         const coverUrl = URL.createObjectURL(cover);
         pendingAlbumUrlRef.current = coverUrl;
-        setPendingAlbumFile(cover);
+        setPendingAlbum(cover);
         setPendingAlbumUrl(coverUrl);
         // Generation may have already saved the source while video was being
         // prepared. Patch only the cover so its take/settings remain current.
         const projectId = songId || pendingSeedSongIdRef.current;
         if (projectId) {
-          await updateSongRecord(projectId, { _blobs: { albumArt: cover } });
-          if (active) onSaved?.();
+          await persistMediaAsset(
+            albumSaveChainRef,
+            projectId,
+            { _blobs: { albumArt: cover } },
+            () => {
+              if (pendingAlbumFileRef.current === cover) setPendingAlbum(null);
+            }
+          );
         }
       } catch {
         // The highway reports preview errors; a missing cover cannot block audio.
@@ -1276,9 +1524,23 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     const url = URL.createObjectURL(f);
     revokeObjectUrlRef(pendingBgUrlRef);
     pendingBgUrlRef.current = url;
-    setPendingBgFile(f);
+    setPendingBg(f);
     setPendingBgFromAudio(false);
-    setBackground({ type, url, file: f });
+    setBackgroundMedia({ type, url, file: f });
+    const projectId = songId || pendingSeedSongIdRef.current;
+    if (projectId) {
+      persistMediaAsset(
+        bgSaveChainRef,
+        projectId,
+        {
+          _blobs: { background: { type, blob: f } },
+          assets: { background: { type, file: f.name || "background.bin" } },
+        },
+        () => {
+          if (pendingBgFileRef.current === f) setPendingBg(null);
+        }
+      );
+    }
   };
 
   // A cover picked for the song; saved with the project, like its details.
@@ -1297,26 +1559,54 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     revokeObjectUrlRef(pendingAlbumUrlRef);
     const url = URL.createObjectURL(f);
     pendingAlbumUrlRef.current = url;
-    setPendingAlbumFile(f);
+    setPendingAlbum(f);
     setPendingAlbumUrl(url);
-    setAlbumCleared(false);
+    markAlbumCleared(false);
+    const projectId = songId || pendingSeedSongIdRef.current;
+    if (projectId) {
+      persistMediaAsset(
+        albumSaveChainRef,
+        projectId,
+        {
+          _blobs: { albumArt: f },
+          assets: { albumArt: f.name || "album.bin" },
+        },
+        () => {
+          if (pendingAlbumFileRef.current === f) setPendingAlbum(null);
+        }
+      );
+    }
   };
 
   // Back to the generated cover.
   const clearAlbumArt = () => {
     if (busy) return;
     revokeObjectUrlRef(pendingAlbumUrlRef);
-    setPendingAlbumFile(null);
+    setPendingAlbum(null);
     setPendingAlbumUrl(null);
-    setAlbumCleared(true);
+    markAlbumCleared(true);
+    const projectId = songId || pendingSeedSongIdRef.current;
+    if (projectId) {
+      persistMediaAsset(albumSaveChainRef, projectId, {
+        _blobs: { albumArt: null },
+        assets: { albumArt: null },
+      });
+    }
   };
 
   const clearBackground = () => {
     if (busy) return;
     revokeObjectUrlRef(pendingBgUrlRef);
-    setPendingBgFile(null);
+    setPendingBg(null);
     setPendingBgFromAudio(false);
-    setBackground(null);
+    setBackgroundMedia(null);
+    const projectId = songId || pendingSeedSongIdRef.current;
+    if (projectId) {
+      persistMediaAsset(bgSaveChainRef, projectId, {
+        _blobs: { background: null },
+        assets: { background: null },
+      });
+    }
   };
 
   const pickAudio = (e) => {
@@ -1373,7 +1663,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         return;
       }
 
-      setPendingAudioFile(f);
+      setPendingAudio(f);
       setPreviewAudio(EMPTY_PREVIEW_AUDIO);
       previewAudioCacheRef.current.clear();
       setLiveAnalysisAudioBuffer(null);
@@ -1397,12 +1687,12 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       if (info.albumBlob) {
         const albumUrl = URL.createObjectURL(info.albumBlob);
         pendingAlbumUrlRef.current = albumUrl;
-        setPendingAlbumFile(info.albumBlob);
-        setAlbumCleared(false);
+        setPendingAlbum(info.albumBlob);
+        markAlbumCleared(false);
         setPendingAlbumUrl(albumUrl);
       } else {
-        setPendingAlbumFile(null);
-        setAlbumCleared(false);
+        setPendingAlbum(null);
+        markAlbumCleared(false);
         setPendingAlbumUrl(null);
       }
 
@@ -1410,14 +1700,14 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         revokeObjectUrlRef(pendingBgUrlRef);
         const url = URL.createObjectURL(f);
         pendingBgUrlRef.current = url;
-        setPendingBgFile(f);
+        setPendingBg(f);
         setPendingBgFromAudio(true);
-        setBackground({ type: "video", url, file: f });
+        setBackgroundMedia({ type: "video", url, file: f });
       } else {
         revokeObjectUrlRef(pendingBgUrlRef);
-        setPendingBgFile(null);
+        setPendingBg(null);
         setPendingBgFromAudio(false);
-        setBackground(null);
+        setBackgroundMedia(null);
       }
       setDetails({
         title: info.meta.title || fileBaseName(f.name),
@@ -1441,6 +1731,9 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
 
   const refreshImportedSong = async (preferredVersionId = null) => {
     if (!songId) return null;
+    // A part change still waiting for its moment is in the record before it's
+    // read back, or the read would put the screen's older copy back.
+    await flushSongPartsRef.current();
     const savedRecord = await getSongRecord(songId);
     if (!savedRecord) return null;
     const { playable, unplayable } = readVersionsFromRecord(savedRecord);
@@ -1451,17 +1744,24 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     return savedRecord;
   };
 
-  // Saves one of the song's other parts (its takes, slots, names).
-  const saveSongPart = useCallback(async (partId, next) => {
+  // Saves one of the song's other parts (its takes, slots, names): on screen
+  // now, written a moment after the last change (flushSongParts).
+  const saveSongPart = useCallback((partId, next) => {
+    songPartsRef.current = { ...songPartsRef.current, [partId]: next };
     setSongParts((current) => ({ ...current, [partId]: next }));
     if (!songId) return;
-    try {
-      await updateSongRecord(songId, { parts: { [partId]: next } });
-      onSaved?.();
-    } catch (err) {
-      setStatusMsg(err.message || t("Could not save the take."));
+    // A change waiting for another song is written to it before this one
+    // starts waiting, so no part is ever saved onto a song it isn't from.
+    if (pendingPartsRef.current && pendingPartsRef.current.songId !== songId) {
+      void flushSongPartsRef.current();
     }
-  }, [songId, onSaved]);
+    pendingPartsRef.current = {
+      songId,
+      parts: { ...(pendingPartsRef.current?.parts || {}), [partId]: next },
+    };
+    clearTimeout(partSaveTimerRef.current);
+    partSaveTimerRef.current = setTimeout(() => { void flushSongPartsRef.current(); }, PART_SAVE_DELAY_MS);
+  }, [songId]);
 
   // part: which part the run charts ("guitar" for a guitar run). A drums run
   // samples with the drums preset table, resolved from the shared controls.
@@ -1682,6 +1982,9 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
 
       await updateSongRecord(songId, {
         versions: versionsForSave(sourceVersions, unplayableVersionsRef.current),
+        // The takes this save takes away. The list can't say it by itself: a
+        // take a run saved since this project opened isn't in it, and stays.
+        removedVersions: [...removedIds, FINAL_VERSION_ID],
         arrangements: buildSongFinalArrangementList(cleanSlots, sourceVersions),
         // Settings merge key by key on save: send only what changed, so a
         // run's settings saved since this project opened stay.
@@ -1748,49 +2051,29 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     setBusyAction("saving");
     setStatusMsg("");
     try {
+      await Promise.all([bgSaveChainRef.current, albumSaveChainRef.current, detailsSaveChainRef.current]).catch(() => {});
+      // Written below as it is now, whatever was typed while those ran.
+      const typed = detailsRef.current;
+      detailsDirtyRef.current = false;
       const patch = {
         meta: {
-          title: details.title,
-          artist: details.artist,
-          album: details.album,
-          year: details.year,
-          genre: details.genre,
-          charter: details.charter,
+          title: typed.title,
+          artist: typed.artist,
+          album: typed.album,
+          year: typed.year,
+          genre: typed.genre,
+          charter: typed.charter,
         },
         settings: buildRunSettings(saveVersionId),
         arrangements: buildSongFinalArrangementList(),
         sourceArtifacts: normalizedSourceArtifacts,
+        ...(buildPendingMediaPatch({ includeAudio: true }) || {}),
       };
-      const blobPatch = {};
-      const assetPatch = {};
-      if (pendingAudioFile) {
-        blobPatch.audio = pendingAudioFile;
-        assetPatch.audio = pendingAudioFile.name || "song.bin";
-      }
-      if (pendingAlbumFile) {
-        blobPatch.albumArt = pendingAlbumFile;
-        assetPatch.albumArt = pendingAlbumFile.name || "album.bin";
-      } else if (albumCleared) {
-        blobPatch.albumArt = null;
-        assetPatch.albumArt = null;
-      }
-      if (pendingBgFile) {
-        const bgType = isVideoMedia(pendingBgFile) ? "video" : "image";
-        blobPatch.background = { type: bgType, blob: pendingBgFile };
-        assetPatch.background = { type: bgType, file: pendingBgFile.name || "background.bin" };
-      } else if (!background) {
-        blobPatch.background = null;
-        assetPatch.background = null;
-      }
-      if (Object.keys(blobPatch).length) {
-        patch._blobs = blobPatch;
-        patch.assets = assetPatch;
-      }
       await updateSongRecord(songId, patch);
       await refreshImportedSong(saveVersionId);
       // The shown cover stays as picked (the project as opened still has the old one).
-      setPendingAlbumFile(null);
-      setPendingBgFile(null);
+      setPendingAlbum(null);
+      setPendingBg(null);
       setPendingBgFromAudio(false);
       onSaved?.();
       setStatusMsg(t("Project saved."));
@@ -2086,6 +2369,11 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       let runAudioWasPersisted = Boolean(sourceSnapshot?.audioWasPersisted);
       if (!runSongId) {
         const now = Date.now();
+        // The cover and background go in with the project, so they aren't
+        // pending once it's saved.
+        const seededAlbum = pendingAlbumFileRef.current;
+        const seededBg = pendingBgFileRef.current;
+        const typed = detailsRef.current;
         const seedRecord = {
           schemaVersion: 2,
           id: newSongId(),
@@ -2094,11 +2382,11 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
           source: "generated",
           status: "generating",
           meta: {
-            title: details.title || fileBaseName(sourceAudioName || "Generated Song"),
-            artist: details.artist || "Unknown Artist",
-            album: details.album || "",
-            year: details.year || "",
-            genre: details.genre || "",
+            title: typed.title || fileBaseName(sourceAudioName || "Generated Song"),
+            artist: typed.artist || "Unknown Artist",
+            album: typed.album || "",
+            year: typed.year || "",
+            genre: typed.genre || "",
             charter: "Autochart",
             noteCount: 0,
             durationSec: 0,
@@ -2110,26 +2398,28 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
           arrangements: [],
           // Takes and lyrics made before the song was first saved (a timed
           // lyrics take) go with it.
-          parts: songParts,
+          parts: songPartsRef.current,
           sourceArtifacts: emptySourceArtifacts(),
           assets: {
             audio: "audio.bin",
-            albumArt: pendingAlbumFile ? "album.bin" : null,
-            background: pendingBgFile
-              ? { type: isVideoMedia(pendingBgFile) ? "video" : "image", file: "background.bin" }
+            albumArt: seededAlbum ? "album.bin" : null,
+            background: seededBg
+              ? { type: isVideoMedia(seededBg) ? "video" : "image", file: "background.bin" }
               : null,
           },
           _blobs: {
             audio: runAudioFile,
-            albumArt: pendingAlbumFile || null,
-            background: pendingBgFile
-              ? { type: isVideoMedia(pendingBgFile) ? "video" : "image", blob: pendingBgFile }
+            albumArt: seededAlbum || null,
+            background: seededBg
+              ? { type: isVideoMedia(seededBg) ? "video" : "image", blob: seededBg }
               : null,
           },
         };
         const saved = await saveSongRecord(seedRecord);
         runSongId = saved.id;
         runAudioWasPersisted = true;
+        if (pendingAlbumFileRef.current === seededAlbum) setPendingAlbum(null);
+        if (pendingBgFileRef.current === seededBg) setPendingBg(null);
         if (requiresPathBackedAudio()) {
           runAudioSource = await getStoredAssetSource(saved.id, saved.assets?.audio);
           if (runAudioSource?.kind !== "project-asset") {
@@ -2137,30 +2427,26 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
           }
         }
         pendingSeedSongIdRef.current = runSongId;
+        // Details typed before the project had an id are its own now: the
+        // seed holds them, so only a change made meanwhile is left to save.
+        detailsSongIdRef.current = runSongId;
+        if (detailsDirtyRef.current && detailsRef.current === typed) detailsDirtyRef.current = false;
         onProjectIdentified?.(runSongId);
         onSaved?.();
       }
       if (songId) {
-        const mediaPatch = { meta: { ...details }, _blobs: {}, assets: {} };
-        if (pendingAlbumFile) {
-          mediaPatch._blobs.albumArt = pendingAlbumFile;
-          mediaPatch.assets.albumArt = pendingAlbumFile.name || "album.bin";
-        } else if (albumCleared) {
-          mediaPatch._blobs.albumArt = null;
-          mediaPatch.assets.albumArt = null;
-        }
-        if (pendingBgFile) {
-          const type = isVideoMedia(pendingBgFile) ? "video" : "image";
-          mediaPatch._blobs.background = { type, blob: pendingBgFile };
-          mediaPatch.assets.background = { type, file: pendingBgFile.name || "background.bin" };
-        } else if (!background) {
-          mediaPatch._blobs.background = null;
-          mediaPatch.assets.background = null;
-        }
-        await updateSongRecord(songId, mediaPatch);
+        // Part changes still waiting go in before this save reads the parts.
+        await Promise.all([bgSaveChainRef.current, albumSaveChainRef.current, detailsSaveChainRef.current, flushSongPartsRef.current()]).catch(() => {});
+        const latest = detailsRef.current;
+        detailsDirtyRef.current = false;
+        await updateSongRecord(songId, {
+          meta: { ...latest },
+          ...(buildPendingMediaPatch({ includeAudio: false }) || {}),
+        });
       }
-      if (partRun && partSlots && !songParts[part]?.slots) {
-        const savedPart = { ...(songParts[part] || {}), slots: partSlots };
+      const partOnRecord = songPartsRef.current[part];
+      if (partRun && partSlots && !partOnRecord?.slots) {
+        const savedPart = { ...(partOnRecord || {}), slots: partSlots };
         setSongParts((current) => ({ ...current, [part]: savedPart }));
         await updateSongRecord(runSongId, { parts: { [part]: savedPart } });
       }
@@ -2246,6 +2532,9 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       if (partRun && result.chartText) {
         // The engine's side saved the take in the song's part (generateChart).
         if (!result.savedVersion) throw new Error(t("Drums, bass and vocals takes can only be saved in the desktop app."));
+        // A part change still waiting goes in now, before the record is read
+        // back with this run's take.
+        await flushSongPartsRef.current();
         const savedRecord = await getSongRecord(runSongId);
         if (songId) {
           setSongParts(savedRecord?.parts || {});
@@ -2311,30 +2600,10 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
             chart: { text: result.chartText },
           }),
         };
-        const blobPatch = {};
-        const assetPatch = {};
-        if (pendingAudioFile && !runAudioWasPersisted) {
-          blobPatch.audio = pendingAudioFile;
-          assetPatch.audio = pendingAudioFile.name || "song.bin";
-        }
-        if (pendingAlbumFile) {
-          blobPatch.albumArt = pendingAlbumFile;
-          assetPatch.albumArt = pendingAlbumFile.name || "album.bin";
-        } else if (albumCleared) {
-          blobPatch.albumArt = null;
-          assetPatch.albumArt = null;
-        }
-        if (pendingBgFile) {
-          const bgType = isVideoMedia(pendingBgFile) ? "video" : "image";
-          blobPatch.background = { type: bgType, blob: pendingBgFile };
-          assetPatch.background = { type: bgType, file: pendingBgFile.name || "background.bin" };
-        } else if (!background) {
-          blobPatch.background = null;
-          assetPatch.background = null;
-        }
-        if (Object.keys(blobPatch).length) {
-          patch._blobs = blobPatch;
-          patch.assets = assetPatch;
+        const pendingMedia = buildPendingMediaPatch({ includeAudio: !runAudioWasPersisted });
+        if (pendingMedia) {
+          patch._blobs = pendingMedia._blobs;
+          patch.assets = pendingMedia.assets;
         }
         if (!result.savedVersion) await updateSongRecord(runSongId, patch);
         const keepListening =
@@ -2420,18 +2689,25 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
 
   const ensureFinalVersionSaved = async () => {
     if (!songId) throw new Error(t("Generate or open a saved song before building the final chart."));
+    const latestParts = lastPartSongIdRef.current === importedSong?.id ? songPartsRef.current : importedSong?.parts;
+    const latestFinalSong = importedSong ? { ...importedSong, parts: latestParts || {} } : null;
     const previousFinalVersion = versionOptions.find((version) => version.id === FINAL_VERSION_ID) || null;
     const { slots: cleanSlots, finalVersion, versionsWithFinal } = buildFinalChartVersion({
       versions: await takesWithEditorChart(versionOptions),
       slots: finalSlots,
       previousVersion: previousFinalVersion,
       // A song whose guitar holds nothing exports on its parts' slots.
-      partSlotsFilled: finalHasParts,
-      song: finalSong,
+      partSlotsFilled: exportsWithoutGuitar(latestFinalSong),
+      song: latestFinalSong,
     });
+    // This save writes the details itself, so theirs is skipped here; one
+    // typed meanwhile stays pending for its own autosave.
+    const typed = detailsRef.current;
+    detailsDirtyRef.current = false;
+    await flushPendingSaves();
     const nextVersions = versionsForSave(versionsWithFinal, unplayableVersionsRef.current);
     await updateSongRecord(songId, {
-      ...(!background ? { assets: { background: null }, _blobs: { background: null } } : {}),
+      ...(buildPendingMediaPatch({ includeAudio: true }) || {}),
       versions: nextVersions,
       arrangements: buildSongFinalArrangementList(cleanSlots, versionsWithFinal),
       settings: {
@@ -2439,12 +2715,15 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         activeArrangementId: FINAL_ARRANGEMENT_ID,
       },
       meta: {
-        ...details,
+        ...typed,
         availableDifficulties: finalVersion.meta.availableDifficulties || [],
         noteCount: finalVersion.meta.noteCount || 0,
         durationSec: finalVersion.meta.durationSec || importedSong?.meta?.durationSec || 0,
       },
     });
+    setPendingAlbum(null);
+    setPendingBg(null);
+    setPendingBgFromAudio(false);
     setFinalSlots(cleanSlots);
     await refreshImportedSong(finalVersion.id);
     onSaved?.();
@@ -3266,6 +3545,10 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   }, []);
 
   useEffect(() => {
+    if (!visible) void flushEditorDraftRef.current();
+  }, [visible]);
+
+  useEffect(() => {
     // An edit made while a save runs is armed again once that save ends.
     if (!editorDirty || !editorState.doc || busyAction || editorSaving) return undefined;
     // The latest render's save, so it sends the takes as they are by then.
@@ -3471,7 +3754,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       slots: Object.fromEntries(FINAL_SLOT_ORDER.map((difficulty) => [difficulty, baseSlots[difficulty] || take.id])),
     };
     if (open) {
-      await saveSongPart("vocals", next);
+      saveSongPart("vocals", next);
       flashJustGenerated(take.id);
       return;
     }
