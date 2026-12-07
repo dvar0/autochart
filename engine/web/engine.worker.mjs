@@ -7,7 +7,7 @@
 // One job runs at a time; the page cancels a job by terminating the worker.
 
 import {
-  installWebHost, loadManifest, setRuntimeFallbackCallback, transcriberDevice, releaseSessions, isWebgpuRunFailure, fallBackToCpu,
+  installWebHost, loadManifest, setRuntimeFallbackCallback, setModelDownloadReporter, transcriberDevice, releaseSessions, isWebgpuRunFailure, fallBackToCpu,
   takeWebgpuOutOfMemory, takeWebgpuError, dropWebgpuDevice,
 } from "./host.mjs";
 import { generateChart } from "./generate.mjs";
@@ -18,21 +18,50 @@ const JOBS = { generate: runGenerate, prepareDemucs: runPrepareDemucs, inpaint: 
 
 let runtimePromise = null;
 
+// A graph the run loads but never downloaded (the CPU builds a fallback
+// needs) comes in while the run is going: its download is reported on the
+// stage the run is on, as the run's first download is.
+function reportModelDownloads(post) {
+  let stage = "queued";
+  let lastPercent = -1;
+  const emit = (event) => {
+    if (event?.type === "stage" && event.stage) stage = event.stage;
+    post(event);
+  };
+  const report = ({ loaded, total, file }) => {
+    const percent = total ? Math.floor((loaded / total) * 100) : 0;
+    if (percent === lastPercent) return;
+    lastPercent = percent;
+    emit({
+      type: "stage", stage, status: "running", progress: total ? loaded / total : 0, downloading: true,
+      downloadedBytes: loaded, downloadBytes: total,
+    });
+    emit({ type: "log", stage, stream: "stdout", message: `Downloading models: ${percent}% (${file})` });
+  };
+  setModelDownloadReporter(report);
+  return emit;
+}
+
 // A job whose WebGPU run fails starts over on the CPU, like the desktop
 // engine's fallback. Stems a finished separation stored are reused.
 async function runJob(run, job, post, runtime) {
+  const emit = reportModelDownloads(post);
   try {
-    return await run(job, post, runtime);
+    return await run(job, emit, runtime);
   } catch (err) {
     if (String(job.device).toLowerCase() === "cpu" || !isWebgpuRunFailure(err)) throw err;
     const outOfMemory = await takeWebgpuOutOfMemory();
     const gpuError = takeWebgpuError();
     const reason = outOfMemory ? "the GPU ran out of memory" : String(err?.message || err).split("\n")[0] + (gpuError ? `; ${gpuError}` : "");
-    post({ type: "log", stream: "stdout", message: `WebGPU failed in this browser (${reason}). Running again on the CPU.` });
+    emit({ type: "log", stream: "stdout", message: `WebGPU failed in this browser (${reason}). Running again on the CPU.` });
     await releaseSessions();
     if (outOfMemory) dropWebgpuDevice();
     fallBackToCpu(reason, outOfMemory ? { outOfMemory } : {});
-    return run({ ...job, device: "cpu", transcriberDevice: "cpu" }, post, runtime);
+    // Awaited, or the finally clears the reporter before the CPU run loads
+    // its graphs and its downloads go unreported.
+    return await run({ ...job, device: "cpu", transcriberDevice: "cpu" }, emit, runtime);
+  } finally {
+    setModelDownloadReporter(null);
   }
 }
 

@@ -14,6 +14,9 @@ export { loadModelManifest as loadManifest } from "./modelStore.mjs";
 
 let webgpuState = null; // null = not probed, "ok" | "unavailable"
 let fallbackCallback = null;
+// The progress of a graph downloaded while the run is already going (the CPU
+// builds of a WebGPU fallback), reported the way the run's first download is.
+let downloadReporter = null;
 const sessions = new Map();
 // Model files a stage reads pieces of (the vocals model's embedding rows),
 // held whole until the stage's models are released.
@@ -25,10 +28,10 @@ function heldModelFile(url) {
 }
 
 // A graph whose weights sit beside it in <graph>.data loads them with it.
-async function externalDataOf(source) {
+async function externalDataOf(source, onProgress = null) {
   if (!(await hasExternalData(source))) return null;
   const url = `${source}.data`;
-  const data = await (heldFiles.get(url) || fetchModelFile(url));
+  const data = await (heldFiles.get(url) || fetchModelFile(url, { onProgress }));
   return [{ path: `${decodeURIComponent(new URL(source).pathname.split("/").pop())}.data`, data }];
 }
 
@@ -277,8 +280,11 @@ async function createSession(defaultSource, options = {}) {
   const log = options.log || null;
   const file = source.split("/").pop();
   const t0 = performance.now();
-  const bytes = await fetchModelFile(source);
-  const externalData = await externalDataOf(source);
+  const onProgress = downloadReporter
+    ? (progress) => downloadReporter({ ...progress, file: decodeURIComponent(file) })
+    : null;
+  const bytes = await fetchModelFile(source, { onProgress });
+  const externalData = await externalDataOf(source, onProgress);
   if (externalData) sessionOptions.externalData = externalData;
   const megabytes = Math.round((bytes.length + (externalData?.[0].data.length || 0)) / 1e6);
   if (log) log(`    read ${file} (${megabytes} MB) in ${((performance.now() - t0) / 1000).toFixed(1)}s`);
@@ -369,6 +375,12 @@ function startStftWorkers(count) {
 
 export function setRuntimeFallbackCallback(fn) {
   fallbackCallback = typeof fn === "function" ? fn : null;
+}
+
+// onProgress({ loaded, total, file }) while a graph downloads mid-run; null
+// stops reporting.
+export function setModelDownloadReporter(fn) {
+  downloadReporter = typeof fn === "function" ? fn : null;
 }
 
 export async function installWebHost({ wasmPaths = null, threads = null } = {}) {
