@@ -362,6 +362,8 @@ input:focus-visible, select:focus-visible { outline: none; }
 /* The version label at the rail's foot; purple with a dot while an update
    is out and hasn't been looked at. */
 .rail-version { flex-shrink: 0; }
+.rail-tips { flex-shrink: 0; }
+.rail-tips svg { color: var(--orange); }
 .rail-version-icon { position: relative; display: flex; }
 .rail-version.has-update { color: var(--purple); }
 .rail-version.fresh .rail-version-icon::after {

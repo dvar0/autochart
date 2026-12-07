@@ -174,6 +174,10 @@ export function Rail({
 
       <div className="rail-spacer" />
       <HelpMenu onFeedback={onFeedback} />
+      <a className="rail-item quiet rail-tips" href={SITE_LINKS.tips} target="_blank" rel="noreferrer" title={t("Buy me a coffee")}>
+        <I.cup />
+        <span className="rail-item-label">{t("Buy me a coffee")}</span>
+      </a>
       <label className="rail-item quiet rail-theme" title={t("Color theme: {theme}", { theme: themeLabel })}>
         {theme === "system" ? <I.sunMoon aria-hidden="true" /> : theme === "light" ? <I.sun aria-hidden="true" /> : <I.moon aria-hidden="true" />}
         <span className="rail-item-label" aria-hidden="true">{themeLabel}</span>

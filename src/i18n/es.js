@@ -1705,6 +1705,7 @@ export default {
 
   // Help and feedback
   "Help and feedback": "Ayuda y comentarios",
+  "Buy me a coffee": "Invítame un café",
   "Docs": "Documentación",
   "Issues on GitHub": "Issues en GitHub",
   "Send feedback": "Enviar comentarios",
