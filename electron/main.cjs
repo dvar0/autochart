@@ -17,6 +17,7 @@ const cacheOwnership = require("./cacheOwnership.cjs");
 const { migrateLegacyCache } = require("./cacheMigration.cjs");
 const { FileCapabilityRegistry } = require("./fileCapabilities.cjs");
 const { resolveLibrarySavePayload } = require("./libraryPayload.cjs");
+const { mixStemFiles } = require("./stemExport.cjs");
 const { prepareVideoPreview, getVideoPreviewSource } = require("./videoPreview.cjs");
 const {
   MEDIA_SCHEME,
@@ -567,6 +568,10 @@ function registerUpdateHandlers() {
   });
 }
 
+// Projects a generation is running for (count of runs), so a delete can't
+// trash a project mid-run.
+const generatingProjects = new Map();
+
 function registerIpcHandlers() {
   ipcMain.handle(
     RELEASE_SMOKE_CHANNEL,
@@ -798,20 +803,25 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle("library:trashProject", async (_event, payload = {}) => {
-    const details = await libraryStore.getProjectDeletionDetails(
-      await libraryContext(),
-      payload.id
-    );
-    if (
-      !payload.expectedPath ||
-      !sameResolvedPath(payload.expectedPath, details.path) ||
-      payload.expectedTitle !== details.title
-    ) {
-      throw new Error("The confirmed project details no longer match the project being deleted.");
+    if (generatingProjects.has(payload.id)) {
+      throw new Error("This song is being charted. Stop it before deleting it.");
     }
-    await shell.trashItem(details.path);
-    libraryStore.forgetSummary(payload.id);
-    return { ok: true, path: details.path, disposition: "trash" };
+    const context = await libraryContext();
+    // After the project's pending saves and exports' snapshots, so none of
+    // them lands half in the trash or brings the folder back.
+    return libraryStore.withProjectWrite(context, payload.id, async () => {
+      const details = await libraryStore.getProjectDeletionDetails(context, payload.id);
+      if (
+        !payload.expectedPath ||
+        !sameResolvedPath(payload.expectedPath, details.path) ||
+        payload.expectedTitle !== details.title
+      ) {
+        throw new Error("The confirmed project details no longer match the project being deleted.");
+      }
+      await shell.trashItem(details.path);
+      libraryStore.forgetSummary(payload.id);
+      return { ok: true, path: details.path, disposition: "trash" };
+    });
   });
 
   ipcMain.handle("library:getAssetUrl", async (_event, { songId, fileName }) => {
@@ -848,6 +858,39 @@ function registerIpcHandlers() {
       ...source,
       purpose: `library:${role}`,
     });
+  });
+  // A reopened export made with part stems: its song audio and stem files
+  // (picked with the folder) summed back into the whole song, in a file the
+  // project save then copies in. Files left from earlier opens are cleared.
+  ipcMain.handle("library:mixSongStems", async (event, payload = {}) => {
+    const tokens = Array.isArray(payload.tokens) ? payload.tokens : [];
+    if (tokens.length < 2 || tokens.length > 5) throw new Error("A song and its part stems are required.");
+    const sources = [];
+    for (const token of tokens) {
+      const source = await fileCapabilities.consume(event.sender, token, { purpose: "library:audio" });
+      assertMediaAssetMetadata("audio", source);
+      sources.push(source.path);
+    }
+    const folder = path.join(app.getPath("userData"), "stem-mix");
+    await fs.mkdir(folder, { recursive: true });
+    const folderStat = await fs.lstat(folder);
+    if (!folderStat.isDirectory() || folderStat.isSymbolicLink()) {
+      throw new Error("Autochart's stem mix folder isn't a plain folder.");
+    }
+    for (const name of await fs.readdir(folder)) {
+      const file = path.join(folder, name);
+      const stat = await fs.lstat(file).catch(() => null);
+      if (stat && Date.now() - stat.mtimeMs > 60 * 60 * 1000) await fs.rm(file, { force: true, recursive: true });
+    }
+    const dest = path.join(folder, `song-${require("crypto").randomUUID()}.flac`);
+    try {
+      await mixStemFiles(sources, dest);
+      const capability = await fileCapabilities.register(event.sender, dest, { mime: "audio/flac", purpose: "library:audio" });
+      return { token: capability.token, name: "song.flac", mime: "audio/flac", size: (await fs.stat(dest)).size };
+    } catch (err) {
+      await fs.rm(dest, { force: true });
+      throw err;
+    }
   });
   ipcMain.handle("library:getAssetSource", async (_event, { songId, fileName }) => {
     const source = await libraryStore.getMediaAssetSource(
@@ -1012,11 +1055,21 @@ function registerIpcHandlers() {
       async ({ enginePayload, settings }) => {
         const projectId = payload.audio?.kind === "project-asset" ? payload.audio.projectId : null;
         const projectContext = projectId ? await libraryContext() : null;
-        const songSections = projectId ? await songSectionsWanted(projectContext, projectId, payload) : false;
-        const result = await engineManager.generateChart(userDataPath(), event.sender, { ...enginePayload, songSections }, { settings });
-        const saved = projectId
-          ? await persistGeneratedTake(projectContext, projectId, result, payload)
-          : result;
+        if (projectId) generatingProjects.set(projectId, (generatingProjects.get(projectId) || 0) + 1);
+        let saved;
+        try {
+          const songSections = projectId ? await songSectionsWanted(projectContext, projectId, payload) : false;
+          const result = await engineManager.generateChart(userDataPath(), event.sender, { ...enginePayload, songSections }, { settings });
+          saved = projectId
+            ? await persistGeneratedTake(projectContext, projectId, result, payload)
+            : result;
+        } finally {
+          if (projectId) {
+            const left = generatingProjects.get(projectId) - 1;
+            if (left > 0) generatingProjects.set(projectId, left);
+            else generatingProjects.delete(projectId);
+          }
+        }
         if (saved.savedVersion && !event.sender.isDestroyed()) {
           event.sender.send("engine:jobEvent", { type: "project_saved", jobId: saved.jobId, projectId });
         }

@@ -10,7 +10,7 @@
 // rounding (the sums run in another order).
 //
 // CPU sessions use it. On WebGPU the exported graph was faster, so only the
-// browser's stem student runs it there, for its smaller memory use.
+// browser's stem model runs it there, for its smaller memory use.
 // Returns null when the graph has no such attention.
 
 import {

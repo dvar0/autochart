@@ -62,7 +62,7 @@ see the license files in `licenses/`.
 - Qwen3-ASR and Qwen3-ForcedAligner-0.6B, Alibaba Cloud (Qwen team): Apache License 2.0. The Fretformer 3 vocals
   models are fine-tuned from Qwen3-ASR and converted to ONNX; the aligner is Qwen3-ForcedAligner-0.6B converted to
   ONNX and quantized, with no retraining.
-- The Fretformer 3 stem model is under this license. It was trained by distillation from BS-RoFormer SW (6 stems),
+- Fretformer 3 Melsplit, the stem model, is under this license. It was trained by distillation from BS-RoFormer SW (6 stems),
   whose original license is unknown; no teacher weights are included. Its network code follows Music Source
   Separation Training by Roman Solovyev (ZFTurbo), MIT.
 

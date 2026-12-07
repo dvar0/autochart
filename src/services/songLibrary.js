@@ -2,7 +2,7 @@
 
 import { parseChart } from "../lib/chart/parseChart.js";
 import { buildPlayableTrack } from "../lib/chart/tempoMap.js";
-import { importedGuitarTakeId, isGuitarTake, withImportedGuitarTakes } from "../../shared/finalSlots.js";
+import { importedGuitarTakeId, isGuitarTake, isImportedGuitarTake, withImportedGuitarTakes } from "../../shared/finalSlots.js";
 import { partTakeCount } from "../../shared/partTracks.js";
 import { coverArtSeed } from "../lib/coverArt/render.js";
 import { trackSave } from "./pendingSaves.js";
@@ -32,6 +32,15 @@ const INLINE_ASSET_LIMITS = {
 
 async function blobToPayload(blob, fallbackName, fallbackMime, role) {
   if (!blob) return null;
+  // Audio the main process made and already handed back as a file
+  // capability (stemMix.js).
+  if (typeof blob.selectedFileToken === "string") {
+    return {
+      name: blob.name || fallbackName,
+      mime: blob.type || fallbackMime,
+      source: { kind: "selected-file", token: blob.selectedFileToken },
+    };
+  }
   const capability = await electronFiles()?.registerLibraryAsset?.(blob, role);
   if (capability?.token) {
     return {
@@ -496,18 +505,46 @@ async function resolveBackground(rec) {
 // An imported chart comes with a guitar take for each difficulty it charts
 // (shared/finalSlots.js withImportedGuitarTakes).
 export function playableVersionsFromRecord(rec) {
+  return readVersionsFromRecord(rec).playable;
+}
+
+// The record's takes split into those that play and those that don't (no
+// chart, or one that can't be read). The second are never shown, but a save
+// writes them back so they aren't lost (versionsForSave).
+export function readVersionsFromRecord(rec) {
   const r = migrateRecord(rec);
-  const versions = [];
+  const playable = [];
+  const unplayable = [];
   for (const version of withImportedGuitarTakes(r.versions || [])) {
-    if (!version.chart?.text) continue;
+    if (!version.chart?.text) {
+      unplayable.push(version);
+      continue;
+    }
     try {
-      versions.push(playableVersion(version, r.settings?.difficulty));
+      playable.push(playableVersion(version, r.settings?.difficulty));
     } catch (err) {
       console.warn("[library] Skipping invalid chart version:", version.id, err);
+      unplayable.push(version);
     }
   }
+  return { playable, unplayable };
+}
 
-  return versions;
+// A take as song.json keeps it: without what playing it added. The imported
+// chart's guitar takes come from the chart itself and aren't saved.
+export function versionForSave(version) {
+  if (!version || isImportedGuitarTake(version)) return null;
+  const { track, difficulty, noteCount, ...rest } = version;
+  return rest;
+}
+
+// The takes a save writes: those listed, then the ones that couldn't be read
+// when the project was loaded. Those never show, so they can't have been
+// removed here, and leaving them out would delete them from song.json.
+export function versionsForSave(list, unplayable = []) {
+  const saved = list.map(versionForSave).filter(Boolean);
+  const ids = new Set(saved.map((version) => version.id));
+  return [...saved, ...unplayable.filter((version) => !ids.has(version.id)).map(versionForSave).filter(Boolean)];
 }
 
 // A take with its chart read into a playable track. `songDifficulty`: the
@@ -532,7 +569,7 @@ export function playableVersion(version, songDifficulty) {
 
 export async function recordToImported(rec, { audioBuffer: providedAudioBuffer = null } = {}) {
   const r = migrateRecord(rec);
-  const versions = playableVersionsFromRecord(r);
+  const { playable: versions, unplayable: unplayableVersions } = readVersionsFromRecord(r);
   // The imported chart opens on its guitar take for the song's difficulty.
   let activeId = r.settings?.activeVersionId || versions[0]?.id;
   const activeImported = versions.find((v) => v.id === activeId && v.source === "imported-chart" && !v.importedFrom);
@@ -587,6 +624,7 @@ export async function recordToImported(rec, { audioBuffer: providedAudioBuffer =
     settings,
     track,
     versions,
+    unplayableVersions,
     arrangements: r.arrangements || [],
     sourceArtifacts: r.sourceArtifacts || {},
     parts: r.parts || {},

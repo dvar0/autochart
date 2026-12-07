@@ -208,9 +208,9 @@
         "inpaint": true
       },
       "separation": {
-        "model": "mel-student",
-        "stemSet": "mel_student",
-        "cacheSubdir": "stems_mel_student",
+        "model": "mel-stems",
+        "stemSet": "mel_stems",
+        "cacheSubdir": "stems_mel_stems",
         "stems": ["drums", "bass", "vocals", "guitar", "other", "piano"]
       },
       "models": {
@@ -247,9 +247,9 @@
         "inpaint": true
       },
       "separation": {
-        "model": "mel-student",
-        "stemSet": "mel_student",
-        "cacheSubdir": "stems_mel_student",
+        "model": "mel-stems",
+        "stemSet": "mel_stems",
+        "cacheSubdir": "stems_mel_stems",
         "stems": ["drums", "bass", "vocals", "guitar", "other", "piano"]
       },
       "models": {
@@ -265,7 +265,7 @@
       "label": "Fretformer 3 Bass",
       "titleTag": "Bass",
       "badge": "3",
-      "description": "The bass part with Fretformer 3's notes, style knobs and notes-per-second, drafted every beat together and the weakest bars redrawn. Uses Fretformer 3's stem model and beat finder.",
+      "description": "The bass part with Fretformer 3's notes and style knobs, drafted every beat together and the weakest bars redrawn. Uses Fretformer 3's stem model and beat finder.",
       "status": "stable",
       "platforms": [
         "linux",
@@ -291,9 +291,9 @@
         "inpaint": true
       },
       "separation": {
-        "model": "mel-student",
-        "stemSet": "mel_student",
-        "cacheSubdir": "stems_mel_student",
+        "model": "mel-stems",
+        "stemSet": "mel_stems",
+        "cacheSubdir": "stems_mel_stems",
         "stems": ["drums", "bass", "vocals", "guitar", "other", "piano"]
       },
       "models": {
@@ -306,7 +306,7 @@
     },
     {
       "id": "autochart.fretformer.v3-vocals-small-onnx",
-      "label": "Vocals (small, faster)",
+      "label": "Vocals Small",
       "titleTag": "Vocals",
       "badge": "Beta",
       "description": "A smaller vocals model that writes the same parts with words, about half the download, and decodes roughly two to three times faster, most of all on the CPU. Its words are a little less accurate, more so when you don't paste the lyrics. Uses Fretformer 3's stem model and beat finder.",
@@ -329,9 +329,9 @@
         "lyricsLanguages": ["en", "es", "pt"]
       },
       "separation": {
-        "model": "mel-student",
-        "stemSet": "mel_student",
-        "cacheSubdir": "stems_mel_student",
+        "model": "mel-stems",
+        "stemSet": "mel_stems",
+        "cacheSubdir": "stems_mel_stems",
         "stems": ["drums", "bass", "vocals", "guitar", "other", "piano"]
       },
       "models": {
@@ -344,7 +344,7 @@
     },
     {
       "id": "autochart.fretformer.v3-vocals-large-onnx",
-      "label": "Vocals (large)",
+      "label": "Vocals Large",
       "titleTag": "Vocals",
       "badge": "Beta",
       "description": "Rock Band style vocals with words: it hears the singer, reads the lyrics you paste, writes each line, then the notes with their syllables, and places every syllable where it is sung. Slides, talky parts and phrases. The most accurate words, with a larger download and slower decoding than the small model. Uses Fretformer 3's stem model and beat finder.",
@@ -367,9 +367,9 @@
         "lyricsLanguages": ["en", "es", "pt"]
       },
       "separation": {
-        "model": "mel-student",
-        "stemSet": "mel_student",
-        "cacheSubdir": "stems_mel_student",
+        "model": "mel-stems",
+        "stemSet": "mel_stems",
+        "cacheSubdir": "stems_mel_stems",
         "stems": ["drums", "bass", "vocals", "guitar", "other", "piano"]
       },
       "models": {

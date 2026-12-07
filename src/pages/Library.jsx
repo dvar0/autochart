@@ -426,12 +426,16 @@ export default function Library({
   onImport,
   onCreate,
   openProjectIds = [],
+  busyProjectIds = [],
+  onProjectDeleted,
   refreshToken = 0,
   theme = "light",
   filter = "all",
   onCounts,
 }) {
   const [view, setView] = useState("grid");
+  const busyProjectIdsRef = useRef(busyProjectIds);
+  busyProjectIdsRef.current = busyProjectIds;
   const [selId, setSelId] = useState("");
   const [query, setQuery] = useState("");
   const [songs, setSongs] = useState(() => libraryCache?.songs || []);
@@ -758,8 +762,16 @@ export default function Library({
     if (!song) return;
     setImportError(null);
     setStatusMsg("");
-    if (getQueue().items.some((item) => item.songId === songId && item.runs.some((run) => run.status === "running"))) {
-      setImportError(t("This song is being charted. Stop the queue before deleting it."));
+    // Asked again after the confirm: a run can start while it's open.
+    const charting = () => {
+      if (getQueue().items.some((item) => item.songId === songId && item.runs.some((run) => run.status === "running"))) {
+        return t("This song is being charted. Stop the queue before deleting it.");
+      }
+      if (busyProjectIdsRef.current.includes(songId)) return t("This song is being charted. Stop it before deleting it.");
+      return "";
+    };
+    if (charting()) {
+      setImportError(charting());
       return;
     }
     try {
@@ -775,10 +787,15 @@ export default function Library({
         danger: true,
       });
       if (!confirmed) return;
+      if (charting()) {
+        setImportError(charting());
+        return;
+      }
 
       const result = await deleteProjectRecord(songId, details.path, details.title);
       revokeCoverUrl(songId);
       removeFromQueue([songId]);
+      onProjectDeleted?.(songId);
       await loadLibrary();
       setStatusMsg(
         result.disposition === "trash"

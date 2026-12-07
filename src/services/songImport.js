@@ -1,6 +1,6 @@
 import { chartSongMetadata, provenanceFromMetadata } from "../../shared/chartProvenance.js";
 import {
-  PROJECT_FILE, parseProjectFile, restoreProject, restoredSeparation, stemSetOfTablesFile,
+  PROJECT_FILE, parseProjectFile, restoreProject, restoredSeparation, songStemFiles, stemSetOfTablesFile,
 } from "../../shared/projectFile.js";
 // Imports a Clone Hero song from a picked folder (a <input webkitdirectory>
 // FileList). Browser mode persists Blobs in IndexedDB; Electron keeps selected
@@ -18,6 +18,7 @@ import { isVideoMedia, readMediaFileMetadata } from "./mediaMetadata.js";
 import { buildSourceReplacementRecord } from "../pages/generate/sourceReplacement.js";
 import { seedSeparation } from "./generation.js";
 import { getStoredAssetSource, recordFromImport, saveSongRecord, updateSongRecord } from "./songLibrary.js";
+import { mixSongStems } from "./stemMix.js";
 
 const AUDIO_EXTS = [".ogg", ".oga", ".ogx", ".opus", ".mp3", ".wav", ".wave", ".flac", ".m4a", ".aac", ".aiff", ".aif"];
 const ART_STEMS = ["album", "albumart", "artwork", "cover", "coverart", "folder", "front"];
@@ -163,8 +164,9 @@ function timingOnlyChart(vocals, ini) {
 
 // Extracts the playable pieces from a picked folder.
 // Persistence stays path-backed in Electron. Playback bytes are loaded once,
-// after the project is saved, by recordToImported().
-export async function importSongFolder(fileList, { difficulty = "expert" } = {}) {
+// after the project is saved, by recordToImported(). mixStems: how a reopened
+// export's part stems go back into its song audio (stemMix.js).
+export async function importSongFolder(fileList, { difficulty = "expert", mixStems = mixSongStems } = {}) {
   const files = Array.from(fileList);
   const warnings = [];
 
@@ -286,6 +288,28 @@ export async function importSongFolder(fileList, { difficulty = "expert" } = {})
     }
   }
 
+  // An export made with part stems holds the song minus them as its song
+  // audio: they go back in, and the separation it carries fits again. If they
+  // can't, the project keeps what's there and separates on its next run.
+  let audioBlob = audioFile;
+  const songStems = project ? songStemFiles(project, files.map(basename)) : null;
+  if (songStems) {
+    let mixed = null;
+    if (!songStems.missing.length) {
+      try {
+        mixed = await mixStems(audioFile, songStems.stems.map((name) => files.find((file) => basename(file) === name)));
+      } catch (error) {
+        console.warn("[import] Could not put the part stems back into the song:", error);
+      }
+    }
+    if (mixed) {
+      audioBlob = mixed;
+    } else {
+      restore.tables = [];
+      warnings.push(t("The parts this export saved as their own files couldn't be put back into the song, so its audio is missing them."));
+    }
+  }
+
   // A song that opens on another part still gets a length: whatever part
   // charts the most of it, then the vocals' last note, then the audio's own
   // length (read with the file's tags above). A vocals-only notes.mid has
@@ -340,7 +364,7 @@ export async function importSongFolder(fileList, { difficulty = "expert" } = {})
     chartText,
     vocals,
     otherTracks,
-    audioBlob: audioFile,
+    audioBlob,
     albumBlob,
     backgroundBlob: bgVideoFile || bgImageFile || null,
   };

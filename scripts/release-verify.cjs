@@ -573,6 +573,7 @@ async function main() {
     await runNode("Smoke deletion-boundary harness", "scripts/test-smoke-path-safety.cjs");
     await runNode("Transactional export harness", "scripts/test-transactional-export.cjs");
     await runNode("Clone Hero export compatibility", "scripts/test-clone-hero-export.cjs");
+    await runNode("Reopening an export with stems", "scripts/test-export-stems-reopen.cjs");
     await runNode("Path-based generation IPC harness", "scripts/test-path-generation.cjs");
     await runNode("Engine process exit and event draining", "scripts/test-engine-process-exit.cjs");
     await runNode("v0.1.0 frontend contract harness", "scripts/test-v010-frontend.cjs");
@@ -596,6 +597,7 @@ async function main() {
     await runNode("Play session", "scripts/test-play-session.mjs");
     await runNode("Usage counts worker", "cloudflare/usage-counts/test.mjs");
     await runNode("Usage counts", "scripts/test-usage-counts.mjs");
+    await runNode("Feedback ask", "scripts/test-feedback-ask.mjs");
     await runNode("Web model store", "scripts/test-web-model-store.mjs");
     await runNode("Web engine models", "scripts/test-web-engine-models.mjs");
     await runYargCoreGates(options);

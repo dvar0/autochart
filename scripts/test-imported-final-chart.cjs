@@ -12,7 +12,7 @@ const { persistGeneratedTake } = require("../electron/generatedTake.cjs");
 (async () => {
   const { inferFinalSlots, buildFinalChartVersion, finalTimingMismatchMessage } = await import("../src/services/finalChart.js");
   const { parseChart } = await import("../src/lib/chart/parseChart.js");
-  const { playableVersionsFromRecord } = await import("../src/services/songLibrary.js");
+  const { playableVersionsFromRecord, readVersionsFromRecord, versionsForSave } = await import("../src/services/songLibrary.js");
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "autochart-imported-final-"));
   const context = { userDataPath: root, projectsFolder: path.join(root, "projects") };
   try {
@@ -31,6 +31,18 @@ const { persistGeneratedTake } = require("../electron/generatedTake.cjs");
       // Take refreshes need only chart data. No audio file, browser storage, or
       // media bridge is available here, as on a chart-only save refresh.
       const playable = playableVersionsFromRecord({ id: "takes-only", schemaVersion: 2, versions });
+      // A take whose chart can't be read never shows, but a save made from
+      // what shows keeps it in song.json.
+      if (resolution === 192) {
+        const unreadable = { id: "unreadable", source: "generated", settings: { difficulty: "hard" }, chart: { text: 42 } };
+        const split = readVersionsFromRecord({ id: "with-broken", schemaVersion: 2, versions: [...versions, unreadable] });
+        assert.deepEqual(split.unplayable.map(version => version.id), ["unreadable"]);
+        assert(!split.playable.some(version => version.id === "unreadable"));
+        const saved = versionsForSave(split.playable.filter(version => version.id !== "easy"), split.unplayable);
+        assert.deepEqual(saved.map(version => version.id), ["original", "unreadable"],
+          "a removed take goes, the imported guitar takes aren't saved, the unreadable one stays");
+        assert(saved.every(version => !("track" in version)));
+      }
       // The imported chart plays whole, and as one guitar take per charted
       // difficulty, each playing its own.
       assert.deepEqual(playable.map(version => version.id), ["original", "guitar_imported_hard", "guitar_imported_expert", "easy"]);

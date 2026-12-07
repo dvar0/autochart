@@ -1,5 +1,5 @@
 const fs = require("fs/promises");
-const { COPYFILE_FICLONE } = require("fs").constants;
+const { COPYFILE_EXCL, COPYFILE_FICLONE } = require("fs").constants;
 const path = require("path");
 const crypto = require("crypto");
 const { spawn } = require("child_process");
@@ -21,6 +21,7 @@ const ALBUM_NAME = "album.bin";
 const BACKGROUND_NAME = "background.bin";
 const CHART_NAME = "notes.chart";
 const MANIFEST_NAME = "song.json";
+const EXPORT_CACHE_NAME = ".export-cache";
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]+$/;
 const SOURCE_ASSET = Symbol("autochart.library.sourceAsset");
 const CLONE_HERO_ASSET_NAMES = [
@@ -449,21 +450,73 @@ async function promoteStagedProject({
   });
 }
 
-async function copyProjectContents(sourceDir, stageDir) {
-  const entries = await fs.readdir(sourceDir);
-  for (const name of entries) {
-    await fs.cp(path.join(sourceDir, name), path.join(stageDir, name), {
-      // Independent copy-on-write files on APFS/Btrfs/etc.; ordinary copies on
-      // filesystems without cloning. Never hard-link mutable project files.
-      mode: COPYFILE_FICLONE,
-      recursive: true,
+// Links a file into a stage, or copies it where links don't work (FAT/exFAT,
+// some network shares). Returns false if it had to copy.
+async function linkOrCopyFile(source, target) {
+  try {
+    await fs.link(source, target);
+    return true;
+  } catch (err) {
+    if (err?.code === "EEXIST") throw err;
+    await fs.cp(source, target, {
+      mode: COPYFILE_EXCL | COPYFILE_FICLONE,
       force: false,
       errorOnExist: true,
-      dereference: false,
-      verbatimSymlinks: true,
+      // Export cache names come from the media's modified time.
       preserveTimestamps: true,
     });
+    return false;
   }
+}
+
+// A save stages a new project folder next to the old one. Media and export
+// cache files are linked into it, not copied: nothing writes those files in
+// place (every write goes to a new file renamed into place), so the stage
+// and the old folder can share them. song.json and the chart are copied, as
+// are any files this code doesn't know, so a save never shares a file it
+// might rewrite.
+function linkedProjectFile(relative, linkedNames) {
+  return relative.startsWith(`${EXPORT_CACHE_NAME}/`) || linkedNames.has(relative);
+}
+
+// Returns the names it linked: those files hold nothing new, so the save
+// doesn't sync them (on Windows a sync opens a file for writing, which a
+// file another program has open can refuse).
+async function copyProjectContents(sourceDir, stageDir, manifest = null) {
+  const linked = new Set();
+  const linkedNames = new Set([
+    manifest?.assets?.audio,
+    manifest?.assets?.albumArt,
+    manifest?.assets?.background?.file,
+  ].filter((name) => typeof name === "string" && name && name !== MANIFEST_NAME));
+  const visit = async (relativeDir) => {
+    const entries = await fs.readdir(path.join(sourceDir, relativeDir), { withFileTypes: true });
+    for (const entry of entries) {
+      const relative = relativeDir ? `${relativeDir}/${entry.name}` : entry.name;
+      const source = path.join(sourceDir, relative);
+      const target = path.join(stageDir, relative);
+      if (entry.isDirectory()) {
+        await fs.mkdir(target);
+        await visit(relative);
+      } else if (entry.isFile() && linkedProjectFile(relative, linkedNames)) {
+        if (await linkOrCopyFile(source, target)) linked.add(relative);
+      } else {
+        await fs.cp(source, target, {
+          // Independent copy-on-write files on APFS/Btrfs/etc.; ordinary copies on
+          // filesystems without cloning.
+          mode: COPYFILE_FICLONE,
+          recursive: true,
+          force: false,
+          errorOnExist: true,
+          dereference: false,
+          verbatimSymlinks: true,
+          preserveTimestamps: true,
+        });
+      }
+    }
+  };
+  await visit("");
+  return linked;
 }
 
 const projectWrites = new Map();
@@ -552,7 +605,7 @@ async function writeSong(context, payload, options = {}) {
     }
     await fs.mkdir(stage);
     stageState = await directoryState(root, stage);
-    if (expectedProject) await copyProjectContents(expectedProject.path, stage);
+    const linked = expectedProject ? await copyProjectContents(expectedProject.path, stage, existing) : new Set();
     const assertIdentity = async () => {
       await options.beforeWrite?.();
       await assertRootState(root, rootState);
@@ -645,7 +698,7 @@ async function writeSong(context, payload, options = {}) {
       assertIdentity
     );
     await validateManifest(stage, manifest, id);
-    await syncStagedExport(stage);
+    await syncStagedExport(stage, linked);
     await options.beforePromote?.();
     await promoteStagedProject({
       root,
@@ -832,7 +885,7 @@ async function readManifest(dir, expectedId = path.basename(dir)) {
 // the project only in its backup, and a stage it never moved in. The first
 // listing moves such a backup back and removes those stages. Folders of a
 // process still running are left alone, and nothing is followed through a link.
-const WORK_FOLDER_RE = /^\.([a-zA-Z0-9_-]+)\.autochart-(stage|backup)-(\d+)-[0-9a-f-]{36}$/;
+const WORK_FOLDER_RE = /^\.([a-zA-Z0-9_-]+)\.autochart-(stage|backup|export)-(\d+)-[0-9a-f-]{36}$/;
 const recoveredRoots = new Map();
 
 function processRunning(pid) {
@@ -871,7 +924,7 @@ async function recoverInterruptedSaves(context, root) {
       console.warn(`[library] Restored project ${id} from an interrupted save.`);
     });
   }
-  for (const { folder, id } of leftovers.filter((item) => item.kind === "stage")) {
+  for (const { folder, id } of leftovers.filter((item) => item.kind === "stage" || item.kind === "export")) {
     await serializeProjectWrite(context, id, async () => {
       if (!(await realFolder(folder))) return;
       await fs.rm(folder, { recursive: true, force: true });
@@ -1026,6 +1079,8 @@ async function getAssetSource(context, id, fileName) {
 }
 
 async function getMediaAssetSource(context, id, fileName, expectedRole = "") {
+  // A bad name is refused before anything in the project is read.
+  strictFileName(fileName, "project media asset");
   const projectDir = await canonicalProjectDir(context, id);
   return mediaAssetIn(projectDir, await readManifest(projectDir), fileName, expectedRole);
 }
@@ -1452,10 +1507,10 @@ async function syncFile(filePath) {
   }
 }
 
-async function syncStagedExport(stageDir) {
+async function syncStagedExport(stageDir, skip = new Set()) {
   const entries = await fs.readdir(stageDir, { withFileTypes: true });
   for (const entry of entries) {
-    if (entry.isFile()) await syncFile(path.join(stageDir, entry.name));
+    if (entry.isFile() && !skip.has(entry.name)) await syncFile(path.join(stageDir, entry.name));
   }
   await syncDirectory(stageDir);
 }
@@ -1487,11 +1542,83 @@ async function promoteStagedExport(stage, destDir, expectedDestination, parentSt
  * @param {string} songId
  * @param {string} destDir
  */
+// An export works from a snapshot of the project taken under its lock (the
+// media and export cache linked, song.json and the chart copied), so a save
+// during the export's FFmpeg step can't swap the folder from under it. The
+// conversions it adds to the snapshot's export cache go back to the project
+// after, under the lock again.
+async function snapshotProjectForExport(context, id) {
+  return serializeProjectWrite(context, id, async () => {
+    const root = await canonicalProjectRoot(context);
+    const dir = await canonicalProjectDir(context, id);
+    const song = await getSongUnlocked(context, id);
+    const work = projectWorkPath(root, id, "export");
+    await fs.mkdir(work);
+    try {
+      await copyProjectContents(dir, work, song);
+    } catch (err) {
+      await fs.rm(work, { recursive: true, force: true });
+      throw err;
+    }
+    return { song, dir: work };
+  });
+}
+
+async function keepExportCache(context, id, snapshotDir) {
+  const snapshotCache = path.join(snapshotDir, EXPORT_CACHE_NAME);
+  let names;
+  try {
+    names = (await fs.readdir(snapshotCache, { withFileTypes: true }))
+      .filter((entry) => entry.isFile() && !entry.name.includes(".tmp-"))
+      .map((entry) => entry.name);
+  } catch (err) {
+    if (err?.code === "ENOENT") return;
+    throw err;
+  }
+  if (!names.length) return;
+  await serializeProjectWrite(context, id, async () => {
+    let dir;
+    try {
+      dir = await canonicalProjectDir(context, id);
+    } catch {
+      return; // The project went away during the export.
+    }
+    const cacheDir = path.join(dir, EXPORT_CACHE_NAME);
+    await fs.mkdir(cacheDir, { recursive: true });
+    for (const name of names) {
+      const target = path.join(cacheDir, name);
+      if (await fileExists(target)) continue;
+      const tmp = `${target}.tmp-${process.pid}-${crypto.randomUUID()}`;
+      try {
+        await linkOrCopyFile(path.join(snapshotCache, name), tmp);
+        await fs.rename(tmp, target);
+      } finally {
+        await fs.rm(tmp, { force: true });
+      }
+    }
+  });
+}
+
 async function exportSongToFolder(userDataPath, songId, destDir, options = {}) {
+  const snapshot = await snapshotProjectForExport(userDataPath, songId);
+  try {
+    const result = await exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, options);
+    try {
+      await keepExportCache(userDataPath, songId, snapshot.dir);
+    } catch (err) {
+      console.warn(`[library] Could not keep the export's converted media: ${err.message || err}`);
+    }
+    return result;
+  } finally {
+    await fs.rm(snapshot.dir, { recursive: true, force: true });
+  }
+}
+
+async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, options = {}) {
   const appUserDataPath = getUserDataPath(userDataPath);
-  const internalDir = await canonicalProjectDir(userDataPath, songId);
-  const exportCacheDir = path.join(internalDir, ".export-cache");
-  const song = await getSong(userDataPath, songId);
+  const internalDir = snapshot.dir;
+  const exportCacheDir = path.join(internalDir, EXPORT_CACHE_NAME);
+  const song = snapshot.song;
   const exportChart = await chartForExport(song, options.versionId);
   const bg = song.assets?.background;
   const backgroundName = bg?.file ? cloneHeroBackgroundName(bg) : "";
@@ -1563,11 +1690,6 @@ async function exportSongToFolder(userDataPath, songId, destDir, options = {}) {
       ? chartedStems({ chartText, parts: exportChart.parts, sungVocals: notesFile.sungVocals === true })
       : [];
   }
-  const projectJson = await projectFile.buildProjectFile(song, {
-    version: exportVersion,
-    chartText: notesFile.name === "notes.chart" ? notesFile.data : chartText,
-    stemSets: tables.map((table) => table.stemSet),
-  });
   const resolvedDestDir = path.resolve(destDir);
   const parentDir = path.dirname(resolvedDestDir);
   const stageDir = siblingWorkPath(resolvedDestDir, "stage");
@@ -1577,6 +1699,7 @@ async function exportSongToFolder(userDataPath, songId, destDir, options = {}) {
   if (destinationState) await assertReplaceableExportDestination(resolvedDestDir);
 
   let stageState = null;
+  let songStems = [];
   try {
     if (destinationState) {
       try {
@@ -1626,6 +1749,7 @@ async function exportSongToFolder(userDataPath, songId, destDir, options = {}) {
       if (!stemResult) {
         await writeCloneHeroAudio(audioSourcePath, stageDir, path.basename(audioSourcePath), exportCacheDir, padAudioMs);
       }
+      songStems = stemResult?.stems || [];
     }
     if (preparedAlbum) {
       await atomicWrite(path.join(stageDir, preparedAlbum.name), preparedAlbum.data);
@@ -1635,6 +1759,14 @@ async function exportSongToFolder(userDataPath, songId, destDir, options = {}) {
     if (backgroundAsset) {
       await writeCloneHeroBackground(backgroundAsset.path, stageDir, bg, exportCacheDir);
     }
+    // The project says which part stems the song audio leaves out, so
+    // opening the folder adds them back.
+    const projectJson = await projectFile.buildProjectFile(song, {
+      version: exportVersion,
+      chartText: notesFile.name === "notes.chart" ? notesFile.data : chartText,
+      stemSets: tables.map((table) => table.stemSet),
+      songStems,
+    });
     await atomicWrite(path.join(stageDir, projectFile.PROJECT_FILE), projectJson);
     for (const table of tables) {
       await atomicWrite(path.join(stageDir, table.name), await fs.readFile(table.path));
@@ -1681,6 +1813,7 @@ async function exportSongIntoFolder(userDataPath, songId, folder, taken, options
 
 module.exports = {
   waitForProjectWrites,
+  withProjectWrite: serializeProjectWrite,
   updateSong,
   patchSong,
   SOURCE_ASSET,

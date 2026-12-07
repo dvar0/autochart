@@ -220,6 +220,7 @@ function isAllowedAppFile(relative, platform, arch, distAllowlist = new Set()) {
     "shared/modelCatalog.js",
     "shared/usageEvents.js",
     "shared/usageFields.js",
+    "shared/feedbackAsk.js",
     "engine/lib/generationStages.cjs",
     "engine/lib/chartTiming.mjs",
     "engine/lib/transcriberSettings.mjs",
@@ -288,6 +289,107 @@ function isAllowedAppFile(relative, platform, arch, distAllowlist = new Set()) {
   return relative.startsWith(`node_modules/onnxruntime-node/bin/napi-v6/${platform}/${arch}/`);
 }
 
+// Every file the packaged main process, preload and engine load by a relative
+// path must be in package.json build.files and in the allowlist above, or the
+// installed app fails at launch with "Cannot find module".
+const PACKAGED_ENTRY_POINTS = ["electron/main.cjs", "electron/preload.cjs"];
+const RELATIVE_REFERENCE_PATTERNS = [
+  /\brequire\(\s*["'`](\.{1,2}\/[^"'`]+)["'`]\s*\)/g,
+  /\bimport\(\s*["'`](\.{1,2}\/[^"'`]+)["'`]\s*\)/g,
+  /\b(?:import|export)\s[^"'`;]*?\bfrom\s*["'`](\.{1,2}\/[^"'`]+)["'`]/g,
+  /\bimport\s*["'`](\.{1,2}\/[^"'`]+)["'`]/g,
+  /new URL\(\s*["'`](\.{1,2}\/[^"'`]+)["'`]\s*,\s*import\.meta\.url\s*\)/g,
+  /path\.join\(\s*__dirname\s*,\s*["'`]([^"'`/][^"'`]*\.(?:cjs|mjs|js))["'`]\s*\)/g,
+];
+
+function stripComments(source) {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
+}
+
+function resolveRelativeModule(root, fromRelative, specifier) {
+  const base = path.posix.normalize(path.posix.join(path.posix.dirname(fromRelative), specifier));
+  const candidates = [base, `${base}.cjs`, `${base}.mjs`, `${base}.js`, `${base}.json`];
+  for (const candidate of candidates) {
+    const absolute = path.join(root, candidate);
+    if (fs.existsSync(absolute) && fs.statSync(absolute).isFile()) return [candidate];
+  }
+  const directory = path.join(root, base);
+  if (fs.existsSync(directory) && fs.statSync(directory).isDirectory()) {
+    const packagePath = `${base}/package.json`;
+    let main = "index.js";
+    if (fs.existsSync(path.join(root, packagePath))) {
+      main = JSON.parse(fs.readFileSync(path.join(root, packagePath), "utf8")).main || main;
+    }
+    const resolved = resolveRelativeModule(root, `${base}/package.json`, `./${main}`);
+    return fs.existsSync(path.join(root, packagePath)) ? [packagePath, ...resolved] : resolved;
+  }
+  return [base];
+}
+
+function packagedEntryPoints(root) {
+  const entries = [...PACKAGED_ENTRY_POINTS];
+  const engineManifest = JSON.parse(fs.readFileSync(path.join(root, "engine", "manifest.json"), "utf8"));
+  for (const value of Object.values(engineManifest.entry || {}).flat()) {
+    const match = /^\{engineRoot\}\/(.+)$/.exec(String(value));
+    if (match) entries.push(`engine/${match[1]}`);
+  }
+  return entries;
+}
+
+function collectPackagedSourceGraph(root = PROJECT_ROOT) {
+  const seen = new Set();
+  const edges = [];
+  const queue = packagedEntryPoints(root);
+  while (queue.length) {
+    const relative = queue.shift();
+    if (seen.has(relative)) continue;
+    seen.add(relative);
+    const absolute = path.join(root, relative);
+    if (!fs.existsSync(absolute) || !/\.(?:cjs|mjs|js)$/.test(relative)) continue;
+    const source = stripComments(fs.readFileSync(absolute, "utf8"));
+    for (const pattern of RELATIVE_REFERENCE_PATTERNS) {
+      for (const match of source.matchAll(pattern)) {
+        const specifier = match[1].startsWith(".") ? match[1] : `./${match[1]}`;
+        for (const target of resolveRelativeModule(root, relative, specifier)) {
+          edges.push({ from: relative, to: target });
+          queue.push(target);
+        }
+      }
+    }
+  }
+  return { files: [...seen].sort(), edges };
+}
+
+function assertPackagedSourceGraph(root = PROJECT_ROOT, buildFiles = null) {
+  const sourcePackage = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+  const patterns = buildFiles || sourcePackage.build?.files || [];
+  const { minimatch } = require("minimatch");
+  const included = patterns.filter((pattern) => !pattern.startsWith("!"));
+  const excluded = patterns.filter((pattern) => pattern.startsWith("!")).map((pattern) => pattern.slice(1));
+  const inBuildFiles = (relative) =>
+    included.some((pattern) => minimatch(relative, pattern, { dot: true })) &&
+    !excluded.some((pattern) => minimatch(relative, pattern, { dot: true }));
+  const problems = [];
+  const { files, edges } = collectPackagedSourceGraph(root);
+  for (const { from, to } of edges) {
+    if (to.startsWith("../") || path.isAbsolute(to)) {
+      problems.push(`${from} loads ${to}, outside the app`);
+    } else if (!fs.existsSync(path.join(root, to))) {
+      problems.push(`${from} loads ${to}, which does not exist`);
+    } else if (!inBuildFiles(to)) {
+      problems.push(`${from} loads ${to}, which is not in package.json build.files`);
+    } else if (!isAllowedAppFile(to, "linux", "x64")) {
+      problems.push(`${from} loads ${to}, which is not in the packaged file allowlist`);
+    }
+  }
+  if (problems.length) {
+    throw new Error(`Packaged app would miss files it loads:\n${[...new Set(problems)].join("\n")}`);
+  }
+  return files;
+}
+
 function assertCommand(executable, args, expectedText, label) {
   const result = spawnSync(executable, args, { encoding: "utf8", timeout: 30_000 });
   const output = `${result.stdout || ""}\n${result.stderr || ""}`.trim();
@@ -349,6 +451,12 @@ function assertPackageContents({
   ));
   if (unexpected.length) {
     throw new Error(`Unexpected packaged app files:\n${unexpected.map((file) => `  ${file}`).join("\n")}`);
+  }
+  assertPackagedSourceGraph(PROJECT_ROOT);
+  const packagedFiles = new Set(appFiles);
+  const missingSources = collectPackagedSourceGraph(PROJECT_ROOT).files.filter((relative) => !packagedFiles.has(relative));
+  if (missingSources.length) {
+    throw new Error(`Packaged app is missing files it loads:\n${missingSources.map((file) => `  ${file}`).join("\n")}`);
   }
 
   const appLicense = path.join(appDir, "LICENSE");
@@ -507,6 +615,8 @@ module.exports.assertPackageContents = assertPackageContents;
 module.exports.assertBundledLicenses = assertBundledLicenses;
 module.exports.collectPackagedDistAllowlist = collectPackagedDistAllowlist;
 module.exports.isAllowedAppFile = isAllowedAppFile;
+module.exports.assertPackagedSourceGraph = assertPackagedSourceGraph;
+module.exports.collectPackagedSourceGraph = collectPackagedSourceGraph;
 
 if (require.main === module) {
   const appOutDir = process.argv[2] || path.join("release", "linux-unpacked");

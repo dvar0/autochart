@@ -8,7 +8,7 @@ module.exports = {
   ...require("./audioDecode.cjs"),
   ...require("./wavWrite.cjs"),
   ...require("./demucsSeparate.mjs"),
-  ...require("./stemStudent.mjs"),
+  ...require("./melStems.mjs"),
   ...require("./beatDetect.mjs"),
   ...require("./mdBeat.mjs"),
   ...require("./chartEventStream.mjs"),

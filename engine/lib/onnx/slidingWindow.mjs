@@ -103,24 +103,27 @@ export function shiftBarStarts(barStarts, offset, winLen) {
 // One centered bar-aligned window around a beat hole [holeStart, holeEnd) of a
 // song of totalBeats beats, with at least `context` beats of chart on each
 // side when the song has them: what Regenerate (inpaint) runs for a long song.
-// Throws when the hole alone is wider than the window.
+// The window always holds the whole hole, also when the hole starts mid-bar
+// or ends on a song's last beat that isn't a bar's. Throws when the hole,
+// from the start of its first bar, is wider than the window.
 export function centeredWindow(holeStart, holeEnd, totalBeats, windowSize, { context = 128 } = {}) {
   const N = Math.max(1, Math.trunc(Number(totalBeats) || 0));
   const start = Math.max(0, Math.trunc(Number(holeStart) || 0));
   const end = Math.min(N, Math.trunc(Number(holeEnd) || 0));
   let W = Math.max(BEATS_PER_BAR, barAlignDown(Number(windowSize) || N));
   if (W > N) W = Math.max(BEATS_PER_BAR, barAlignDown(N));
-  if (end - start > W) {
-    throw new Error(`Regenerate can't refill ${end - start} beats at once: the widest span it can take is ${W} beats.`);
+  const barStart = barAlignDown(start);
+  if (end - barStart > W) {
+    throw new Error(`Regenerate can't refill ${end - barStart} beats at once: the widest span it can take is ${W} beats.`);
   }
-  const pad = Math.min(Math.max(0, barAlignDown(context)), Math.floor((W - (end - start)) / 2));
-  let offset = barAlignDown(Math.max(0, Math.min(start - pad, N - W)));
-  let winLen = Math.min(W, N - offset);
-  while (offset + winLen < Math.min(N, end) && winLen < W) winLen += BEATS_PER_BAR;
-  if (offset > start) offset = barAlignDown(Math.max(0, start - Math.max(pad, offset + winLen - end)));
-  winLen = Math.min(W, N - offset);
-  if (end > offset + winLen) winLen = Math.min(W, end - offset);
-  return { offset, winLen };
+  const pad = Math.min(Math.max(0, barAlignDown(context)), Math.floor((W - (end - barStart)) / 2));
+  // The bar-aligned offsets whose window holds the hole: from the first bar
+  // at or after end - W up to the hole's own first bar.
+  const lowest = Math.max(0, end - W);
+  const first = lowest + ((BEATS_PER_BAR - (lowest % BEATS_PER_BAR)) % BEATS_PER_BAR);
+  const centered = barAlignDown(Math.max(0, Math.min(barStart - pad, N - W)));
+  const offset = Math.min(barStart, Math.max(first, centered));
+  return { offset, winLen: Math.min(W, N - offset) };
 }
 
 // Groups sorted, disjoint holes [start, end) into spans that fit one centered

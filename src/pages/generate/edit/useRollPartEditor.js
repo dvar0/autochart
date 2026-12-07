@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 import { PART_BY_ID, generatorPart } from "../../../data/modelFamilies.js";
 import { descriptorKnobsForGenerator } from "../../../data/generationSettings.js";
 import { t } from "../../../i18n/index.js";
+import { modelLabel } from "../../../data/humanLabels.js";
 import { canInpaint, requiresPathBackedAudio } from "../../../services/generation.js";
 import { registerPendingSave } from "../../../services/pendingSaves.js";
 import { editFlush, editOp } from "../../../services/usageCounts.js";
@@ -166,9 +167,9 @@ export default function useRollPartEditor(partId, partState, project, fallbackDi
   const inpaintModels = useMemo(
     () => inpaintGenerators.map((generator) => ({
       generatorId: generator.id,
-      label: generator.label,
+      label: modelLabel(generator.label),
       ready: Boolean(generator.setup?.ready),
-      message: generator.setup?.ready ? "" : t("Download {model} in Settings first", { model: generator.label }),
+      message: generator.setup?.ready ? "" : t("Download {model} in Settings first", { model: modelLabel(generator.label) }),
     })),
     [inpaintGenerators], // eslint-disable-line react-hooks/exhaustive-deps
   );
@@ -188,7 +189,7 @@ export default function useRollPartEditor(partId, partState, project, fallbackDi
       ? t("Inpaint isn't available in this preview.")
       : !inpaintGenerator || (inpaintGenerator.setup && !inpaintGenerator.setup.ready)
         ? inpaintModels.find((model) => model.generatorId === inpaintGeneratorId)?.message
-          || t("Download {model} in Settings first", { model: inpaintGenerator?.label || PART_BY_ID[partId]?.label || partId })
+          || t("Download {model} in Settings first", { model: modelLabel(inpaintGenerator?.label) || PART_BY_ID[partId]?.label || partId })
         : !(requiresPathBackedAudio() ? project?.importedSong?.audioSource : project?.importedSong?.audioFile)
           ? t("Save the song first")
           : "";

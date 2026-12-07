@@ -273,19 +273,35 @@ async function main() {
       },
     });
     assert.notEqual(committedUpdate.assets.audio, collisionSaved.assets.audio);
-    // Staging uses independent files even when the filesystem supports fast
-    // clones. A write to an unchanged staged asset must never reach the live
-    // project, and a failed save must leave the previous bytes intact.
+    // A stage shares the project's media (linked: every media write is a new
+    // file renamed into place), but song.json and the chart are its own: a
+    // write to the staged chart must never reach the live project, and a
+    // failed save must leave the previous bytes intact.
     await assert.rejects(libraryStore.saveSong(context, {
       record: { ...committedUpdate, meta: { title: "Must not commit" } },
     }, { beforePromote: async () => {
       const stageName = (await fs.readdir(projectsFolder)).find(name =>
         name.startsWith(`.${committedUpdate.id}.autochart-stage-`));
       assert(stageName, "expected a staged project");
-      await fs.writeFile(path.join(projectsFolder, stageName, committedUpdate.assets.audio), "staging-only edit");
+      const stageDir = path.join(projectsFolder, stageName);
+      const [stagedAudio, liveAudio] = await Promise.all([
+        fs.stat(path.join(stageDir, committedUpdate.assets.audio)),
+        fs.stat(path.join(collisionDir, committedUpdate.assets.audio)),
+      ]);
+      assert.equal(stagedAudio.ino, liveAudio.ino, "staged media should be linked, not copied");
+      for (const name of ["notes.chart", "song.json"]) {
+        const [staged, live] = await Promise.all([
+          fs.stat(path.join(stageDir, name)),
+          fs.stat(path.join(collisionDir, name)),
+        ]);
+        assert.notEqual(staged.ino, live.ino, `${name} must not be shared with the live project`);
+      }
+      await fs.writeFile(path.join(stageDir, "notes.chart"), "staging-only edit");
       assert.equal(await fs.readFile(path.join(collisionDir, committedUpdate.assets.audio), "utf8"), "committed-audio");
+      assert.match(await fs.readFile(path.join(collisionDir, "notes.chart"), "utf8"), /\/\/ committed/);
       throw new Error("staged mutation rollback");
     } }), /staged mutation rollback/);
+    assert.match(await fs.readFile(path.join(collisionDir, "notes.chart"), "utf8"), /\/\/ committed/);
     // Hold a save after the old directory moves aside. A concurrent renderer
     // read must wait for promotion, rather than fail or return a partial chart.
     let releasePromotion;

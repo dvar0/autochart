@@ -1,10 +1,10 @@
-// Stem separation by a mel student: a small model that hears the mix and
+// Stem separation by a mel stem model: a small model that hears the mix and
 // writes each stem's mel spectrogram as a mask on the mix's own mel. It makes
 // no stem audio; its mels are the stem mel tables the transcriber reads (see
 // melTables.mjs). Stems to listen to come from the same masks over the mix
 // (renderStem).
 //
-// Recipe (models manifest stages.stems, format "mel_student_v1"):
+// Recipe (models manifest stages.stems, format "mel_stems_v1"):
 //   - the mix as stereo at 22,050 Hz, scaled to targetRms over the whole song;
 //   - input features: STFT nFft 4096 / hop 512 (periodic Hann, frame i centered
 //     on sample i*512, zero padding) of left, right and (left - right)/2, a
@@ -14,7 +14,7 @@
 //     each frame comes from the window whose middle it is nearest (the cut
 //     sits in the middle of each overlap); a song shorter than a window is
 //     zero-padded to one;
-//   - students with `fullInput` also read the mix's 80-band mel (the
+//   - stem models with `fullInput` also read the mix's 80-band mel (the
 //     transcriber's mel graph) per window: dB relative to the song's loudest
 //     frame, clipped to [fullDbFloor, 0], fullDbFloor past the song's end;
 //   - stem dB = mix dB + 10*log10(sigmoid(logit)) on the mix's 80-band mel
@@ -27,7 +27,7 @@ import { melFrequencies } from "./stemRender.mjs";
 import { createSession, tensor, runSession, graphPath, sessionDevice } from "./runtime.mjs";
 import { fusedAttentionGraph } from "./fusedAttention.mjs";
 
-export const STUDENT_FORMAT = "mel_student_v1";
+export const MEL_STEMS_FORMAT = "mel_stems_v1";
 const DB_PER_LOG = 10 / Math.LN10;
 
 export function stemStage(manifest) {
@@ -35,21 +35,21 @@ export function stemStage(manifest) {
   return stage && typeof stage === "object" ? stage : null;
 }
 
-// Whether the model's stems come from a mel student instead of Demucs.
-export function usesMelStudent(manifest) {
-  return stemStage(manifest)?.format === STUDENT_FORMAT;
+// Whether the model's stems come from a mel stem model instead of Demucs.
+export function usesMelStems(manifest) {
+  return stemStage(manifest)?.format === MEL_STEMS_FORMAT;
 }
 
-export function studentRecipe(manifest) {
+export function melStemsRecipe(manifest) {
   const stage = stemStage(manifest);
-  if (!stage || stage.format !== STUDENT_FORMAT) throw new Error("This model has no mel student stem stage.");
+  if (!stage || stage.format !== MEL_STEMS_FORMAT) throw new Error("This model has no mel stem stage.");
   const num = (key, fallback) => {
     const value = Number(stage[key] ?? fallback);
     if (!Number.isFinite(value)) throw new Error(`stems.${key} must be a number`);
     return value;
   };
   const recipe = {
-    model: String(stage.model || "mel-student"),
+    model: String(stage.model || "mel-stems"),
     stems: Array.isArray(stage.stems) ? stage.stems.map(String) : [],
     stemFold: stage.stemFold && typeof stage.stemFold === "object" ? stage.stemFold : {},
     sampleRate: num("sampleRate", 22050),
@@ -68,7 +68,7 @@ export function studentRecipe(manifest) {
     fullInput: stage.fullInput ? String(stage.fullInput) : null,
     fullDbFloor: num("fullDbFloor", -80),
   };
-  if (!recipe.stems.length) throw new Error("stems.stems must list the student's stems");
+  if (!recipe.stems.length) throw new Error("stems.stems must list the stem model's stems");
   if (recipe.overlap < 0 || recipe.overlap >= recipe.window) throw new Error("stems.overlap must be under stems.window");
   return recipe;
 }
@@ -124,7 +124,7 @@ export function windowPlan(frames, window, overlap) {
 
 // Input features (3, inputBands, frames), laid out band-major per stream.
 // left/right: the song at the recipe's rate, already scaled by gain.
-export function studentFeatures(left, right, frames, recipe, gain = 1) {
+export function melStemsFeatures(left, right, frames, recipe, gain = 1) {
   const { nFft, hop, inputBands, dbMean, dbStd, clamp } = recipe;
   const bins = nFft / 2 + 1;
   const bank = slaneyMelBank(recipe.sampleRate, nFft, inputBands);
@@ -164,7 +164,7 @@ function sliceWindow(features, frames, start, window, bands, out) {
   return out;
 }
 
-// The mix mel's window for a fullInput student: (bands, window) dB relative
+// The mix mel's window for a fullInput stem model: (bands, window) dB relative
 // to refDb, clipped to [floor, 0], floor past the song's last frame.
 export function mixWindow(mel, bands, frames, start, window, refDb, floor, out) {
   out.fill(floor);
@@ -202,36 +202,36 @@ function foldDb(parts, length) {
 // two, so a window needs ~0.3 GB less GPU memory (~2.7 GB in all for the run
 // instead of ~3.3 on an 8 GB laptop, where the plain graph ran out), for
 // about 1.5x the time a window. The desktop's WebGPU runs the plain graph.
-export async function loadStudentSession(manifest, device = "cpu", log = null) {
+export async function loadMelStemsSession(manifest, device = "cpu", log = null) {
   const fused = { name: "fused-attention", rewrite: fusedAttentionGraph };
-  return createSession(graphPath(manifest, "stem-student"), { device, log, cpuGraph: fused, browserGpuGraph: fused });
+  return createSession(graphPath(manifest, "mel-stems"), { device, log, cpuGraph: fused, browserGpuGraph: fused });
 }
 
-// The student's stem mels over a song.
+// The stem model's stem mels over a song.
 //   left/right: the mix at recipe.sampleRate; fullMel: the transcriber mel
 //   graph's output for the mix ({ mel, nMels, nFrames }, dB);
 //   channels: the stem channels to return (folds per recipe.stemFold);
 //   gain: the input gain (default: the song leveled to recipe.targetRms);
-//   fullRefDb: the mix mel's 0 dB for fullInput students (default: its
+//   fullRefDb: the mix mel's 0 dB for fullInput stem models (default: its
 //   loudest value, the reference the note models' mels share).
 // Returns { mels: { [channel]: { mel, nMels, nFrames } }, device }.
 // onWindow({ index, total, from, to, stems }) after each window, with the
 // frames it settled ([from, to)) and those frames' stem dB per stem.
-export async function separateMelStudent({
+export async function separateMelStems({
   manifest, session = null, device = "cpu", left, right, fullMel, channels = null, gain = null, fullRefDb = null, log = null, onWindow = null,
 }) {
-  const recipe = studentRecipe(manifest);
+  const recipe = melStemsRecipe(manifest);
   if (fullMel.nMels !== recipe.outputBands) {
-    throw new Error(`mel student: the mix mel has ${fullMel.nMels} bands, the student writes ${recipe.outputBands}`);
+    throw new Error(`mel stems: the mix mel has ${fullMel.nMels} bands, the stem model writes ${recipe.outputBands}`);
   }
   const frames = fullMel.nFrames;
   const featureFrames = Math.max(frames, recipe.window);
   const t0 = Date.now();
   const inputGain = gain ?? levelGain(left, right, recipe.targetRms);
-  const features = studentFeatures(left, right, featureFrames, recipe, inputGain);
-  if (log) log(`mel student: features for ${frames} frames in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+  const features = melStemsFeatures(left, right, featureFrames, recipe, inputGain);
+  if (log) log(`mel stems: features for ${frames} frames in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
 
-  const sess = session || await loadStudentSession(manifest, device);
+  const sess = session || await loadMelStemsSession(manifest, device);
   const executionProvider = sessionDevice(sess, device);
   const nStems = recipe.stems.length;
   const bandsOut = recipe.outputBands;
@@ -268,7 +268,7 @@ export async function separateMelStudent({
     }
     if (onWindow) onWindow({ index: w + 1, total: plan.length, from, to, stems: Object.fromEntries(recipe.stems.map((name, s) => [name, stemDb[s]])), frames });
   }
-  if (log) log(`mel student: ${plan.length} windows on ${executionProvider} in ${((Date.now() - t1) / 1000).toFixed(1)}s`);
+  if (log) log(`mel stems: ${plan.length} windows on ${executionProvider} in ${((Date.now() - t1) / 1000).toFixed(1)}s`);
 
   const byName = Object.fromEntries(recipe.stems.map((name, s) => [name, stemDb[s]]));
   const wanted = channels || recipe.stems;
@@ -278,12 +278,12 @@ export async function separateMelStudent({
     const fold = recipe.stemFold[name];
     if (Array.isArray(fold) && fold.length) {
       const parts = fold.map((part) => {
-        if (!byName[part]) throw new Error(`mel student: stems.stemFold.${name} names unknown stem ${part}`);
+        if (!byName[part]) throw new Error(`mel stems: stems.stemFold.${name} names unknown stem ${part}`);
         return byName[part];
       });
       mel = parts.length === 1 ? parts[0] : foldDb(parts, bandsOut * frames);
     }
-    if (!mel) throw new Error(`mel student: the model reads ${name}, the student writes ${recipe.stems.join(", ")}`);
+    if (!mel) throw new Error(`mel stems: the model reads ${name}, the stem model writes ${recipe.stems.join(", ")}`);
     mels[name] = { mel, nMels: bandsOut, nFrames: frames };
   }
   return { mels, device: executionProvider, model: recipe.model };

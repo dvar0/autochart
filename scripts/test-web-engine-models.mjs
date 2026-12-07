@@ -165,7 +165,7 @@ const sizeOf = (ids, device, has = new Set()) => {
 
 let statuses = await scan();
 assert.equal(statuses[GEN.guitar].status, "missing");
-assert.equal(statuses[GEN.guitar].ownMb, sizeOf([componentOf[GEN.guitar]], "webgpu") - sizeOf(["stems-1", "mel-80-1", "md-beat-1"], "webgpu"));
+assert.equal(statuses[GEN.guitar].ownMb, sizeOf([componentOf[GEN.guitar]], "webgpu") - sizeOf(["melsplit-1", "mel-80-1", "md-beat-1"], "webgpu"));
 assert.equal(statuses[GEN.f2].status, "missing");
 assert.equal(statuses[GEN.f2].ready, false, "Fretformer 2 isn't offered before it's downloaded");
 assert.equal(adapterRequests, 1, "the WebGPU adapter is asked once");
@@ -246,7 +246,7 @@ for (const file of f2Files) {
   if (file.path.endsWith("manifest.json")) continue;
   assert(!empty.has(file.sha256), `${file.path} left behind`);
 }
-// Shared audio components (stems-1, mel-80-1, md-beat-1) stay cached when
+// Shared audio components (melsplit-1, mel-80-1, md-beat-1) stay cached when
 // another model still uses them.
 const bassFiles = deviceFiles(["f3-bass-1"], "webgpu");
 const bassShas = new Set(bassFiles.map((file) => file.sha256));
@@ -278,7 +278,7 @@ globalThis.__testSettings = { hardwareMode: "cpu" };
 const keptAfterSwitch = (await bridge.modelSetup.scan()).generatorReadiness[GEN.bass].sharedMb;
 assert.notEqual(keptAfterSwitch, gpuShared, "kept statuses are dropped when Hardware Mode changes");
 statuses = await scan();
-assert.equal(statuses[GEN.bass].sharedMb, sizeOf(["stems-1", "mel-80-1", "md-beat-1"], "cpu", pinnedShas()));
+assert.equal(statuses[GEN.bass].sharedMb, sizeOf(["melsplit-1", "mel-80-1", "md-beat-1"], "cpu", pinnedShas()));
 assert.notEqual(statuses[GEN.bass].sharedMb, gpuShared, "CPU mode counts the CPU builds");
 requests.length = 0;
 await bridge.modelSetup.install(PACK_OF.bass);

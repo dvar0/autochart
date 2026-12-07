@@ -6,7 +6,7 @@ The models are published in four repositories, listed in
 | Repo (`--repo`) | Hub name | Components |
 | --- | --- | --- |
 | `legacy` | `autochart-models` | Fretformer v1, Fretformer 2, Fretformer 2 Inpaint, Fretformer 2 Lite |
-| `audio` | `autochart-audio` | `stems-1`, `mel-80-1`, `md-beat-1`, `beat-this-ft4-1` |
+| `audio` | `autochart-audio` | `melsplit-1`, `mel-80-1`, `md-beat-1`, `beat-this-ft4-1` |
 | `f3` | `fretformer-3` | `f3-guitar-1`, `f3-bass-1`, `f3-drums-1` |
 | `vocals` | `autochart-vocals` | `vocals-1.7b-1`, `vocals-0.6b-1`, `vocal-aligner-1` |
 

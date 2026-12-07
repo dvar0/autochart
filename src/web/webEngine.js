@@ -6,6 +6,7 @@
 
 import engineManifest from "../../engine/manifest.json";
 import { t } from "../i18n/index.js";
+import { modelLabel } from "../data/humanLabels.js";
 import { audioContainer, decodeAudioFile, unsupportedAudioFormat } from "../../engine/web/audio.mjs";
 import { unsupportedSongMessage } from "../services/browserAudio.js";
 import {
@@ -614,7 +615,7 @@ async function inpaintChartJob(jobId, payload) {
   try {
     const { job, generator, transfer } = await baseJob(jobId, payload);
     runUpdate(jobId, { length: songLengthRange(job.audio.left.length / job.audio.sampleRate) });
-    if (!generator.capabilities?.inpaint) throw new Error(t("{model} can't redo part of a chart.", { model: generator.label }));
+    if (!generator.capabilities?.inpaint) throw new Error(t("{model} can't redo part of a chart.", { model: modelLabel(generator.label) }));
     job.inpaint = payload.inpaint;
     const firstDownload = keepModelsIfDownloading(generator);
     const result = await runJob("inpaint", jobId, job, transfer);

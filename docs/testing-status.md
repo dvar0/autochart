@@ -1,17 +1,22 @@
 # Beta testing status
 
-Updated 2026-11-30. This summarizes automated release verification and maintainer
+Updated 2026-12-06. This summarizes automated release verification and maintainer
 playtesting. Automated results and hands-on checks are recorded separately below.
 
 ## v0.3.0 preparation status
 
-While `0.3.0` is being prepared on this branch, automated contract, catalog,
-packaging, editor, web-store, MIDI, and compatibility harnesses pass locally
-(`test:i18n`, `test:package-allowlist`, `test:release-docs`, `test:notice-paths`,
-`test:usage-counts`, `test:web-model-store`, `test:v010:frontend`,
-`test:v010:backend`, `test:installer`, `test:drum-edit`, `test:vocal-lyrics`,
-`test:chart-interoperability`, plus Vite desktop & web builds and Hugging Face
-catalog/privacy checks).
+While `0.3.0` is being prepared on this branch, these automated contract,
+catalog, packaging, editor, save, export, web-store and compatibility harnesses
+pass locally: `test:i18n`, `test:package-allowlist`, `test:release-docs`,
+`test:usage-counts`, `test:feedback-ask`, `test:web-model-store`,
+`test:v010:frontend`, `test:v010:backend`, `test:installer`,
+`test:library-recovery`, `test:imported-final-chart`,
+`test:chart-interoperability`, `test:clone-hero-export`,
+`test:export-stems-reopen`, `test:drum-edit`, `test:vocal-lyrics`,
+`test:play-session` (also on the bundled Node runtime), the model-free part
+of `engine/test/sliding-window-long-songs.cjs` (`--skip-onnx`), the Vite desktop and web
+builds, the application-security, media-persistence and transactional-export
+scripts in `scripts/`, and the Hugging Face catalog and privacy checks.
 
 Pending before shipping `0.3.0`:
 - Redeploying `cloudflare/usage-counts` and uploading/pinning the Hugging Face
@@ -54,11 +59,11 @@ controlled cross-platform benchmark.
 
 ## Known generation limitations
 
-Timing and note quality vary. A recorded Windows full-song run exceeded the
-1,280-beat transcription limit and left part of the ending uncharted. This is
-not established as platform-specific. The model's length limits remain a
-documented beta limitation; extending them is outside the public-source and
-documentation preparation pass. See [generation tips](generation-tips.md).
+Timing and note quality vary. Fretformer 1 reads at most 1,280 beats (about 10
+minutes at 128 BPM), so a longer song's ending can be left uncharted; a
+recorded Windows full-song run hit this. Fretformer 2, Fretformer 3 and Vocals
+chart a long song a stretch at a time, up to 16,384 beats. See
+[generation tips](generation-tips.md).
 
 ## v0.1.0 release verification
 

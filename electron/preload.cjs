@@ -76,6 +76,7 @@ contextBridge.exposeInMainWorld("autochart", {
     isAvailable: () => true,
     saveSong: (payload) => invoke("library:saveSong", payload),
     patchSong: (payload) => invoke("library:patchSong", payload),
+    mixSongStems: (payload) => invoke("library:mixSongStems", payload),
     listSongs: () => invoke("library:listSongs"),
     getSong: (id) => invoke("library:getSong", id),
     getProjectDeletionDetails: (id) =>

@@ -90,15 +90,18 @@ export function createKeyboardSource({ target, getLookup, emit, offerRaw, captur
     if (r.consume && (capture() || menu)) { e.preventDefault?.(); e.stopImmediatePropagation?.(); }
   };
   const onBlur = () => { for (const i of releaseAll(getLookup(), held, now())) emit({ ...i, device: "keyboard" }); };
+  // Capture is passed as { capture: true }: some Node versions' EventTarget
+  // (Node 24) leave a listener in place when removeEventListener gets a bare `true`.
+  const CAPTURE = { capture: true };
   return {
     start() {
-      target.addEventListener("keydown", onKey, true);
-      target.addEventListener("keyup", onKey, true);
+      target.addEventListener("keydown", onKey, CAPTURE);
+      target.addEventListener("keyup", onKey, CAPTURE);
       target.addEventListener("blur", onBlur);
     },
     stop() {
-      target.removeEventListener("keydown", onKey, true);
-      target.removeEventListener("keyup", onKey, true);
+      target.removeEventListener("keydown", onKey, CAPTURE);
+      target.removeEventListener("keyup", onKey, CAPTURE);
       target.removeEventListener("blur", onBlur);
       onBlur();
     },

@@ -11,7 +11,7 @@
 // Free of Node APIs: shared with the browser engine.
 
 import { createStft } from "./stft.mjs";
-import { slaneyMelBank } from "./stemStudent.mjs";
+import { slaneyMelBank } from "./melStems.mjs";
 import { resampleChannel } from "./resample.mjs";
 
 export const LM_SAMPLE_RATE = 16000;

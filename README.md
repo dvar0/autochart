@@ -119,8 +119,9 @@ Each release includes `SHA256SUMS.txt`. Compare it against `sha256sum` (Linux),
   generate just them again, or fix notes directly on the roll or highway.
 - **Adding a part or difficulty to an existing chart?** Leave timing on **Imported
   chart sync** so the new part lines up with the original.
-- **Check the ending of long songs.** Very long or fast songs can hit the
-  model's length limit, and the last part may come out empty.
+- **Long songs on Fretformer 1:** it stops after about 1,280 beats (roughly
+  10 minutes at 128 BPM). Fretformer 2 and 3 chart a long song a stretch at a
+  time, so the whole song gets notes.
 - **On CPU, start with a short song.** Generation is faster on a GPU.
 - **Check the final feel in the game.** Autochart's playable highway is great
   for spotting missed or awkward notes quickly, and YARG or Clone Hero gives
@@ -135,9 +136,9 @@ More in [generation tips](docs/generation-tips.md).
 <br>
 
 Any supported system can generate on the CPU. A GPU makes it faster: Autochart
-uses WebGPU or NVIDIA CUDA on Windows and Linux, and WebGPU on Mac. Hardware
-mode is automatic, and if the GPU doesn't work out, it falls back to the CPU.
-You can change it in **Settings**.
+uses WebGPU on Windows, Linux and Mac. Hardware mode is automatic, and if the
+GPU doesn't work out, it falls back to the CPU. You can change it in
+**Settings**.
 
 Leave room for the first-run Fretformer 3 Guitar + shared audio download
 (**about 708 MB**, expanding to ~800 MB on disk) plus any optional Bass,
@@ -151,10 +152,13 @@ caches.
 
 No. Your songs, charts, and audio processing stay on your computer. Network
 access goes only to Hugging Face to download model files, GitHub Releases for
-optional app update checks, LRCLIB only when you click **Find lyrics** on the
-vocals tab, and opt-out anonymous aggregate usage counts (which you can turn off
-at any time in **Settings → Help improve Autochart**, and which the desktop app
-asks about once before sending any). See [privacy](docs/privacy.md).
+optional app update checks, LRCLIB to look up lyrics (when you open **Find
+lyrics** on the vocals tab, or for songs the Library queue makes vocals for),
+the developer's server when you send a message with **Send feedback**, and
+opt-out anonymous aggregate usage counts (which you can turn off at any time
+in **Settings → Help improve Autochart**, and which the desktop app asks about
+once before sending any). Lyrics lookups send only the song's title, artist and
+length. See [privacy](docs/privacy.md).
 </details>
 
 <details>
@@ -164,7 +168,7 @@ asks about once before sending any). See [privacy](docs/privacy.md).
 - Pitched vocals with lyrics are in beta, and Vocals Large is desktop-only.
 - Inpaint (regenerating picked bars) is available for guitar, bass, and Pro Drums (not vocals).
 - Five-fret keys, rhythm/coop guitar, and vocal harmonies aren't generated yet.
-- Very long or dense songs can get cut off near the end.
+- Fretformer 1 stops after about 1,280 beats, so a long song's ending can be left empty.
 - Generated charts are drafts and still benefit from human review and cleanup.
 </details>
 
@@ -183,7 +187,7 @@ were generated. If you import someone else's chart, their credit is kept. See
 
 All models run locally through ONNX Runtime:
 
-1. A fast **mel stem model** separates the song for audio analysis and stem playback.
+1. **Fretformer 3 Melsplit**, a fast mel stem model, separates the song for audio analysis and stem playback.
 2. **Diffusion beat finder** (`md_beat_this`) or **Beat This** finds the beats and tempo map.
 3. **Fretformer 3** masked-diffusion models draft guitar, bass, and Pro Drums beat by beat (with sections, solos, and star power), while **Qwen3**-based vocals + forced-aligner models hear the singer and place lyrics on notes. Legacy Fretformer 1 & 2 (with Demucs) also stay available in Settings.
 
@@ -214,7 +218,7 @@ your OS, the app version, and what happened. Screenshots help. See
 
 - **App:** [AGPL-3.0-or-later](LICENSE)
 - **Model weights** (downloaded on first launch): Fretformer 3, Vocals and
-  Stem models are under the [Fretformer 3 Model License 1.0](LICENSE-MODELS.md)
+  Melsplit are under the [Fretformer 3 Model License 1.0](LICENSE-MODELS.md)
   (non-commercial use only, "Built with Autochart"); Fretformer 1 & 2 stay
   under CC BY-NC-SA 4.0.
 - **Your charts are yours.** Autochart claims no rights over what you generate.

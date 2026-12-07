@@ -68,10 +68,11 @@ with nothing useful to chart.
 - The model can omit musical details, leave long gaps, or generate patterns
   that need note edits. Automatic timing can choose the wrong pulse or miss
   tempo changes.
-- Transcription currently uses at most **1,280 beat intervals** and has an
-  **8,192-token decoding budget**. A long or densely timed song can produce
-  an incomplete chart even when generation finishes. These are not fixed
-  minute limits: tempo and chart density matter. Check coverage before export.
+- Fretformer 1 reads at most **1,280 beat intervals** and has an
+  **8,192-token decoding budget**, so a long or densely timed song can come
+  out with an incomplete chart even when generation finishes. These are not
+  fixed minute limits: tempo and chart density matter. Fretformer 2 and 3
+  chart a song longer than that a stretch at a time, up to 16,384 beats.
 - The in-app highway is a visual preview. Test actual playability in your game.
 - Existing-song import selects one audio file and a subset of metadata. It
   does not preserve arbitrary multistem arrangements or all custom INI options.

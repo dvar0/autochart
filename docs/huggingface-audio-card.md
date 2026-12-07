@@ -21,7 +21,7 @@ downloads each folder once, whatever model needs it.
 
 | Folder | What it does | License |
 | --- | --- | --- |
-| `stems-1/` | Splits the song into six stems' mel spectrograms | Fretformer 3 Model License 1.0 |
+| `melsplit-1/` | Fretformer 3 Melsplit: splits the song into six stems' mel spectrograms | Fretformer 3 Model License 1.0 |
 | `mel-80-1/` | The mel features the chart models read | Fretformer 3 Model License 1.0 |
 | `md-beat-1/` | Diffusion beat finder: beats and downbeats (CPU and GPU builds) | CC BY-NC 4.0 |
 | `beat-this-ft4-1/` | Beat This beat finder, fine-tuned | MIT |
@@ -31,7 +31,7 @@ old one stays for the app versions that pin it.
 
 ## License and attribution
 
-- `stems-1/`: **Fretformer 3 Model License 1.0** (`LICENSE-MODELS.md`).
+- `melsplit-1/` (Fretformer 3 Melsplit): **Fretformer 3 Model License 1.0** (`LICENSE-MODELS.md`).
   Trained by distillation from BS-RoFormer SW (6 stems), whose original
   license is unknown (no teacher weights included); its network code follows
   Music Source Separation Training by Roman Solovyev (ZFTurbo), MIT

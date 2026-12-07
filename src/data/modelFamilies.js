@@ -272,7 +272,7 @@ const PART_TEXT = {
     generate: msg("Generate vocals"),
     noModel: msg("No vocals model"),
     noModelInstalled: msg("No vocals model is installed."),
-    emptyStage: msg("This song has no vocals. Import a song with a notes.mid to see them."),
+    emptyStage: msg("Generate vocals to preview them."),
     compareName: msg("Vocals · {take}"),
   },
 };

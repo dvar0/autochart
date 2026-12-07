@@ -102,7 +102,8 @@ import {
   getStoredAssetSource,
   markProjectExported,
   playableVersion,
-  playableVersionsFromRecord,
+  readVersionsFromRecord,
+  versionsForSave,
   recordToImported,
   saveSongRecord,
   updateSongRecord,
@@ -120,6 +121,7 @@ import {
   sourceChartPayloadFromVersions,
 } from "../../services/projectRun.js";
 import { msg, t, tn } from "../../i18n/index.js";
+import { modelLabel } from "../../data/humanLabels.js";
 import { isGuitarTake, isImportedGuitarTake } from "../../../shared/finalSlots.js";
 import { exportsWithoutGuitar, hasVocalNotes } from "../../../shared/partTracks.js";
 import { finalPhraseTracks, openingPartFor } from "./partTakes.js";
@@ -654,12 +656,6 @@ function stemsDisplayName(stem, stemSetId = "htdemucs") {
 }
 
 // An imported chart's guitar takes come from the chart and aren't saved.
-function versionForSave(version) {
-  if (!version || isImportedGuitarTake(version)) return null;
-  const { track, difficulty, noteCount, ...rest } = version;
-  return rest;
-}
-
 function randomSeedValue() {
   return String(Math.floor(1000 + Math.random() * 9999000));
 }
@@ -859,6 +855,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const editorRevisionRef = useRef(0);
   editorRevisionRef.current = editorState.revision;
   const [localVersions, setLocalVersions] = useState([]);
+  const unplayableVersionsRef = useRef([]);
   const [finalSlots, setFinalSlots] = useState(() => emptyFinalSlots());
   const [singleVersion, setSingleVersion] = useState("imported");
   const [compareVersionIds, setCompareVersionIds] = useState(["imported"]);
@@ -1010,7 +1007,8 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       try {
         const record = await getSongRecord(songId);
         if (!record) return;
-        const versions = playableVersionsFromRecord(record);
+        const { playable: versions, unplayable } = readVersionsFromRecord(record);
+        unplayableVersionsRef.current = unplayable;
         setLocalVersions((current) => [...current, ...versions.filter((version) => !current.some((item) => item.id === version.id))]);
         setFinalSlots(finalSlotsFromRecord(record, versions));
         setSourceArtifacts(normalizeSourceArtifactsState(record.sourceArtifacts));
@@ -1137,6 +1135,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       resetEditorSession();
       setWorkTab("generate");
       setPreviewMode("single");
+      unplayableVersionsRef.current = [];
       setLocalVersions([]);
       setFinalSlots(emptyFinalSlots());
       setSingleVersion("imported");
@@ -1175,6 +1174,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     setPendingAlbumUrl(null);
     setPendingBgFromAudio(false);
     const versions = importedSong.versions || [];
+    unplayableVersionsRef.current = importedSong.unplayableVersions || [];
     // Reopen a project on the model it last generated with (when installed).
     const savedGeneratorId = savedGeneratorChoice(importedSong.settings?.generation);
     generatorChosenRef.current = Boolean(savedGeneratorId);
@@ -1379,6 +1379,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       setLiveAnalysisAudioBuffer(null);
       setLiveAnalysisAudioUrl(null);
       setGenRun(null);
+      unplayableVersionsRef.current = [];
       setLocalVersions([]);
       setFinalSlots(emptyFinalSlots());
       setSingleVersion("imported");
@@ -1442,7 +1443,9 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     if (!songId) return null;
     const savedRecord = await getSongRecord(songId);
     if (!savedRecord) return null;
-    setLocalVersions(playableVersionsFromRecord(savedRecord));
+    const { playable, unplayable } = readVersionsFromRecord(savedRecord);
+    unplayableVersionsRef.current = unplayable;
+    setLocalVersions(playable);
     setSongParts(savedRecord.parts || {});
     if (preferredVersionId) setSingleVersion(preferredVersionId);
     return savedRecord;
@@ -1645,7 +1648,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     setLocalVersions(nextVersions);
     try {
       const saving = await takesWithEditorChart(nextVersions);
-      await updateSongRecord(songId, { versions: saving.map(versionForSave).filter(Boolean) });
+      await updateSongRecord(songId, { versions: versionsForSave(saving, unplayableVersionsRef.current) });
       onSaved?.();
     } catch (err) {
       setStatusMsg(err.message || t("Could not save the take."));
@@ -1678,12 +1681,11 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         : activeVersionId;
 
       await updateSongRecord(songId, {
-        versions: sourceVersions.map(versionForSave).filter(Boolean),
+        versions: versionsForSave(sourceVersions, unplayableVersionsRef.current),
         arrangements: buildSongFinalArrangementList(cleanSlots, sourceVersions),
-        settings: {
-          ...(importedSong?.settings || {}),
-          activeVersionId: nextActiveId,
-        },
+        // Settings merge key by key on save: send only what changed, so a
+        // run's settings saved since this project opened stay.
+        settings: { activeVersionId: nextActiveId },
         meta: {
           availableDifficulties: FINAL_SLOT_ORDER.filter((difficulty) => cleanSlots[difficulty]),
         },
@@ -2293,7 +2295,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
           },
           versionsWithGenerated.filter(isGuitarTake)
         );
-        const nextVersions = [...versionOptions.map(versionForSave), generated].filter(Boolean);
+        const nextVersions = [...versionsForSave(versionOptions, unplayableVersionsRef.current), generated].filter(Boolean);
         const patch = {
           versions: nextVersions,
           settings: buildRunSettings(generated.id),
@@ -2342,7 +2344,8 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         } else {
           const savedRecord = await getSongRecord(runSongId);
           const payload = await recordToImported(savedRecord);
-          setLocalVersions(payload.versions || []);
+          unplayableVersionsRef.current = payload.unplayableVersions || [];
+      setLocalVersions(payload.versions || []);
           setSingleVersion(generated.id);
           pendingSeedSongIdRef.current = null;
           onGeneratedSong?.(payload);
@@ -2426,7 +2429,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       partSlotsFilled: finalHasParts,
       song: finalSong,
     });
-    const nextVersions = versionsWithFinal.map(versionForSave).filter(Boolean);
+    const nextVersions = versionsForSave(versionsWithFinal, unplayableVersionsRef.current);
     await updateSongRecord(songId, {
       ...(!background ? { assets: { background: null }, _blobs: { background: null } } : {}),
       versions: nextVersions,
@@ -2858,22 +2861,22 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     const remaining = Number(pack?.remainingDownloadBytes ?? pack?.missingBytes ?? 0);
     return {
       packId: model.packId,
-      label: model.label,
+      label: modelLabel(model.label),
       downloadable,
       action: setup.status === "corrupt"
-        ? t("Repair {model}", { model: model.label })
+        ? t("Repair {model}", { model: modelLabel(model.label) })
         : setup.status === "partial"
-          ? t("Finish downloading {model}", { model: model.label })
-          : t("Download {model}", { model: model.label }),
+          ? t("Finish downloading {model}", { model: modelLabel(model.label) })
+          : t("Download {model}", { model: modelLabel(model.label) }),
       message: installingPacks.includes(model.packId)
-        ? t("{model} is downloading. Generate turns on when it's done.", { model: model.label })
+        ? t("{model} is downloading. Generate turns on when it's done.", { model: modelLabel(model.label) })
         : modelDownloadErrors[model.packId] || (!downloadable
           ? t("Not available to download yet.")
           : setup.status === "corrupt"
-            ? t("{model} has a damaged file.", { model: model.label })
+            ? t("{model} has a damaged file.", { model: modelLabel(model.label) })
             : setup.status === "partial"
-              ? t("{model}'s download didn't finish.", { model: model.label })
-              : t("{model} isn't downloaded yet.", { model: model.label })),
+              ? t("{model}'s download didn't finish.", { model: modelLabel(model.label) })
+              : t("{model} isn't downloaded yet.", { model: modelLabel(model.label) })),
       size: (setup.status === "missing" || setup.status === "partial") && pack
         ? (remaining > 0 ? formatSize(remaining) : generationDownloadSize(pack))
         : "",
@@ -3191,8 +3194,8 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       const nextSlots = firstSave ? slotsAfterEdit(finalSlots, source, draft, doc.difficulty, nextVersions) : null;
       if (songId) {
         await updateSongRecord(songId, {
-          versions: nextVersions.map(versionForSave).filter(Boolean),
-          settings: { ...(importedSong?.settings || {}), activeVersionId: draftId },
+          versions: versionsForSave(nextVersions, unplayableVersionsRef.current),
+          settings: { activeVersionId: draftId },
           ...(nextSlots
             ? {
               arrangements: buildSongFinalArrangementList(nextSlots, nextVersions),
@@ -3372,7 +3375,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         && generatorPart(generator) === "guitar"
         && generator.setup?.ready
         && !FILL_IN_FAMILIES.some((family) => family.inpaintGeneratorId === generator.id))
-      .map((generator) => ({ generatorId: generator.id, label: generator.label, ready: true, message: "" })),
+      .map((generator) => ({ generatorId: generator.id, label: modelLabel(generator.label), ready: true, message: "" })),
   ];
   const inpaintModel = inpaintModels.find((model) => model.generatorId === inpaintGeneratorId) || null;
   const inpaintGenerator = generators.find((g) => g.id === inpaintGeneratorId && g.capabilities?.inpaint) || null;
@@ -3382,7 +3385,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     : !canInpaint()
     ? t("Inpaint isn't available in this preview.")
     : !inpaintGenerator || (inpaintGenerator.setup && !inpaintGenerator.setup.ready)
-      ? inpaintModel?.message || t("Download {model} in Settings first", { model: inpaintGenerator?.label || "Fretformer 3" })
+      ? inpaintModel?.message || t("Download {model} in Settings first", { model: modelLabel(inpaintGenerator?.label) || "Fretformer 3" })
       : !(requiresPathBackedAudio() ? importedSong?.audioSource : importedSong?.audioFile)
         ? t("Save the song first")
         : "";

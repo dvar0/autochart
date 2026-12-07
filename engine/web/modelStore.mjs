@@ -527,13 +527,13 @@ async function externalDataFiles(manifest, urls) {
   return found.filter(Boolean);
 }
 
-// The file URLs stem separation needs: the Demucs graphs or the mel student,
+// The file URLs stem separation needs: the Demucs graphs or the mel stem model,
 // and the mel graph that turns the stems into the mel tables kept in their
 // place.
 export function separationFiles(manifest, { devices = null } = {}) {
   return Object.values(manifest?.graphs || {})
     .filter((graph) => graph?.file && !UNUSED_ROLES.has(graph.role) &&
-      (String(graph.role || "").startsWith("demucs-") || graph.role === "stem-student" || graph.role === "transcriber-mel"))
+      (String(graph.role || "").startsWith("demucs-") || graph.role === "mel-stems" || graph.role === "transcriber-mel"))
     .flatMap((graph) => graphUrls(manifest, graph, normalizeDevices(devices)));
 }
 

@@ -15,6 +15,7 @@ import WorkTabs from "./WorkTabs.jsx";
 import { LyricsField } from "./vocals/LyricSets.jsx";
 import { PART_BY_ID, isBetaGenerator } from "../../data/modelFamilies.js";
 import { t } from "../../i18n/index.js";
+import { modelLabel } from "../../data/humanLabels.js";
 import { generatorDifficultyIds } from "../../services/projectRun.js";
 
 // The drum model's prompt flags: whether the generated part marks ghost notes
@@ -226,13 +227,13 @@ export default function Console({ project, parts = null }) {
                         aria-label={t("{part} model", { part: t(partText.label) })}
                       >
                         {partChoices.map((generator) => (
-                          <option key={generator.id} value={generator.id}>{generator.label}</option>
+                          <option key={generator.id} value={generator.id}>{modelLabel(generator.label)}</option>
                         ))}
                       </select>
                       <I.chev />
                     </label>
                   ) : (
-                    <div className="model-plate-name">{partGenerator?.label || noPartModel}</div>
+                    <div className="model-plate-name">{modelLabel(partGenerator?.label) || noPartModel}</div>
                   )
                 ) : generatorChoices.length > 1 ? (
                   <label className="model-plate-picker">
@@ -245,14 +246,14 @@ export default function Console({ project, parts = null }) {
                     >
                       {generatorChoices.map((generator) => (
                         <option key={generator.id} value={generator.id}>
-                          {generator.label}{isBetaGenerator(generator.id) ? ` · ${t("Beta")}` : ""}
+                          {modelLabel(generator.label)}{isBetaGenerator(generator.id) ? ` · ${t("Beta")}` : ""}
                         </option>
                       ))}
                     </select>
                     <I.chev />
                   </label>
                 ) : (
-                  <div className="model-plate-name">{selectedGeneratorLabel}</div>
+                  <div className="model-plate-name">{modelLabel(selectedGeneratorLabel)}</div>
                 )}
               </div>
               {!modelsLoading && selectedGeneratorSetup && !selectedGeneratorSetup.ready && (

@@ -66,7 +66,7 @@ export function stemLevels(sourcePower, orch) {
   }));
 }
 
-// A mel student's stems as levels: each map frame takes the mix's power there
+// A mel stem model's stems as levels: each map frame takes the mix's power there
 // times the stem's share of the mix's mel power over the same moment.
 //   mixPower: the mix's power per map frame (framePower over the whole song);
 //   stems: { [name]: Float32Array (nMels, nFrames) dB }; fullDb the mix's mel.

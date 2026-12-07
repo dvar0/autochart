@@ -10,7 +10,7 @@ Autochart is local-first. Your songs, charts and projects never leave your devic
 
 ## Network access
 
-Network access is limited to downloading the chart generation package files named by Autochart's shipped, pinned catalog from the package source configured by the user or release configuration, to checking for app updates, to looking up lyrics when you ask for them, to sending usage counts (see [Usage counts](#usage-counts)), and to sending a feedback message when you write one (see [Feedback](#feedback)). The catalog itself ships with Autochart; setup does not fetch or trust a remote catalog. Autochart does not upload songs, project files, charts, media, diagnostics, or identifiers. The one thing it can send that you wrote yourself is a feedback message (see [Feedback](#feedback)). After the package is installed, generation runs against local model/runtime files.
+Network access is limited to downloading the chart generation package files named by Autochart's shipped, pinned catalog from the package source configured by the user or release configuration, to checking for app updates, to looking up lyrics (see below for when), to sending usage counts (see [Usage counts](#usage-counts)), and to sending a feedback message when you write one (see [Feedback](#feedback)). The catalog itself ships with Autochart; setup does not fetch or trust a remote catalog. Autochart does not upload songs, project files, charts, media, diagnostics, or identifiers. The one thing it can send that you wrote yourself is a feedback message (see [Feedback](#feedback)). After the package is installed, generation runs against local model/runtime files.
 
 The default package source is the public Autochart model repository on Hugging
 Face, pinned to a fixed commit. Downloads do not require a Hugging Face account
@@ -30,13 +30,23 @@ updates** in Settings; the update sheet's **Check now** still checks when you
 ask. An update only downloads when you choose **Download update**, and its file
 must match the signed checksum before it can install.
 
-**Find lyrics** in the vocals tab looks the song up on LRCLIB (lrclib.net), a
-free lyrics database. It sends the song's title, artist and length (its file
-name when it has no title), and the words you type in its search box, and
-nothing else. It only does so when
-you open Find lyrics; nothing is looked up on its own. Like any website,
-LRCLIB receives the connection's IP address and the requested URLs. The
-browser version does the same.
+Lyrics come from LRCLIB (lrclib.net), a free lyrics database. Autochart looks
+a song up there in two cases:
+
+- when you open **Find lyrics** in the vocals tab (it searches as it opens),
+  and again each time you search in it;
+- in the desktop app, when the Library queue is set to make vocals: each song
+  in the queue that has no lyrics yet is looked up on its own, and the closest
+  match is saved to the project, so the vocals run can read it. Turn vocals off
+  in the queue's parts to stop these lookups. The queue's lyrics search looks
+  up again when you use it.
+
+Each lookup sends the song's title and artist (its file name when it has no
+title), its length in whole seconds when known, or the words you type in a
+search box, along with the app's name and version. Nothing else is sent: no
+audio, no lyrics, no file paths. Like any website, LRCLIB receives the
+connection's IP address and the requested URLs. The browser version has no
+queue, so there it looks up only from Find lyrics.
 
 A release may bundle the package instead of downloading it; that does not add a new service or data collection path.
 
@@ -109,8 +119,9 @@ The number of charts made may be shown on autochart.org.
 **Send feedback** in the app's Help and feedback menu (or the corner ask that appears once in a while after a number of exports) sends one message to the developer, when you choose to send it. What goes out:
 
 - the message itself, and whether it is an idea, a problem or something else
+- whether it came from the desktop app or the browser version
 - where to reply, only if you typed one (an email or a Discord name)
 - the app's language, so a reply can match it
-- the Autochart version and the operating system (Linux, Windows, macOS or Browser), only while **Include version and system** is on — turn it off and they are left out
+- the Autochart version and the operating system (Linux, Windows, macOS or Browser), only while **Include version and system** is on. Turn it off and they are left out
 
 Never sent: songs, charts, project files, file names, error messages (they can name your file), IP addresses (the server does not record them) or anything else about your computer or the song. Messages are read only by the developer, to fix and improve Autochart, and are deleted after a year. The code is public: `src/services/feedback.js` (what the app sends), `electron/feedback.cjs` (the desktop app's sender), and `cloudflare/usage-counts/worker.js` (what the server keeps).

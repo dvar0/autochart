@@ -19,12 +19,12 @@ export const WHATS_NEW = Object.freeze([
     headline: msg("Fretformer 3 is here"),
     sub: msg("Full-band charting for guitar, bass, drums and vocals, drafted all at once and much faster."),
     features: [
-      { icon: "music", title: msg("Bass, Pro Drums and Vocals"), text: msg("Generate bass, Pro Drums with cymbals, ghost notes and fills, and pitched vocals with lyrics — plus timed lyrics takes.") },
-      { icon: "bolt", title: msg("Faster model and sharper timing"), text: msg("Fretformer 3 uses a faster stem model, a Diffusion beat finder, and a notes-per-second fader. Watch the whole song draft live.") },
+      { icon: "music", title: msg("Bass, Pro Drums and Vocals"), text: msg("Generate bass, Pro Drums with cymbals, ghost notes and fills, and pitched vocals with lyrics, plus timed lyrics takes.") },
+      { icon: "bolt", title: msg("Faster model and sharper timing"), text: msg("Fretformer 3 uses Melsplit, a faster stem model, and a Diffusion beat finder. Watch the whole song draft live, and set guitar's notes per second in More settings.") },
       { icon: "gamepad", title: msg("Playable highway"), text: msg("Test charts right on the stage with a keyboard or controller, slow playback down to 25% without changing pitch, and solo or mute stems.") },
       { icon: "pencil", title: msg("Redesigned editors"), text: msg("Dedicated editors for guitar, bass, drums and vocals with Copy, Paste and Duplicate, loop markers, song sections, and highway clicking.") },
       { icon: "queue", title: msg("Full-band queue"), text: msg("Queue any mix of guitar, bass, drums and vocals across songs, or queue the other parts right from a song page while one runs.") },
-      { icon: "folder", title: msg("MIDI import and export"), text: msg("Import songs with a notes.mid file, and export pitched vocals as notes.mid alongside multi-track stems for Clone Hero and YARG.") },
+      { icon: "folder", title: msg("MIDI import and export"), text: msg("Import songs with a notes.mid file, and export sung vocals as notes.mid for Clone Hero and YARG. Turn on Mute a part on a miss in Settings to export each part's audio on its own.") },
       { icon: "globe", title: msg("Lyrics lookup and Japanese readings"), text: msg("Find lyrics from LRCLIB inside the vocals tab, fit words to notes automatically, and switch Japanese vocals between romaji, kana and kanji.") },
     ],
     fixes: [

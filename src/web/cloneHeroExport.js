@@ -245,7 +245,12 @@ export async function cloneHeroFiles(songId, versionId = null) {
     stemSets.push(stemSet);
     files.push({ name: tablesFileName(stemSet), data: new Blob([bytes], { type: "application/octet-stream" }) });
   }
-  const projectJson = await buildProjectFile(record, { version, chartText: notesFile.name === "notes.chart" ? notesFile.data : exportedChartText, stemSets });
+  const projectJson = await buildProjectFile(record, {
+    version,
+    chartText: notesFile.name === "notes.chart" ? notesFile.data : exportedChartText,
+    stemSets,
+    songStems: stemAudio ? Object.keys(stemAudio.stems) : [],
+  });
   files.push({ name: PROJECT_FILE, data: new Blob([projectJson], { type: "application/json" }) });
   return { record, versionId: version?.id || null, files };
 }

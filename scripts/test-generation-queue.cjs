@@ -127,21 +127,21 @@ async function main() {
           id: "autochart.fretformer.v3-drums-onnx",
           label: "Fretformer 3 Drums",
           setup: { ready: true },
-          separation: { cacheSubdir: "stems_mel_student", stemSet: "mel_student" },
+          separation: { cacheSubdir: "stems_mel_stems", stemSet: "mel_stems" },
           capabilities: { instrument: "drums", difficulties: ["easy", "medium", "hard", "expert"], usesStemCache: true },
         },
         {
           id: "autochart.fretformer.v3-bass-onnx",
           label: "Fretformer 3 Bass",
           setup: { ready: false, status: "missing" },
-          separation: { cacheSubdir: "stems_mel_student", stemSet: "mel_student" },
+          separation: { cacheSubdir: "stems_mel_stems", stemSet: "mel_stems" },
           capabilities: { instrument: "bass", difficulties: ["easy", "medium", "hard", "expert"], usesStemCache: true },
         },
         {
           id: "autochart.fretformer.v3-vocals-large-onnx",
-          label: "Vocals (large)",
+          label: "Vocals Large",
           setup: { ready: true },
-          separation: { cacheSubdir: "stems_mel_student", stemSet: "mel_student" },
+          separation: { cacheSubdir: "stems_mel_stems", stemSet: "mel_stems" },
           capabilities: { instrument: "vocals", difficulties: ["expert"], usesStemCache: true, lyrics: true, sampling: false },
         },
       ],
@@ -209,7 +209,7 @@ async function main() {
       if (part === "vocals") {
         return job.resolve({
           jobId: job.payload.jobId, status: "completed", chartText: expertChart,
-          generatorId: "autochart.fretformer.v3-vocals-large-onnx", generatorLabel: "Vocals (large)",
+          generatorId: "autochart.fretformer.v3-vocals-large-onnx", generatorLabel: "Vocals Large",
           report: { vocals: sampleVocals(), lyrics: { given: Boolean(job.payload.generation?.resolved?.lyrics), language: "en" } },
         });
       }
@@ -244,14 +244,14 @@ async function main() {
     const modelOptions = (part) => evaluate(`[...document.querySelectorAll('.q-part[data-part="${part}"] .q-model select option')].map(o => o.value)`);
     assert.deepEqual(await modelOptions("guitar"), ["autochart.fretformer.v2-onnx"], "guitar model menu");
     assert.deepEqual(await modelOptions("vocals"), ["autochart.fretformer.v3-vocals-large-onnx", "timed"], "vocals model menu");
-    assert.equal(await evaluate('document.querySelector(".q-part[data-part=vocals] .q-model span").textContent.trim()'), "Vocals (large)", "vocals model shown");
+    assert.equal(await evaluate('document.querySelector(".q-part[data-part=vocals] .q-model span").textContent.trim()'), "Vocals Large", "vocals model shown");
     assert.equal(await evaluate('Boolean(document.querySelector(".q-part[data-part=vocals] .q-part-gear"))'), false, "vocals settings gear");
     // No model means timed lyrics; picking the model back makes it sing.
     const pickVocals = (value) => evaluate(`(() => { const el = document.querySelector('.q-part[data-part="vocals"] .q-model select'); el.value = ${JSON.stringify(value)}; el.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`);
     await pickVocals("timed");
     await waitFor(() => evaluate('document.querySelector(".q-part[data-part=vocals] .q-model span").textContent.trim() === "No model · timed lyrics"'), "vocals with no model");
     await pickVocals("autochart.fretformer.v3-vocals-large-onnx");
-    await waitFor(() => evaluate('document.querySelector(".q-part[data-part=vocals] .q-model span").textContent.trim() === "Vocals (large)"'), "vocals model picked back");
+    await waitFor(() => evaluate('document.querySelector(".q-part[data-part=vocals] .q-model span").textContent.trim() === "Vocals Large"'), "vocals model picked back");
 
     // Turn Drums and Vocals on.
     await evaluate(`${partSwitch("drums")}.click()`);

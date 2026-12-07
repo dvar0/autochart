@@ -7,7 +7,7 @@ every copy of a component.
 
 FRETFORMER 3 MODEL LICENSE 1.0 (repositories fretformer-3, autochart-audio
 and autochart-vocals)
-The seven Autochart-trained components stems-1, mel-80-1, f3-guitar-1,
+The seven Autochart-trained components melsplit-1, mel-80-1, f3-guitar-1,
 f3-bass-1, f3-drums-1, vocals-1.7b-1 and vocals-0.6b-1 are licensed under the
 Fretformer 3 Model License 1.0.
 License text: licenses/fretformer-3-model-license-1.0.txt (also at the
@@ -19,7 +19,7 @@ Non-commercial use only; show "Built with Autochart" with a link to
 https://github.com/dvar0/autochart. Derived models keep "Fretformer 3" in
 their name and this same license; Autochart claims no rights in the charts
 you make.
-Covered files: every file under stems-1/, mel-80-1/, f3-guitar-1/,
+Covered files: every file under melsplit-1/, mel-80-1/, f3-guitar-1/,
 f3-bass-1/, f3-drums-1/, vocals-1.7b-1/ and vocals-0.6b-1/.
 
 md-beat-1 (masked-diffusion beat tracker, repository autochart-audio)
@@ -54,7 +54,7 @@ Cloud, Apache License 2.0, licenses/apache-2.0.txt,
 https://github.com/QwenLM/Qwen3-ASR) and converted to ONNX. They are covered
 by the Fretformer 3 Model License 1.0 above.
 
-stems-1 (stem model, repository autochart-audio)
+melsplit-1 (Fretformer 3 Melsplit, the stem model, repository autochart-audio)
 Licensed under the Fretformer 3 Model License 1.0 above. It was trained by
 distillation from BS-RoFormer SW (6 stems), whose original license is unknown;
 no teacher weights are included. Its network code follows Music Source

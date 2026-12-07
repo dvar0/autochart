@@ -1,18 +1,18 @@
 // The browser engine's jobs, run in the engine worker: generate a chart,
 // prepare a separation, inpaint part of a chart, over audio held in memory.
 // Every part's models run here (guitar, bass, drums, vocals), on Demucs or a
-// mel student's stems; stage orchestration lives in pipeline.mjs.
+// mel stem model's stems; stage orchestration lives in pipeline.mjs.
 
 import engineManifest from "../manifest.json" with { type: "json" };
 import { demucsOrchestration, sharedComponentIds } from "../lib/onnx/manifest.mjs";
 import { beatOrchestration } from "../lib/onnx/beatDetect.mjs";
 import {
-  TRANSCRIBER_RATE, separateStems, separateWithMelStudent, detectTiming, beatDetectorFor, sourceChartBeats, transcribe,
+  TRANSCRIBER_RATE, separateStems, separateWithMelStems, detectTiming, beatDetectorFor, sourceChartBeats, transcribe,
   inpaintChart, requireInpaintMode, transcriberChannels, needsStems, chartFromTokens, chartFormatOf, instrumentOf,
   drumTokenFormatOf, makeMelTables, melTableSpec, songSectionRoles, songSections, chartLengthWarnings, chartMetadataOf,
   partialChartEvent, buildDecoderSettings, buildGenerationReport,
 } from "../lib/onnx/pipeline.mjs";
-import { usesMelStudent, studentRecipe, renderStem } from "../lib/onnx/stemStudent.mjs";
+import { usesMelStems, melStemsRecipe, renderStem } from "../lib/onnx/melStems.mjs";
 import { loadMelSession, runMelGraph } from "../lib/onnx/buildBeatMel.mjs";
 import { averageMono } from "../lib/onnx/resample.mjs";
 import { encodeMelTables, decodeMelTables, tablesMatch } from "../lib/onnx/melTables.mjs";
@@ -148,23 +148,23 @@ async function storedSeparation(job, manifest) {
   if (!melTables) return null;
   if (!job.needStems) return { melTables, stems: null };
   const stems = await loadStems(separationKey(job), separationStemNames(manifest));
-  // A mel student's stems to play come from its tables, so it never separates again for them.
-  if (!stems && usesMelStudent(manifest)) return { melTables, stems: null, renderStems: true };
+  // A mel stem model's stems to play come from its tables, so it never separates again for them.
+  if (!stems && usesMelStems(manifest)) return { melTables, stems: null, renderStems: true };
   return stems ? { melTables, stems } : null;
 }
 
-// The stems a separation keeps to play: Demucs' own, or a mel student's
+// The stems a separation keeps to play: Demucs' own, or a mel stem model's
 // channels and the stems it only keeps to listen to.
 function separationStemNames(manifest) {
-  if (!usesMelStudent(manifest)) return demucsOrchestration(manifest).stems;
+  if (!usesMelStems(manifest)) return demucsOrchestration(manifest).stems;
   const { channelOrder, listenOnly } = melTableSpec(manifest);
   return [...channelOrder.filter((channel) => channel !== "full"), ...listenOnly];
 }
 
-// A mel student's stems, made from its tables as masks on the mix, to play
+// A mel stem model's stems, made from its tables as masks on the mix, to play
 // them (job.needStems).
-async function renderStudentStems(manifest, melTables, stereo, fullMel = null) {
-  const recipe = studentRecipe(manifest);
+async function renderMelStems(manifest, melTables, stereo, fullMel = null) {
+  const recipe = melStemsRecipe(manifest);
   let mix = fullMel;
   if (!mix) {
     const melSession = await loadMelSession(manifest, "cpu");
@@ -229,7 +229,7 @@ async function separation(job, manifest, audio, emit) {
     const storedMap = await loadSongMap(key);
     if (storedMap?.stems) emit({ type: "song_map", kind: "stems", from: 0, levels: storedMap.stems });
     if (stored.renderStems) {
-      const rendered = await renderStudentStems(manifest, stored.melTables, stereoAt(audio, studentRecipe(manifest).sampleRate));
+      const rendered = await renderMelStems(manifest, stored.melTables, stereoAt(audio, melStemsRecipe(manifest).sampleRate));
       await releaseSessions();
       await saveStems(key, rendered);
       log(`stems made from the stored mel tables: ${rendered.stems.map((stem) => stem.name).join(", ")}`);
@@ -239,7 +239,7 @@ async function separation(job, manifest, audio, emit) {
     return { melTables: stored.melTables, key, cacheHit: true, device: null };
   }
   emit({ type: "stage", stage: "demucs", status: "running", backend: BACKEND });
-  if (usesMelStudent(manifest)) return studentSeparation(job, manifest, audio, { key, songMap, log, emit });
+  if (usesMelStems(manifest)) return melStemsSeparation(job, manifest, audio, { key, songMap, log, emit });
   const orch = demucsOrchestration(manifest);
   const stereo = stereoAt(audio, orch.sampleRate);
   const out = await separateStems({
@@ -288,13 +288,13 @@ async function gpuOrCpu(device, what, run, log) {
   }
 }
 
-// Separation by a mel student: the stem mel tables straight away, no stem
+// Separation by a mel stems: the stem mel tables straight away, no stem
 // audio (stems to play are made from the tables).
-async function studentSeparation(job, manifest, audio, { key, songMap, log, emit }) {
-  const recipe = studentRecipe(manifest);
+async function melStemsSeparation(job, manifest, audio, { key, songMap, log, emit }) {
+  const recipe = melStemsRecipe(manifest);
   const stereo = stereoAt(audio, recipe.sampleRate);
   const seconds = stereo.left.length / recipe.sampleRate;
-  const separate = (device) => separateWithMelStudent({
+  const separate = (device) => separateWithMelStems({
     manifest, device, left: stereo.left, right: stereo.right, log,
     onDevice: (device) => emit({ type: "stage", stage: "demucs", status: "running", backend: BACKEND, device }),
     onProgress: ({ index, total }) => emit({
@@ -314,7 +314,7 @@ async function studentSeparation(job, manifest, audio, { key, songMap, log, emit
   await saveMelTables(key, bytes);
   await saveSongMap(key, songMap);
   log(`mel tables: stored ${(bytes.byteLength / 1e6).toFixed(1)} MB (${melTables.channels.join(", ")})`);
-  if (job.needStems) await saveStems(key, await renderStudentStems(manifest, melTables, stereo, out.fullMel));
+  if (job.needStems) await saveStems(key, await renderMelStems(manifest, melTables, stereo, out.fullMel));
   await releaseSessions();
   emit({ type: "stage", stage: "demucs", status: "completed", backend: BACKEND, device: out.device });
   return { melTables, key, cacheHit: false, device: out.device };

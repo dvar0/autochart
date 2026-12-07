@@ -373,8 +373,8 @@ async function onnxSeparate(job, jobPath, { command, generator = null }) {
   // for (job.keepStems, or job.needStems to listen to them).
   const tablesPath = path.join(stemDir, onnxLib.MEL_TABLES_FILE);
   const keepStems = Boolean(job.keepStems || job.needStems);
-  if (onnxLib.usesMelStudent(manifest)) {
-    return studentSeparate(onnxLib, manifest, job, {
+  if (onnxLib.usesMelStems(manifest)) {
+    return melStemsSeparate(onnxLib, manifest, job, {
       cacheDir, workspace, stemDir, tablesPath, outputDir, prepareResultPath, requestedDevice, keepStems,
     });
   }
@@ -540,13 +540,13 @@ async function onnxSeparate(job, jobPath, { command, generator = null }) {
   return { ...prepareOutput, melTables, demucsModel: orch.model, songMapShown: true };
 }
 
-// Separation by a mel student (stemStudent.mjs): it writes the stem mel
+// Separation by a mel stem model (melStems.mjs): it writes the stem mel
 // tables directly and makes no stem audio. Stems to listen to (job.needStems,
 // or kept) are rendered from the tables as masks on the mix, so playing them
 // never separates again.
-async function studentSeparate(onnxLib, manifest, job, ctx) {
+async function melStemsSeparate(onnxLib, manifest, job, ctx) {
   const { cacheDir, workspace, stemDir, tablesPath, outputDir, prepareResultPath, requestedDevice, keepStems } = ctx;
-  const recipe = onnxLib.studentRecipe(manifest);
+  const recipe = onnxLib.melStemsRecipe(manifest);
   const { channelOrder, listenOnly } = onnxLib.melTableSpec(manifest);
   const stemNames = [...channelOrder.filter((channel) => channel !== "full"), ...listenOnly];
   const log = (message) => emit({ type: "log", stage: "demucs", stream: "stdout", message });
@@ -588,7 +588,7 @@ async function studentSeparate(onnxLib, manifest, job, ctx) {
   const ran = !melTables;
   if (ran) {
     emit({ type: "stage", stage: "demucs", status: "running", backend: "onnxruntime-node", requestedDevice });
-    log(`ONNX mel student: model=${recipe.model} requestedDevice=${requestedDevice} window=${recipe.window} overlap=${recipe.overlap} stems=${recipe.stems.join(",")}`);
+    log(`ONNX mel stem model: model=${recipe.model} requestedDevice=${requestedDevice} window=${recipe.window} overlap=${recipe.overlap} stems=${recipe.stems.join(",")}`);
     const songMap = {
       rate: onnxLib.MAP_RATE,
       seconds,
@@ -596,7 +596,7 @@ async function studentSeparate(onnxLib, manifest, job, ctx) {
       stems: Object.fromEntries(recipe.stems.map((name) => [name, []])),
     };
     emit({ type: "song_map", kind: "mix", rate: songMap.rate, seconds: songMap.seconds, levels: songMap.mix });
-    const out = await onnxLib.separateWithMelStudent({
+    const out = await onnxLib.separateWithMelStems({
       manifest,
       device: requestedDevice,
       left: decoded.left,

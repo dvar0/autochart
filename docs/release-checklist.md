@@ -52,21 +52,19 @@ engine, packaging scripts, and the Settings UI:
 
 | Target | Package | CPU baseline | Accelerated providers | Fallback requirement | FFmpeg |
 | --- | --- | --- | --- | --- | --- |
-| Linux x64 | AppImage | Required | WebGPU; CUDA where available | Provider initialization failure reports and reruns on CPU | 9.0.1 |
-| Windows x64 | NSIS/zip | Required | WebGPU; CUDA where available | Provider initialization failure reports and reruns on CPU | 9.0.1 |
+| Linux x64 | AppImage | Required | WebGPU | Provider initialization failure reports and reruns on CPU | 9.0.1 |
+| Windows x64 | NSIS/zip | Required | WebGPU | Provider initialization failure reports and reruns on CPU | 9.0.1 |
 | macOS Apple Silicon | DMG | Required | WebGPU | Provider initialization failure reports and reruns on CPU | 9.0.1 |
 
-The CPU path is the supported generation baseline. WebGPU and CUDA are
-opportunistic accelerators; no release may make an accelerated provider a
-generation prerequisite. Mark macOS Intel, Windows ARM, and Linux ARM as
+The CPU path is the supported generation baseline. WebGPU is an opportunistic
+accelerator; no release may make an accelerated provider a generation
+prerequisite. Mark macOS Intel, Windows ARM, and Linux ARM as
 unsupported rather than offering a Generate or setup CTA for them.
 
 ### Fallback verification
 
 - [ ] Automatic/WebGPU mode reports the provider initialization result and
   completes on CPU when no adapter is available.
-- [ ] Explicit CUDA provider failures report the reason and
-  complete on CPU where the target supports that provider.
 - [ ] The UI identifies the selected target and does not present generation
   setup or Generate actions for an unsupported platform/architecture pair.
 - [ ] Release notes and download pages repeat this matrix without claiming
@@ -154,7 +152,7 @@ diagnostic location.
 Expected result:
 
 - Setup downloads the hash-pinned ONNX model pack from the supplied asset host.
-- Hardware mode is selected correctly, with WebGPU or CUDA falling back to CPU when provider initialization fails.
+- Hardware mode is selected correctly, with WebGPU falling back to CPU when provider initialization fails.
 - Generation emits at least one `partial_chart` event with note lines.
 - The final generated chart has note lines and a readable report path.
 - All five direct engine gates run. A WebGPU-less runner may emit the gate's
@@ -355,12 +353,12 @@ Signature status:
 - Verify the downloaded file against SHA256SUMS.txt before opening it.
 
 Supported generation targets:
-- Linux x64: CPU, NVIDIA CUDA where available
-- Windows x64: CPU, NVIDIA CUDA where available
+- Linux x64: CPU, WebGPU
+- Windows x64: CPU, WebGPU
 - macOS Apple Silicon: CPU, WebGPU
 
 Known limitations:
 - .chart import only; notes.mid import is not wired up yet.
-- macOS Intel, Windows ARM, Linux ARM, and macOS CUDA are not generation targets in this build.
+- macOS Intel, Windows ARM, and Linux ARM are not generation targets in this build.
 - First setup downloads the large ONNX model pack from the configured download source.
 ```

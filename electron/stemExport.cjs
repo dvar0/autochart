@@ -36,7 +36,7 @@ function decodeF32le(src) {
     });
     child.on("close", (code) => {
       if (code !== 0) {
-        console.error(`[export] FFmpeg failed decoding export audio (${code}): ${stderr.trim()}`);
+        console.error(`[export] FFmpeg failed decoding ${path.basename(src)} (${code}): ${stderr.trim()}`);
         reject(new Error(`Could not read the song audio for the stem export: ${path.basename(src)}`));
         return;
       }
@@ -71,10 +71,9 @@ function floatWav(left, right) {
   return buffer;
 }
 
-// song.ogg's encode, as writeCloneHeroAudio does it (the bundled FFmpeg may
-// lack libvorbis and fall back to its native encoder).
-function encodeVorbis(wav, dest) {
-  const attempt = (encoderArgs) => new Promise((resolve, reject) => {
+// A float WAV (floatWav) encoded to dest with these encoder arguments.
+function encodeAudio(wav, dest, encoderArgs) {
+  return new Promise((resolve, reject) => {
     const child = spawn(resolveFfmpegPath(), [
       "-hide_banner", "-loglevel", "error", "-y",
       "-f", "wav", "-i", "pipe:0", ...encoderArgs, dest,
@@ -97,9 +96,14 @@ function encodeVorbis(wav, dest) {
     });
     child.stdin.end(wav);
   });
-  return attempt(["-c:a", "libvorbis", "-q:a", "5"]).catch((err) => {
+}
+
+// song.ogg's encode, as writeCloneHeroAudio does it (the bundled FFmpeg may
+// lack libvorbis and fall back to its native encoder).
+function encodeVorbis(wav, dest) {
+  return encodeAudio(wav, dest, ["-c:a", "libvorbis", "-q:a", "5"]).catch((err) => {
     if (!/Unknown encoder 'libvorbis'|Encoder not found/i.test(String(err?.message || ""))) throw err;
-    return attempt(["-ac", "2", "-c:a", "vorbis", "-strict", "-2", "-q:a", "5"]);
+    return encodeAudio(wav, dest, ["-ac", "2", "-c:a", "vorbis", "-strict", "-2", "-q:a", "5"]);
   });
 }
 
@@ -184,4 +188,126 @@ async function writeStemAudio({ audioSourcePath, padAudioMs, tables, stems, stag
   return { stems: Object.keys(split.stems) };
 }
 
-module.exports = { writeStemAudio };
+// A reopened export made with part stems: its song audio (the song minus
+// the stems) and the stem files summed back into the whole song, as FLAC so
+// the project's audio loses nothing more. The split is linear, so this is
+// the song the export was made from, up to the Vorbis encode. Every file
+// starts at the same point (the export's lead-in is in all of them). The
+// files stream through, a block at a time, so a long song never sits whole in
+// memory; a failed mix leaves no file at dest.
+const MIX_BLOCK = 1 << 18; // bytes of interleaved float stereo
+
+function decodeStream(src) {
+  const child = spawn(resolveFfmpegPath(), [
+    "-hide_banner", "-loglevel", "error",
+    "-i", src, "-map", "0:a:0", "-vn", "-ac", "2", "-ar", String(RATE), "-f", "f32le", "-",
+  ], { stdio: ["ignore", "pipe", "pipe"] });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => {
+    stderr = (stderr + chunk.toString()).slice(-8000);
+  });
+  const done = new Promise((resolve, reject) => {
+    child.on("error", (err) => reject(err.code === "ENOENT"
+      ? new Error("ffmpeg is required to convert export media. Install ffmpeg or repair the Autochart installation.")
+      : err));
+    child.on("close", (code, signal) => {
+      if (code === 0) return resolve();
+      if (signal) return reject(new Error("The mix was stopped."));
+      console.error(`[library] FFmpeg failed decoding ${path.basename(src)} (${code}): ${stderr.trim()}`);
+      reject(new Error(`Could not read the song audio to put its parts back: ${path.basename(src)}`));
+    });
+  });
+  const input = { child, done, chunks: child.stdout[Symbol.asyncIterator](), buffered: Buffer.alloc(0), ended: false, error: null };
+  done.catch((err) => { input.error = err; });
+  return input;
+}
+
+// A float WAV header with no length: the encoder reads to the end of stdin.
+function streamingFloatWavHeader() {
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(0xffffffff, 4);
+  header.write("WAVE", 8);
+  header.write("fmt ", 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(3, 20);
+  header.writeUInt16LE(2, 22);
+  header.writeUInt32LE(RATE, 24);
+  header.writeUInt32LE(RATE * 8, 28);
+  header.writeUInt16LE(8, 32);
+  header.writeUInt16LE(32, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(0xffffffff, 40);
+  return header;
+}
+
+async function mixStemFiles(sources, dest) {
+  const inputs = sources.map(decodeStream);
+  const encoder = spawn(resolveFfmpegPath(), [
+    "-hide_banner", "-loglevel", "error", "-y",
+    "-ignore_length", "1", "-f", "wav", "-i", "pipe:0",
+    "-c:a", "flac", "-sample_fmt", "s16", dest,
+  ], { stdio: ["pipe", "ignore", "pipe"] });
+  let encoderErr = "";
+  encoder.stderr.on("data", (chunk) => {
+    encoderErr = (encoderErr + chunk.toString()).slice(-8000);
+  });
+  encoder.stdin.on("error", () => {}); // a dead encoder is reported by its exit
+  const encoded = new Promise((resolve, reject) => {
+    encoder.on("error", reject);
+    encoder.on("close", (code, signal) => {
+      if (code === 0) return resolve();
+      if (signal) return reject(new Error("The mix was stopped."));
+      console.error(`[library] FFmpeg failed encoding the mixed song (${code}): ${encoderErr.trim()}`);
+      reject(new Error("Could not put the song's parts back together."));
+    });
+  });
+  encoded.catch(() => {});
+  const write = async (buffer) => {
+    if (encoder.stdin.write(buffer)) return;
+    await Promise.race([new Promise((resolve) => encoder.stdin.once("drain", resolve)), encoded]);
+  };
+  try {
+    await write(streamingFloatWavHeader());
+    let total = 0;
+    for (;;) {
+      const failed = inputs.find((input) => input.error);
+      if (failed) throw failed.error;
+      for (const input of inputs) {
+        while (!input.ended && input.buffered.length < MIX_BLOCK) {
+          const next = await input.chunks.next();
+          if (next.done) input.ended = true;
+          else input.buffered = input.buffered.length ? Buffer.concat([input.buffered, next.value]) : next.value;
+        }
+      }
+      let size = Math.max(...inputs.map((input) => Math.min(input.buffered.length, MIX_BLOCK)));
+      size -= size % 8;
+      if (!size) break;
+      const out = Buffer.alloc(size);
+      for (const input of inputs) {
+        const take = Math.min(size, input.buffered.length - (input.buffered.length % 4));
+        for (let i = 0; i < take; i += 4) out.writeFloatLE(out.readFloatLE(i) + input.buffered.readFloatLE(i), i);
+        input.buffered = input.buffered.subarray(take);
+      }
+      total += size;
+      await write(out);
+    }
+    await Promise.all(inputs.map((input) => input.done));
+    if (!total) throw new Error("The song audio is empty.");
+    encoder.stdin.end();
+    await encoded;
+  } catch (err) {
+    // FFmpeg waiting on a pipe sits out SIGTERM, so the pipes close first.
+    for (const input of inputs) {
+      input.child.stdout.destroy();
+      input.child.kill("SIGKILL");
+    }
+    encoder.stdin.destroy();
+    encoder.kill("SIGKILL");
+    await encoded.catch(() => {});
+    await fs.rm(dest, { force: true });
+    throw err;
+  }
+}
+
+module.exports = { writeStemAudio, mixStemFiles };

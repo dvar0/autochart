@@ -167,7 +167,7 @@ covered by the Demucs notice below; Fretformer 2 Lite doesn't separate.
 ## Fretformer 3 models
 
 - Title: Fretformer 3 Guitar, Bass, Drums, Vocals, Stem and Mel feature model
-  weights and ONNX exports (engine catalog components `stems-1`,
+  weights and ONNX exports (engine catalog components `melsplit-1`,
   `mel-80-1`, `f3-guitar-1`, `f3-bass-1`, `f3-drums-1`, `vocals-1.7b-1` and
   `vocals-0.6b-1`)
 - Creator and copyright: 2026 Autochart contributors
@@ -206,7 +206,7 @@ The per-component model attribution ships in
 - Upstream: https://github.com/ZFTurbo/Music-Source-Separation-Training
 - Copyright: 2024 Roman Solovyev (ZFTurbo)
 - License: MIT; full text in `engine/licenses/msst-mit.txt`
-- Use: network code of the `stems-1` stem model. The stem model was
+- Use: network code of the Fretformer 3 Melsplit stem model (`melsplit-1`). Melsplit was
   trained by distillation from BS-RoFormer SW (6 stems), whose original
   license is unknown; no teacher weights are included.
 

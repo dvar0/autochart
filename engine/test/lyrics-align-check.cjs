@@ -47,7 +47,7 @@ async function main() {
     .flatMap((id) => roots.map((root) => path.join(root, id)))
     .find((folder) => fs.existsSync(path.join(folder, "manifest.json")));
   if (!partFolder) throw new Error("No installed vocals model (vocals-0.6b-1 or vocals-1.7b-1).");
-  const ids = ["stems-1", "mel-80-1", "vocal-aligner-1"];
+  const ids = ["melsplit-1", "mel-80-1", "vocal-aligner-1"];
   const root = path.dirname(partFolder);
   const manifest = await (async () => {
     const { mergeComponentManifests } = await import("../lib/onnx/manifest.mjs");
@@ -69,8 +69,8 @@ async function main() {
   const fullMono = onnxLib.averageMono(left, right);
   const melSession = await onnxLib.loadMelSession(manifest, "cpu");
   const fullMel = await onnxLib.runMelGraph(melSession, fullMono);
-  const student = await import("../lib/onnx/stemStudent.mjs");
-  const { mels } = await student.separateMelStudent({
+  const melStems = await import("../lib/onnx/melStems.mjs");
+  const { mels } = await melStems.separateMelStems({
     manifest, device: "cpu", left, right, fullMel, channels: ["vocals"],
   });
   const y16 = onnxLib.vocalWave16({

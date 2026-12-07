@@ -37,7 +37,7 @@ class PrivacyTests(unittest.TestCase):
             "https://unreviewed.example.org/model", "http://192.0.2.12/models",
             "https://github.com/facebookresearch/demucs-private",
             "2001:db8::1", "::1", "[fe80::1234%eth0]", "server.lan", "localhost",
-            "hf_" + "a" * 32,
+            "hf_" + "a" * 32, "stem_student.onnx", "Mel Student stems",
         ]
         for text in leaks:
             with self.subTest(text=text), self.assertRaises(ValueError):

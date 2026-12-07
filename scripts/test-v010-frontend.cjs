@@ -459,9 +459,9 @@ function assert(condition, message) {
     const runInput = await bundle("src/services/runInput.js", temp);
     const vocalGen = {
       id: "autochart.fretformer.v3-vocals-large-onnx",
-      label: "Vocals (large)",
+      label: "Vocals Large",
       capabilities: { instrument: "vocals", difficulties: ["expert"], lyrics: true, usesStemCache: true },
-      separation: { stemSet: "mel_student", cacheSubdir: "stems_mel_student" },
+      separation: { stemSet: "mel_stems", cacheSubdir: "stems_mel_stems" },
     };
     const vocalJob = runInput.buildPartJobInput({
       record: { id: "s1", meta: { title: "Demo", artist: "Artist" }, versions: [], parts: {} },

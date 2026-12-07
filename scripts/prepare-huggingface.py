@@ -96,6 +96,8 @@ def audit_text(text, label, terms):
         "credential": r"\b(?:hf_|ghp_|github_pat_|sk-)[A-Za-z0-9_-]{16,}|-----BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY-----",
         "local host": r"(?i)\blocalhost\b|\b[a-z0-9-]+\.(?:local|lan|internal)\b",
         "validation metric": r"(?i)\bval(?:idation)?[ _-]?(?:beat|loss|f1|f-?score|acc(?:uracy)?)\b|\bF1?\s*=\s*\d?\.\d{2,}",
+        # Our models go by their public names; how they were trained stays out.
+        "training name": r"(?i)student",
     }
     for kind, pattern in patterns.items():
         require(not re.search(pattern, text), f"{label}: {kind}")
@@ -389,7 +391,8 @@ def audit_folder(folder, files, terms, count_name="autochart-models", root_files
             "checks": ["exact-file-allowlist", "no-symlinks", "catalog-pins", "identity-bytes-utf8-utf16",
                        "onnx-all-text-fields", "onnx-structure", "onnx-external-data-siblings-only",
                        "npz-members-and-headers", "2gib-per-file",
-                       "local-paths", "email-addresses", "ipv4-ipv6", "credentials", "reviewed-urls"],
+                       "local-paths", "email-addresses", "ipv4-ipv6", "credentials", "reviewed-urls",
+                       "training-names"],
             "scope": "Payload files and serialized metadata; excludes hosting account and commit identity."}
 
 

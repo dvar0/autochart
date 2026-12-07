@@ -22,6 +22,7 @@ import {
 } from "./useGenerateProject.js";
 import { useOwnedFullscreen } from "../../hooks/useOwnedFullscreen.js";
 import { msg, t } from "../../i18n/index.js";
+import { modelLabel } from "../../data/humanLabels.js";
 import { separationLeadInName } from "./separationNames.js";
 import StemMelStack from "./StemMelStack.jsx";
 import HighwaySettingsMenu, { loadHighwayVolume, saveHighwayVolume, useHighwaySettings } from "../../highway/HighwaySettingsMenu.jsx";
@@ -748,7 +749,7 @@ function DemucsAuditionStage({ project }) {
         </div>
       ) : !activeArtifact ? (
         <div className="stem-stack-panel stem-stack-empty">
-          <b>{t("No {model} separation yet", { model: partGenerator?.label || t("this model") })}</b>
+          <b>{t("No {model} separation yet", { model: modelLabel(partGenerator?.label) || t("this model") })}</b>
           <span>{t("Its first chart separates the song, or separate it below.")}</span>
         </div>
       ) : showStack ? (

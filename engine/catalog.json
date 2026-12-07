@@ -528,18 +528,18 @@
       ]
     },
     {
-      "id": "stems-1",
+      "id": "melsplit-1",
       "repo": "audio",
       "kind": "audio-separation-model",
-      "label": "Stem model",
+      "label": "Fretformer 3 Melsplit",
       "version": "1.0.0",
       "channel": "stable",
       "license": "Fretformer-3-Model-License-1.0",
       "source": "autochart",
       "attribution": {
-        "title": "Autochart mel stem model and ONNX export",
+        "title": "Fretformer 3 Melsplit mel stem model and ONNX export",
         "creator": "Autochart contributors",
-        "source": "Autochart engine catalog component stems-1, version 1.0.0",
+        "source": "Autochart engine catalog component melsplit-1, version 1.0.0",
         "license": "Fretformer-3-Model-License-1.0",
         "licenseUri": "https://github.com/dvar0/autochart/blob/main/LICENSE-MODELS.md",
         "modified": "Trained by distillation from BS-RoFormer SW (6 stems; original license unknown, no teacher weights included); network code follows Music Source Separation Training (MIT); exported and adapted to the local ONNX Runtime graph/session format."
@@ -553,27 +553,27 @@
       ],
       "files": [
         {
-          "path": "stems-1/manifest.json",
-          "size": 2077,
-          "sha256": "7873cadb901273d7d7d7f2f25b843f83252851d2b6e2112bb7e6acc12f3ebda4",
+          "path": "melsplit-1/manifest.json",
+          "size": 2083,
+          "sha256": "8add381649b0250dae5872ec0af91ebfb500e90767996c3c5373fa045ce50886",
           "source": "remote"
         },
         {
-          "path": "stems-1/stem_student.onnx",
+          "path": "melsplit-1/melsplit.onnx",
           "size": 178743377,
           "sha256": "33d061d1317ecd1e53b3fb29103b68ba2479635163f20c00b96557b471412ffd",
           "source": "remote"
         },
         {
           "path": "licenses/model-components-attribution.txt",
-          "size": 3783,
-          "sha256": "433981f2bb23d340eed575711929c0ac538dce815be2cf722e0cbdbf87480809",
+          "size": 3819,
+          "sha256": "461e93ba32c2f7f47c7013d7ecff2e39590671071044720d1a1c9aefd0c13e66",
           "source": "bundled-license"
         },
         {
           "path": "licenses/fretformer-3-model-license-1.0.txt",
-          "size": 5311,
-          "sha256": "14d52d4be1588135ece7d998f168f99df6cbdb0bf3a867e73aa9b6979809d45b",
+          "size": 5322,
+          "sha256": "9078f608c2d6ba8156e1a607a9c141273bfa385d692fbe793eb5a9d612b3e41e",
           "source": "bundled-license"
         },
         {
@@ -628,14 +628,14 @@
         },
         {
           "path": "licenses/model-components-attribution.txt",
-          "size": 3783,
-          "sha256": "433981f2bb23d340eed575711929c0ac538dce815be2cf722e0cbdbf87480809",
+          "size": 3819,
+          "sha256": "461e93ba32c2f7f47c7013d7ecff2e39590671071044720d1a1c9aefd0c13e66",
           "source": "bundled-license"
         },
         {
           "path": "licenses/fretformer-3-model-license-1.0.txt",
-          "size": 5311,
-          "sha256": "14d52d4be1588135ece7d998f168f99df6cbdb0bf3a867e73aa9b6979809d45b",
+          "size": 5322,
+          "sha256": "9078f608c2d6ba8156e1a607a9c141273bfa385d692fbe793eb5a9d612b3e41e",
           "source": "bundled-license"
         },
         {
@@ -720,8 +720,8 @@
         },
         {
           "path": "licenses/model-components-attribution.txt",
-          "size": 3783,
-          "sha256": "433981f2bb23d340eed575711929c0ac538dce815be2cf722e0cbdbf87480809",
+          "size": 3819,
+          "sha256": "461e93ba32c2f7f47c7013d7ecff2e39590671071044720d1a1c9aefd0c13e66",
           "source": "bundled-license"
         },
         {
@@ -781,8 +781,8 @@
         },
         {
           "path": "licenses/model-components-attribution.txt",
-          "size": 3783,
-          "sha256": "433981f2bb23d340eed575711929c0ac538dce815be2cf722e0cbdbf87480809",
+          "size": 3819,
+          "sha256": "461e93ba32c2f7f47c7013d7ecff2e39590671071044720d1a1c9aefd0c13e66",
           "source": "bundled-license"
         },
         {
@@ -836,8 +836,8 @@
         },
         {
           "path": "licenses/model-components-attribution.txt",
-          "size": 3783,
-          "sha256": "433981f2bb23d340eed575711929c0ac538dce815be2cf722e0cbdbf87480809",
+          "size": 3819,
+          "sha256": "461e93ba32c2f7f47c7013d7ecff2e39590671071044720d1a1c9aefd0c13e66",
           "source": "bundled-license"
         },
         {
@@ -869,7 +869,7 @@
         "autochart.fretformer.v3-guitar-onnx"
       ],
       "requires": [
-        "stems-1",
+        "melsplit-1",
         "mel-80-1",
         "md-beat-1"
       ],
@@ -927,8 +927,8 @@
         },
         {
           "path": "f3-guitar-1/manifest.json",
-          "size": 16178,
-          "sha256": "9e73d423df058b9f370f60f51f3bf9222a9a822855e1f1d9c2529bb7df74de1e",
+          "size": 16184,
+          "sha256": "f526a5b4ef5f723fd18a58b15d9b6fb4ddaa2b21210fa4f4f7d27c68bc4df01a",
           "source": "remote"
         },
         {
@@ -951,14 +951,14 @@
         },
         {
           "path": "licenses/model-components-attribution.txt",
-          "size": 3783,
-          "sha256": "433981f2bb23d340eed575711929c0ac538dce815be2cf722e0cbdbf87480809",
+          "size": 3819,
+          "sha256": "461e93ba32c2f7f47c7013d7ecff2e39590671071044720d1a1c9aefd0c13e66",
           "source": "bundled-license"
         },
         {
           "path": "licenses/fretformer-3-model-license-1.0.txt",
-          "size": 5311,
-          "sha256": "14d52d4be1588135ece7d998f168f99df6cbdb0bf3a867e73aa9b6979809d45b",
+          "size": 5322,
+          "sha256": "9078f608c2d6ba8156e1a607a9c141273bfa385d692fbe793eb5a9d612b3e41e",
           "source": "bundled-license"
         },
         {
@@ -990,7 +990,7 @@
         "autochart.fretformer.v3-bass-onnx"
       ],
       "requires": [
-        "stems-1",
+        "melsplit-1",
         "mel-80-1",
         "md-beat-1"
       ],
@@ -1036,20 +1036,20 @@
         },
         {
           "path": "f3-bass-1/manifest.json",
-          "size": 10585,
-          "sha256": "e47ff61929e9d71e28826f232d8f81c2928a70ced8e121918f6bc8dfc4f3b69d",
+          "size": 10591,
+          "sha256": "13147f4f09e3e6861c13fc79a55832b29a8c3da3dd7f376e7a406372e6d27e2c",
           "source": "remote"
         },
         {
           "path": "licenses/model-components-attribution.txt",
-          "size": 3783,
-          "sha256": "433981f2bb23d340eed575711929c0ac538dce815be2cf722e0cbdbf87480809",
+          "size": 3819,
+          "sha256": "461e93ba32c2f7f47c7013d7ecff2e39590671071044720d1a1c9aefd0c13e66",
           "source": "bundled-license"
         },
         {
           "path": "licenses/fretformer-3-model-license-1.0.txt",
-          "size": 5311,
-          "sha256": "14d52d4be1588135ece7d998f168f99df6cbdb0bf3a867e73aa9b6979809d45b",
+          "size": 5322,
+          "sha256": "9078f608c2d6ba8156e1a607a9c141273bfa385d692fbe793eb5a9d612b3e41e",
           "source": "bundled-license"
         },
         {
@@ -1081,7 +1081,7 @@
         "autochart.fretformer.v3-drums-onnx"
       ],
       "requires": [
-        "stems-1",
+        "melsplit-1",
         "mel-80-1",
         "md-beat-1"
       ],
@@ -1139,20 +1139,20 @@
         },
         {
           "path": "f3-drums-1/manifest.json",
-          "size": 13615,
-          "sha256": "98d9783551ef6a5e7cb85798dde90977e841a619d9c8d1129e2b9c3a98afd237",
+          "size": 13621,
+          "sha256": "404bb571c80871462f3bd40519693f98126cba5ec5c6e0edc79ae1870d061d1e",
           "source": "remote"
         },
         {
           "path": "licenses/model-components-attribution.txt",
-          "size": 3783,
-          "sha256": "433981f2bb23d340eed575711929c0ac538dce815be2cf722e0cbdbf87480809",
+          "size": 3819,
+          "sha256": "461e93ba32c2f7f47c7013d7ecff2e39590671071044720d1a1c9aefd0c13e66",
           "source": "bundled-license"
         },
         {
           "path": "licenses/fretformer-3-model-license-1.0.txt",
-          "size": 5311,
-          "sha256": "14d52d4be1588135ece7d998f168f99df6cbdb0bf3a867e73aa9b6979809d45b",
+          "size": 5322,
+          "sha256": "9078f608c2d6ba8156e1a607a9c141273bfa385d692fbe793eb5a9d612b3e41e",
           "source": "bundled-license"
         },
         {
@@ -1184,7 +1184,7 @@
         "autochart.fretformer.v3-vocals-large-onnx"
       ],
       "requires": [
-        "stems-1",
+        "melsplit-1",
         "mel-80-1",
         "md-beat-1",
         "vocal-aligner-1"
@@ -1238,8 +1238,8 @@
         },
         {
           "path": "vocals-1.7b-1/manifest.json",
-          "size": 5550,
-          "sha256": "8fc8a42b73cde0a23116bab7b22adfbcc729da004303b8534bdc1dd57558ee3e",
+          "size": 5562,
+          "sha256": "5dee826d76f75c2ee0162c92ece323f93793d8f595049c6e3f09c4185d7986ea",
           "source": "remote"
         },
         {
@@ -1274,14 +1274,14 @@
         },
         {
           "path": "licenses/model-components-attribution.txt",
-          "size": 3783,
-          "sha256": "433981f2bb23d340eed575711929c0ac538dce815be2cf722e0cbdbf87480809",
+          "size": 3819,
+          "sha256": "461e93ba32c2f7f47c7013d7ecff2e39590671071044720d1a1c9aefd0c13e66",
           "source": "bundled-license"
         },
         {
           "path": "licenses/fretformer-3-model-license-1.0.txt",
-          "size": 5311,
-          "sha256": "14d52d4be1588135ece7d998f168f99df6cbdb0bf3a867e73aa9b6979809d45b",
+          "size": 5322,
+          "sha256": "9078f608c2d6ba8156e1a607a9c141273bfa385d692fbe793eb5a9d612b3e41e",
           "source": "bundled-license"
         },
         {
@@ -1319,7 +1319,7 @@
         "autochart.fretformer.v3-vocals-small-onnx"
       ],
       "requires": [
-        "stems-1",
+        "melsplit-1",
         "mel-80-1",
         "md-beat-1",
         "vocal-aligner-1"
@@ -1373,8 +1373,8 @@
         },
         {
           "path": "vocals-0.6b-1/manifest.json",
-          "size": 5566,
-          "sha256": "92be0c4d4fdc06936dd58fb4fbf9b7717e1b37a7d2d48637354e4f69e462554f",
+          "size": 5562,
+          "sha256": "e91f7cd5141db998d6400c4354f919deba574026ecc351d94fd671f33de8ff50",
           "source": "remote"
         },
         {
@@ -1409,14 +1409,14 @@
         },
         {
           "path": "licenses/model-components-attribution.txt",
-          "size": 3783,
-          "sha256": "433981f2bb23d340eed575711929c0ac538dce815be2cf722e0cbdbf87480809",
+          "size": 3819,
+          "sha256": "461e93ba32c2f7f47c7013d7ecff2e39590671071044720d1a1c9aefd0c13e66",
           "source": "bundled-license"
         },
         {
           "path": "licenses/fretformer-3-model-license-1.0.txt",
-          "size": 5311,
-          "sha256": "14d52d4be1588135ece7d998f168f99df6cbdb0bf3a867e73aa9b6979809d45b",
+          "size": 5322,
+          "sha256": "9078f608c2d6ba8156e1a607a9c141273bfa385d692fbe793eb5a9d612b3e41e",
           "source": "bundled-license"
         },
         {
@@ -1596,7 +1596,7 @@
       "label": "Fretformer 3 Guitar",
       "channel": "stable",
       "defaultGeneratorId": "autochart.fretformer.v3-guitar-onnx",
-      "downloadBytes": 707805049,
+      "downloadBytes": 707805061,
       "downloadFileCount": 21,
       "components": [
         "f3-guitar-1"
@@ -1607,7 +1607,7 @@
       "label": "Fretformer 3 Bass",
       "channel": "stable",
       "defaultGeneratorId": "autochart.fretformer.v3-bass-onnx",
-      "downloadBytes": 595467127,
+      "downloadBytes": 595467139,
       "downloadFileCount": 16,
       "components": [
         "f3-bass-1"
@@ -1618,7 +1618,7 @@
       "label": "Fretformer 3 Drums",
       "channel": "stable",
       "defaultGeneratorId": "autochart.fretformer.v3-drums-onnx",
-      "downloadBytes": 675175217,
+      "downloadBytes": 675175229,
       "downloadFileCount": 18,
       "components": [
         "f3-drums-1"
@@ -1629,7 +1629,7 @@
       "label": "Vocals Large",
       "channel": "stable",
       "defaultGeneratorId": "autochart.fretformer.v3-vocals-large-onnx",
-      "downloadBytes": 2152140885,
+      "downloadBytes": 2152140903,
       "downloadFileCount": 25,
       "components": [
         "vocals-1.7b-1"
@@ -1640,7 +1640,7 @@
       "label": "Vocals Small",
       "channel": "stable",
       "defaultGeneratorId": "autochart.fretformer.v3-vocals-small-onnx",
-      "downloadBytes": 1332301009,
+      "downloadBytes": 1332301011,
       "downloadFileCount": 25,
       "components": [
         "vocals-0.6b-1"

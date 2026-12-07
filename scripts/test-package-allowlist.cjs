@@ -7,11 +7,29 @@ const os = require("os");
 const path = require("path");
 const {
   assertBundledLicenses,
+  assertPackagedSourceGraph,
   collectPackagedDistAllowlist,
   isAllowedAppFile,
 } = require("./assert-package-contents.cjs");
 
 (async () => {
+  const projectRoot = path.join(__dirname, "..");
+  const buildFiles = require(path.join(projectRoot, "package.json")).build.files;
+  const loaded = assertPackagedSourceGraph(projectRoot);
+  for (const file of ["electron/main.cjs", "electron/preload.cjs", "engine/bin/autochart-engine.cjs", "shared/feedbackAsk.js"]) {
+    assert(loaded.includes(file), `the packaged source graph reaches ${file}`);
+  }
+  assert.throws(
+    () => assertPackagedSourceGraph(projectRoot, buildFiles.filter((pattern) => pattern !== "shared/feedbackAsk.js")),
+    /shared\/feedbackAsk\.js, which is not in package\.json build\.files/,
+    "a file the main process loads but build.files leaves out must fail the check"
+  );
+  assert.throws(
+    () => assertPackagedSourceGraph(projectRoot, buildFiles.filter((pattern) => pattern !== "engine/lib/**/*")),
+    /engine\/lib\/onnx\/.+ which is not in package\.json build\.files/,
+    "engine files the engine entry loads are checked too"
+  );
+
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "autochart-dist-allowlist-"));
   try {
     const appDir = path.join(root, "app");

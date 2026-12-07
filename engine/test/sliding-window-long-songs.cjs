@@ -529,6 +529,36 @@ async function unitTests() {
     assert("oversized hole refused", threw);
   });
 
+  await test("centeredWindow: never drops a beat of the hole", () => {
+    // A song whose beat count isn't a whole number of bars, with the hole on
+    // its last beat: the window used to end at the last whole bar.
+    const tail = slidingWindow.centeredWindow(1693, 1701, 1701, 1024, { context: 128 });
+    assert("last beat kept", tail.offset + tail.winLen === 1701, JSON.stringify(tail));
+    // A hole almost as wide as the window: the context pad used to pull the
+    // window a bar back, past the hole's last beat.
+    const wide = slidingWindow.centeredWindow(504, 1525, 4000, 1024, { context: 128 });
+    assert("wide hole kept", wide.offset <= 504 && wide.offset + wide.winLen >= 1525, JSON.stringify(wide));
+    // Counted from the start of its first bar (500), this one is 1025 beats.
+    let threw = false;
+    try { slidingWindow.centeredWindow(503, 1525, 4000, 1024, { context: 128 }); } catch { threw = true; }
+    assert("a hole wider than the window from its bar is refused", threw);
+    let checked = 0;
+    for (const N of [1025, 1026, 1027, 1700, 1701, 1703, 2050, 3001]) {
+      for (let start = 0; start < N; start += 37) {
+        for (const width of [1, 3, 8, 129, 511, 1019, 1021, 1024]) {
+          const end = Math.min(N, start + width);
+          if (end - slidingWindow.barAlignDown(start) > 1024) continue;
+          const w = slidingWindow.centeredWindow(start, end, N, 1024, { context: 128 });
+          const ok = w.offset % 4 === 0 && w.offset <= start && w.offset + w.winLen >= end
+            && w.winLen <= 1024 && w.offset + w.winLen <= N;
+          if (!ok) throw new Error(`hole [${start}, ${end}) of ${N} beats got ${JSON.stringify(w)}`);
+          checked += 1;
+        }
+      }
+    }
+    assert("swept windows", checked > 1000, String(checked));
+  });
+
   await test("groupHoles: holes that share a window group", () => {
     const holes = [[100, 108], [120, 128], [1400, 1408]];
     const groups = slidingWindow.groupHoles(holes, 1700, 1024, { context: 128 });

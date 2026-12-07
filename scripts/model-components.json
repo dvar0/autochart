@@ -43,14 +43,14 @@
   ],
   "components": [
     {
-      "id": "stems-1",
+      "id": "melsplit-1",
       "repo": "audio",
       "kind": "audio-separation-model",
-      "label": "Stem model",
+      "label": "Fretformer 3 Melsplit",
       "version": "1.0.0",
       "license": "Fretformer-3-Model-License-1.0",
       "licenseUri": "https://github.com/dvar0/autochart/blob/main/LICENSE-MODELS.md",
-      "title": "Autochart mel stem model and ONNX export",
+      "title": "Fretformer 3 Melsplit mel stem model and ONNX export",
       "licenseFiles": [
         "licenses/model-components-attribution.txt",
         "licenses/fretformer-3-model-license-1.0.txt",
@@ -139,7 +139,7 @@
         "autochart.fretformer.v3-guitar-onnx"
       ],
       "requires": [
-        "stems-1",
+        "melsplit-1",
         "mel-80-1",
         "md-beat-1"
       ],
@@ -167,7 +167,7 @@
         "autochart.fretformer.v3-bass-onnx"
       ],
       "requires": [
-        "stems-1",
+        "melsplit-1",
         "mel-80-1",
         "md-beat-1"
       ],
@@ -195,7 +195,7 @@
         "autochart.fretformer.v3-drums-onnx"
       ],
       "requires": [
-        "stems-1",
+        "melsplit-1",
         "mel-80-1",
         "md-beat-1"
       ],
@@ -223,7 +223,7 @@
         "autochart.fretformer.v3-vocals-large-onnx"
       ],
       "requires": [
-        "stems-1",
+        "melsplit-1",
         "mel-80-1",
         "md-beat-1",
         "vocal-aligner-1"
@@ -254,7 +254,7 @@
         "autochart.fretformer.v3-vocals-small-onnx"
       ],
       "requires": [
-        "stems-1",
+        "melsplit-1",
         "mel-80-1",
         "md-beat-1",
         "vocal-aligner-1"

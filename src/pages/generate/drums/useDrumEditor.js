@@ -36,6 +36,7 @@ import { handEditedRegions } from "../edit/editorReducer.js";
 import { generatorPart } from "../../../data/modelFamilies.js";
 import { canInpaint, requiresPathBackedAudio } from "../../../services/generation.js";
 import { t } from "../../../i18n/index.js";
+import { modelLabel } from "../../../data/humanLabels.js";
 import { versionLeadInMs } from "../../../../shared/projectFile.js";
 import { loopMarkIndexAt } from "../edit/rollFrame.js";
 import { fitGrid, editShortcut, pushHistory, travelHistory, usePastePlacement } from "../edit/editFrame.jsx";
@@ -215,9 +216,9 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
       .filter((generator) => generator.capabilities?.inpaint && generatorPart(generator) === "drums")
       .map((generator) => ({
         generatorId: generator.id,
-        label: generator.label,
+        label: modelLabel(generator.label),
         ready: Boolean(generator.setup?.ready),
-        message: generator.setup?.ready ? "" : t("Download {model} in Settings first", { model: generator.label }),
+        message: generator.setup?.ready ? "" : t("Download {model} in Settings first", { model: modelLabel(generator.label) }),
       })),
     [generators], // eslint-disable-line react-hooks/exhaustive-deps
   );
@@ -236,7 +237,7 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
       ? t("Inpaint isn't available in this preview.")
       : !inpaintGenerator || (inpaintGenerator.setup && !inpaintGenerator.setup.ready)
         ? inpaintModels.find((model) => model.generatorId === inpaintGeneratorId)?.message
-          || t("Download {model} in Settings first", { model: inpaintGenerator?.label || "Fretformer 3" })
+          || t("Download {model} in Settings first", { model: modelLabel(inpaintGenerator?.label) || "Fretformer 3" })
         : !(requiresPathBackedAudio() ? project.importedSong?.audioSource : project.importedSong?.audioFile)
           ? t("Save the song first")
           : "";

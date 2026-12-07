@@ -365,6 +365,18 @@ export default function App() {
     ) }));
   };
 
+  // A project deleted from the Library closes, and an empty one takes the
+  // song's place in the rail.
+  const handleProjectDeleted = (songId) => {
+    setWorkspace((current) => {
+      const rest = current.projects.filter((project) => project.songId !== songId);
+      if (rest.length === current.projects.length) return current;
+      if (rest.some((project) => project.key === current.activeProject)) return { ...current, projects: rest };
+      const key = crypto.randomUUID();
+      return { projects: [...rest, { key, songId: null, importedSong: null }], activeProject: key };
+    });
+  };
+
   const handleProjectBusyChange = useCallback((key, busy) => {
     setWorkspace((current) => {
       const next = current.projects.map((project) =>
@@ -420,6 +432,8 @@ export default function App() {
               onImport={handleImport}
               onCreate={handleCreateSong}
               openProjectIds={projects.map((project) => project.songId).filter(Boolean)}
+              busyProjectIds={projects.filter((project) => project.busy).map((project) => project.songId).filter(Boolean)}
+              onProjectDeleted={handleProjectDeleted}
               refreshToken={libraryRefresh}
               theme={theme}
               filter={libFilter}

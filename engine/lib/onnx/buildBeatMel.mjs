@@ -227,7 +227,7 @@ async function buildBeatMel({
   const tables = melTables || await stemMelTables({
     melSession, fullMono22050, stemMonos22050, channelOrder, refOnlyMixes, log,
   });
-  // Tables may hold more (a student's listen-only stems); the model reads these.
+  // Tables may hold more (the stem model's listen-only stems); the model reads these.
   const expected = tableChannels(channelOrder, refOnlyMixes);
   if (expected.some((name) => !tables.mels[name])) {
     throw new Error(`buildBeatMel: stored mel tables hold ${tables.channels.join(", ")}, the model reads ${expected.join(", ")}`);

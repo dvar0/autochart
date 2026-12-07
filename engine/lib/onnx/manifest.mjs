@@ -12,7 +12,7 @@ export function onnxFolderName(job) {
 
 // ----- components -----
 // A model folder can name shared components (versioned folders such as
-// "stems-1"), each with its own manifest.json holding its graphs and
+// "melsplit-1"), each with its own manifest.json holding its graphs and
 // stage settings: "components" it can't run without, "optionalComponents" it
 // uses when present (another beat finder). The host loads the part's manifest
 // and those of the components it has, and mergeComponentManifests gives the

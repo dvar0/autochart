@@ -10,6 +10,7 @@ import { chooseModelsFolder, getAppSettings, markSetupComplete, updateAppSetting
 import { installAssets, scanModelSetup, subscribeModelInstallEvents } from "../services/modelSetup.js";
 import { SongFeed, StartHighway } from "./Start.jsx";
 import { msg, t, tn } from "../i18n/index.js";
+import { modelLabel } from "../data/humanLabels.js";
 
 // The first thing a new install shows: what Autochart does, which Fretformer 3
 // parts to start with, and a button to get them. The wait is when the rest
@@ -163,7 +164,7 @@ export default function Setup({ onDone }) {
   // A pack whose Hugging Face repo revision isn't pinned yet stays disabled
   // with a quiet reason instead of failing on click.
   const notDownloadable = !browserOnly && !unsupported && packsToDownload.some((entry) => packsById.get(entry.packId)?.downloadable === false);
-  const modelName = packsToDownload.length === 1 ? packsToDownload[0].modelLabel : "Fretformer 3";
+  const modelName = packsToDownload.length === 1 ? modelLabel(packsToDownload[0].modelLabel) : "Fretformer 3";
   const facts = !setup || unsupported || browserOnly
     ? ""
     : [
@@ -212,7 +213,7 @@ export default function Setup({ onDone }) {
         const nextState = {
           packIndex: index + 1,
           packCount: queue.length,
-          modelName: entry.modelLabel,
+          modelName: modelLabel(entry.modelLabel),
           doneWeight,
           currentWeight: cumulative[index],
           totalWeight,
@@ -282,8 +283,8 @@ export default function Setup({ onDone }) {
     if (!packsToDownload.length) return t("Download");
     if (packsToDownload.length === 1) {
       return size
-        ? t("Download {model} · {size}", { model: packsToDownload[0].modelLabel, size })
-        : t("Download {model}", { model: packsToDownload[0].modelLabel });
+        ? t("Download {model} · {size}", { model: modelLabel(packsToDownload[0].modelLabel), size })
+        : t("Download {model}", { model: modelLabel(packsToDownload[0].modelLabel) });
     }
     return tn(
       packsToDownload.length,

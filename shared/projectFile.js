@@ -136,9 +136,32 @@ function exportedParts(parts) {
   return out;
 }
 
+// The part stems an export can write (stemSplit.js chartedStems). With them,
+// the folder's song audio is the song minus those parts.
+const SONG_STEMS = ["guitar", "bass", "drums", "vocals"];
+const SONG_STEM_EXTS = [".ogg", ".wav"];
+
+// The stem files a reopened export adds back to its song audio to get the
+// whole song: { stems: [file names], missing: [stem names] }, or null when
+// the export wrote the song whole. fileNames: the folder's files.
+export function songStemFiles(file, fileNames) {
+  const listed = Array.isArray(file?.songStems) ? file.songStems.filter((name) => SONG_STEMS.includes(name)) : [];
+  if (!listed.length) return null;
+  const names = (fileNames || []).map((name) => String(name));
+  const stems = [];
+  const missing = [];
+  for (const stem of listed) {
+    const found = SONG_STEM_EXTS.map((ext) => names.find((name) => name.toLowerCase() === `${stem}${ext}`)).find(Boolean);
+    if (found) stems.push(found);
+    else missing.push(stem);
+  }
+  return { stems, missing };
+}
+
 // autochart.json for an export of `version` with this notes.chart text.
-// stemSets: the tables files written beside it.
-export async function buildProjectFile(record, { version = null, chartText, stemSets = [] }) {
+// stemSets: the tables files written beside it. songStems: the part stems
+// written as their own files, which the song audio leaves out.
+export async function buildProjectFile(record, { version = null, chartText, stemSets = [], songStems = [] }) {
   const project = portable({
     source: record.source,
     status: record.status,
@@ -161,6 +184,7 @@ export async function buildProjectFile(record, { version = null, chartText, stem
     // The exported audio's lead-in, which every take fits.
     leadInSilenceMs: audioLeadInMs(record, version),
     tables: Object.fromEntries(stemSets.map((stemSet) => [stemSet, tablesFileName(stemSet)])),
+    ...(songStems.length ? { songStems: songStems.filter((name) => SONG_STEMS.includes(name)) } : {}),
     project,
   }, null, 1);
 }

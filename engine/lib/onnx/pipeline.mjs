@@ -20,7 +20,7 @@ import { LANE_VOCAB_KEYS, barStartBeats, beatNotes, decodeStarPower, joinStream,
 import { readBeatDiffusionStream, readChartStream, encodeStream, spliceTrackNotes } from "./chartTokens.mjs";
 import { loadFimDecoderSession, inpaint as runFimInpaint, fillEvents } from "./inpaint.mjs";
 import { stemLevels, framePower, melStemLevels } from "./songMap.mjs";
-import { separateMelStudent, studentRecipe, loadStudentSession, usesMelStudent } from "./stemStudent.mjs";
+import { separateMelStems, melStemsRecipe, loadMelStemsSession, usesMelStems } from "./melStems.mjs";
 import { averageMono } from "./resample.mjs";
 import { partTrackSection } from "../../../shared/chartWriter.js";
 import { sourceChartBeatGrid } from "../chartTiming.mjs";
@@ -69,26 +69,26 @@ export async function separateStems({ manifest, device, left, right, log = null,
   return { stems: foldStems(sourceStems, orch), device: executionProvider, model: orch.model, sampleRate: orch.sampleRate };
 }
 
-// A mel student over stereo audio at its rate (22.05 kHz): no stem audio, the
-// stem mel tables straight away (stemStudent.mjs). onStems gets the song map's
+// A mel stem model over stereo audio at its rate (22.05 kHz): no stem audio, the
+// stem mel tables straight away (melStems.mjs). onStems gets the song map's
 // stem levels as windows settle; onProgress({ index, total }) after each window.
-export async function separateWithMelStudent({
+export async function separateWithMelStems({
   manifest, device, left, right, log = null, onDevice = null, onProgress = null, onStems = null,
 }) {
-  const recipe = studentRecipe(manifest);
+  const recipe = melStemsRecipe(manifest);
   const fullMono = averageMono(left, right);
   const melSession = await loadMelSession(manifest, "cpu");
   const fullMel = await runMelGraph(melSession, fullMono);
   const spec = melTableSpec(manifest);
   if (log) log(`loading the ${recipe.model} stem model`);
   const t0 = Date.now();
-  const session = await loadStudentSession(manifest, device, log);
+  const session = await loadMelStemsSession(manifest, device, log);
   const executionProvider = sessionDevice(session, device);
   if (log) log(`stem model loaded on ${executionProvider} in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
   if (onDevice) onDevice(executionProvider);
   const mixPower = onStems ? framePower([left, right], recipe.sampleRate, 0, left.length).power : null;
   let mapFrom = 0;
-  const { mels } = await separateMelStudent({
+  const { mels } = await separateMelStems({
     manifest,
     session,
     device,
@@ -236,14 +236,14 @@ function transcriberRefMixes(manifest) {
 }
 
 // The mel tables a model reads (see melTables.mjs): its mel recipe over these channels.
-// A mel student's tables carry its name, so a new student's songs separate again.
-// A student's stems the model doesn't read (folded into another channel, like
+// A mel stem model's tables carry its name, so a new stem model's songs separate again.
+// A stem model's stems the note model doesn't read (folded into another channel, like
 // piano into other) are stored after them, to see and hear on the Separation tab.
 export function melTableSpec(manifest) {
   const channelOrder = transcriberChannels(manifest);
   const refOnlyMixes = transcriberRefMixes(manifest);
   const read = tableChannels(channelOrder, refOnlyMixes);
-  const recipe = usesMelStudent(manifest) ? studentRecipe(manifest) : null;
+  const recipe = usesMelStems(manifest) ? melStemsRecipe(manifest) : null;
   const listenOnly = recipe ? recipe.stems.filter((name) => !read.includes(name)) : [];
   // A folded channel (other = other + piano) is not the stem of that name, so
   // folded tables never stand in for a model that reads the stems apart.

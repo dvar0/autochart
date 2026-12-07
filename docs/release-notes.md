@@ -9,11 +9,11 @@ desktop defaults to **Fretformer 3**.
 ### Highlights
 
 - **Fretformer 3 (Guitar, Bass, Pro Drums) and Vocals (Beta):** Masked-diffusion
-  models draft the entire song at once and refine weaker bars on a faster mel
-  stem model (`stems-1`) and Diffusion beat finder (`md-beat-1`), with a
-  **Notes per second** fader, sections, solos, star power, a live drafting
-  board, and **Inpaint** (regenerating picked bars) across guitar, bass, and Pro
-  Drums. Pro Drums writes 4-lane drums plus cymbals, 2x kick, ghost notes,
+  models draft the entire song at once and refine weaker bars on Melsplit (`melsplit-1`), a faster mel
+  stem model, and the Diffusion beat finder (`md-beat-1`), with
+  sections, solos, star power, a live drafting board, and **Inpaint**
+  (regenerating picked bars) across guitar, bass, and Pro Drums. Guitar has a
+  **Notes per second** setting under **More settings**. Pro Drums writes 4-lane drums plus cymbals, 2x kick, ghost notes,
   accents, fills, and roll lanes. Vocals (Large on desktop, Small on desktop and
   web) hears singing, optionally reads pasted lyrics, writes notes and syllables,
   and aligns syllables where they are sung; a **Lyrics** tab also builds timed
@@ -35,28 +35,35 @@ desktop defaults to **Fretformer 3**.
   is active, and download missing part packs straight from Generate or Settings.
 - **`.mid` import and sung-vocals `notes.mid` export:** Songs with `notes.mid`
   import into editable projects keeping every instrument and difficulty, and
-  songs with sung vocals export a matching `notes.mid` alongside multi-track
-  stem audio (`guitar.ogg`, `bass.ogg`, `drums.ogg`, `vocals.ogg`, etc.) for
-  Clone Hero and YARG.
-- **Lyrics lookup & Japanese readings:** Search LRCLIB from the vocals tab,
+  songs with sung vocals export a matching `notes.mid` for Clone Hero and YARG.
+  Turning on **Mute a part on a miss** in Settings also exports each charted
+  part's own audio (`guitar.ogg`, `bass.ogg`, `drums.ogg`, `vocals.ogg`), and
+  reopening such an export puts the full song back together.
+- **Lyrics lookup & Japanese readings:** Search LRCLIB from the vocals tab (the
+  Library queue also looks lyrics up for the songs it makes vocals for),
   auto-fit pasted lyrics onto notes, and display/export Japanese lyrics as
   romaji, kana, or original kanji/kana.
-- **Model licensing & privacy updates:** Fretformer 3, Vocals, and Autochart
-  audio weights ship under **Fretformer 3 Model License 1.0** (`LICENSE-MODELS.md`,
-  non-commercial, "Built with Autochart"), alongside third-party attributions
-  (`md_beat_this` CC BY-NC 4.0, Beat This! MIT, Qwen3 Apache 2.0, MSST MIT) in
+- **Model licensing & privacy updates:** Fretformer 3 (Guitar, Bass, Drums),
+  Vocals, the Fretformer 3 Melsplit stem model (`melsplit-1`) and the mel features (`mel-80-1`) ship
+  under **Fretformer 3 Model License 1.0** (`LICENSE-MODELS.md`,
+  non-commercial, "Built with Autochart"). The Diffusion beat finder
+  (`md-beat-1`, by Moises AI) is CC BY-NC 4.0, the optional Beat This beat
+  finder is MIT, the vocal aligner (Qwen3-ForcedAligner) is Apache 2.0, the
+  Vocals models are fine-tuned from Qwen3-ASR (Apache 2.0), and the stem
+  model's network code follows Music Source Separation Training (MIT); see
   `engine/licenses/model-components-attribution.txt`. Both desktop and web send
   opt-out anonymous aggregate usage counts (`Help improve Autochart`, prompted
-  once on desktop after setup/update).
+  once on desktop after setup/update), and **Send feedback** sends a message
+  you write to the developer.
 
 ### Model downloads
 
 Fretformer 3 Guitar is the default first-run download on desktop and includes the
-shared audio analysis (`stems-1`, `mel-80-1`, `md-beat-1`). Because those
+shared audio analysis (`melsplit-1`, `mel-80-1`, `md-beat-1`). Because those
 shared components are reused, adding other parts only downloads their own
 weights:
 
-- **Fretformer 3 Guitar (default setup):** `707,805,064` bytes (~708 MB / 675 MiB)
+- **Fretformer 3 Guitar (default setup):** `707,805,061` bytes (~708 MB / 675 MiB)
 - **Fretformer 3 Bass:** ~595 MB standalone (~291 MB extra after shared audio)
 - **Fretformer 3 Drums:** ~675 MB standalone (~370 MB extra after shared audio)
 - **Vocals Large (Beta, desktop-only):** ~2.15 GB standalone (~1.85 GB extra,
@@ -67,15 +74,11 @@ weights:
   Fretformer 1 (~693 MB), and Fretformer 2 Lite (~555 MB). Generating with
   Fretformer 3 Inpaint or legacy models downloads them on demand.
 
-### Supported targets and fallback matrix
+### Supported targets
 
-| Target | Package | CPU baseline | Accelerated providers | Fallback | FFmpeg |
-| --- | --- | --- | --- | --- | --- |
-| Linux x64 | AppImage | Supported | WebGPU; CUDA where available | CPU on provider initialization failure | 9.0.1 |
-| Windows x64 | NSIS/zip | Supported | WebGPU; CUDA where available | CPU on provider initialization failure | 9.0.1 |
-| macOS Apple Silicon | DMG | Supported | WebGPU; experimental Core ML | CPU on provider initialization failure | 9.0.1 |
-
-See [testing status](testing-status.md) for current 0.3.0 preparation and game
+The targets are unchanged from 0.1.0 (below): Linux x64, Windows x64 and macOS
+Apple Silicon, each on the CPU with WebGPU when it starts, and the CPU when it
+doesn't. See [testing status](testing-status.md) for current 0.3.0 preparation and game
 compatibility status, and [install instructions](install.md) for verification
 and setup steps.
 

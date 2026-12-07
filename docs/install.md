@@ -60,7 +60,7 @@ and [Apple's supported override instructions](https://support.apple.com/102445).
 ## First run
 
 1. Setup downloads **Fretformer 3 Guitar** along with the shared audio analysis
-   components (`stems-1`, `mel-80-1`, `md-beat-1`): **707,805,064 bytes
+   components (`melsplit-1`, `mel-80-1`, `md-beat-1`): **707,805,061 bytes
    (about 708 MB / 675 MiB)**, excluding the app download. **Change location**
    picks another folder for models; cache and export folders live in **Settings**.
 2. New projects default to Fretformer 3. Optional models — **Fretformer 3 Bass**
@@ -76,8 +76,8 @@ and [Apple's supported override instructions](https://support.apple.com/102445).
    choice at any time; see [privacy.md](privacy.md)).
 4. Hardware mode defaults to **Automatic**; there is no hardware-selection step
    during setup. Advanced users can change it in **Settings**. CPU generation is
-   supported; GPU acceleration (WebGPU or CUDA where available) depends on your
-   computer and drivers, and provider failures fall back to CPU. No Python
+   supported; GPU acceleration (WebGPU) depends on your computer and drivers,
+   and provider failures fall back to CPU. No Python
    installation is needed.
 5. Import audio or an existing `.chart` / `notes.mid` folder, generate any part,
    test on the built-in playable highway or tweak notes in the editor, assign
@@ -87,8 +87,10 @@ To add missing parts or difficulties to an existing chart or adjust speed and
 lead-in silence, see [generation tips](generation-tips.md).
 
 After setup, generation runs locally without uploading your songs. Internet
-access is needed for downloading models, optional update checks, optional LRCLIB
-lyrics searches, and anonymous usage counts when enabled. See
+access is needed for downloading models, optional update checks, LRCLIB lyrics
+lookups (from **Find lyrics**, or the Library queue when it makes vocals),
+messages you send with **Send feedback**, and anonymous usage counts when
+enabled. See
 [privacy.md](privacy.md).
 
 Models download automatically from the public Autochart Hugging Face

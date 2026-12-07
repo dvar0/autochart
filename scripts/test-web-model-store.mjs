@@ -26,7 +26,7 @@ const beatBytes = text("shared beat finder graph");
 const bodies = {
   "old/manifest.json": text({ graphs: { beat: { role: "beat-this-core", file: "beat.bin" } } }),
   "old/beat.bin": beatBytes,
-  "stems-1/manifest.json": text({ graphs: { stems: { role: "stem-student", file: "stems.onnx" } }, stages: { stems: { channels: 6 } } }),
+  "stems-1/manifest.json": text({ graphs: { stems: { role: "mel-stems", file: "stems.onnx" } }, stages: { stems: { channels: 6 } } }),
   "stems-1/stems.onnx": text("stem model ".repeat(40)),
   "beat-1/manifest.json": text({
     graphs: {
@@ -101,7 +101,7 @@ const overlapBodies = {
   "md-1/md.onnx": text("md beat ".repeat(30)),
   "bt-1/manifest.json": text({ graphs: { beat: { role: "beat-this-core", file: "beat.onnx" } } }),
   "bt-1/beat.onnx": BEAT_THIS,
-  "st-1/manifest.json": text({ graphs: { stems: { role: "stem-student", file: "s.onnx" } } }),
+  "st-1/manifest.json": text({ graphs: { stems: { role: "mel-stems", file: "s.onnx" } } }),
   "st-1/s.onnx": text("stems ".repeat(40)),
   "al-1/manifest.json": text({ graphs: { al: { role: "lm-aligner", file: "a.onnx" } } }),
   "al-1/a.onnx": text("aligner ".repeat(33)),

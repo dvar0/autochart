@@ -38,6 +38,7 @@ import { PartIcon } from "./generate/parts.jsx";
 import LyricsPopover from "./queue/LyricsPopover.jsx";
 import PartSettingsPopover from "./queue/PartSettingsPopover.jsx";
 import { t, tn } from "../i18n/index.js";
+import { modelLabel } from "../data/humanLabels.js";
 
 const DIFF_LETTERS = { easy: "E", medium: "M", hard: "H", expert: "X" };
 const DIFF_TONE_CLASS = { easy: "e", medium: "m", hard: "h", expert: "x" };
@@ -308,7 +309,7 @@ function ModelPick({ part, queue, modelsLoading }) {
     ? t("No model · timed lyrics")
     : modelsLoading
     ? t("Checking models…")
-    : generator?.label || t(PART_BY_ID[part].noModel || "No model");
+    : modelLabel(generator?.label) || t(PART_BY_ID[part].noModel || "No model");
   const pick = (id) => {
     if (id === TIMED_VOCALS) setQueuePartSettings(part, { mode: "timed" });
     else setQueuePartSettings(part, part === "vocals" ? { mode: "sing", generatorId: id } : { generatorId: id });
@@ -355,7 +356,7 @@ function PartRow({ part, queue, settingsOpen, onToggleSettings, modelsLoading })
     ? t("Checking models…")
     : !available
     ? generator
-      ? t("{model} isn't ready yet.", { model: generator.label })
+      ? t("{model} isn't ready yet.", { model: modelLabel(generator.label) })
       : t(PART_BY_ID[part].noModelInstalled || "No model is installed.")
     : "";
 

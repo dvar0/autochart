@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import LanguagePicker from "../components/LanguagePicker.jsx";
 import { msg, rich, t, tn } from "../i18n/index.js";
+import { modelLabel } from "../data/humanLabels.js";
 import { I } from "../icons.jsx";
 import { formatSize } from "../data/generationCatalog.js";
 import { DeviceReadout, UNCHECKED_DEVICE, browserLabel, deviceFromProbe, memoryText } from "../components/DeviceFacts.jsx";
@@ -662,8 +663,8 @@ export default function Settings() {
     if (line.fixed || !selectable) return null;
     const enabled = isReady(line.generatorId) && (!isBetaGenerator(line.generatorId) || settings.fillInDrafts);
     const reason = !isReady(line.generatorId)
-      ? t("Download {model} first", { model: line.label })
-      : enabled ? t("Start new projects with {model}", { model: line.label }) : t("Turn on Write whole charts first");
+      ? t("Download {model} first", { model: modelLabel(line.label) })
+      : enabled ? t("Start new projects with {model}", { model: modelLabel(line.label) }) : t("Turn on Write whole charts first");
     return {
       enabled,
       reason,
@@ -691,7 +692,7 @@ export default function Settings() {
             type="button"
             role="radio"
             aria-checked={pick.selected}
-            aria-label={line.label}
+            aria-label={modelLabel(line.label)}
             className="model-pick"
             onClick={pick.pick}
             disabled={!pick.enabled}
