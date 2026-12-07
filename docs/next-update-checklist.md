@@ -8,15 +8,16 @@ update ships. The general release gates are in
 ## Models on Hugging Face
 
 The Fretformer 3, Vocals and shared audio components are in
-`engine/catalog.json`, but the `audio`, `f3` and `vocals` repos have no pinned
-revision yet, so setup can't download them until this is done (see
-[huggingface-release.md](huggingface-release.md)):
+`engine/catalog.json`, pinned to the `audio`, `f3` and `vocals` uploads (see
+[huggingface-release.md](huggingface-release.md)). The repos stay private until
+the release, so setup can't download from them before then:
 
-- [ ] `uv run scripts/prepare-huggingface.py --catalog --check` passes.
-- [ ] Prepare and audit each payload (`autochart-audio`, `fretformer-3`,
+- [x] `uv run scripts/prepare-huggingface.py --catalog --check` passes.
+- [x] Prepare and audit each payload (`autochart-audio`, `fretformer-3`,
   `autochart-vocals`), review it, and upload it.
-- [ ] Pin each upload with `--catalog --revision <repo>=<commit sha>` and commit
+- [x] Pin each upload with `--catalog --revision <repo>=<commit sha>` and commit
   the catalog.
+- [ ] Make the three repos public.
 - [ ] `npm run smoke:generate -- --wipe` and the release gates download from the
   pinned revisions.
 

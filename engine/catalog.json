@@ -14,15 +14,15 @@
     },
     "audio": {
       "hub": "Dvaro/autochart-audio",
-      "revision": ""
+      "revision": "5a083423ab3b6c732f90a1c881a66a334aa95613"
     },
     "f3": {
       "hub": "Dvaro/fretformer-3",
-      "revision": ""
+      "revision": "39f7e0d03115007092c15fd77ca03eb6f356ff3a"
     },
     "vocals": {
       "hub": "Dvaro/autochart-vocals",
-      "revision": ""
+      "revision": "d7961c472058b4f1f220d1bc2214ea385f5c9910"
     }
   },
   "components": [
