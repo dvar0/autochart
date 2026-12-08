@@ -10,6 +10,7 @@ const { app, BrowserWindow, ipcMain } = require("electron");
 const esbuild = require("esbuild");
 const viteWorkers = require("./esbuild-vite-workers.cjs");
 const library = require("../electron/libraryStore.cjs");
+const { holdCloseForSaves, registerCloseGuardIpc } = require("../electron/closeGuard.cjs");
 const { persistGeneratedTake } = require("../electron/generatedTake.cjs");
 const chartWriter = require("../shared/chartWriter.js");
 const ROOT = path.resolve(__dirname, "..");
@@ -61,6 +62,7 @@ async function main() {
       return saved;
     });
     ipcMain.handle("window:isFullscreen", () => false);
+    registerCloseGuardIpc();
     await esbuild.build({
       plugins: [viteWorkers],
       absWorkingDir: ROOT,
@@ -76,6 +78,9 @@ async function main() {
     await fs.writeFile(path.join(temp, "index.html"), '<meta charset="utf-8"><link rel="stylesheet" href="app.css"><div id="root"></div><script src="app.js"></script>');
     win = new BrowserWindow({ show: false, webPreferences: { preload: path.join(ROOT, "electron/preload.cjs"), contextIsolation: true } });
     testWindow = win;
+    // The real close: a window closing saves edits still waiting on their
+    // autosave before it goes.
+    holdCloseForSaves(win, { waitForWrites: () => library.waitForProjectWrites() });
     win.webContents.on("console-message", ({ level, message }) => {
       if (level === "error") errors.push(message);
     });
@@ -235,8 +240,32 @@ async function main() {
     assert.deepEqual(errors, [], "renderer errors during CPU retry");
     console.log("CPU recovery: same inputs, fresh job ID, duplicate-click guard, durable take, and unrelated-error rejection passed");
     console.log("generation navigation: repeated trips, background completion, compare playback and seeking, renderer reload, and concurrent favorite persistence passed");
+    // An edit made just before the window closes is on disk afterwards, even
+    // inside the autosave delay: the close holds for it. A page closing its
+    // own window is the path that never reaches the window's "close" event.
+    const beforeClose = await library.getSong(context, seed.id);
+    await click("Edit");
+    await waitFor(() => evaluate('document.body.innerText.includes("New notes")'), "Edit tab open");
+    await evaluate('window.dispatchEvent(new KeyboardEvent("keydown", { key: "a", ctrlKey: true })), true');
+    await waitFor(() => evaluate('document.body.innerText.includes("3 notes")'), "every note picked");
+    await click("Tap");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    assert.equal((await library.getSong(context, seed.id)).versions.length, beforeClose.versions.length, "the edit waited for the close, not the autosave");
+    await evaluate('window.close(), true');
+    const closeDeadline = Date.now() + 15000;
+    while (!win.isDestroyed()) {
+      if (Date.now() > closeDeadline) throw new Error("the window did not close");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const closed = await library.getSong(context, seed.id);
+    assert.equal(closed.versions.length, beforeClose.versions.length + 1, "take saved by the close");
+    const editTake = closed.versions.find((version) => !beforeClose.versions.some((old) => old.id === version.id));
+    assert.match(editTake.name, /Edit 1$/, "the edit take is a draft of the picked take");
+    assert.match(editTake.chart.text, / = N 6 0/m, "the take holds the edit");
+    assert.deepEqual(errors, [], "renderer errors during the close");
+    console.log("close save: an edit made just before the window closed is on disk passed");
   } finally {
-    win?.destroy();
+    if (win && !win.isDestroyed()) win.destroy();
     testWindow = null;
     // Windows can still hold a file Electron opened; a leftover temp folder
     // mustn't hide the test's own result.

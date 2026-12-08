@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer, webUtils } = require("electron");
+const { contextBridge, ipcRenderer, webFrame, webUtils } = require("electron");
 
 // Electron prefixes errors from ipcRenderer.invoke with the channel name.
 const IPC_ERROR_PREFIX = /^Error invoking remote method '[^']+': (?:Error: )?/;
@@ -31,6 +31,16 @@ function selectedFileMetadata(file, extra = {}) {
     ...extra,
   };
 }
+
+// A page closing its own window (window.close()) destroys the window without
+// its "close" event, so the hold that saves pending edits never runs. Ask main
+// to close it instead, as the title bar's X does. The page world reaches this
+// listener through a DOM event.
+const CLOSE_WINDOW_EVENT = "autochart:close-window";
+document.addEventListener(CLOSE_WINDOW_EVENT, () => ipcRenderer.send("window:closeWindow"));
+void webFrame.executeJavaScript(
+  `window.close = () => document.dispatchEvent(new CustomEvent(${JSON.stringify(CLOSE_WINDOW_EVENT)}));`
+).catch(() => {});
 
 contextBridge.exposeInMainWorld("autochart", {
   platform: process.platform,
