@@ -28,10 +28,10 @@ export const STYLED_STEMS = [
   { id: "vocals", label: msg("Vocals"), color: STEM_COLORS.vocals },
 ];
 
-// Drums are hits; a voice is a phrase, so a smooth swell; the rest show the
-// audio as it is.
-const DEFAULTS = { drums: "pulses", vocals: "ribbon" };
-const FALLBACK = "wave";
+// Most stems read best as a smooth swell; guitar and other show the audio as
+// it is.
+const DEFAULTS = { guitar: "wave", other: "wave" };
+const FALLBACK = "ribbon";
 const KEY = "highway.stemStyles";
 const listeners = new Set();
 
