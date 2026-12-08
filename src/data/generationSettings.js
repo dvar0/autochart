@@ -78,7 +78,8 @@ export const ALL_DESCRIPTOR_KNOBS = [...DESCRIPTOR_KNOBS, ...V2_ONLY_DESCRIPTOR_
 // the console leaves them out.
 export function descriptorKnobsForGenerator(generator = null) {
   const ids = generator?.capabilities?.descriptorKnobs;
-  if (!Array.isArray(ids)) return DESCRIPTOR_KNOBS;
+  if (ids === true) return DESCRIPTOR_KNOBS;
+  if (!Array.isArray(ids)) return generator?.capabilities ? [] : DESCRIPTOR_KNOBS;
   const fixedAuto = new Set(generator?.capabilities?.autoKnobs || []);
   return ids
     .filter((id) => !fixedAuto.has(id))
@@ -86,8 +87,12 @@ export function descriptorKnobsForGenerator(generator = null) {
     .filter(Boolean);
 }
 
-export function generatorHasNps(generator = null) {
-  return Boolean(generator?.capabilities?.npsKnob);
+export function generatorHasNps(generator = null, part = "guitar") {
+  return part === "guitar" && Boolean(generator?.capabilities?.npsKnob);
+}
+
+export function generatorHasSampling(generator = null) {
+  return generator?.capabilities?.sampling !== false;
 }
 
 // A drum model that reads its prompt flags (capabilities.drumFlags lists
@@ -402,14 +407,23 @@ function savedKnobControl(resolvedKnob, explicitValue) {
 export function controlsFromSavedGeneration(
   generation,
   fallbackDifficulty = "expert",
-  { fallbackTimingDetector = DEFAULT_TIMING_DETECTOR_ID } = {}
+  { fallbackTimingDetector = DEFAULT_TIMING_DETECTOR_ID, generator = null } = {}
 ) {
   const controls = generation?.controls || {};
   const resolved = generation?.resolved || {};
-  const preset = getGenerationPreset(generation?.presetId || controls.presetId);
+  const part = generation?.part || "guitar";
+  const allowedKnobs = generator
+    ? descriptorKnobsForGenerator(generator)
+    : part === "drums" || part === "vocals" ? [] : ALL_DESCRIPTOR_KNOBS;
+  const allowedKnobIds = new Set(allowedKnobs.map((knob) => knob.id));
+  const allowsNps = generator ? generatorHasNps(generator, part) : part === "guitar";
+  const allowsDrumFlags = generator ? generatorHasDrumFlags(generator) : part === "drums";
+  const allowsSolos = generator ? generatorMarksSolos(generator) : part !== "drums" && part !== "vocals";
+  const allowsSampling = generator ? generatorHasSampling(generator) : part !== "vocals";
+  const preset = getGenerationPreset(allowsSampling ? (generation?.presetId || controls.presetId) : "standard", part);
   const seed = controls.seed ?? generation?.seed ?? null;
-  const temperature = controls.temperature ?? resolved.temperature;
-  const topP = controls.topP ?? resolved.topP;
+  const temperature = allowsSampling ? (controls.temperature ?? resolved.temperature) : null;
+  const topP = allowsSampling ? (controls.topP ?? resolved.topP) : null;
   // Only a saved run carries a detector choice; without one the project default
   // applies, which is the imported sync track when the project has one.
   const savedTimingDetector = controls.timingDetector
@@ -423,14 +437,16 @@ export function controlsFromSavedGeneration(
   const beatFinder = savedDetector === MD_TIMING_DETECTOR_ID
     ? "diffusion"
     : savedTimingDetector === DEFAULT_TIMING_DETECTOR_ID ? "standard" : "auto";
-  const savedNps = resolveNps(controls.nps ?? resolved.nps);
+  const savedNps = allowsNps ? resolveNps(controls.nps ?? resolved.nps) : null;
   const savedKnobs = plainObject(controls.knobs);
+  const knobValue = (id, key) => (allowedKnobIds.has(id) ? savedKnobControl(savedKnobs[id], controls[key]) : "auto");
+  const allowsStyle = allowedKnobs.length > 0 || allowsNps;
   // A saved run stores the guidance it ran with; when that's the number auto
   // would pick for those knobs and target, it goes back to auto.
-  const savedGuidance = controls.guidanceScale ?? resolved.guidanceScale;
+  const savedGuidance = allowsStyle ? (controls.guidanceScale ?? resolved.guidanceScale) : null;
   const autoGuidance = guidanceScaleValue({}, {
-    knobsActive: ALL_DESCRIPTOR_KNOBS.some(
-      (knob) => savedKnobControl(savedKnobs[knob.id], controls[knob.key]) !== "auto"
+    knobsActive: allowedKnobs.some(
+      (knob) => knobValue(knob.id, knob.key) !== "auto"
     ),
     npsSet: savedNps != null,
   });
@@ -451,18 +467,18 @@ export function controlsFromSavedGeneration(
     ),
     seedMode: controls.seedMode === "fixed" || seed != null ? "fixed" : "random",
     seed: seed == null ? "" : String(seed),
-    flagDyn: drumFlagControlFromSaved(controls, resolved, "dyn"),
-    flagFill: drumFlagControlFromSaved(controls, resolved, "fill"),
-    flagRoll: drumFlagControlFromSaved(controls, resolved, "roll"),
-    knobSpeed: savedKnobControl(savedKnobs.speed, controls.knobSpeed),
-    knobChords: savedKnobControl(savedKnobs.chords, controls.knobChords),
-    knobTechnique: savedKnobControl(savedKnobs.technique, controls.knobTechnique),
-    knobMovement: savedKnobControl(savedKnobs.movement, controls.knobMovement),
-    knobRepetition: savedKnobControl(savedKnobs.repetition, controls.knobRepetition),
-    knobHopos: savedKnobControl(savedKnobs.hopos, controls.knobHopos),
-    knobTaps: savedKnobControl(savedKnobs.taps, controls.knobTaps),
-    solos: booleanValue(controls.solos ?? resolved.solos, DEFAULT_GENERATION_CONTROLS.solos),
-    forceSolo: booleanValue(controls.forceSolo ?? resolved.forceSolo, DEFAULT_GENERATION_CONTROLS.forceSolo),
+    flagDyn: allowsDrumFlags ? drumFlagControlFromSaved(controls, resolved, "dyn") : "auto",
+    flagFill: allowsDrumFlags ? drumFlagControlFromSaved(controls, resolved, "fill") : "auto",
+    flagRoll: allowsDrumFlags ? drumFlagControlFromSaved(controls, resolved, "roll") : "auto",
+    knobSpeed: knobValue("speed", "knobSpeed"),
+    knobChords: knobValue("chords", "knobChords"),
+    knobTechnique: knobValue("technique", "knobTechnique"),
+    knobMovement: knobValue("movement", "knobMovement"),
+    knobRepetition: knobValue("repetition", "knobRepetition"),
+    knobHopos: knobValue("hopos", "knobHopos"),
+    knobTaps: knobValue("taps", "knobTaps"),
+    solos: allowsSolos ? booleanValue(controls.solos ?? resolved.solos, DEFAULT_GENERATION_CONTROLS.solos) : DEFAULT_GENERATION_CONTROLS.solos,
+    forceSolo: allowsSolos ? booleanValue(controls.forceSolo ?? resolved.forceSolo, DEFAULT_GENERATION_CONTROLS.forceSolo) : DEFAULT_GENERATION_CONTROLS.forceSolo,
     guidanceScale:
       savedGuidance != null && Number(savedGuidance) === autoGuidance
         ? "auto"
@@ -490,7 +506,8 @@ export function guidanceScaleValue(controls = {}, { knobsActive = false, npsSet 
 }
 
 export function resolveGenerationSettings(controls = DEFAULT_GENERATION_CONTROLS, generator = null, part = "guitar") {
-  const preset = getGenerationPreset(controls.presetId, part);
+  const hasSampling = generatorHasSampling(generator);
+  const preset = hasSampling ? getGenerationPreset(controls.presetId, part) : getGenerationPreset("standard", part);
   // Automatic timing runs the Diffusion beat finder when it's installed
   // (unless Beat finder is on Standard).
   const requestedOption = getTimingDetectorOption(controls.timingDetector);
@@ -506,12 +523,16 @@ export function resolveGenerationSettings(controls = DEFAULT_GENERATION_CONTROLS
   // numbers give way to the drums table's (a value off the guitar preset's
   // is one the user typed, and it stands).
   const guitarPreset = getGenerationPreset(controls.presetId);
-  const sampledTemperature = part === "drums" && !changedFromPreset(controls.temperature, guitarPreset.temperature)
+  const sampledTemperature = !hasSampling
     ? preset.temperature
-    : Number.isFinite(temperature) ? temperature : preset.temperature;
-  const sampledTopP = part === "drums" && !changedFromPreset(controls.topP, guitarPreset.topP)
+    : part === "drums" && !changedFromPreset(controls.temperature, guitarPreset.temperature)
+      ? preset.temperature
+      : Number.isFinite(temperature) ? temperature : preset.temperature;
+  const sampledTopP = !hasSampling
     ? preset.topP
-    : Number.isFinite(topP) ? topP : preset.topP;
+    : part === "drums" && !changedFromPreset(controls.topP, guitarPreset.topP)
+      ? preset.topP
+      : Number.isFinite(topP) ? topP : preset.topP;
   const sourceChartTiming = Boolean(timingOption.sourceChart);
   const leadInSilenceSeconds = sourceChartTiming ? 0 : normalizeLeadInSilenceSeconds(controls.leadInSilenceSeconds);
   const timingSmoothingDefaults = {
@@ -527,9 +548,12 @@ export function resolveGenerationSettings(controls = DEFAULT_GENERATION_CONTROLS
         enabled: booleanValue(controls.timingSmoothing, timingSmoothingDefaults.enabled),
       };
   const knobs = resolveDescriptorKnobs(controls, generator);
+  const hasKnobs = Object.keys(knobs).length > 0;
   const knobsActive = Object.values(knobs).some((value) => value != null);
-  const nps = generatorHasNps(generator) ? resolveNps(controls.nps) : null;
-  const guidanceScale = guidanceScaleValue(controls, { knobsActive, npsSet: nps != null });
+  const hasNps = generatorHasNps(generator, part);
+  const nps = hasNps ? resolveNps(controls.nps) : null;
+  const hasStyle = hasKnobs || hasNps;
+  const guidanceScale = hasStyle ? guidanceScaleValue(controls, { knobsActive, npsSet: nps != null }) : null;
   return {
     difficulty: getGenerationDifficulty(controls.difficulty).id,
     temperature: sampledTemperature,
@@ -541,10 +565,10 @@ export function resolveGenerationSettings(controls = DEFAULT_GENERATION_CONTROLS
     leadInSilenceSeconds,
     leadInSilenceMs: Math.round(leadInSilenceSeconds * 1000),
     seed: normalizeGenerationSeed(controls),
-    knobs,
+    ...(hasKnobs ? { knobs } : {}),
     knobsActive,
-    nps,
-    guidanceScale,
+    ...(hasNps ? { nps } : {}),
+    ...(hasStyle ? { guidanceScale } : {}),
     // Only drum models that read prompt flags (capabilities.drumFlags) get these.
     ...(generatorHasDrumFlags(generator) ? { drumFlags: drumFlagControls(controls) } : {}),
     // Only models that mark solos (capabilities.structureMarkers) get these.
@@ -612,7 +636,9 @@ export function buildGenerationSettings({
   defaultTimingDetector = DEFAULT_TIMING_DETECTOR_ID,
   part = "guitar",
 } = {}) {
-  const preset = getGenerationPreset(controls.presetId, part);
+  const preset = generatorHasSampling(generator)
+    ? getGenerationPreset(controls.presetId, part)
+    : getGenerationPreset("standard", part);
   const resolved = resolveGenerationSettings(controls, generator, part);
   return {
     difficulty: resolved.difficulty,
@@ -633,10 +659,10 @@ export function buildGenerationSettings({
         leadInSilenceSeconds: resolved.leadInSilenceSeconds,
         seedMode: resolved.seed == null ? "random" : "fixed",
         seed: resolved.seed,
-        knobs: resolved.knobs,
-        ...(generatorHasNps(generator) ? { nps: resolved.nps } : {}),
+        ...(resolved.knobs ? { knobs: resolved.knobs } : {}),
+        ...(generatorHasNps(generator, part) ? { nps: resolved.nps } : {}),
         ...(resolved.drumFlags ? { drumFlags: resolved.drumFlags } : {}),
-        guidanceScale: resolved.guidanceScale,
+        ...(resolved.guidanceScale != null ? { guidanceScale: resolved.guidanceScale } : {}),
         ...(resolved.solos != null ? { solos: resolved.solos, forceSolo: resolved.forceSolo } : {}),
       },
       resolved,
@@ -662,17 +688,24 @@ function changedFromPreset(value, presetValue) {
   return Math.abs(number - presetNumber) > 0.000001;
 }
 
-function generationDisplayParts(generation, { compact = false } = {}) {
+function generationDisplayParts(generation, { compact = false, generator = null } = {}) {
   if (!generation) return [];
   const controls = generation.controls || {};
   const resolved = generation.resolved || {};
+  const part = generation.part || "guitar";
   // A part run stamps its part; older takes have none and read the shared table.
-  const preset = getGenerationPreset(generation.presetId || controls.presetId, generation.part);
+  const preset = getGenerationPreset(generation.presetId || controls.presetId, part);
   const difficulty = controls.difficulty || resolved.difficulty;
   const timingDetector = controls.timingDetector || timingDetectorOptionFromResolved(resolved);
+  const allowedKnobs = generator
+    ? descriptorKnobsForGenerator(generator)
+    : part === "drums" || part === "vocals" ? [] : ALL_DESCRIPTOR_KNOBS;
+  const allowsNps = generator ? generatorHasNps(generator, part) : part === "guitar";
+  const allowsDrumFlags = generator ? generatorHasDrumFlags(generator) : part === "drums";
+  const allowsSampling = generator ? generatorHasSampling(generator) : part !== "vocals";
   const parts = [];
   if (difficulty) parts.push(t(getGenerationDifficulty(difficulty).name));
-  if (generation.presetName !== "Standard" || preset.id !== "standard") {
+  if (allowsSampling && (generation.presetName !== "Standard" || preset.id !== "standard")) {
     parts.push(t(generation.presetName || preset.name));
   }
   // Either beat finder is automatic timing; the take's recipe says which.
@@ -685,28 +718,30 @@ function generationDisplayParts(generation, { compact = false } = {}) {
   const temperature = resolved.temperature ?? controls.temperature;
   const topP = resolved.topP ?? controls.topP;
   const fixedSeed = controls.seedMode === "fixed" && controls.seed != null ? controls.seed : null;
-  if (changedFromPreset(temperature, preset.temperature)) {
+  if (allowsSampling && changedFromPreset(temperature, preset.temperature)) {
     parts.push(compact ? `T${formatSettingNumber(temperature)}` : t("Temp {value}", { value: formatSettingNumber(temperature) }));
   }
-  if (changedFromPreset(topP, preset.topP)) {
+  if (allowsSampling && changedFromPreset(topP, preset.topP)) {
     parts.push(compact ? `P${formatSettingNumber(topP)}` : t("Top-p {value}", { value: formatSettingNumber(topP) }));
   }
   const knobValues = controls.knobs ?? resolved.knobs ?? {};
-  for (const knob of ALL_DESCRIPTOR_KNOBS) {
+  for (const knob of allowedKnobs) {
     const value = knobValues[knob.id];
     if (value == null) continue;
     parts.push(compact ? `${knob.compact}${value}` : `${t(knob.name)} ${value}`);
   }
-  const npsTarget = resolveNps(controls.nps ?? resolved.nps);
+  const npsTarget = allowsNps ? resolveNps(controls.nps ?? resolved.nps) : null;
   if (npsTarget != null) {
     parts.push(compact ? `NPS${formatNps(npsTarget)}` : t("{value} notes per second", { value: formatNps(npsTarget) }));
   }
-  const drumFlags = plainObject(resolved.drumFlags ?? controls.drumFlags);
-  for (const field of DRUM_FLAG_FIELDS) {
-    const state = drumFlags[field.name];
-    if (state === "on" || state === "off") parts.push(compact ? field.compact[state] : t(field[state]));
+  if (allowsDrumFlags) {
+    const drumFlags = plainObject(resolved.drumFlags ?? controls.drumFlags);
+    for (const field of DRUM_FLAG_FIELDS) {
+      const state = drumFlags[field.name];
+      if (state === "on" || state === "off") parts.push(compact ? field.compact[state] : t(field[state]));
+    }
   }
-  const knobsActiveHere = ALL_DESCRIPTOR_KNOBS.some((knob) => knobValues[knob.id] != null) || npsTarget != null;
+  const knobsActiveHere = allowedKnobs.some((knob) => knobValues[knob.id] != null) || npsTarget != null;
   const knobGuidance =
     resolved.guidanceScale != null ? Number(resolved.guidanceScale) : Number(controls.guidanceScale);
   if (knobsActiveHere && Number.isFinite(knobGuidance) && knobGuidance > 1) {
@@ -731,7 +766,7 @@ export function nextTakeNumber(versions = []) {
   return highest + 1;
 }
 
-export function generationVersionName(generatorLabel = TRANSCRIBER_MODEL.shortLabel, generation, index = 1) {
-  const parts = generationDisplayParts(generation, { compact: true });
+export function generationVersionName(generatorLabel = TRANSCRIBER_MODEL.shortLabel, generation, index = 1, generator = null) {
+  const parts = generationDisplayParts(generation, { compact: true, generator });
   return [generatorLabel, ...parts, `#${index}`].filter(Boolean).join(" ");
 }

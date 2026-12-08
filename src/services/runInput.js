@@ -142,11 +142,11 @@ export function buildPartRunSettings({
 export function partVersionName(record, part, generator, generation) {
   if (PART_BY_ID[part]?.ownTakes) {
     const count = nextTakeNumber(record?.parts?.[part]?.takes || []);
-    return generationVersionName(generator?.label || part, generation, count);
+    return generationVersionName(generator?.label || part, generation, count, generator);
   }
   const versions = Array.isArray(record?.versions) ? record.versions : [];
   const count = nextTakeNumber(versions.filter((version) => version.source === "generated"));
-  return generationVersionName(generator?.label || "Generated", generation, count);
+  return generationVersionName(generator?.label || "Generated", generation, count, generator);
 }
 
 // Initial final slots to persist before a part's first generated run, so

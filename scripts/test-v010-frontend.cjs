@@ -390,6 +390,127 @@ function assert(condition, message) {
       "imported sync does not pin the engine detector, lead-in and smoothing"
     );
 
+    // Part settings stay scoped to what each part's model reads.
+    const manifest = JSON.parse(await fs.readFile(path.join(ROOT, "engine/manifest.json"), "utf8"));
+    const byId = (id) => manifest.generators.find((g) => g.id === id);
+    const guitarGen = byId("autochart.fretformer.v3-guitar-onnx");
+    const drumsGen = byId("autochart.fretformer.v3-drums-onnx");
+    const bassGen = byId("autochart.fretformer.v3-bass-onnx");
+    const vocalsGen = byId("autochart.fretformer.v3-vocals-large-onnx");
+    const crossPartControls = {
+      ...settings.DEFAULT_GENERATION_CONTROLS,
+      presetId: "wild",
+      temperature: "1.00",
+      topP: "1.00",
+      knobChords: "6",
+      nps: "5",
+      guidanceScale: "3",
+      flagDyn: "on",
+      flagFill: "off",
+    };
+    const drumsBuilt = settings.buildGenerationSettings({
+      generatorId: drumsGen.id,
+      generator: drumsGen,
+      controls: { ...settings.DEFAULT_GENERATION_CONTROLS, knobChords: "6", nps: "5", guidanceScale: "2" },
+      part: "drums",
+    }).generation;
+    const drumsName = settings.generationVersionName(drumsGen.label, drumsBuilt, 1, drumsGen);
+    assert(
+      !drumsBuilt.controls.knobs && !drumsBuilt.resolved.knobs &&
+        drumsBuilt.controls.nps == null && drumsBuilt.controls.guidanceScale == null &&
+        !drumsBuilt.modified,
+      "drums generation leaked guitar knobs, NPS, or guidance"
+    );
+    assert(
+      !/\bCh\d|\bNPS|\bCFG/.test(drumsName),
+      `drums take name leaked guitar settings: ${drumsName}`
+    );
+    const legacyLeakedDrums = {
+      ...drumsBuilt,
+      controls: { ...drumsBuilt.controls, knobs: { chords: 6 }, nps: 5, guidanceScale: 2 },
+      resolved: { ...drumsBuilt.resolved, knobs: { chords: 6 }, nps: 5, guidanceScale: 2 },
+    };
+    const legacyDrumsName = settings.generationVersionName(drumsGen.label, legacyLeakedDrums, 2, drumsGen);
+    assert(
+      !/\bCh\d|\bNPS|\bCFG/.test(legacyDrumsName),
+      `older drums take with leaked knobs still showed them in its name: ${legacyDrumsName}`
+    );
+    const loadedDrumsControls = settings.controlsFromSavedGeneration(legacyLeakedDrums, "expert", { generator: drumsGen });
+    assert(
+      loadedDrumsControls.knobChords === "auto" && loadedDrumsControls.nps === "auto" && loadedDrumsControls.guidanceScale === "auto",
+      "loading a drums take copied leaked guitar knobs or NPS"
+    );
+
+    const guitarBuilt = settings.buildGenerationSettings({
+      generatorId: guitarGen.id,
+      generator: guitarGen,
+      controls: crossPartControls,
+      part: "guitar",
+    }).generation;
+    const guitarName = settings.generationVersionName(guitarGen.label, guitarBuilt, 1, guitarGen);
+    assert(
+      guitarBuilt.controls.knobs?.chords === 6 && guitarBuilt.controls.nps === 5 &&
+        guitarBuilt.controls.guidanceScale === 3 && !guitarBuilt.controls.drumFlags,
+      "guitar generation did not keep its own knobs/NPS/guidance or leaked drum flags"
+    );
+    assert(
+      /\bCh6\b/.test(guitarName) && /\bNPS5\.0\b/.test(guitarName) && /\bCFG3\b/.test(guitarName) &&
+        !/\bDyn\b|\bNoFill\b/.test(guitarName),
+      `guitar take name wrong: ${guitarName}`
+    );
+    const loadedGuitarControls = settings.controlsFromSavedGeneration(
+      { ...guitarBuilt, controls: { ...guitarBuilt.controls, drumFlags: { dyn: "on", fill: "off", roll: "auto" } } },
+      "expert",
+      { generator: guitarGen }
+    );
+    assert(
+      loadedGuitarControls.flagDyn === "auto" && loadedGuitarControls.flagFill === "auto",
+      "loading a guitar take copied drum flags"
+    );
+
+    const bassBuilt = settings.buildGenerationSettings({
+      generatorId: bassGen.id,
+      generator: bassGen,
+      controls: crossPartControls,
+      part: "bass",
+    }).generation;
+    assert(
+      bassBuilt.controls.knobs?.chords === 6 && bassBuilt.controls.nps == null && !bassBuilt.controls.drumFlags,
+      "bass generation leaked NPS or drum flags"
+    );
+
+    const vocalsBuilt = settings.buildGenerationSettings({
+      generatorId: vocalsGen.id,
+      generator: vocalsGen,
+      controls: crossPartControls,
+      part: "vocals",
+    }).generation;
+    const vocalsName = settings.generationVersionName(vocalsGen.label, vocalsBuilt, 1, vocalsGen);
+    assert(
+      !vocalsBuilt.controls.knobs && vocalsBuilt.controls.nps == null &&
+        vocalsBuilt.controls.guidanceScale == null && !vocalsBuilt.controls.drumFlags &&
+        !/\bWild\b|\bCh6\b|\bNPS|\bCFG|\bDyn\b/.test(vocalsName),
+      `vocals generation or name leaked settings from another part: ${vocalsName}`
+    );
+
+    // Engine normalization also strips settings a model does not read.
+    const { pathToFileURL } = require("url");
+    const transcriber = await import(pathToFileURL(path.join(ROOT, "engine/lib/transcriberSettings.mjs")).href);
+    const normalizedDrums = transcriber.normalizeTranscriberSettings(
+      { generatorId: drumsGen.id, generation: legacyLeakedDrums },
+      drumsGen
+    );
+    const effectiveDrums = transcriber.effectiveTranscriberGeneration(
+      { generatorId: drumsGen.id, generation: legacyLeakedDrums },
+      normalizedDrums
+    );
+    assert(
+      Object.keys(normalizedDrums.knobs).length === 0 && !normalizedDrums.knobsActive && normalizedDrums.nps == null &&
+        !effectiveDrums.controls.knobs && !effectiveDrums.resolved.knobs &&
+        effectiveDrums.controls.guidanceScale == null && !effectiveDrums.controls.drumFlags,
+      "engine transcriberSettings leaked guitar knobs or drum flags onto drums"
+    );
+
     const [
       setupSource,
       settingsSource,

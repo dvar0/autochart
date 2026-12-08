@@ -1435,11 +1435,12 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     const savedGeneratorId = savedGeneratorChoice(importedSong.settings?.generation);
     generatorChosenRef.current = Boolean(savedGeneratorId);
     setGeneratorId(savedGeneratorId || defaultGeneratorIdFrom(generators, generatorPreferences));
+    const savedGenerator = generators.find((item) => item.id === savedGeneratorId) || null;
     setGenerationControls(
       controlsFromSavedGeneration(
         importedSong.settings?.generation,
         m.difficulty || importedSong.settings?.difficulty || "expert",
-        { fallbackTimingDetector: defaultTimingDetectorFor(versions, importedSong) }
+        { fallbackTimingDetector: defaultTimingDetectorFor(versions, importedSong), generator: savedGenerator }
       )
     );
     setAdvancedSettingsOpen(false);
@@ -2543,8 +2544,8 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         sourceChart: runUsesSourceChartSync ? sourceChartPayload : null,
         metadata: { ...details, charter: "Autochart" },
         versionName: partRun
-          ? generationVersionName(runGeneratorLabel, runSettings.generation, nextTakeNumber(songParts[part]?.takes || []))
-          : generationVersionName(selectedGeneratorLabel, runSettings.generation, nextTakeNumber(versionOptions.filter((v) => v.source === "generated"))),
+          ? generationVersionName(runGeneratorLabel, runSettings.generation, nextTakeNumber(songParts[part]?.takes || []), runGenerator)
+          : generationVersionName(selectedGeneratorLabel, runSettings.generation, nextTakeNumber(versionOptions.filter((v) => v.source === "generated")), selectedGenerator),
         parentVersionId: partRun ? null : selectedSingleVersion?.id || null,
         // Where the vocals run's lyrics came from: a count field only.
         ...(runSettings.lyricsOrigin ? { lyricsOrigin: runSettings.lyricsOrigin } : {}),
@@ -3070,17 +3071,18 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       setStatusMsg(t("This take has no saved generation settings."));
       return;
     }
+    const takeGeneratorId = version.meta?.generatorId || generation.generatorId || "";
+    const takeGenerator = generators.find((item) => item.id === takeGeneratorId) || null;
     const controls = controlsFromSavedGeneration(
       generation,
       generation.controls?.difficulty || version.settings?.difficulty || "expert",
-      { fallbackTimingDetector: projectDefaultTimingDetector }
+      { fallbackTimingDetector: projectDefaultTimingDetector, generator: takeGenerator }
     );
     const seed = generation.resolved?.seed;
     if (seed != null) {
       controls.seedMode = "fixed";
       controls.seed = String(seed);
     }
-    const takeGeneratorId = version.meta?.generatorId || generation.generatorId || "";
     const generatorAvailable = selectableGenerators.some((generator) => generator.id === takeGeneratorId);
     if (generatorAvailable) {
       generatorChosenRef.current = true;

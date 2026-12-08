@@ -134,7 +134,18 @@ export function resolveDescriptorKnob(value) {
 
 export function descriptorKnobNames(generator) {
   const knobs = generator?.capabilities?.descriptorKnobs;
-  return Array.isArray(knobs) && knobs.length ? knobs.map(String) : DESCRIPTOR_KNOB_NAMES;
+  if (Array.isArray(knobs)) return knobs.map(String);
+  if (knobs === true) return DESCRIPTOR_KNOB_NAMES;
+  return generator?.capabilities ? [] : DESCRIPTOR_KNOB_NAMES;
+}
+
+function generatorHasNpsKnob(generator) {
+  return Boolean(generator?.capabilities?.npsKnob);
+}
+
+function generatorHasDrumFlags(generator) {
+  const flags = generator?.capabilities?.drumFlags;
+  return Array.isArray(flags) && DRUM_FLAG_NAMES.every((name) => flags.includes(name));
 }
 
 function resolveDescriptorKnobsFrom(generation, knobNames = DESCRIPTOR_KNOB_NAMES) {
@@ -258,13 +269,20 @@ export function normalizeTranscriberSettings(job, generator) {
 
   const knobNames = descriptorKnobNames(generator);
   const knobs = resolveDescriptorKnobsFrom(generation, knobNames);
-  const nps = resolveNps(resolved.nps ?? controls.nps ?? job.nps);
+  const hasNps = generatorHasNpsKnob(generator);
+  const nps = hasNps ? resolveNps(resolved.nps ?? controls.nps ?? job.nps) : null;
   const knobsActive = knobNames.some((name) => knobs[name] != null);
-  const guidanceScale = numberValue(
-    resolved.guidanceScale ?? controls.guidanceScale ?? job.guidanceScale,
-    DEFAULT_GUIDANCE_SCALE,
-    { min: 1, max: 8 }
-  );
+  const hasStyle = knobNames.length > 0 || hasNps;
+  const guidanceScale = hasStyle
+    ? numberValue(
+      resolved.guidanceScale ?? controls.guidanceScale ?? job.guidanceScale,
+      DEFAULT_GUIDANCE_SCALE,
+      { min: 1, max: 8 }
+    )
+    : 1;
+  const drumFlags = generatorHasDrumFlags(generator)
+    ? resolveDrumFlags(resolved.drumFlags ?? controls.drumFlags ?? job.drumFlags)
+    : null;
 
   return {
     ...core,
@@ -283,7 +301,7 @@ export function normalizeTranscriberSettings(job, generator) {
     lyricsLanguage: lyricsLanguage(resolved.lyricsLanguage ?? controls.lyricsLanguage ?? job.lyricsLanguage),
     // Drum models that read prompt flags (capabilities.drumFlags): the three
     // flags as the FLAG prefix tokens, each off / on / auto.
-    drumFlags: resolveDrumFlags(resolved.drumFlags ?? controls.drumFlags ?? job.drumFlags),
+    ...(drumFlags ? { drumFlags } : {}),
   };
 }
 
@@ -301,6 +319,16 @@ export function effectiveTranscriberGeneration(job, settings) {
   const generation = plainObject(job.generation);
   const controls = plainObject(generation.controls);
   const fixedSeed = controls.seedMode !== "random";
+  const hasKnobs = Object.keys(plainObject(settings.knobs)).length > 0;
+  const hasNps = settings.nps != null;
+  const hasStyle = hasKnobs || hasNps;
+  const {
+    knobs: _knobs,
+    nps: _nps,
+    guidanceScale: _guidanceScale,
+    drumFlags: _drumFlags,
+    ...restResolved
+  } = plainObject(generation.resolved);
   return {
     generatorId: job.generatorId,
     presetId: textValue(generation.presetId, "standard"),
@@ -316,13 +344,13 @@ export function effectiveTranscriberGeneration(job, settings) {
       timingSmoothing: settings.smoothing.enabled,
       seedMode: fixedSeed ? "fixed" : "random",
       seed: fixedSeed ? settings.seed : null,
-      knobs: settings.knobs,
-      nps: settings.nps,
-      guidanceScale: settings.guidanceScale,
-      drumFlags: settings.drumFlags,
+      ...(hasKnobs ? { knobs: settings.knobs } : {}),
+      ...(hasNps ? { nps: settings.nps } : {}),
+      ...(hasStyle ? { guidanceScale: settings.guidanceScale } : {}),
+      ...(settings.drumFlags ? { drumFlags: settings.drumFlags } : {}),
     },
     resolved: {
-      ...(plainObject(generation.resolved)),
+      ...restResolved,
       difficulty: settings.difficulty,
       temperature: settings.temperature,
       topP: settings.topP,
@@ -331,10 +359,10 @@ export function effectiveTranscriberGeneration(job, settings) {
       timingRaw: settings.timingRaw,
       seed: settings.seed,
       timingSmoothing: settings.smoothing,
-      knobs: settings.knobs,
-      nps: settings.nps,
-      guidanceScale: settings.guidanceScale,
-      drumFlags: settings.drumFlags,
+      ...(hasKnobs ? { knobs: settings.knobs } : {}),
+      ...(hasNps ? { nps: settings.nps } : {}),
+      ...(hasStyle ? { guidanceScale: settings.guidanceScale } : {}),
+      ...(settings.drumFlags ? { drumFlags: settings.drumFlags } : {}),
     },
   };
 }

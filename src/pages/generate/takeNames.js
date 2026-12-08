@@ -60,11 +60,13 @@ export function takeCardName(version, generators = []) {
   // its saved settings don't say.
   const saved = version?.settings?.generation;
   const generation = saved && version?.part && version.part !== "guitar" && !saved.part ? { ...saved, part: version.part } : saved;
+  const generatorId = version?.meta?.generatorId || generation?.generatorId || "";
+  const generator = generators.find((item) => item.id === generatorId) || null;
   const number = base.match(/#(\d+)$/);
   const shown = madeElsewhere(version)
     ? IMPORTED_NAMES[base]?.() || base
     : number
-      ? generationVersionName(modelName(version, generators) || base.replace(/\s.*$/, ""), generation, number[1])
+      ? generationVersionName(modelName(version, generators) || base.replace(/\s.*$/, ""), generation, number[1], generator)
       : base;
   return edit ? t("{name} Edit {number}", { name: shown, number: edit[2] }) : shown;
 }

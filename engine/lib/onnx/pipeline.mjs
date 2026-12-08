@@ -1536,7 +1536,7 @@ const SINGLE_LANE_PARTS = {
       const fixed = tokenFormat === "drum_combo_v7" ? stage?.promptDefaults || {} : null;
       return drumPrefixTokens(
         settings.difficulty,
-        fixed ? fixed.flags || {} : settings.drumFlags,
+        fixed ? fixed.flags || {} : settings.drumFlags || {},
         tokenFormat,
         fixed ? fixed.fillRate || "auto" : "auto",
       );

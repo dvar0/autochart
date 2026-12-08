@@ -11,9 +11,12 @@ import {
   ALL_DESCRIPTOR_KNOBS,
   chartNps,
   DEFAULT_TIMING_DETECTOR_ID,
+  descriptorKnobsForGenerator,
   formatNps,
   GENERATION_DIFFICULTIES,
   GENERATION_PRESETS,
+  generatorHasNps,
+  generatorHasSampling,
   generationPresetsFor,
   getGenerationPreset,
   resolveNpsControl,
@@ -171,18 +174,31 @@ function takeRecipe(version, generators = []) {
     timing = { value: t("raw"), title: t("Beat map without smoothing"), mod: true };
   }
 
+  // Models that read only the full mix (Lite) never used a separation.
+  const generatorId = version.meta?.generatorId || generation.generatorId || "";
+  const generator = generators.find((item) => item.id === generatorId) || null;
+  const fullMix = generator?.capabilities?.usesStemCache === false;
+  const allowedKnobs = generator
+    ? descriptorKnobsForGenerator(generator)
+    : takePart === "drums" || takePart === "vocals" ? [] : ALL_DESCRIPTOR_KNOBS;
+  const allowedKnobIds = new Set(allowedKnobs.map((knob) => knob.id));
+  const allowsNps = generator ? generatorHasNps(generator, takePart) : takePart === "guitar";
+  const allowsSampling = generator ? generatorHasSampling(generator) : takePart !== "vocals";
+
   const knobValues = controls.knobs ?? resolved.knobs ?? {};
-  const knobs = Object.keys(knobValues).map((id, index) => {
-    const knob = ALL_DESCRIPTOR_KNOBS.find((item) => item.id === id);
-    return {
-      name: knob?.name ? t(knob.name) : id,
-      compact: knob?.compact || id.slice(0, 2),
-      value: knobValues[id],
-      color: KNOB_COLORS[index % KNOB_COLORS.length],
-    };
-  });
+  const knobs = Object.keys(knobValues)
+    .filter((id) => allowedKnobIds.has(id))
+    .map((id, index) => {
+      const knob = ALL_DESCRIPTOR_KNOBS.find((item) => item.id === id);
+      return {
+        name: knob?.name ? t(knob.name) : id,
+        compact: knob?.compact || id.slice(0, 2),
+        value: knobValues[id],
+        color: KNOB_COLORS[index % KNOB_COLORS.length],
+      };
+    });
   // The notes-per-second target, on models that take one, sits with the style.
-  const npsTarget = resolveNpsControl(controls.nps ?? resolved.nps);
+  const npsTarget = allowsNps ? resolveNpsControl(controls.nps ?? resolved.nps) : null;
   if (npsTarget != null) {
     knobs.push({ name: t("Notes per second"), compact: "NPS", value: formatNps(npsTarget), color: "var(--purple)" });
   }
@@ -192,10 +208,6 @@ function takeRecipe(version, generators = []) {
     ? knobs.map((knob) => `${knob.name} ${knob.value ?? t("auto")}`).join(" · ") + (setKnobs.length && guidance != null ? ` · ${t("strength {value}", { value: guidance })}` : "")
     : t("This model has no style controls");
 
-  // Models that read only the full mix (Lite) never used a separation.
-  const generatorId = version.meta?.generatorId || generation.generatorId || "";
-  const fullMix = generators.find((item) => item.id === generatorId)?.capabilities?.usesStemCache === false;
-
   return [
     { key: "seed", label: t("Seed"), value: seed != null ? String(seed) : t("random") },
     { key: "lead", label: t("Lead-in"), value: leadIn, title: t("Lead-in silence: {seconds}", { seconds: leadIn }), faint: leadIn === "0s" },
@@ -203,7 +215,9 @@ function takeRecipe(version, generators = []) {
     fullMix
       ? { key: "audio", label: t("Audio"), value: t("Full mix"), title: t("Reads the full mix, no separation") }
       : { key: "audio", label: t("Audio"), value: t("Stems"), title: t("Reads the separated stems") },
-    { key: "sampling", label: t("Sampling"), full: true, compare: `${presetName}|${temperature}|${topP}`, ...sampling },
+    ...(allowsSampling
+      ? [{ key: "sampling", label: t("Sampling"), full: true, compare: `${presetName}|${temperature}|${topP}`, ...sampling }]
+      : []),
     {
       key: "style", label: t("Style"), full: true, title: styleTitle, compare: styleTitle,
       value: setKnobs.length ? "" : knobs.length ? t("auto") : t("none"),
