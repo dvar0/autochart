@@ -91,7 +91,7 @@
         "licenses/beat-this-mit.txt"
       ],
       "creator": "Francesco Foscarin, Filip Korzeniowski and Richard Vogl (Moises AI)",
-      "modified": "Masked-diffusion beat tracker (md_beat_this) converted to ONNX; non-commercial use only, including predictions and activations; spectrogram frontend and architecture follow Beat This! (MIT)."
+      "modified": "Masked-diffusion beat tracker (md_beat_this, https://github.com/fosfrancesco/md_beat_this) converted to ONNX; non-commercial use only, including predictions and activations; spectrogram frontend and architecture follow Beat This! (MIT)."
     },
     {
       "id": "beat-this-ft4-1",

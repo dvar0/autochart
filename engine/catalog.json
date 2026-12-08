@@ -14,15 +14,15 @@
     },
     "audio": {
       "hub": "Dvaro/autochart-audio",
-      "revision": "5a083423ab3b6c732f90a1c881a66a334aa95613"
+      "revision": "281029d5adc4edb099aadabb151fe74e37e998d9"
     },
     "f3": {
       "hub": "Dvaro/fretformer-3",
-      "revision": "39f7e0d03115007092c15fd77ca03eb6f356ff3a"
+      "revision": "3776d0f0152b0dcf79ff202dde3dca71a49461d9"
     },
     "vocals": {
       "hub": "Dvaro/autochart-vocals",
-      "revision": "d7961c472058b4f1f220d1bc2214ea385f5c9910"
+      "revision": "54930ec65d06fff5967f1e3873cd10aa3571f018"
     }
   },
   "components": [
@@ -566,8 +566,8 @@
         },
         {
           "path": "licenses/model-components-attribution.txt",
-          "size": 3819,
-          "sha256": "461e93ba32c2f7f47c7013d7ecff2e39590671071044720d1a1c9aefd0c13e66",
+          "size": 4238,
+          "sha256": "ae7e04ae5f3591ee28b7cabb005a8810f9a5721856ac784f30f379350b8ee30d",
           "source": "bundled-license"
         },
         {
@@ -628,8 +628,8 @@
         },
         {
           "path": "licenses/model-components-attribution.txt",
-          "size": 3819,
-          "sha256": "461e93ba32c2f7f47c7013d7ecff2e39590671071044720d1a1c9aefd0c13e66",
+          "size": 4238,
+          "sha256": "ae7e04ae5f3591ee28b7cabb005a8810f9a5721856ac784f30f379350b8ee30d",
           "source": "bundled-license"
         },
         {
@@ -661,7 +661,7 @@
         "source": "Autochart engine catalog component md-beat-1, version 1.0.0",
         "license": "CC-BY-NC-4.0",
         "licenseUri": "https://creativecommons.org/licenses/by-nc/4.0/",
-        "modified": "Masked-diffusion beat tracker (md_beat_this) converted to ONNX; non-commercial use only, including predictions and activations; spectrogram frontend and architecture follow Beat This! (MIT)."
+        "modified": "Masked-diffusion beat tracker (md_beat_this, https://github.com/fosfrancesco/md_beat_this) converted to ONNX; non-commercial use only, including predictions and activations; spectrogram frontend and architecture follow Beat This! (MIT)."
       },
       "licenseNotice": "engine/licenses/model-components-attribution.txt",
       "licenseFiles": [
@@ -720,8 +720,8 @@
         },
         {
           "path": "licenses/model-components-attribution.txt",
-          "size": 3819,
-          "sha256": "461e93ba32c2f7f47c7013d7ecff2e39590671071044720d1a1c9aefd0c13e66",
+          "size": 4238,
+          "sha256": "ae7e04ae5f3591ee28b7cabb005a8810f9a5721856ac784f30f379350b8ee30d",
           "source": "bundled-license"
         },
         {
@@ -781,8 +781,8 @@
         },
         {
           "path": "licenses/model-components-attribution.txt",
-          "size": 3819,
-          "sha256": "461e93ba32c2f7f47c7013d7ecff2e39590671071044720d1a1c9aefd0c13e66",
+          "size": 4238,
+          "sha256": "ae7e04ae5f3591ee28b7cabb005a8810f9a5721856ac784f30f379350b8ee30d",
           "source": "bundled-license"
         },
         {
@@ -836,8 +836,8 @@
         },
         {
           "path": "licenses/model-components-attribution.txt",
-          "size": 3819,
-          "sha256": "461e93ba32c2f7f47c7013d7ecff2e39590671071044720d1a1c9aefd0c13e66",
+          "size": 4238,
+          "sha256": "ae7e04ae5f3591ee28b7cabb005a8810f9a5721856ac784f30f379350b8ee30d",
           "source": "bundled-license"
         },
         {
@@ -951,8 +951,8 @@
         },
         {
           "path": "licenses/model-components-attribution.txt",
-          "size": 3819,
-          "sha256": "461e93ba32c2f7f47c7013d7ecff2e39590671071044720d1a1c9aefd0c13e66",
+          "size": 4238,
+          "sha256": "ae7e04ae5f3591ee28b7cabb005a8810f9a5721856ac784f30f379350b8ee30d",
           "source": "bundled-license"
         },
         {
@@ -1042,8 +1042,8 @@
         },
         {
           "path": "licenses/model-components-attribution.txt",
-          "size": 3819,
-          "sha256": "461e93ba32c2f7f47c7013d7ecff2e39590671071044720d1a1c9aefd0c13e66",
+          "size": 4238,
+          "sha256": "ae7e04ae5f3591ee28b7cabb005a8810f9a5721856ac784f30f379350b8ee30d",
           "source": "bundled-license"
         },
         {
@@ -1145,8 +1145,8 @@
         },
         {
           "path": "licenses/model-components-attribution.txt",
-          "size": 3819,
-          "sha256": "461e93ba32c2f7f47c7013d7ecff2e39590671071044720d1a1c9aefd0c13e66",
+          "size": 4238,
+          "sha256": "ae7e04ae5f3591ee28b7cabb005a8810f9a5721856ac784f30f379350b8ee30d",
           "source": "bundled-license"
         },
         {
@@ -1274,8 +1274,8 @@
         },
         {
           "path": "licenses/model-components-attribution.txt",
-          "size": 3819,
-          "sha256": "461e93ba32c2f7f47c7013d7ecff2e39590671071044720d1a1c9aefd0c13e66",
+          "size": 4238,
+          "sha256": "ae7e04ae5f3591ee28b7cabb005a8810f9a5721856ac784f30f379350b8ee30d",
           "source": "bundled-license"
         },
         {
@@ -1409,8 +1409,8 @@
         },
         {
           "path": "licenses/model-components-attribution.txt",
-          "size": 3819,
-          "sha256": "461e93ba32c2f7f47c7013d7ecff2e39590671071044720d1a1c9aefd0c13e66",
+          "size": 4238,
+          "sha256": "ae7e04ae5f3591ee28b7cabb005a8810f9a5721856ac784f30f379350b8ee30d",
           "source": "bundled-license"
         },
         {

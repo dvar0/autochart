@@ -60,7 +60,12 @@ ATTRIBUTES = ("*.onnx filter=lfs diff=lfs merge=lfs -text\n*.npz filter=lfs diff
 ALLOWED_URLS = (
     "https://github.com/facebookresearch/demucs",
     "https://github.com/CPJKU/beat_this",
+    "https://github.com/fosfrancesco/md_beat_this",
+    "https://arxiv.org/abs/2608.04624",
     "https://huggingface.co/Qwen",
+    "https://huggingface.co/Dvaro/autochart-audio/blob/main/LICENSE-MODELS.md",
+    "https://huggingface.co/Dvaro/fretformer-3/blob/main/LICENSE-MODELS.md",
+    "https://huggingface.co/Dvaro/autochart-vocals/blob/main/LICENSE-MODELS.md",
     "https://creativecommons.org/",
     "http://creativecommons.org/",
     "https://github.com/dvar0/autochart",

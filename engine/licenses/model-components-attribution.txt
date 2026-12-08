@@ -2,8 +2,8 @@ AUTOCHART MODEL COMPONENTS ATTRIBUTION
 Version 1.0.0
 
 This notice applies to the files pinned by engine/catalog.json for the
-components named below. Keep this file and the referenced license texts with
-every copy of a component.
+components named below. Keep this file and the license texts referenced for
+that component with every copy.
 
 FRETFORMER 3 MODEL LICENSE 1.0 (repositories fretformer-3, autochart-audio
 and autochart-vocals)
@@ -20,11 +20,15 @@ https://github.com/dvar0/autochart. Derived models keep "Fretformer 3" in
 their name and this same license; Autochart claims no rights in the charts
 you make.
 Covered files: every file under melsplit-1/, mel-80-1/, f3-guitar-1/,
-f3-bass-1/, f3-drums-1/, vocals-1.7b-1/ and vocals-0.6b-1/.
+f3-bass-1/, f3-drums-1/, vocals-1.7b-1/ and vocals-0.6b-1/, except the
+tokenizer files in the vocals folders (Apache License 2.0; see below).
 
 md-beat-1 (masked-diffusion beat tracker, repository autochart-audio)
 Title: Masked-diffusion beat tracker (md_beat_this) and ONNX export
 Creator: Francesco Foscarin, Filip Korzeniowski and Richard Vogl (Moises AI)
+Upstream: https://github.com/fosfrancesco/md_beat_this (weights:
+https://github.com/fosfrancesco/md_beat_this/releases/tag/v1.0; paper:
+https://arxiv.org/abs/2608.04624)
 License: Creative Commons Attribution-NonCommercial 4.0 International
 (CC BY-NC 4.0), licenses/cc-by-nc-4.0.txt
 License URI: https://creativecommons.org/licenses/by-nc/4.0/
@@ -51,8 +55,10 @@ Covered files: every file under vocal-aligner-1/.
 vocals-1.7b-1 and vocals-0.6b-1 (vocals models, repository autochart-vocals)
 Fine-tuned from Qwen3-ASR (Alibaba Cloud / Qwen team, Copyright 2026 Alibaba
 Cloud, Apache License 2.0, licenses/apache-2.0.txt,
-https://github.com/QwenLM/Qwen3-ASR) and converted to ONNX. They are covered
-by the Fretformer 3 Model License 1.0 above.
+https://github.com/QwenLM/Qwen3-ASR) and converted to ONNX. The fine-tuned
+model weights and ONNX exports are covered by the Fretformer 3 Model License
+1.0 above; the upstream tokenizer files under vocals-1.7b-1/tokenizer/ and
+vocals-0.6b-1/tokenizer/ remain under Apache License 2.0.
 
 melsplit-1 (Fretformer 3 Melsplit, the stem model, repository autochart-audio)
 Licensed under the Fretformer 3 Model License 1.0 above. It was trained by

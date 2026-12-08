@@ -220,8 +220,9 @@ your OS, the app version, and what happened. Screenshots help. See
 - **Your charts are yours.** Autochart claims no rights over what you generate.
 
 Third-party model credits: [Demucs](https://github.com/facebookresearch/demucs)
-and [Beat This](https://github.com/CPJKU/beat_this) (MIT), the `md_beat_this`
-beat tracker by Foscarin, Korzeniowski and Vogl / Moises AI (CC BY-NC 4.0),
+and [Beat This](https://github.com/CPJKU/beat_this) (MIT), the
+[`md_beat_this`](https://github.com/fosfrancesco/md_beat_this) beat tracker by
+Foscarin, Korzeniowski and Vogl / Moises AI (CC BY-NC 4.0),
 Qwen3-ASR and Qwen3-ForcedAligner-0.6B by Alibaba Cloud (Qwen team, Apache
 2.0), and Music Source Separation Training by Roman Solovyev / ZFTurbo (MIT).
 Full credits are in the [third-party notices](docs/third-party-notices.md).

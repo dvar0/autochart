@@ -184,6 +184,8 @@ The per-component model attribution ships in
 
 ## Masked-diffusion beat tracker (md_beat_this)
 
+- Upstream: https://github.com/fosfrancesco/md_beat_this (paper:
+  https://arxiv.org/abs/2608.04624)
 - Authors: Francesco Foscarin, Filip Korzeniowski and Richard Vogl (Moises AI)
 - License: Creative Commons Attribution-NonCommercial 4.0 International
   (CC BY-NC 4.0); full text in `engine/licenses/cc-by-nc-4.0.txt`
@@ -198,7 +200,9 @@ The per-component model attribution ships in
 - License: Apache License 2.0; full text in `docs/apache-2.0.txt` and
   `engine/licenses/apache-2.0.txt`
 - Use: `vocals-1.7b-1` and `vocals-0.6b-1` are fine-tuned from Qwen3-ASR and
-  converted to ONNX; `vocal-aligner-1` is Qwen3-ForcedAligner-0.6B converted
+  converted to ONNX; their `tokenizer/` files (`vocab.json`, `merges.txt`,
+  `added_tokens.json`) come from Qwen3-ASR under Apache License 2.0;
+  `vocal-aligner-1` is Qwen3-ForcedAligner-0.6B converted
   to ONNX and quantized with no retraining.
 
 ## Music Source Separation Training
