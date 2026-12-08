@@ -1033,8 +1033,12 @@ async function main() {
         [{ device: "webgpu", reporting: true }, { device: "cpu", reporting: true }],
         "the CPU fallback run starts with no model-download reporter set"
       );
-      const downloads = posted.filter((message) => message.type === "event" && message.event?.downloading);
+      const downloads = posted.filter((message) => message.type === "event" && message.event?.type === "stage" && message.event?.downloading);
       assert.equal(downloads.length, 1, "a graph the fallback downloads is not reported");
+      assert.ok(
+        posted.some((message) => message.event?.type === "log" && message.event?.downloading),
+        "the fallback's download log line isn't marked as a download"
+      );
       assert.equal(downloads[0].event.stage, "charted", "a fallback download is not reported on the run's stage");
       assert.equal(downloads[0].event.downloadedBytes, 50);
       assert.equal(host.isReporting(), false, "the reporter outlives the job");

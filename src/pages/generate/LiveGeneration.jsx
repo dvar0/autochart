@@ -6,7 +6,7 @@ import LiveNoteStrip from "./LiveNoteStrip.jsx";
 import LiveScore, { LyricsMatchLayer } from "./LiveScore.jsx";
 import { StageSignal } from "./StageAnimations.jsx";
 import { scoreStatus } from "./liveDiffusion.js";
-import { describeRunStage, runDownload, runHeadline, runProgressPercent, runIsStreaming, runIsSeparating } from "./GenerationProgress.jsx";
+import { describeRunStage, downloadHeadline, downloadSizeText, runDownload, runHeadline, runShownPercent, runIsStreaming, runIsSeparating } from "./GenerationProgress.jsx";
 import { BETA_MODELS, MODEL_FAMILIES } from "../../data/modelFamilies.js";
 import { I } from "../../icons.jsx";
 import { StageStemChips, useStageStems } from "./StageStems.jsx";
@@ -19,13 +19,13 @@ function scoreLine(score) {
   return status ? t(status[0], status[1]) : "";
 }
 
-// The live stage and take-card both share runProgressPercent as the single
-// canonical percent source. They MUST NOT read the raw live.percent — that
-// number is a 0..100 fraction of committedBeats which starts near zero when
-// streaming begins and would make the bar plummet. runProgressPercent already
-// maps that fraction INTO the transcription stage's own range.
+// The live stage and take-card both share runShownPercent as the single
+// canonical percent source: the run's own, or the download's while it waits
+// on one. They MUST NOT read the raw live.percent — that number is a 0..100
+// fraction of committedBeats which starts near zero when streaming begins
+// and would make the bar plummet.
 function livePercent(project) {
-  return runProgressPercent(project.genRun);
+  return runShownPercent(project.genRun);
 }
 
 function beatLabel(live) {
@@ -58,10 +58,6 @@ const SCORE_FADE_MS = 450;
 
 function signalMode(phase) {
   return phase === "separating" ? "split" : phase === "preparing" ? "prep" : "beat";
-}
-
-function downloadPercent(download) {
-  return download.total ? Math.min(100, (download.loaded / download.total) * 100) : 0;
 }
 
 function liveFollowTime(live) {
@@ -106,6 +102,11 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
   // (liveDiffusion.js), so the board stays for the whole run.
   const writer = Boolean(project.genRun?.writer);
   const score = isLive && !download ? project.genRun?.score || null : null;
+  // The step and how far it is; a download says what it is and how big.
+  const stageStep = [
+    scoreLine(score) || runHeadline(project.genRun) || t("Starting engine…"),
+    download ? downloadSizeText(download) : "",
+  ].filter(Boolean).join(" · ");
 
   // Interactive playback mode: the explicit "Play" click both switches the
   // board out of chase-cam AND starts audio from the top (the click IS the
@@ -319,7 +320,7 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
                 <I.close /> {t("Chart")}
               </button>
             )}
-            <span className="live-stage-step" aria-hidden="true">{scoreLine(score) || runHeadline(project.genRun) || t("Starting engine…")}</span>
+            <span className="live-stage-step" aria-hidden="true">{stageStep}</span>
             <span className="live-stage-pct" aria-hidden="true">{Math.round(pct)}%</span>
             {writer && !livePlaying && (
               <button
@@ -386,7 +387,7 @@ export function LiveGenerationTakeCard({ project, selected = false, onClick }) {
         <span className="live-dot" aria-hidden="true"><i /></span>
         <span className="take-name">
           {download
-            ? t("Downloading the model · {percent}%", { percent: Math.round(downloadPercent(download)) })
+            ? t("{step} · {percent}%", { step: downloadHeadline(project.genRun), percent: Math.round(pct) })
             : separating ? t("Separating stems…") : t("Generating take · {percent}%", { percent: Math.round(pct) })}
         </span>
       </div>

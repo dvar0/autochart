@@ -512,6 +512,7 @@ export function runAfterEvent(run, event) {
     // opened partway through still shows real step times.
     const at = Number(event.time) || Date.now();
     const status = event.status || "running";
+    const earlier = run.stages?.[event.stage];
     const next = {
       ...run,
       map: mergeSongMap(run.map, event),
@@ -521,8 +522,11 @@ export function runAfterEvent(run, event) {
           status,
           cache: event.cache === "hit",
           downloading: Boolean(event.downloading),
-          since: run.stages?.[event.stage]?.since || Number(event.since) || at,
+          since: earlier?.since || Number(event.since) || at,
           until: status === "running" ? 0 : at,
+          // A download is shown on a step that may not have started: the
+          // step as it was, to go back to when the download ends.
+          ...(event.downloading ? { beforeDownload: earlier?.downloading ? earlier.beforeDownload : earlier || null } : {}),
         },
       },
     };
@@ -530,14 +534,23 @@ export function runAfterEvent(run, event) {
     // fraction. Capture it as a 0..100 in-stage percent so the canonical
     // progress function can map it into the demucs stage range only — it
     // must never leak as the whole-run percent.
-    if (typeof event.progress === "number" && Number.isFinite(event.progress) && event.stage) {
+    //
+    // A download's fraction is not chart progress: the step it falls on has
+    // barely begun, so its own percent would sit at the step's start (2% on a
+    // first run). The browser version reports downloads apart from it, and
+    // every surface shows the download's own percent while one runs.
+    if (typeof event.progress === "number" && Number.isFinite(event.progress) && event.stage && !event.downloading) {
       const frac = Math.max(0, Math.min(1, event.progress));
       next.stageProgress = { ...(run.stageProgress || {}), [event.stage]: frac * 100 };
     }
-    // The browser version's first run downloads the model: bytes across
-    // the whole download, for the live board.
-    if (event.downloading && Number(event.downloadBytes) > 0) {
-      next.download = { loaded: Number(event.downloadedBytes) || 0, total: Number(event.downloadBytes) };
+    // The model a download is fetching, in bytes across the whole download,
+    // and the label of the model it belongs to (the engine's catalog name).
+    if (event.downloading) {
+      next.download = {
+        loaded: Number(event.downloadedBytes) || 0,
+        total: Number(event.downloadBytes) || 0,
+        label: String(event.downloadLabel || ""),
+      };
     }
     // Time the separation so a slow device can be offered Lite. Once
     // it's slow it stays slow for the run, so the offer doesn't flicker.
@@ -545,7 +558,19 @@ export function runAfterEvent(run, event) {
       next.separationClock = nextSeparationClock(run.separationClock, event);
       if (!run.slowSeparation && separationIsSlow(next.separationClock)) next.slowSeparation = true;
     }
+    // Gone once no step is waiting on one (other steps' events come in
+    // while a download runs alongside them).
+    if (!Object.values(next.stages).some((info) => info?.downloading)) next.download = null;
     return next;
+  }
+  // The download shown on a step ended: the step goes back to what it was.
+  if (event.type === "download_done") {
+    const info = run.stages?.[event.stage];
+    if (!info?.downloading) return run;
+    const stages = { ...run.stages };
+    if (info.beforeDownload) stages[event.stage] = info.beforeDownload;
+    else delete stages[event.stage];
+    return { ...run, stages, download: null };
   }
   if (event.type === "partial_chart") {
     return { ...run, live: mergePartialChartEvent(run.live, event) };
@@ -583,7 +608,8 @@ export function runAfterEvent(run, event) {
     // Engine log events carry the stage they belong to; any percent in
     // the line (e.g. a tqdm bar) becomes real in-stage progress, mapped
     // into that stage's own range only — never shown raw.
-    const percent = parseLogPercent(event.message);
+    // A download's own percent isn't the step's.
+    const percent = event.downloading ? null : parseLogPercent(event.message);
     if (percent != null && event.stage) {
       next.stageProgress = { ...(run.stageProgress || {}), [event.stage]: percent };
     }
@@ -1277,6 +1303,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         runtimeFallback: null,
         hardwareMode: job.hardwareMode === "cpu" ? "cpu" : "auto",
         generatorId: job.generatorId,
+        modelLabel: job.generatorLabel || "",
         difficulty: job.difficulty,
         leadInSilenceMs: 0,
         leadInSeconds: 0,
@@ -2476,6 +2503,9 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         waitingForQueue: queueSongRunning(),
         willSeparate: readsStems(runGenerator) && !separationIsCached(runDemucsSeparation, runGenerator),
         generatorId: runSettings.generation.generatorId,
+        // What a download in the run is for (the browser version fetches
+        // what the model needs on its first run).
+        modelLabel: runGenerator?.label || "",
         difficulty: runSettings.difficulty,
         // Source-transform lead-in, in ms + seconds, used by the live board to
         // align in-flight chart playback against the (usually unpadded) source

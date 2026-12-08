@@ -207,6 +207,7 @@ function startWorker() {
         return;
       }
       if (event.type === "stage") clockDownload(active.id, event.status === "running" && event.downloading === true);
+      if (event.type === "download_done") clockDownload(active.id, false);
       if (event.type === "stage" && event.status === "running") {
         active.stage = event.stage;
         runUpdate(active.id, { stage: event.stage });

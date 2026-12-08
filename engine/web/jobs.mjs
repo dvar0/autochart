@@ -56,15 +56,15 @@ function withLeadIn(audio, sourceTransform) {
 async function downloadModels(manifest, emit, { stage = "queued", only = null, quiet = null, devices = null } = {}) {
   let lastPercent = -1;
   let last = null;
-  const report = ({ loaded, total, file }) => {
+  const report = ({ loaded, total, file, label }) => {
     const percent = total ? Math.floor((loaded / total) * 100) : 0;
     if (percent === lastPercent) return;
     lastPercent = percent;
     emit({
       type: "stage", stage, status: "running", progress: total ? loaded / total : 0, downloading: true,
-      downloadedBytes: loaded, downloadBytes: total,
+      downloadedBytes: loaded, downloadBytes: total, downloadLabel: label || "",
     });
-    emit({ type: "log", stage, stream: "stdout", message: `Downloading models: ${percent}% (${file})` });
+    emit({ type: "log", stage, stream: "stdout", downloading: true, message: `Downloading models: ${percent}% (${file})` });
   };
   if (quiet) {
     quiet.show = () => {
@@ -83,6 +83,8 @@ async function downloadModels(manifest, emit, { stage = "queued", only = null, q
   if (result.downloaded) {
     emit({ type: "log", stage, stream: "stdout", message: `Downloaded ${result.downloaded} model files` });
   }
+  // The step the download was shown on goes back to what it was doing.
+  if (lastPercent >= 0) emit({ type: "download_done", stage });
 }
 
 function separationKey(job) {

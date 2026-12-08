@@ -8,7 +8,7 @@ import * as ort from "onnxruntime-web/webgpu";
 import { installHost } from "../lib/onnx/runtime.mjs";
 import { graphEntry, graphFile } from "../lib/onnx/manifest.mjs";
 import { parseNpz } from "../lib/onnx/prefixTables.mjs";
-import { fetchModelFile, graphFileUrl, hasExternalData } from "./modelStore.mjs";
+import { componentLabelOf, fetchModelFile, graphFileUrl, hasExternalData } from "./modelStore.mjs";
 
 export { loadModelManifest as loadManifest } from "./modelStore.mjs";
 
@@ -279,12 +279,20 @@ async function createSession(defaultSource, options = {}) {
   }
   const log = options.log || null;
   const file = source.split("/").pop();
+  const label = componentLabelOf(source);
   const t0 = performance.now();
   const onProgress = downloadReporter
-    ? (progress) => downloadReporter({ ...progress, file: decodeURIComponent(file) })
+    ? (progress) => downloadReporter({ ...progress, file: decodeURIComponent(file), label })
     : null;
-  const bytes = await fetchModelFile(source, { onProgress });
-  const externalData = await externalDataOf(source, onProgress);
+  let bytes;
+  let externalData;
+  try {
+    bytes = await fetchModelFile(source, { onProgress });
+    externalData = await externalDataOf(source, onProgress);
+  } finally {
+    // Says the download ended (nothing happens if none was reported).
+    if (onProgress) downloadReporter?.({ done: true });
+  }
   if (externalData) sessionOptions.externalData = externalData;
   const megabytes = Math.round((bytes.length + (externalData?.[0].data.length || 0)) / 1e6);
   if (log) log(`    read ${file} (${megabytes} MB) in ${((performance.now() - t0) / 1000).toFixed(1)}s`);

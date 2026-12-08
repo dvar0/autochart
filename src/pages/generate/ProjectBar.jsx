@@ -6,7 +6,7 @@ import RichText from "../../components/RichText.jsx";
 import useCoverArt from "../../hooks/useCoverArt.js";
 import useDismiss from "../../hooks/useDismiss.js";
 import { coverArtSeed } from "../../lib/coverArt/render.js";
-import { runProgressPercent } from "./GenerationProgress.jsx";
+import { runShownPercent } from "./GenerationProgress.jsx";
 import { PartIcon, PartSlotDots, partSlotTitle } from "./parts.jsx";
 import { PARTS } from "../../data/modelFamilies.js";
 import { t } from "../../i18n/index.js";
@@ -119,8 +119,9 @@ const TITLE_ROOM = 260;
 function PartSwitch({ parts, project, disabled, compact }) {
   // A waiting pill's place in the queue.
   const placeLabels = { 1: t("1st"), 2: t("2nd"), 3: t("3rd"), 4: t("4th") };
-  // Until the run's first stage reports, the ring turns with no number.
-  const runPercent = project?.runningPart ? runProgressPercent(project.genRun) : 0;
+  // Until the run's first stage reports, the ring turns with no number; a
+  // download in the way fills it with the download's own percent.
+  const runPercent = project?.runningPart ? runShownPercent(project.genRun) : 0;
   const runValue = runPercent > 1 ? runPercent : null;
   return (
     <div className={"part-switch" + (compact ? " compact" : "")} role="tablist" aria-label={t("Part")}>

@@ -1131,7 +1131,17 @@ function handleEvent(event) {
       ? `song_map:${event.kind}:${event.final ? "final" : event.from || 0}`
       : `${event.type}:${event.stage || ""}`;
     const earlier = seen.get(key);
-    seen.set(key, { ...earlier, ...event, ...(earlier?.time ? { since: earlier.since || earlier.time } : {}) });
+    // A step's own event ends what a download said about it; a download on a
+    // step nothing else had reported yet goes when the download ends.
+    const download = event.type === "stage"
+      ? event.downloading ? { downloadOnly: earlier ? Boolean(earlier.downloadOnly) : true } : { downloading: false, downloadOnly: false }
+      : {};
+    seen.set(key, { ...earlier, ...event, ...download, ...(earlier?.time ? { since: earlier.since || earlier.time } : {}) });
+  } else if (event.type === "download_done") {
+    const key = `stage:${event.stage || ""}`;
+    const step = seen.get(key);
+    if (step?.downloadOnly) seen.delete(key);
+    else if (step?.downloading) seen.set(key, { ...step, downloading: false });
   }
   const before = `${itemPercent(item)}:${runPercent(item, run)}:${item.stage}:${item.onCpu}`;
   if (event.type === "stage") {

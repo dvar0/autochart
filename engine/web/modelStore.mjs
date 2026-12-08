@@ -74,6 +74,14 @@ function expectedSha256(url) {
   return pinOf(url)?.sha256 || null;
 }
 
+// The model a file URL's bytes belong to, as the page names it while it
+// downloads ("Fretformer 3 Drums", "Mel features"): "" for a folder the
+// catalog doesn't list.
+export function componentLabelOf(url) {
+  const pin = pinOf(url);
+  return (pin && COMPONENTS.get(pin.component)?.label) || "";
+}
+
 function blobKey(sha256) {
   return new URL(`${BLOB_PATH}${sha256}`, globalThis.location?.origin || "https://autochart.invalid").href;
 }
@@ -594,8 +602,10 @@ async function fetchAll(urls, sizes, total, onProgress) {
   let done = 0;
   try {
     for (const [i, url] of urls.entries()) {
+      const file = decodeURIComponent(url.split("/").pop());
+      const label = componentLabelOf(url);
       await fetchModelFile(url, {
-        onProgress: ({ loaded }) => onProgress?.({ loaded: done + loaded, total, file: decodeURIComponent(url.split("/").pop()) }),
+        onProgress: ({ loaded }) => onProgress?.({ loaded: done + loaded, total, file, label }),
       });
       added.push(storeKey(url));
       const base = repoBaseOf(url);
@@ -615,7 +625,9 @@ async function fetchAll(urls, sizes, total, onProgress) {
 
 // Downloads whatever the model's manifest needs that isn't in the browser
 // yet (for the devices given, or every build), or only the listed URLs.
-// onProgress gets { loaded, total, file } in bytes across the missing files.
+// onProgress gets { loaded, total, file, label } in bytes across the missing
+// files (label: the model the file being fetched belongs to, see
+// componentLabelOf).
 export async function ensureModelFiles(manifest, { onProgress = null, only = null, devices = null } = {}) {
   const { urls, sizes, total } = await missingModelFiles(manifest, { only, devices });
   return fetchAll(urls, sizes, total, onProgress);

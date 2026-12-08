@@ -323,6 +323,42 @@ function assert(condition, message) {
       "a finished run leaves steps unfinished"
     );
 
+    // A run waiting on a model download shows the download's own percent and
+    // size, and keeps the run percent where the step it fell on began.
+    const firstDownload = {
+      startedAt: 10,
+      stages: { queued: { status: "running", downloading: true } },
+      download: { loaded: 120e6, total: 330e6, label: "Fretformer 3 Drums" },
+    };
+    assert(progress.runShownPercent(firstDownload) === 36, "a download's own percent is not what the run shows");
+    assert(progress.runProgressPercent(firstDownload) <= 1, "a download moved the run percent");
+    assert(/Downloading Fretformer 3 Drums/.test(progress.runHeadline(firstDownload)), "the download's headline does not name the model");
+    assert(progress.downloadSizeText(firstDownload.download) === "120 of 330 MB", "the download's size drifted");
+
+    // The same for a piece a run downloads once it's already going: the run
+    // percent stays at the start of that step.
+    const midRunDownload = {
+      startedAt: 11,
+      stages: { queued: { status: "completed" }, audio: { status: "completed" }, demucs: { status: "completed" }, timing: { status: "running", downloading: true } },
+      download: { loaded: 50e6, total: 100e6 },
+    };
+    assert(progress.runProgressPercent(midRunDownload) === 30, "a download moved the run percent");
+    // A download shown on a later step while separation runs leaves the run
+    // percent with separation.
+    const besideSeparation = {
+      startedAt: 12,
+      stages: { queued: { status: "completed" }, audio: { status: "completed" }, demucs: { status: "running" }, timing: { status: "running", downloading: true, beforeDownload: null } },
+      stageProgress: { demucs: 50 },
+      download: { loaded: 1e6, total: 0 },
+    };
+    assert(progress.runProgressPercent(besideSeparation) < 30, "a download on a step that hasn't started moved the run percent");
+    assert(progress.runShownPercent(midRunDownload) === 50, "a mid-run download's own percent is not what the run shows");
+    assert(/Downloading the model/.test(progress.runHeadline(midRunDownload)), "an unnamed download does not say what it is");
+
+    // A finished download is not what the run shows any more.
+    const afterDownload = { ...firstDownload, stages: { queued: { status: "completed" } } };
+    assert(progress.runShownPercent(afterDownload) === 2, "a finished download still sets the run's percent");
+
     // A project that ships a human-charted notes.chart reuses its sync track by
     // default; a project built from bare audio detects timing instead.
     const settings = await bundle("src/data/generationSettings.js", temp);

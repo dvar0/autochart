@@ -28,15 +28,22 @@ function reportModelDownloads(post) {
     if (event?.type === "stage" && event.stage) stage = event.stage;
     post(event);
   };
-  const report = ({ loaded, total, file }) => {
+  const report = ({ loaded, total, file, label, done = false }) => {
+    // The graph came in: the step goes back to what it was doing.
+    if (done) {
+      if (lastPercent < 0) return;
+      lastPercent = -1;
+      emit({ type: "download_done", stage });
+      return;
+    }
     const percent = total ? Math.floor((loaded / total) * 100) : 0;
     if (percent === lastPercent) return;
     lastPercent = percent;
     emit({
       type: "stage", stage, status: "running", progress: total ? loaded / total : 0, downloading: true,
-      downloadedBytes: loaded, downloadBytes: total,
+      downloadedBytes: loaded, downloadBytes: total, downloadLabel: label || "",
     });
-    emit({ type: "log", stage, stream: "stdout", message: `Downloading models: ${percent}% (${file})` });
+    emit({ type: "log", stage, stream: "stdout", downloading: true, message: `Downloading models: ${percent}% (${file})` });
   };
   setModelDownloadReporter(report);
   return emit;

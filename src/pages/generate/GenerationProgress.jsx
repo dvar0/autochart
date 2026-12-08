@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { I } from "../../icons.jsx";
 import ProgressRing from "../../components/ProgressRing.jsx";
 import { LITE_FAMILY, minutesText, separationSecondsLeft } from "./liteOffer.js";
+import { modelLabel } from "../../data/humanLabels.js";
 import { msg, rich, t } from "../../i18n/index.js";
 
 // Mirrors the ONNX event sequence: queued → audio → demucs → timing →
@@ -85,6 +86,10 @@ export function runProgressPercent(run) {
     if (status === "completed") {
       pct = Math.max(pct, end);
       reached = true;
+    } else if (status === "running" && info.downloading && !info.beforeDownload) {
+      // A download shown on a step that hasn't started isn't the step's
+      // progress (it can run alongside separation).
+      continue;
     } else if (status === "running") {
       const inner = stageInnerFraction(run, id);
       pct = Math.max(pct, start + (end - start) * inner);
@@ -127,7 +132,7 @@ export function describeRunStage(run) {
     const info = stageInfoFor(run, stage.id);
     if (!info) continue;
     // The board shows how much; this stays one line.
-    if (info.status === "running" && info.downloading) return t("Downloading the model…");
+    if (info.status === "running" && info.downloading) return downloadHeadline(run);
     if (info.status === "running") return t("{step}…", { step: t(stage.label) });
     const next = GENERATION_STAGES[i + 1];
     return t("{step}…", { step: t((next || stage).label) });
@@ -142,6 +147,9 @@ export function runHeadline(run) {
   if (run.canceled) return t("Stopped");
   if (run.error) return t("Generation failed");
   if (run.finishedAt) return t("Chart ready");
+  // A run waiting on a download is not separating whatever the step under it
+  // is: the download is what's happening.
+  if (runDownload(run)) return downloadHeadline(run);
   if (runIsSeparating(run)) return t("Separating stems");
   return describeRunStage(run) || t("Starting engine…");
 }
@@ -153,11 +161,41 @@ export function runIsStreaming(run) {
   return Boolean(run?.live);
 }
 
-// { loaded, total } in bytes while the run is downloading the model, else null.
+// { loaded, total, label } in bytes while the run is downloading the model,
+// else null.
 export function runDownload(run) {
   if (!run || run.finishedAt || !run.download) return null;
   const downloading = Object.values(run.stages || {}).some((info) => info?.status === "running" && info.downloading);
   return downloading ? run.download : null;
+}
+
+// A download's own percent (0..100), or null while its size isn't known.
+export function downloadPercent(download) {
+  const total = Number(download?.total) || 0;
+  if (!total) return null;
+  return Math.max(0, Math.min(100, Math.round(((Number(download.loaded) || 0) / total) * 100)));
+}
+
+// The number every surface shows for a run: the download's own percent while
+// it waits on one, else the run's. The run percent is never moved by a
+// download (its steps haven't started), so it can't be shown as the number.
+export function runShownPercent(run) {
+  const percent = downloadPercent(runDownload(run));
+  return percent == null ? runProgressPercent(run) : percent;
+}
+
+// What a run waiting on a download is downloading: the run's model (the
+// sizes are the whole download, which can span the pieces it shares with
+// other models), else the piece's own name, else the plain word.
+export function downloadHeadline(run) {
+  const label = String(run?.modelLabel || runDownload(run)?.label || "");
+  return label ? t("Downloading {model}", { model: modelLabel(label) }) : t("Downloading the model…");
+}
+
+// "120 of 330 MB" for a download, or "" while its size isn't known.
+export function downloadSizeText(download) {
+  const total = megabytesOf(download?.total);
+  return total ? t("{done} of {total} MB", { done: megabytesOf(download.loaded), total }) : "";
 }
 
 export function megabytesOf(bytes) {
@@ -209,12 +247,18 @@ function stepView(run, step, percent, now) {
   else if (status === "failed") note = t("failed");
   else if (status === "stopped") note = t("stopped");
   else if (status === "skipped") note = t("skipped");
+  const downloading = status === "running" && infos.some((info) => info.downloading);
+  // Waiting on a download, the step says how much of it came down.
+  if (downloading) note = downloadSizeText(runDownload(run)) || note;
   return {
     ...step,
     status,
     note,
-    label: status === "running" && infos.some((info) => info.downloading) ? t("Download model") : t(step.label),
-    fill: Math.max(0, Math.min(1, (percent - step.start) / (step.end - step.start))),
+    label: downloading ? t("Download model") : t(step.label),
+    // A download's ring is the download's own.
+    fill: downloading
+      ? (downloadPercent(runDownload(run)) ?? 0) / 100
+      : Math.max(0, Math.min(1, (percent - step.start) / (step.end - step.start))),
   };
 }
 
@@ -316,9 +360,21 @@ export default function GenerationProgress({ run, liteOffer = null, liteSwitch =
   const elapsed = Math.max(0, ((run.finishedAt || now) - run.startedAt) / 1000);
   const headline = runHeadline(run);
   const progressPct = runProgressPercent(run);
-  const barPct = !running && !failed && !canceled ? 100 : progressPct;
+  const download = runDownload(run);
+  // While a download runs, the number and the bar are that download: the
+  // run's steps haven't moved, so the run percent would read as stalled at
+  // the start of the step the download fell on.
+  const downloadPct = downloadPercent(download);
+  const shownPct = downloadPct == null ? progressPct : downloadPct;
+  const barPct = !running && !failed && !canceled ? 100 : shownPct;
   const stateClass = failed ? " is-failed" : canceled ? " is-stopped" : running ? " is-running" : " is-done";
-  const steps = runSteps(run, barPct, now);
+  const steps = runSteps(run, progressPct, now);
+  const track = download
+    ? [{ id: "download", status: "running", fill: shownPct / 100, start: 0, end: 100 }]
+    : steps;
+  // The clock is the run's own: the rail is too narrow for the size as well,
+  // and the board has it on its step line.
+  const clock = `${running && !failed ? `${shownPct}% · ` : ""}${fmtElapsed(elapsed)}`;
 
   return (
     <div className={"gen-progress" + stateClass} role="region" aria-label={t("Chart generation progress")}>
@@ -330,10 +386,10 @@ export default function GenerationProgress({ run, liteOffer = null, liteSwitch =
         aria-controls="generation-pipeline-details"
       >
         <span className="gen-progress-mark" aria-hidden="true">
-          {running ? <ProgressRing value={progressPct} /> : failed ? <I.close /> : canceled ? <i /> : <I.check />}
+          {running ? <ProgressRing value={shownPct} /> : failed ? <I.close /> : canceled ? <i /> : <I.check />}
         </span>
         <span className="gen-progress-title" aria-live="polite">{headline}</span>
-        <span className="gen-progress-clock">{running && !failed ? `${progressPct}% · ` : ""}{fmtElapsed(elapsed)}</span>
+        <span className="gen-progress-clock">{clock}</span>
         <I.chev />
       </button>
       <div
@@ -346,7 +402,7 @@ export default function GenerationProgress({ run, liteOffer = null, liteSwitch =
         aria-valuetext={t("{percent}% complete — {step}", { percent: barPct, step: headline })}
         aria-busy={running}
       >
-        {steps.map((step) => (
+        {track.map((step) => (
           <span key={step.id} className={"st-" + step.status} style={{ flexGrow: step.end - step.start }}>
             <i style={{ width: `${step.fill * 100}%` }} />
           </span>
