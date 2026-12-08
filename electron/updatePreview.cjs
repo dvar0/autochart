@@ -8,7 +8,7 @@ const path = require("path");
 // only says what would happen.
 const PREVIEW_BYTES = Buffer.from("Autochart update preview\n");
 // Any picture does; this one is already in the repository.
-const PREVIEW_IMAGE = path.join(__dirname, "..", "docs", "screenshots", "compare-dark.png");
+const PREVIEW_IMAGE = path.join(__dirname, "..", "docs", "screenshots", "drums-dark.png");
 
 function createUpdatePreview({ runningVersion = "0.2.0", offeredVersion = "0.3.0", important = true, platform, arch }) {
   const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
