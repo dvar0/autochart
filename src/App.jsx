@@ -126,8 +126,9 @@ export default function App() {
     || (typeof __AUTOCHART_VERSION__ === "string" ? __AUTOCHART_VERSION__ : "");
   // The context the ask rules need, read fresh each time they run.
   const askContextRef = useRef({});
+  const anyBusy = queueRunning || projects.some((project) => project.busy);
   askContextRef.current = {
-    busy: queueRunning || projects.some((project) => project.busy),
+    busy: anyBusy,
     sheetOpen: Boolean(sheet) || usageNoticeOpen,
     setup: page === "setup",
     sessionBlocked: sessionNoticeRef.current,
@@ -139,18 +140,29 @@ export default function App() {
   };
   // It's only asked right after an export, so never at launch, before
   // What's new, the update sheet or the usage notice had their turn. The ask
-  // goes first; the tip is checked only when it didn't show.
-  useEffect(() => subscribeFeedbackAsk(async () => {
-    const show = await maybeShowAsk(() => askContextRef.current).catch(() => false);
-    if (show) {
-      nudgeShownSessionRef.current = true;
-      setNudge({});
-      setTipNudge(null);
-      return;
-    }
-    const tip = await maybeShowTip(() => askContextRef.current).catch(() => false);
-    if (tip) setTipNudge({});
-  }), []);
+  // goes first; the tip is checked only when it didn't show. The export that
+  // counted is itself busy until it returns, so the check waits for the app
+  // to settle. Either card showing ends this session's cards.
+  const [askPending, setAskPending] = useState(0);
+  useEffect(() => subscribeFeedbackAsk(() => setAskPending((n) => n + 1)), []);
+  useEffect(() => {
+    if (!askPending || anyBusy) return;
+    setAskPending(0);
+    (async () => {
+      const show = await maybeShowAsk(() => askContextRef.current).catch(() => false);
+      if (show) {
+        nudgeShownSessionRef.current = true;
+        setNudge({});
+        setTipNudge(null);
+        return;
+      }
+      const tip = await maybeShowTip(() => askContextRef.current).catch(() => false);
+      if (tip) {
+        nudgeShownSessionRef.current = true;
+        setTipNudge({});
+      }
+    })();
+  }, [askPending, anyBusy]);
   // A sheet or the usage notice opening closes them, as "not now" (the tip is
   // over for good either way — it showed once already).
   useEffect(() => {
