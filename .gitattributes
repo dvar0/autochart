@@ -1,3 +1,6 @@
+# Windows checkouts get the same bytes as the repo: some files are checked
+# by sha256 and some tests parse text line by line.
+* text=auto eol=lf
 engine/licenses/** text eol=lf
 engine/licenses/cc-by-nc-sa-4.0.txt whitespace=-blank-at-eof
 docs/fs-minipass-isc.txt text eol=lf

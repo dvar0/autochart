@@ -31,7 +31,8 @@ export function loadKeyTables(formatPath = path.join(HERE, "FORMAT.md")) {
   const text = fs.readFileSync(formatPath, "utf8");
   const tables = new Map();
   let cur = null;
-  for (const line of text.split("\n")) {
+  // A Windows checkout has CRLF line endings.
+  for (const line of text.split(/\r?\n/)) {
     const h = /^#### (.+)$/.exec(line);
     if (h) {
       const title = h[1].replace(/ \(.*$/, "");

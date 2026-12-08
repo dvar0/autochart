@@ -184,7 +184,10 @@ function compareToReference(c, ref, run) {
   }
 }
 
-const CS_AVAILABLE = !args.has("--no-cs") && spawnSync("dotnet", ["--version"], { stdio: "ignore" }).status === 0;
+// The C# reference needs .NET and the YARG.Core checkout runCs.cjs builds against.
+const CS_CORE = process.env.AUTOCHART_YARG_CORE_PATH || path.join(os.homedir(), ".local", "share", "autochart-tools", "YARG.Core-nightly");
+const CS_AVAILABLE = !args.has("--no-cs") && fs.existsSync(path.join(CS_CORE, "YARG.Core", "YARG.Core.csproj")) &&
+  spawnSync("dotnet", ["--version"], { stdio: "ignore" }).status === 0;
 
 function caseDirs() {
   const fixtures = path.join(HARNESS, "fixtures");
@@ -217,7 +220,7 @@ function caseDirs() {
 
 const { dir: casesDir, fuzz: fuzzCount } = caseDirs();
 const caseFiles = fs.readdirSync(casesDir).filter((f) => f.endsWith(".json")).sort();
-console.log(`${caseFiles.length} cases (${caseFiles.length - fuzzCount} fixture, ${fuzzCount} fuzz); C# reference ${CS_AVAILABLE ? "on" : "off (no dotnet)"}`);
+console.log(`${caseFiles.length} cases (${caseFiles.length - fuzzCount} fixture, ${fuzzCount} fuzz); C# reference ${CS_AVAILABLE ? "on" : "off (no dotnet or YARG.Core)"}`);
 
 function runReference(kind) {
   const out = path.join(tmp, kind);
@@ -252,7 +255,7 @@ function parityAgainst(kind) {
 
 await section("parity with the JS port runner (runJs)", () => parityAgainst("js"));
 if (CS_AVAILABLE) await section("parity with the C# reference (runCs)", () => parityAgainst("cs"));
-else console.log("skip parity with the C# reference (dotnet not found or --no-cs)");
+else console.log("skip parity with the C# reference (no dotnet, no YARG.Core checkout, or --no-cs)");
 
 // ---------------------------------------------------------------------------------------------------------------
 // 2. Render-note mapping (against the app's own .chart reader)
