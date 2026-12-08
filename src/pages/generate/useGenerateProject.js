@@ -37,7 +37,7 @@ import {
 import { updateAppSettings } from "../../services/appSettings.js";
 import { count, editFlush, editOp } from "../../services/usageCounts.js";
 import { isWebApp } from "../../services/runtimeBridge.js";
-import { difficultyName, guitarTakeCounts } from "../../../shared/usageFields.js";
+import { difficultyName as difficultyKey, guitarTakeCounts } from "../../../shared/usageFields.js";
 import { withStoredParts } from "../../../shared/takeMerge.js";
 import { activeModelInstalls, installAssets, subscribeModelInstallEvents, subscribeModelInstalls } from "../../services/modelSetup.js";
 import { formatSize, generationDownloadSize } from "../../data/generationCatalog.js";
@@ -3441,7 +3441,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       || null;
     editOp(`edit:guitar:${songId || "project"}:${editorSourceVersionId}`, {
       part: "guitar",
-      difficulty: difficultyName(editorState.doc?.difficulty || source?.settings?.difficulty),
+      difficulty: difficultyKey(editorState.doc?.difficulty || source?.settings?.difficulty),
       ...guitarTakeCounts(source, editorVersionOptions),
     });
     editorEditKeyRef.current = `edit:guitar:${songId || "project"}:${editorSourceVersionId}`;
