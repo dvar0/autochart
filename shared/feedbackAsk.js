@@ -7,7 +7,7 @@
 // scripts/test-feedback-ask.mjs covers the rules.
 
 // First ask after this many successful exports.
-export const FIRST_ASK_EXPORTS = 15;
+export const FIRST_ASK_EXPORTS = 5;
 // Second ask: at least this many days after the first, and this many more
 // exports since it.
 export const SECOND_ASK_DAYS = 14;
@@ -17,6 +17,11 @@ export const MAX_SHOWS = 2;
 // After a release that asks again (a What's new entry with asksFeedback), the
 // ask may come once more after this many more exports.
 export const RESET_ASK_EXPORTS = 5;
+// The tip card (components/TipNudge.jsx) comes once, ever, after this many
+// successful exports — and never near the feedback ask (see prepareTip).
+export const TIP_ASK_EXPORTS = 10;
+// The tip waits this many days after the feedback card last showed.
+export const TIP_FEEDBACK_QUIET_DAYS = 3;
 
 export function emptyFeedbackAsk() {
   return {
@@ -27,6 +32,7 @@ export function emptyFeedbackAsk() {
     done: false,
     never: false,
     resetVersion: "",
+    tipShown: false,
   };
 }
 
@@ -48,6 +54,7 @@ export function normalizeFeedbackAsk(value) {
     done: value.done === true,
     never: value.never === true,
     resetVersion: typeof value.resetVersion === "string" ? value.resetVersion : "",
+    tipShown: value.tipShown === true,
   };
 }
 
@@ -116,10 +123,46 @@ function canShow(state, ctx, now) {
   return days >= SECOND_ASK_DAYS && state.exports - state.exportsAtLastShow >= SECOND_ASK_EXPORTS;
 }
 
+// Would the feedback ask show right now (the release reset included, as
+// prepareAsk applies it)? The tip defers to it.
+function feedbackDue(state, ctx, now) {
+  let s = state;
+  const release = ctx.release;
+  if (release && release.asksFeedback === true && compareVersions(s.resetVersion, release.version) < 0) {
+    s = applyReleaseReset(s, release.version);
+  }
+  return canShow(s, ctx, now);
+}
+
+// Decides whether the tip card may show now. It comes after the feedback ask
+// and never beside it: not in a session where the ask showed, not within a few
+// days of it showing, and not while it is due (the ask wins, the tip waits for
+// a later session). The ask's own blockers apply too. It shows once, ever —
+// tipShown ends it however it goes. Returns the state to store and whether to
+// show the card.
+export function prepareTip(state, ctx = {}, now = Date.now()) {
+  const next = normalizeFeedbackAsk(state);
+  return { state: next, show: canShowTip(next, ctx, now) };
+}
+
+function canShowTip(state, ctx, now) {
+  if (state.tipShown) return false;
+  if (state.exports < TIP_ASK_EXPORTS) return false;
+  if (ctx.busy || ctx.sheetOpen || ctx.setup || ctx.sessionBlocked) return false;
+  if (ctx.shownThisSession) return false;
+  if (state.lastShownAt && now - state.lastShownAt < TIP_FEEDBACK_QUIET_DAYS * 86400000) return false;
+  return !feedbackDue(state, ctx, now);
+}
+
 // Records that the card was shown.
 export function noteShown(state, now = Date.now()) {
   const s = normalizeFeedbackAsk(state);
   return { ...s, shows: s.shows + 1, lastShownAt: Math.floor(now), exportsAtLastShow: s.exports };
+}
+
+// Records that the tip card showed. It never shows again.
+export function noteTipShown(state) {
+  return { ...normalizeFeedbackAsk(state), tipShown: true };
 }
 
 // The card was closed with ✕, or ignored (the page changed while it was

@@ -1739,6 +1739,8 @@ export default {
   "One idea or problem is plenty": "Uma ideia ou um problema já basta",
   "Write more": "Escrever mais",
   "Don't ask again": "Não perguntar de novo",
+  "Thanks for using Autochart": "Obrigado por usar o Autochart",
+  "It's free and always will be. If you ever feel like it, you can buy me a coffee.": "É grátis e sempre vai ser. Se um dia quiser, você pode me pagar um café.",
   "Fretformer 3 Guitar": "Fretformer 3 Guitarra",
   "Fretformer 3 Bass": "Fretformer 3 Baixo",
   "Fretformer 3 Drums": "Fretformer 3 Bateria",

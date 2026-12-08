@@ -2187,14 +2187,16 @@ button.q-pt:hover { background: color-mix(in srgb, var(--text) 15%, transparent)
 .feedback-sent-mark svg { width: 26px; height: 26px; }
 .feedback-sent .feedback-foot { margin-top: 18px; justify-content: center; }
 
-/* The once-only feedback ask: a small card in the bottom-right corner that
-   leaves the app usable behind it. */
+/* The once-only corner cards (the feedback ask and the tip): a small card in
+   the top-right corner, just below the pages' top bars, that leaves the app
+   usable behind it. */
 .nudge {
   position: fixed;
+  top: 76px;
   right: 20px;
-  bottom: 20px;
   z-index: 38;
   width: 340px;
+  max-width: calc(100vw - 40px);
   padding: 16px 16px 10px;
   display: flex;
   flex-direction: column;
@@ -2204,7 +2206,7 @@ button.q-pt:hover { background: color-mix(in srgb, var(--text) 15%, transparent)
   box-shadow: var(--shadow-pop);
   animation: nudge-in .28s cubic-bezier(.2,.8,.2,1.15);
 }
-@keyframes nudge-in { from { transform: translateY(16px) scale(.97); opacity: 0; } }
+@keyframes nudge-in { from { transform: translateY(-16px) scale(.97); opacity: 0; } }
 .nudge-close {
   position: absolute;
   top: 10px;
@@ -2256,6 +2258,11 @@ button.q-pt:hover { background: color-mix(in srgb, var(--text) 15%, transparent)
 .nudge-sent b { font-size: var(--fs-base); color: var(--text); }
 .nudge-sent-mark { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--green-solid); color: #fff; }
 .nudge-sent-mark svg { width: 16px; height: 16px; }
+
+/* The one-time tip card shares the .nudge look; its own pieces are the line
+   of text and the coffee button (an anchor, like the rail's row). */
+.tip-nudge-line { margin: 0; color: var(--text-dim); font-size: var(--fs-md); line-height: 1.45; }
+.tip-nudge-cta { align-self: flex-start; margin-bottom: 6px; text-decoration: none; }
 
 /* diagnostics sheet */
 .settings-sheet-scrim {
@@ -6322,6 +6329,10 @@ button.take-card.placeholder:disabled { opacity: .55; cursor: not-allowed; }
   }
   .grid { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 18px 14px; }
   .settings-main { padding-left: 18px; padding-right: 18px; }
+  /* The corner cards fit the phone with a 16px gutter, clear of the rail bar
+     and of the pages' own bars below it (the song page's project bar wraps
+     tallest at this width). */
+  .nudge { top: 220px; left: 16px; right: 16px; width: auto; max-width: none; }
 }
 
 /* ============================ TAKE EDITOR ============================ */

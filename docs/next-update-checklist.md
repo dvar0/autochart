@@ -28,7 +28,9 @@ the release, so setup can't download from them before then:
   Worker drops the new events, fields and `/api/feedback`.
 - [ ] **Send feedback** from the desktop app and the browser version: the
   message arrives, and a second quick one is refused by the rate limit.
-- [ ] The corner ask shows at most twice.
+- [ ] The feedback card comes after 5 exports, top right, and shows at most
+  twice. The coffee card comes once, after 10, never in the same session as the
+  feedback card, and its button opens the Ko-fi page.
 
 ## First-run setup
 

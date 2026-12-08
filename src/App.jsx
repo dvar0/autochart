@@ -22,11 +22,12 @@ import WhatsNewSheet from "./components/WhatsNewSheet.jsx";
 import UsageNoticeSheet from "./components/UsageNoticeSheet.jsx";
 import FeedbackSheet from "./components/FeedbackSheet.jsx";
 import FeedbackNudge from "./components/FeedbackNudge.jsx";
+import TipNudge from "./components/TipNudge.jsx";
 import {
   dismissUpdate, getUpdateState, markUpdateAnnounced, markWhatsNewSeen, onUpdateState, updatesAvailable,
 } from "./services/appUpdates.js";
 import { whatsNewBetween, WHATS_NEW } from "./data/whatsNew.js";
-import { subscribeFeedbackAsk, maybeShowAsk, markFeedbackSent, markNeverAskAgain } from "./services/feedbackAsk.js";
+import { subscribeFeedbackAsk, maybeShowAsk, maybeShowTip, markFeedbackSent, markNeverAskAgain } from "./services/feedbackAsk.js";
 import { setLanguagePreference, t, useLanguage } from "./i18n/index.js";
 
 export default function App() {
@@ -108,6 +109,9 @@ export default function App() {
   // settings (desktop) or localStorage (web) through services/feedbackAsk.js.
   // In dev builds the card can also be opened by hand.
   const [nudge, setNudge] = useState(null);
+  // The tip card: once ever, after a few more exports than the ask, in the same corner and behind
+  // the same rules — but never beside or right after the ask.
+  const [tipNudge, setTipNudge] = useState(null);
   const nudgeShownSessionRef = useRef(false);
   // What's new, the update sheet or the usage notice was shown this session:
   // the ask waits for the next one.
@@ -134,30 +138,40 @@ export default function App() {
     })(),
   };
   // It's only asked right after an export, so never at launch, before
-  // What's new, the update sheet or the usage notice had their turn.
+  // What's new, the update sheet or the usage notice had their turn. The ask
+  // goes first; the tip is checked only when it didn't show.
   useEffect(() => subscribeFeedbackAsk(async () => {
     const show = await maybeShowAsk(() => askContextRef.current).catch(() => false);
     if (show) {
       nudgeShownSessionRef.current = true;
       setNudge({});
+      setTipNudge(null);
+      return;
     }
+    const tip = await maybeShowTip(() => askContextRef.current).catch(() => false);
+    if (tip) setTipNudge({});
   }), []);
-  // A sheet or the usage notice opening closes it, as "not now".
+  // A sheet or the usage notice opening closes them, as "not now" (the tip is
+  // over for good either way — it showed once already).
   useEffect(() => {
-    if (sheet || usageNoticeOpen) setNudge(null);
+    if (sheet || usageNoticeOpen) { setNudge(null); setTipNudge(null); }
   }, [sheet, usageNoticeOpen]);
-  // Ignored: the card is open and the person changes page or opens a song
+  // Ignored: a card is open and the person changes page or opens a song
   // without touching it — it closes and counts as "not now".
   const lastNavRef = useRef({ page, activeProject });
   useEffect(() => {
     const last = lastNavRef.current;
     lastNavRef.current = { page, activeProject };
-    if (nudge && (last.page !== page || last.activeProject !== activeProject)) setNudge(null);
-  }, [page, activeProject, nudge]);
+    if (last.page !== page || last.activeProject !== activeProject) {
+      setNudge((current) => (current ? null : current));
+      setTipNudge((current) => (current ? null : current));
+    }
+  }, [page, activeProject]);
   useEffect(() => {
     if (!import.meta.env.DEV) return undefined;
     window.__feedbackNudge = () => setNudge({});
-    return () => { delete window.__feedbackNudge; };
+    window.__tipNudge = () => setTipNudge({});
+    return () => { delete window.__feedbackNudge; delete window.__tipNudge; };
   }, []);
   const usageNoticeAnsweredRef = useRef(false);
   useEffect(() => {
@@ -502,6 +516,9 @@ export default function App() {
             }}
             onSent={() => { markFeedbackSent().catch(() => {}); }}
           />
+        )}
+        {tipNudge && !nudge && !sheet && !usageNoticeOpen && (
+          <TipNudge onClose={() => setTipNudge(null)} />
         )}
         {usageNoticeOpen && !sheet && page !== "setup" && (
           <UsageNoticeSheet onAnswer={answerUsageNotice} />

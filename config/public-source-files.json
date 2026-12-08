@@ -322,6 +322,7 @@
     "src/components/FeedbackNudge.jsx",
     "src/components/FeedbackSheet.jsx",
     "src/components/HelpMenu.jsx",
+    "src/components/TipNudge.jsx",
     "src/components/index.jsx",
     "src/data/difficultyMetadata.js",
     "src/data/gameLibrary.js",

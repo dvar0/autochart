@@ -10,7 +10,7 @@ import { getAppSettings, updateAppSettings, readStored, writeStored } from "./ap
 import { isWebApp } from "./runtimeBridge.js";
 import {
   emptyFeedbackAsk, normalizeFeedbackAsk, noteExport, prepareAsk, noteShown,
-  noteFeedbackSent, noteNever,
+  noteFeedbackSent, noteNever, prepareTip, noteTipShown,
 } from "../../shared/feedbackAsk.js";
 
 const STORAGE_KEY = "autochart.feedbackAsk";
@@ -84,6 +84,19 @@ export function maybeShowAsk(getContext) {
     const current = await loadAsk();
     const { state, show } = prepareAsk(current, getContext(), Date.now());
     const next = show ? noteShown(state, Date.now()) : state;
+    await saveAsk(next, current);
+    return show;
+  });
+}
+
+// Whether the tip card may show now (see prepareTip), checked right after an
+// export once the ask itself didn't show. When it may, the show is recorded —
+// for good — and true is returned.
+export function maybeShowTip(getContext) {
+  return locked(async () => {
+    const current = await loadAsk();
+    const { state, show } = prepareTip(current, getContext(), Date.now());
+    const next = show ? noteTipShown(state) : state;
     await saveAsk(next, current);
     return show;
   });

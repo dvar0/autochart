@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { I } from "../icons.jsx";
 import { t } from "../i18n/index.js";
 import { sendFeedback } from "../services/feedback.js";
@@ -13,20 +13,6 @@ export default function FeedbackNudge({ onMore, onLater, onNever, onSent }) {
   const [sent, setSent] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState(false);
-  // Sits beside the rail's Help item, where feedback lives after this, and
-  // away from the buttons that led here.
-  // The rail can be collapsed or widened while it's open, so it follows.
-  const [left, setLeft] = useState(null);
-  useLayoutEffect(() => {
-    const help = document.querySelector(".rail-help-item");
-    if (!help) return undefined;
-    const place = () => setLeft(help.getBoundingClientRect().right + 16);
-    place();
-    const observer = new ResizeObserver(place);
-    observer.observe(help);
-    return () => observer.disconnect();
-  }, []);
-  const place = left == null ? undefined : { left, right: "auto" };
 
   const submit = async () => {
     const message = text.trim();
@@ -55,7 +41,7 @@ export default function FeedbackNudge({ onMore, onLater, onNever, onSent }) {
 
   if (sent) {
     return (
-      <aside className="nudge nudge-sent" role="status" style={place}>
+      <aside className="nudge nudge-sent" role="status">
         <span className="nudge-sent-mark" aria-hidden="true"><I.check /></span>
         <b>{t("Thanks, it's sent.")}</b>
       </aside>
@@ -63,7 +49,7 @@ export default function FeedbackNudge({ onMore, onLater, onNever, onSent }) {
   }
 
   return (
-    <aside className="nudge" role="dialog" aria-label={t("Feedback")} style={place}>
+    <aside className="nudge" role="dialog" aria-label={t("Feedback")}>
       <button type="button" className="nudge-close" onClick={onLater} aria-label={t("Not now")} title={t("Not now")}>
         <I.plus />
       </button>
