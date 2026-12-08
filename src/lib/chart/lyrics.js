@@ -14,6 +14,7 @@ import { buildTempoMap } from "./tempoMap.js";
 import { VOCALS_FORMAT, plainLyric } from "./vocals.js";
 import { getLyricFlags, LyricSymbolFlags } from "../play/yarg/chart/tracks/lyrics/lyricSymbols.js";
 import { isJapaneseText, syllabifyRomaji } from "../../../shared/jaLyrics.js";
+import { vocalStarPowerForLine } from "../../../shared/starPowerRules.js";
 
 const PITCH_MIN = 36;
 const PITCH_MAX = 84;
@@ -900,7 +901,7 @@ export function timedLyricsVocals(text, { lang = "", readings = null, sync = nul
       resolution,
       offset: 0,
       sync: beats,
-      lines: [{ id: "lead", notes, percussion: [], phrases, star: [] }],
+      lines: [{ id: "lead", notes, percussion: [], phrases, star: vocalStarPowerForLine({ notes, phrases }, resolution, beats, { style: "rb" }) }],
     },
     lang: useLang,
     lines: lines.length,
@@ -973,7 +974,7 @@ export function matchedLyricsVocals(lines, matched, { sync = null, resolution = 
       resolution,
       offset: 0,
       sync: beats,
-      lines: [{ id: "lead", notes, percussion: [], phrases, star: [] }],
+      lines: [{ id: "lead", notes, percussion: [], phrases, star: vocalStarPowerForLine({ notes, phrases }, resolution, beats, { style: "rb" }) }],
     },
     lang,
     lines: phrases.length,

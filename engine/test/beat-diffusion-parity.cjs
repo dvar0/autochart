@@ -65,7 +65,9 @@ function drumChartCheck(fx, tokens) {
       difficulty: "expert", resolution: fx.chart_resolution, syncLines: fx.chart_sync_lines, tokenFormat: "drum_combo_v7",
     });
     const body = (text.match(/\[ExpertDrums\]\s*\{\n([\s\S]*?)\n\}/) || [, ""])[1];
-    const lines = body.split("\n").map((l) => l.trim()).filter(Boolean);
+    // star power (S 2) is placed by the app from the notes, not by the
+    // reference writer the fixture's lines come from
+    const lines = body.split("\n").map((l) => l.trim()).filter((l) => l && !/^(\d+) = S 2 /.test(l));
     chartTextMatch = key(lines) === key(fx.chart_drum_lines);
   }
   return {

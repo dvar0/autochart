@@ -18,6 +18,7 @@
 // Free of Node APIs: shared with the browser engine.
 
 import { writeChartText } from "../../../shared/chartWriter.js";
+import { barTicksFromSyncLines, placeInstrumentStarPower } from "../../../shared/starPowerRules.js";
 import { BOS_TOKEN, BEAT_TOKEN, EOS_TOKEN, POS_BASE, TICKS_PER_BEAT } from "./chartEventStream.mjs";
 import { parseChartSections, chartResolution } from "../chartTiming.mjs";
 import { joinStream } from "./beatLanes.mjs";
@@ -458,9 +459,43 @@ export function drumHitCount(beats) {
   return beats.reduce((sum, beat) => sum + drumBeatHits(beat).length, 0);
 }
 
+// Star power (S 2) for the drum part, as track events beside the notes: the
+// rule-based placement over the part's hits, with the fills (S 64) a phrase
+// will not open in or just after, and the rolls and swells (S 65/66) avoided
+// where a better start exists. `noteLines` are the part's [tick, note number,
+// sustain] lines.
+export function drumStarPowerEvents(noteLines, trackEvents, syncLines, resolution) {
+  const res = Math.max(1, Math.round(Number(resolution) || 192));
+  const ticks = new Set();
+  for (const [tick, note] of noteLines) {
+    // a hit's own note numbers: kick 0, red 1 to green 4; cymbal flags (66 to
+    // 68), the double kick (32) and dynamics (34 to 44) are no hits of their own
+    if (note >= 0 && note <= 5) ticks.add(tick);
+  }
+  const hitTicks = [...ticks].sort((a, b) => a - b);
+  if (!hitTicks.length) return [];
+  const avoidRanges = [];
+  const penalizeRanges = [];
+  for (const event of trackEvents || []) {
+    const m = String(event?.text ?? "").match(/^S\s+(64|65|66)\s+(\d+)$/);
+    if (!m) continue;
+    const range = [event.tick, event.tick + Math.max(1, Number(m[2]))];
+    if (m[1] === "64") avoidRanges.push(range);
+    else penalizeRanges.push(range);
+  }
+  const barTicks = barTicksFromSyncLines(syncLines, res, hitTicks[hitTicks.length - 1]);
+  const phrases = placeInstrumentStarPower(
+    hitTicks.map((tick) => [tick, 0]),
+    barTicks,
+    res,
+    { instrument: DRUM_INSTRUMENT, style: "hybrid", avoidRanges, penalizeRanges },
+  );
+  return phrases.map(([tick, length]) => ({ tick, order: 1.5, text: `S 2 ${length}` }));
+}
+
 // A playable pro drums .chart: [Song], the tempo map, and the one drum part.
 // Token format v3 also writes the instants' accents and ghosts (N 34..43)
-// and their lanes (S 64/65/66).
+// and their lanes (S 64/65/66); every format gets the part's star power (S 2).
 export function drumChartText(beats, { difficulty = "expert", resolution = 192, syncLines = [], offset = 0, title, artist, charter, tokenFormat = "drum_combo_v0" } = {}) {
   const lines = drumNoteLines(beats, resolution);
   const track = SECTION_NAMES[difficulty] || SECTION_NAMES.expert;
@@ -471,6 +506,8 @@ export function drumChartText(beats, { difficulty = "expert", resolution = 192, 
   } else if (tokenFormat === "drum_combo_v7") {
     trackEvents = drumV3TrackEvents(drumInstantsV7(beats), resolution);
   }
+  trackEvents = trackEvents ? [...trackEvents] : [];
+  trackEvents.push(...drumStarPowerEvents(lines, trackEvents, syncLines, resolution));
   const { text, noteLineCount } = writeChartText(lines, { title, artist, charter, resolution, offset, syncLines, difficulty, track, trackEvents });
   return { text, noteLineCount, hitCount: drumHitCount(beats) };
 }

@@ -8,6 +8,7 @@
 // Free of Node APIs: shared with the browser engine.
 
 import { writeChartText } from "../../../shared/chartWriter.js";
+import { vocalStarPowerForLine } from "../../../shared/starPowerRules.js";
 import { BOS_TOKEN, BEAT_TOKEN, EOS_TOKEN, POS_BASE, TICKS_PER_BEAT } from "./chartEventStream.mjs";
 
 export const VOCAL_INSTRUMENT = "vocals";
@@ -154,11 +155,13 @@ function syncFromLines(syncLines = []) {
 // The take's vocals in the song's saved form (src/lib/chart/vocals.js): notes
 // [tick, length, pitch, lyric] at the chart's resolution. With no words, a
 // slide's lyric is "+" and a talky's "#"; sung notes have none. A phrase runs
-// from a phrase's first note to the end of the note before the next phrase.
+// from a phrase's first note to the end of the note before the next phrase,
+// and the line's star power (starPowerRules.js) is whole phrases of it.
 // lyrics: each note's syllable (Rock Band's "Hel-", "lo", "+", "word#"), from
 // a model that writes words; without them sung notes are blank.
 const BLANK_LYRIC = { slide: "+", sung: "", talky: "#", onset: "#" };
 export function vocalsFromGrid(grid, { resolution = 192, syncLines = [], offset = 0, lyrics = null } = {}) {
+  const sync = syncFromLines(syncLines);
   const tick = (slot) => Math.round((slot * resolution) / TICKS_PER_BEAT);
   const notes = grid.map(([slot, length, pitch, kind], k) => {
     const start = tick(slot);
@@ -181,8 +184,8 @@ export function vocalsFromGrid(grid, { resolution = 192, syncLines = [], offset 
     source: "model",
     resolution,
     offset: Number(offset) || 0,
-    sync: syncFromLines(syncLines),
-    lines: [{ id: "lead", notes, percussion: [], phrases, star: [] }],
+    sync,
+    lines: [{ id: "lead", notes, percussion: [], phrases, star: vocalStarPowerForLine({ notes, phrases }, resolution, sync, { style: "rb" }) }],
   };
 }
 

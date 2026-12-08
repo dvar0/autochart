@@ -23,6 +23,7 @@ import { stemLevels, framePower, melStemLevels } from "./songMap.mjs";
 import { separateMelStems, melStemsRecipe, loadMelStemsSession, usesMelStems } from "./melStems.mjs";
 import { averageMono } from "./resample.mjs";
 import { partTrackSection } from "../../../shared/chartWriter.js";
+import { barTicksFromSyncLines, placeInstrumentStarPower } from "../../../shared/starPowerRules.js";
 import { sourceChartBeatGrid } from "../chartTiming.mjs";
 import { NPS_BIN_COUNT, SOURCE_CHART_DETECTOR, npsBin } from "../transcriberSettings.mjs";
 import {
@@ -1940,12 +1941,28 @@ export function chartLengthWarnings({ manifest, tokens, nBeats, beatTimes, audio
 // chartFormat: the guitar and bass models' (chartFormatOf); instrument: the
 // model's (instrumentOf); tokenFormat: the drum model's (drumTokenFormatOf).
 // Bass writes its notes in the bass track (e.g. ExpertDoubleBass) with their
-// solo markers; sections belong to the song, so they're left out. Vocals also
-// return the take's pitched vocals (vocalTokens.mjs vocalsFromGrid), which a
-// .chart can't hold; events are its notes. vocalTake: the vocal language
-// model's notes and syllables (it writes no tokens).
+// solo markers; sections belong to the song, so they're left out. A model that
+// writes no star power token gets its star power from the note rows
+// (shared/starPowerRules.js). Vocals also return the take's pitched vocals
+// (vocalTokens.mjs vocalsFromGrid), which a .chart can't hold; events are its
+// notes. vocalTake: the vocal language model's notes and syllables (it writes
+// no tokens).
 export function drumTokenFormatOf(manifest) {
   return String(transcriberStageOf(manifest).modelConfig?.tokenFormat || "drum_combo_v0");
+}
+
+// A guitar or bass part's chords from its note rows [tick, note number,
+// sustain, modifiers]: one [tick, longest sustain] entry per tick, over the
+// five frets and open (7). A forced HOPO (5) or tap (6) marks a note, so it is
+// no fret of its own.
+function chartChords(rows) {
+  const sustains = new Map();
+  for (const [tick, note, sustain] of rows) {
+    if (!(note >= 0 && note <= 4) && note !== 7) continue;
+    const held = Math.max(0, Number(sustain) || 0);
+    sustains.set(tick, Math.max(sustains.get(tick) ?? 0, held));
+  }
+  return [...sustains.entries()].sort((a, b) => a[0] - b[0]);
 }
 
 export function chartFromTokens({ tokens, structure, nBeats, resolution, syncLines, offset = 0, metadata, difficulty, chartFormat = "v1", instrument = GUITAR_INSTRUMENT, vocalTake = null, tokenFormat = "drum_combo_v0" }) {
@@ -1960,6 +1977,15 @@ export function chartFromTokens({ tokens, structure, nBeats, resolution, syncLin
   if (structure && structure.STAR_START_TOKEN != null) {
     structureMarks.starPower = decodeStarPower(tokens);
     trackEvents.push(...starPowerChartLines(structureMarks.starPower, resolution));
+  } else {
+    // No star power token in this model: the rules place it from the notes
+    const chords = chartChords(rows);
+    const barTicks = barTicksFromSyncLines(syncLines || [], resolution, chords.length ? chords[chords.length - 1][0] : 0);
+    const phrases = placeInstrumentStarPower(chords, barTicks, resolution, {
+      instrument: instrument === BASS_INSTRUMENT ? "bass" : "guitar",
+      style: "hybrid",
+    });
+    for (const [tick, length] of phrases) trackEvents.push({ tick, order: 1.5, text: `S 2 ${length}` });
   }
   const { text, noteLineCount } = stream.writeChartText(rows, {
     ...metadata,
