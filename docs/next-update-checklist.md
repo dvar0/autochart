@@ -86,6 +86,20 @@ copy instead of copying them (a copy is the fallback).
 - [ ] Delete a song from the Library while it's open in a tab: the tab closes.
   Deleting a song that's being charted is refused.
 
+## Settings
+
+- [ ] Delete Fretformer 1, Fretformer 2 (its Inpaint model goes with it) and a
+  Fretformer 3 part from Settings: the dialog shows the space it frees, the
+  other models still generate, and projects keep their takes.
+- [ ] Delete the model **New projects start with** uses: the pick moves to
+  another downloaded model.
+- [ ] With songs waiting in the Library queue for a model, deleting it is
+  refused until they finish.
+- [ ] Performance shows CUDA only on Linux; a saved CUDA setting on Windows or
+  macOS runs on WebGPU.
+- [ ] **Buy me a coffee** in the rail opens the Ko-fi page in the browser
+  (desktop and browser version).
+
 ## Play mode
 
 - [ ] Play guitar, bass and drums with the keyboard and a controller; a MIDI
@@ -94,7 +108,9 @@ copy instead of copying them (a copy is the fallback).
 
 ## Known leftovers, decide before or after this update
 
-- Settings lists a CUDA mode on Windows, but the Windows build has no CUDA
-  provider, so it always runs on the CPU there.
 - Fretformer 1 still stops after about 1,280 beats; Fretformer 2 and 3 chart
   longer songs a stretch at a time.
+- Inpaint with a deleted model says to download it in Settings instead of
+  offering the download in place, as Generate does.
+- On a phone the browser version's top bar scrolls sideways to reach Help, the
+  coffee link and the theme.
