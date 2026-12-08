@@ -1328,6 +1328,16 @@ async function realDirectoryIfPresent(directory) {
   return stat && stat.isDirectory() && !stat.isSymbolicLink() ? stat : null;
 }
 
+// A folder that is there, links followed: a development checkout's model
+// folders are links, and what they link to still needs what the catalog says.
+async function directoryPresent(directory) {
+  try {
+    return (await fs.stat(directory)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 // Every file of the component is in place at its pinned size.
 async function componentComplete(component, root) {
   for (const file of component.files || []) {
@@ -1338,12 +1348,13 @@ async function componentComplete(component, root) {
 }
 
 // The components with their own folder that are on disk, and the legacy
-// models whose files are.
+// models whose files are. A linked folder counts: the model it belongs to is
+// installed, so what it needs has to stay (the link itself is never removed).
 async function presentComponentIds(catalog, root) {
   const present = new Set();
   for (const component of catalog.components || []) {
     if (hasOwnFolder(component)) {
-      if (await realDirectoryIfPresent(resolveContainedChild(root, component.id))) present.add(component.id);
+      if (await directoryPresent(resolveContainedChild(root, component.id))) present.add(component.id);
     } else {
       const remote = (component.files || []).filter((file) => fileInstallSource(file) === FILE_SOURCE_REMOTE);
       let any = false;
@@ -1356,8 +1367,21 @@ async function presentComponentIds(catalog, root) {
   return present;
 }
 
-async function removeComponentFolder(root, id) {
-  const directory = resolveContainedChild(root, id);
+// Where one of those folders stands: a real directory inside the models
+// folder, a link (a development checkout's model folders are), or not there.
+async function modelFolderState(root, folder) {
+  const directory = resolveContainedChild(root, folder);
+  const stat = await lstatIfPresent(directory);
+  if (!stat) return "missing";
+  if (stat.isSymbolicLink() || !stat.isDirectory()) return "linked";
+  const real = await fs.realpath(directory);
+  const relative = path.relative(root, real);
+  if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return "linked";
+  return "real";
+}
+
+async function removeModelFolder(root, folder) {
+  const directory = resolveContainedChild(root, folder);
   const stat = await realDirectoryIfPresent(directory);
   if (!stat) return false;
   const rootStat = await fs.lstat(root);
@@ -1367,7 +1391,7 @@ async function removeComponentFolder(root, id) {
     parentDirectory: root,
     parentIdentity: identityFromStat(rootStat),
     identity: identityFromStat(stat),
-    label: `Model folder ${id}`,
+    label: `Model folder ${folder}`,
   });
 }
 
@@ -1379,32 +1403,17 @@ async function collectSuperseded(catalog, root, onlyIds = null) {
     if (onlyIds && !onlyIds.includes(component.id)) continue;
     const old = Array.isArray(component.supersedes) ? component.supersedes : [];
     if (!old.length || !(await componentComplete(component, root))) continue;
-    for (const id of old) if (await removeComponentFolder(root, id)) removed.push(id);
+    for (const id of old) if (await removeModelFolder(root, id)) removed.push(id);
   }
   return removed;
 }
 
-// What stays: every chart model still on disk, the components it requires,
-// and the optional ones a newer model can use.
-function componentsToKeep(catalog, present, model) {
-  const byId = model.componentsById(catalog);
-  const anchors = [...present].filter((id) => (byId.get(id)?.generatorIds || []).length || !hasOwnFolder(byId.get(id)));
-  const keep = new Set(model.componentClosure(catalog, anchors, { byId }));
-  // An old model borrows the masked-diffusion beat finder only while a newer
-  // model that requires it is installed (then that model keeps it), so its
-  // optional components don't keep anything on their own.
-  for (const id of [...keep]) {
-    if (model.componentRepo(byId.get(id)) === model.LEGACY_REPO) continue;
-    for (const optional of model.componentOptionalRequires(byId.get(id))) keep.add(optional);
-  }
-  return keep;
-}
-
-// Removes a pack's own components (a part's model), then what nothing left
-// needs: shared components no remaining model requires or can use, and
-// superseded versions. Only folders named after a catalog component (or a
-// version one supersedes) are touched; refused while a generation job or an
-// install runs, since those have the files open.
+// Removes a pack's own model folders (a part's model, or an old model's
+// folder and its Inpaint folder), then what nothing left needs: shared
+// components no remaining model requires or can use, and superseded versions.
+// Only folders named after a catalog component or holding an old model's files
+// are touched; a folder that is a link is refused and left alone. Refused
+// while a generation job or an install runs, since those have the files open.
 async function removeModelPack(settings = {}, options = {}) {
   const modelsFolder = String(settings.modelsFolder || "").trim();
   if (!modelsFolder) throw new Error("No chart generation files folder is configured.");
@@ -1421,20 +1430,34 @@ async function removeModelPack(settings = {}, options = {}) {
     const byId = model.componentsById(catalog);
     const pack = (catalog.packs || []).find((item) => item.id === String(options.packId || ""));
     if (!pack) throw new Error(`The model catalog has no pack ${options.packId || "(none)"}.`);
-    const own = pack.components.map((id) => byId.get(id));
-    if (own.some((component) => !hasOwnFolder(component))) {
-      throw new Error(`${pack.label || pack.id} can't be removed from here.`);
+    const own = pack.components.map((id) => byId.get(id)).filter(Boolean);
+    if (!own.length) throw new Error(`${pack.label || pack.id} can't be removed from here.`);
+    // A newer model keeps its files in a folder named after it; an old one in
+    // the folder its files are in (Fretformer 2's Inpaint one too).
+    const foldersOf = (component) => (hasOwnFolder(component) ? [component.id] : model.componentFolders(component));
+    // Checked before anything goes: a model folder that is a link belongs to a
+    // development checkout, so the whole removal is refused.
+    for (const component of own) {
+      for (const folder of foldersOf(component)) {
+        if (await modelFolderState(root, folder) === "linked") {
+          throw new Error(`${pack.label || pack.id} is linked from a development folder. Autochart leaves it alone.`);
+        }
+      }
     }
     const removed = [];
     for (const component of own) {
-      if (await removeComponentFolder(root, component.id)) removed.push(component.id);
+      let any = false;
+      for (const folder of foldersOf(component)) {
+        if (await removeModelFolder(root, folder)) any = true;
+      }
+      if (any) removed.push(component.id);
     }
     const present = await presentComponentIds(catalog, root);
-    const keep = componentsToKeep(catalog, present, model);
+    const keep = model.componentsToKeep(catalog, present);
     for (const id of present) {
       const component = byId.get(id);
       if (keep.has(id) || !hasOwnFolder(component) || (component.generatorIds || []).length) continue;
-      if (await removeComponentFolder(root, id)) removed.push(id);
+      if (await removeModelFolder(root, id)) removed.push(id);
     }
     removed.push(...await collectSuperseded(catalog, root));
     return { ok: true, packId: pack.id, removed };

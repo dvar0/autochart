@@ -360,6 +360,28 @@ export function queuePartGenerator(part, queue = getQueue()) {
   return queue.generators?.[part] || null;
 }
 
+// Songs in the queue that would chart with one of these models: their runs
+// have the model's files open, so Settings waits for them before removing it.
+// A song counts once, and not while it has nothing left to run on that part.
+export function queueSongsUsingGenerators(generatorIds, queue = getQueue()) {
+  const ids = new Set((Array.isArray(generatorIds) ? generatorIds : [generatorIds]).filter(Boolean));
+  if (!ids.size) return 0;
+  const parts = QUEUE_PARTS.filter((part) => {
+    const cfg = queue.settings.parts[part];
+    if (!cfg?.enabled) return false;
+    // Vocals made from timed lyrics run no model.
+    if (part === "vocals" && cfg.mode === "timed") return false;
+    return ids.has(queue.generators[part]?.id || cfg.generatorId || "");
+  });
+  if (!parts.length) return 0;
+  const pending = (run) => run.status === "waiting" || run.status === "running";
+  return queue.items.filter((item) => parts.some((part) => {
+    if (item.disabledParts.includes(part)) return false;
+    const runs = item.runs.filter((run) => run.part === part);
+    return runs.length ? runs.some(pending) : true;
+  })).length;
+}
+
 export function queuePartAvailable(part, queue = getQueue()) {
   const gen = queue.generators?.[part] || null;
   if (!queue.manifestLoaded) return Boolean(queue.settings.parts[part]?.enabled);

@@ -1199,9 +1199,12 @@ async function testSharedComponents(root) {
     assert(await exists("licenses/notice.txt"));
     pass();
 
-    // The old models aren't component folders and aren't removed from here.
-    await rejects(remove("old"), /can't be removed from here/);
-    assert(await exists("old/manifest.json"));
+    // An old model (the legacy repo) is removable too: its folder goes, while
+    // the licenses every model copies its notices into stay.
+    const removedOld = await remove("old");
+    assert.deepEqual(removedOld.removed, ["old-model"]);
+    assert.equal(await exists("old"), false);
+    assert(await exists("licenses/notice.txt"));
     pass();
   } finally {
     await closeServer(server);
@@ -1212,7 +1215,6 @@ async function testSharedComponents(root) {
   await writeFixture(outside, "keep.bin", "keep");
   await fs.rm(path.join(modelsRoot, "beat-1"), { recursive: true, force: true });
   await fs.symlink(outside, path.join(modelsRoot, "beat-1"));
-  await fs.rm(path.join(modelsRoot, "old"), { recursive: true });
   await remove("drums");
   assert.equal(await fs.readFile(path.join(outside, "keep.bin"), "utf8"), "keep");
   pass();
@@ -1252,6 +1254,258 @@ async function testSharedComponents(root) {
     bundledLicenseRoot,
     packId: "guitar",
   }), /exceeds the 8589934592-byte install limit/);
+}
+
+// An old model packs two folders (its Inpaint model has one of its own), and
+// the files they share are hard links, so removing one can't take the bytes the
+// other still reads. A folder that is a link belongs to a development checkout
+// and is refused, not deleted, and a newer model's linked folder keeps the
+// shared components it needs.
+async function testLegacyRemoval(root) {
+  const modelManager = require("../electron/modelManager.cjs");
+  const modelsRoot = path.join(root, "legacy-models");
+  const licenseBody = Buffer.from("notice\n");
+  const license = { path: "licenses/notice.txt", source: installer.FILE_SOURCE_BUNDLED_LICENSE, size: licenseBody.length, sha256: sha256(licenseBody) };
+  const shared = Buffer.from("beat finder graph, linked into every old folder\n");
+  const bodies = {
+    "old-a/manifest.json": Buffer.from("{\"model\":\"a\"}\n"),
+    "old-a/shared.onnx": shared,
+    "old-a/only-a.onnx": Buffer.from("a's own graph\n"),
+    "old-a-inpaint/shared.onnx": shared,
+    "old-a-inpaint/inpaint.onnx": Buffer.from("inpaint graph\n"),
+    "old-b/shared.onnx": shared,
+    "old-b/only-b.onnx": Buffer.from("b's own graph\n"),
+    "new-1/manifest.json": Buffer.from("{}\n"),
+    "new-1/graph.onnx": Buffer.from("newer model graph\n"),
+    "new-2/only-2.onnx": Buffer.from("a linked newer model's graph\n"),
+    "stem-1/s.onnx": Buffer.from("stem model\n"),
+  };
+  const remote = (filePath) => ({
+    path: filePath,
+    source: installer.FILE_SOURCE_REMOTE,
+    size: bodies[filePath].length,
+    sha256: sha256(bodies[filePath]),
+  });
+  const base = pinnedCatalog([license]).components[0];
+  const component = (id, repo, folder, extra = {}) => ({
+    ...base,
+    id,
+    repo,
+    label: id,
+    files: [license, ...Object.keys(bodies).filter((key) => key.startsWith(`${folder}/`)).map(remote)],
+    ...extra,
+  });
+  const catalog = {
+    schemaVersion: installer.PINNED_CATALOG_SCHEMA_VERSION,
+    defaults: { packId: "old-a" },
+    repos: {
+      legacy: { hub: "test/legacy", revision: "" },
+      parts: { hub: "test/parts", revision: "" },
+    },
+    components: [
+      component("old-a", "legacy", "old-a"),
+      component("old-a-inpaint", "legacy", "old-a-inpaint"),
+      component("old-b", "legacy", "old-b"),
+      component("new-1", "parts", "new-1", { generatorIds: ["n"], requires: ["stem-1"] }),
+      component("new-2", "parts", "new-2", { generatorIds: ["n2"], requires: ["stem-1"] }),
+      component("stem-1", "parts", "stem-1"),
+    ],
+    packs: [
+      { id: "old-a", label: "Old A", components: ["old-a", "old-a-inpaint"] },
+      { id: "old-b", label: "Old B", components: ["old-b"] },
+      { id: "new", label: "New", components: ["new-1"] },
+    ],
+  };
+  const catalogPath = await writeFixture(root, "legacy-catalog.json", `${JSON.stringify(catalog)}\n`);
+  const engineRoot = path.join(root, "legacy-engine");
+  await fs.mkdir(path.join(engineRoot, "models-onnx"), { recursive: true });
+  const settings = { modelsFolder: modelsRoot };
+  const remove = (packId, options = {}) => installer.removeModelPack(settings, { pinnedCatalogPath: catalogPath, packId, ...options });
+  const scanPacks = async () => {
+    modelManager.clearDigestCache();
+    const scan = await modelManager.scanModelSetup({ settings, manifest: { engineRoot, generators: [] }, catalog });
+    return (id) => scan.packs.find((pack) => pack.id === id);
+  };
+  const at = (relative) => path.join(modelsRoot, relative);
+  const exists = async (relative) => Boolean(await fs.lstat(at(relative)).catch(() => null));
+  const write = async (filePath) => {
+    await fs.mkdir(path.dirname(at(filePath)), { recursive: true });
+    await fs.writeFile(at(filePath), bodies[filePath]);
+  };
+  try {
+    // What the old model's install does: a file another folder has is linked
+    // to the verified copy instead of downloaded again.
+    const linked = [["old-a/shared.onnx", "old-a-inpaint/shared.onnx"], ["old-a/shared.onnx", "old-b/shared.onnx"]];
+    const linkedTo = new Set(linked.map(([, to]) => to));
+    for (const filePath of Object.keys(bodies)) {
+      if (linkedTo.has(filePath) || filePath.startsWith("new-2/")) continue;
+      await write(filePath);
+    }
+    await writeFixture(at("licenses"), "notice.txt", licenseBody);
+    for (const [from, to] of linked) await fs.link(at(from), at(to));
+    pass();
+
+    // One folder of a two-folder pack is a development checkout's link: the
+    // whole removal is refused, so no half of the pack is left behind.
+    const devInpaint = path.join(root, "legacy-inpaint-dev");
+    await fs.rename(at("old-a-inpaint"), devInpaint);
+    await fs.symlink(devInpaint, at("old-a-inpaint"));
+    await rejects(remove("old-a"), /linked from a development folder/);
+    assert(await exists("old-a/only-a.onnx"), "the real folder of a half-linked pack was removed");
+    assert(await exists("old-a/shared.onnx"), "the real folder of a half-linked pack was removed");
+    assert.equal((await fs.lstat(at("old-a-inpaint"))).isSymbolicLink(), true);
+    assert.equal(await fs.readFile(path.join(devInpaint, "inpaint.onnx"), "utf8"), "inpaint graph\n");
+    pass();
+    await fs.unlink(at("old-a-inpaint"));
+    await fs.rename(devInpaint, at("old-a-inpaint"));
+
+    // Removing the pack takes both of its folders, and only those.
+    const removedA = await remove("old-a");
+    assert.deepEqual(removedA.removed.sort(), ["old-a", "old-a-inpaint"]);
+    for (const folder of ["old-a", "old-a-inpaint"]) assert.equal(await exists(folder), false, folder);
+    for (const stays of ["old-b/only-b.onnx", "old-b/shared.onnx", "new-1/graph.onnx", "stem-1/s.onnx", "licenses/notice.txt"]) {
+      assert(await exists(stays), stays);
+    }
+    // The file the old model that stays links still reads its content.
+    assert.equal(await fs.readFile(at("old-b/shared.onnx"), "utf8"), shared.toString());
+    pass();
+
+    // The guard refuses an old model's removal too, like a newer one's.
+    await rejects(remove("old-b", { isBusy: () => true }), /while a chart is generating/);
+    assert(await exists("old-b/only-b.onnx"));
+    pass();
+
+    // The other old pack goes on its own, leaving the newer model and the
+    // licenses alone.
+    const removedB = await remove("old-b");
+    assert.deepEqual(removedB.removed, ["old-b"]);
+    assert.equal(await exists("old-b"), false);
+    assert(await exists("new-1/graph.onnx"));
+    assert(await exists("stem-1/s.onnx"));
+    assert(await exists("licenses/notice.txt"));
+    pass();
+
+    // A folder that is a link is refused and left alone, with what it points at.
+    const outside = path.join(root, "legacy-outside");
+    await writeFixture(outside, "keep.onnx", "keep");
+    await fs.symlink(outside, at("old-b"));
+    await rejects(remove("old-b"), /linked from a development folder/);
+    assert.equal((await fs.lstat(at("old-b"))).isSymbolicLink(), true);
+    assert.equal(await fs.readFile(path.join(outside, "keep.onnx"), "utf8"), "keep");
+    pass();
+    await fs.unlink(at("old-b"));
+
+    // A newer model whose folder a development checkout links is installed
+    // too: removing another model keeps the shared components it needs, and
+    // the scan says the same bytes stay.
+    const devNew = path.join(root, "legacy-new-2");
+    for (const filePath of Object.keys(bodies).filter((key) => key.startsWith("new-2/"))) {
+      await writeFixture(devNew, path.basename(filePath), bodies[filePath]);
+    }
+    await fs.symlink(devNew, at("new-2"));
+    let pack = await scanPacks();
+    assert.equal(pack("new").freeBytes, bodies["new-1/manifest.json"].length + bodies["new-1/graph.onnx"].length, "the scan counted a linked model's shared components as freed");
+    // Even without its files yet, the linked folder is installed: the shared
+    // part it needs stays, so its bytes don't count as freed either.
+    await fs.rename(path.join(devNew, "only-2.onnx"), path.join(devNew, "only-2.away"));
+    pack = await scanPacks();
+    assert.equal(pack("new").freeBytes, bodies["new-1/manifest.json"].length + bodies["new-1/graph.onnx"].length, "a linked model's shared components counted as freed");
+    await fs.rename(path.join(devNew, "only-2.away"), path.join(devNew, "only-2.onnx"));
+    const removedNew = await remove("new");
+    assert.deepEqual(removedNew.removed, ["new-1"]);
+    assert.equal(await exists("new-1"), false);
+    assert(await exists("stem-1/s.onnx"), "the shared part a linked model needs was removed");
+    assert.equal((await fs.lstat(at("new-2"))).isSymbolicLink(), true);
+    assert.equal(await fs.readFile(path.join(devNew, "only-2.onnx"), "utf8"), "a linked newer model's graph\n");
+    assert(await exists("licenses/notice.txt"));
+    pass();
+
+    // With the link gone nothing needs the shared part: it goes now.
+    await fs.unlink(at("new-2"));
+    const removedStems = await remove("new");
+    assert.deepEqual(removedStems.removed, ["stem-1"]);
+    assert.equal(await exists("stem-1"), false);
+    pass();
+  } finally {
+    await fs.rm(modelsRoot, { recursive: true, force: true });
+    await fs.rm(path.join(root, "legacy-outside"), { recursive: true, force: true });
+    await fs.rm(path.join(root, "legacy-inpaint-dev"), { recursive: true, force: true });
+    await fs.rm(path.join(root, "legacy-new-2"), { recursive: true, force: true });
+    await fs.rm(engineRoot, { recursive: true, force: true });
+  }
+}
+
+// A models folder that sits behind a link (macOS's /var, a linked drive): its
+// model folders are real folders in it, so Settings offers to remove them and
+// the scan agrees, and the removal goes through the link to the real folder.
+async function testLinkedModelsFolder(root) {
+  const modelManager = require("../electron/modelManager.cjs");
+  const store = path.join(root, "linked-store");
+  const storeLink = path.join(root, "linked-store-link");
+  const modelsRoot = path.join(store, "models");
+  const modelsFolder = path.join(storeLink, "models");
+  const engineRoot = path.join(root, "linked-engine");
+  await fs.mkdir(path.join(engineRoot, "models-onnx"), { recursive: true });
+  const licenseBody = Buffer.from("notice\n");
+  const license = { path: "licenses/notice.txt", source: installer.FILE_SOURCE_BUNDLED_LICENSE, size: licenseBody.length, sha256: sha256(licenseBody) };
+  const bodies = {
+    "stem-1/s.onnx": Buffer.from("stem model\n"),
+    "g-1/graph.onnx": Buffer.from("guitar graph\n"),
+  };
+  const remote = (filePath) => ({ path: filePath, source: installer.FILE_SOURCE_REMOTE, size: bodies[filePath].length, sha256: sha256(bodies[filePath]) });
+  const base = pinnedCatalog([license]).components[0];
+  const component = (id, folder, extra = {}) => ({
+    ...base,
+    id,
+    repo: "parts",
+    label: id,
+    files: [license, ...Object.keys(bodies).filter((key) => key.startsWith(`${folder}/`)).map(remote)],
+    ...extra,
+  });
+  const catalog = {
+    schemaVersion: installer.PINNED_CATALOG_SCHEMA_VERSION,
+    defaults: { packId: "guitar" },
+    repos: { parts: { hub: "test/parts", revision: "e".repeat(40) } },
+    components: [
+      component("stem-1", "stem-1"),
+      component("g-1", "g-1", { generatorIds: ["g"], requires: ["stem-1"] }),
+    ],
+    packs: [{ id: "guitar", label: "Guitar", components: ["g-1"] }],
+    generatorRequirements: { g: ["g-1"] },
+  };
+  const catalogPath = await writeFixture(root, "linked-catalog.json", `${JSON.stringify(catalog)}\n`);
+  const settings = { modelsFolder };
+  const at = (relative) => path.join(modelsRoot, relative);
+  try {
+    await fs.mkdir(modelsRoot, { recursive: true });
+    await fs.symlink(store, storeLink);
+    for (const filePath of Object.keys(bodies)) {
+      await fs.mkdir(path.dirname(at(filePath)), { recursive: true });
+      await fs.writeFile(at(filePath), bodies[filePath]);
+    }
+    await writeFixture(at("licenses"), "notice.txt", licenseBody);
+
+    // The scan: folders behind the link read as real, so the model can be
+    // removed and its size is what the removal gives back.
+    modelManager.clearDigestCache();
+    const scan = await modelManager.scanModelSetup({ settings, manifest: { engineRoot, generators: [] }, catalog });
+    const pack = scan.packs.find((item) => item.id === "guitar");
+    assert.equal(pack.removable, true, "a model folder behind a linked models folder reads as linked");
+    assert.equal(pack.removeBlocked, "");
+    assert.equal(pack.freeBytes, bodies["g-1/graph.onnx"].length + bodies["stem-1/s.onnx"].length);
+    pass();
+
+    // The removal takes the real folders and leaves the link above them.
+    const result = await installer.removeModelPack(settings, { pinnedCatalogPath: catalogPath, packId: "guitar" });
+    assert.deepEqual(result.removed.sort(), ["g-1", "stem-1"]);
+    assert.equal(await fs.readdir(modelsRoot).then((names) => names.join()), "licenses");
+    assert.equal((await fs.lstat(storeLink)).isSymbolicLink(), true);
+    pass();
+  } finally {
+    await fs.rm(storeLink, { force: true });
+    await fs.rm(store, { recursive: true, force: true });
+    await fs.rm(engineRoot, { recursive: true, force: true });
+  }
 }
 
 // Settings' statuses from a scan of the models folder (modelManager): a part
@@ -1360,6 +1614,8 @@ async function main() {
     await testPinnedInstallAndNetworkLimits(root);
     await testSharedFileCopies(root);
     await testSharedComponents(root);
+    await testLegacyRemoval(root);
+    await testLinkedModelsFolder(root);
     await testScanStatuses(root);
     console.log(`Installer hardening checks passed: ${assertions} behavioral assertions.`);
   } finally {

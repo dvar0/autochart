@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("assert/strict");
+const crypto = require("crypto");
 const fs = require("fs/promises");
 const os = require("os");
 const path = require("path");
@@ -331,6 +332,98 @@ async function main() {
     assert.equal(await scanStatus(), "corrupt");
   } finally {
     await fs.rm(modelsRoot, { recursive: true, force: true });
+  }
+
+  // Taking a model away from Settings: every downloaded model offers it, the
+  // old repo's too (Fretformer 2's Inpaint folder goes with its own), and the
+  // size it says it frees leaves out the bytes another model that stays links.
+  const removeRoot = await fs.mkdtemp(path.join(os.tmpdir(), "autochart-model-remove-"));
+  try {
+    const sha256 = (buffer) => crypto.createHash("sha256").update(buffer).digest("hex");
+    const shared = Buffer.from("beat finder graph, linked into every old folder\n");
+    const bodies = {
+      "old-a/shared.onnx": shared,
+      "old-a/only-a.onnx": Buffer.from("the old model's own graph\n"),
+      "old-a-inpaint/shared.onnx": shared,
+      "old-a-inpaint/inpaint.onnx": Buffer.from("the inpaint graph\n"),
+      "old-b/shared.onnx": shared,
+      "old-b/only-b.onnx": Buffer.from("another old model's graph\n"),
+      "stem-1/s.onnx": Buffer.from("stem model\n"),
+      "new-1/m.onnx": Buffer.from("a newer model's graph\n"),
+    };
+    const remote = (filePath) => ({ path: filePath, source: "remote", size: bodies[filePath].length, sha256: sha256(bodies[filePath]) });
+    const filesOf = (folder) => Object.keys(bodies).filter((key) => key.startsWith(`${folder}/`)).map(remote);
+    const catalog = {
+      components: [
+        { id: "old-a", repo: "legacy", label: "Old A", generatorIds: ["old-a"], files: filesOf("old-a") },
+        { id: "old-a-inpaint", repo: "legacy", label: "Old A Inpaint", generatorIds: ["old-a-inpaint"], files: filesOf("old-a-inpaint") },
+        { id: "old-b", repo: "legacy", label: "Old B", generatorIds: ["old-b"], files: filesOf("old-b") },
+        { id: "stem-1", repo: "parts", label: "Stems", files: filesOf("stem-1") },
+        { id: "new-1", repo: "parts", label: "New", generatorIds: ["new"], requires: ["stem-1"], files: filesOf("new-1") },
+      ],
+      packs: [
+        { id: "old-a", label: "Old A", components: ["old-a", "old-a-inpaint"] },
+        { id: "old-b", label: "Old B", components: ["old-b"] },
+        { id: "new", label: "New", components: ["new-1"] },
+      ],
+    };
+    const engineRoot = path.join(removeRoot, "engine");
+    await fs.mkdir(path.join(engineRoot, "models-onnx"), { recursive: true });
+    const manifest = { engineRoot, generators: [] };
+    const modelsFolder = path.join(removeRoot, "models");
+    const at = (relative) => path.join(modelsFolder, relative);
+    const scanPacks = async () => {
+      modelManager.clearDigestCache();
+      const scan = await modelManager.scanModelSetup({ settings: { modelsFolder }, manifest, catalog });
+      return (id) => scan.packs.find((pack) => pack.id === id);
+    };
+    const write = async (filePath) => {
+      await fs.mkdir(path.dirname(at(filePath)), { recursive: true });
+      await fs.writeFile(at(filePath), bodies[filePath]);
+    };
+
+    // Nothing downloaded: there is nothing to remove and nothing to free.
+    let pack = await scanPacks();
+    assert.equal(pack("old-a").removable, false);
+    assert.equal(pack("old-a").freeBytes, 0);
+    assert.equal(pack("old-a").removeBlocked, "");
+    assert.equal(pack("new").removable, false);
+
+    // Everything installed: each pack can be removed, and the size only counts
+    // the bytes no model that stays has too (the linked beat finder graph).
+    const linked = [["old-a/shared.onnx", "old-a-inpaint/shared.onnx"], ["old-a/shared.onnx", "old-b/shared.onnx"]];
+    const linkedTo = new Set(linked.map(([, to]) => to));
+    for (const filePath of Object.keys(bodies)) {
+      if (!linkedTo.has(filePath)) await write(filePath);
+    }
+    for (const [from, to] of linked) await fs.link(at(from), at(to));
+    pack = await scanPacks();
+    const ownBytes = (folder, skipped) => Object.keys(bodies)
+      .filter((key) => key.startsWith(`${folder}/`) && key !== skipped)
+      .reduce((total, key) => total + bodies[key].length, 0);
+    assert.equal(pack("old-a").removable, true);
+    assert.equal(pack("old-a").freeBytes, ownBytes("old-a", "old-a/shared.onnx") + ownBytes("old-a-inpaint", "old-a-inpaint/shared.onnx"));
+    assert.equal(pack("old-b").removable, true);
+    assert.equal(pack("old-b").freeBytes, ownBytes("old-b", "old-b/shared.onnx"));
+    assert.equal(pack("new").removable, true);
+    assert.equal(pack("new").freeBytes, bodies["new-1/m.onnx"].length + bodies["stem-1/s.onnx"].length, "the stems go once nothing needs them");
+
+    // A model folder a development checkout links: offered, but refused with a
+    // reason rather than a button that does nothing.
+    const outsideFolder = path.join(removeRoot, "outside", "model-b");
+    await fs.mkdir(outsideFolder, { recursive: true });
+    for (const key of Object.keys(bodies).filter((filePath) => filePath.startsWith("old-b/"))) {
+      await fs.writeFile(path.join(outsideFolder, path.basename(key)), bodies[key]);
+    }
+    await fs.rm(at("old-b"), { recursive: true });
+    await fs.symlink(outsideFolder, at("old-b"));
+    pack = await scanPacks();
+    assert.equal(pack("old-b").status, "ready", "a linked folder still reads as installed");
+    assert.equal(pack("old-b").removable, false);
+    assert.equal(pack("old-b").removeBlocked, "linked");
+    await fs.unlink(at("old-b"));
+  } finally {
+    await fs.rm(removeRoot, { recursive: true, force: true });
   }
 
   // Quitting the app ends every run: each engine child is killed, and a quit

@@ -140,6 +140,32 @@ export function savedGeneratorChoice(generation) {
   return (id === "autochart.fretformer.v1-onnx" || id === "autochart.fretformer.v2-onnx") && !generation.modelPicked ? "" : id;
 }
 
+// The picks a removal has to move: one that named the model that left goes to
+// another model of the same group that can run now, newest first. With none
+// ready the pick stays as it is (Generate offers its download in place).
+// `picks` is what Settings shows as picked before the removal (an empty saved
+// pick still names a model); `removed` is the family or generation line that
+// was taken away. The result is the settings to change ({} when nothing has to
+// move).
+export function pickAfterRemoval(removed, settings = {}, generators = [], picks = {}) {
+  const removedIds = new Set([removed?.generatorId, removed?.inpaintGeneratorId].filter(Boolean));
+  const ready = (generatorId) => Boolean(generators.find((generator) => generator.id === generatorId)?.setup?.ready);
+  const patch = {};
+  for (const group of MODEL_GENERATIONS) {
+    const pickKey = group.part ? "defaultVocalsGeneratorId" : "defaultGeneratorId";
+    if (!removedIds.has(picks[pickKey] || settings[pickKey])) continue;
+    const next = group.boxes
+      .flatMap((box) => box.lines)
+      .find((line) => !line.fixed
+        && line.packId !== removed?.packId
+        && !removedIds.has(line.generatorId)
+        && ready(line.generatorId)
+        && (!isBetaGenerator(line.generatorId) || settings.fillInDrafts));
+    if (next) patch[pickKey] = next.generatorId;
+  }
+  return patch;
+}
+
 // The downloadable model (its catalog pack) behind a generator: a family's
 // draft or inpaint generator, or one of the generation lines that carries a
 // packId (Fretformer 3's parts, the vocals models). Generate offers this

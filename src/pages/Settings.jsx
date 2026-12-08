@@ -17,7 +17,7 @@ import {
   humanizeSupportLabel,
   normalizeHardwareMode,
 } from "../data/hardwareModes.js";
-import { CATALOG_DEFAULT_GENERATOR_ID, MODEL_FAMILIES, MODEL_GENERATIONS, defaultGeneratorIdFrom, isBetaGenerator, partGeneratorFrom, partPickKey } from "../data/modelFamilies.js";
+import { CATALOG_DEFAULT_GENERATOR_ID, MODEL_FAMILIES, MODEL_GENERATIONS, defaultGeneratorIdFrom, isBetaGenerator, partGeneratorFrom, partPickKey, pickAfterRemoval } from "../data/modelFamilies.js";
 import {
   chooseCacheFolder,
   chooseCloneHeroLibraryFolder,
@@ -31,6 +31,7 @@ import {
   updateAppSettings,
 } from "../services/appSettings.js";
 import { listGenerators } from "../services/generation.js";
+import { queueSongsUsingGenerators } from "../services/generationQueue.js";
 import {
   activeModelInstalls, installAssets, probeHardware, removeModelDownloads, scanModelSetup, subscribeModelInstallEvents,
 } from "../services/modelSetup.js";
@@ -67,6 +68,9 @@ const KEEP_STEMS_HELP = msg("Charts only need a few MB from each separation, so 
 const EXPORT_STEMS_HELP = msg("Saves each charted part's sound in its own file, so Clone Hero and YARG can quiet it when you miss. Hitting every note sounds the same as the original.");
 
 const FILL_IN_DRAFTS_HELP = msg("Inpaint normally redoes the bars you pick. Turn this on to also use it in Generate to write a whole chart, and to pick it for new projects. It's still experimental.");
+
+// Why a downloaded model can't be taken away from here.
+const REMOVE_BLOCKED_TEXT = { linked: msg("Linked from a development folder") };
 
 // In the browser: total bytes a model line would still download, from the
 // browser's cache, else the size it's listed with.
@@ -354,7 +358,9 @@ export default function Settings() {
     const [nextSetup, nextHardware] = await Promise.all([scanModelSetup(), probeHardware()]);
     setSetup(nextSetup);
     setHardware(nextHardware);
-    setManifest(await listGenerators());
+    const nextManifest = await listGenerators();
+    setManifest(nextManifest);
+    return nextManifest;
   };
 
   const runAction = async (label, action) => {
@@ -472,7 +478,10 @@ export default function Settings() {
 
   // Browser version: models and separations live in the browser's storage, which
   // phones run short of, so they can be removed here.
-  const removeDownloads = async (request, question) => {
+  const removeDownloads = async (request, question, family = null) => {
+    // The picks as this page shows them now: an empty saved pick still names a
+    // model, so the pick a removal moves has to be compared as shown.
+    const picked = { defaultGeneratorId, defaultVocalsGeneratorId: vocalsGeneratorId };
     const confirmed = await askConfirm({ title: t("Remove downloads?"), body: question, confirmLabel: t("Remove"), danger: true });
     if (!confirmed) return;
     setBusy(request.all ? "removing-all" : `removing-${request.packId}`);
@@ -480,7 +489,17 @@ export default function Settings() {
     try {
       const result = await removeModelDownloads(request);
       if (result?.setup) setSetup(result.setup);
-      await refreshModels();
+      const nextManifest = await refreshModels();
+      // A pick that named the model that just left moves to one that can run.
+      if (family) {
+        const patch = pickAfterRemoval(family, settings, nextManifest?.generators || [], picked);
+        // Generate remembers a vocals part pick of its own: it would still
+        // name the model that left.
+        if (patch.defaultVocalsGeneratorId) {
+          try { localStorage.removeItem(partPickKey("vocals")); } catch { /* nothing remembered */ }
+        }
+        if (Object.keys(patch).length) await updateModelPreference(patch);
+      }
       setInstallProgress(null);
       setMessage(t("Removed."));
     } catch (err) {
@@ -491,10 +510,29 @@ export default function Settings() {
   };
 
   const removeFamily = (family) => {
+    // Songs waiting in the queue still need the model: it goes after they run.
+    const queued = queueSongsUsingGenerators([family.generatorId, family.inpaintGeneratorId].filter(Boolean));
+    if (queued) {
+      setMessage({
+        text: tn(
+          queued,
+          "{count} song in the queue uses {model}. Remove it after it finishes.",
+          "{count} songs in the queue use {model}. Remove it after they finish.",
+          { model: modelLabel(family.label) }
+        ),
+        tone: "info",
+      });
+      return;
+    }
     if (!web) {
+      const pack = (setup?.packs || []).find((item) => item.id === family.packId);
+      const bytes = Number(pack?.freeBytes) || 0;
       void removeDownloads(
         { packId: family.packId },
-        t("{model} leaves this computer. Files another model uses stay.", { model: family.label })
+        bytes
+          ? t("{model} leaves this computer, freeing {size}. Charts you made with it stay.", { model: modelLabel(family.label), size: formatSize(bytes) })
+          : t("{model} leaves this computer. Charts you made with it stay.", { model: modelLabel(family.label) }),
+        family
       );
       return;
     }
@@ -503,8 +541,8 @@ export default function Settings() {
     void removeDownloads(
       { packId: family.packId },
       bytes
-        ? t("{model} leaves this browser, freeing {size}. It downloads again the next time you use it.", { model: family.label, size: formatSize(bytes) })
-        : t("{model} leaves this browser. It downloads again the next time you use it.", { model: family.label })
+        ? t("{model} leaves this browser, freeing {size}. It downloads again the next time you use it.", { model: modelLabel(family.label), size: formatSize(bytes) })
+        : t("{model} leaves this browser. It downloads again the next time you use it.", { model: modelLabel(family.label) })
     );
   };
 
@@ -574,26 +612,36 @@ export default function Settings() {
       : pack
         ? formatSize(pack.missingBytes ?? pack.downloadBytes)
         : "";
+    // Every model that's on this computer can be taken away here, and the
+    // button stays in place (disabled) when it can't be: a development
+    // checkout's link, or files somewhere Autochart doesn't remove from.
+    const removable = web ? status === "ready" : Boolean(pack?.removable);
+    const showsRemove = removable || (!web && Boolean(pack) && status === "ready");
+    const removeTitle = removable
+      ? web ? t("Remove {model} from this browser", { model: modelLabel(family.label) }) : t("Remove {model}", { model: modelLabel(family.label) })
+      : t(REMOVE_BLOCKED_TEXT[pack?.removeBlocked] || "Remove {model}", { model: modelLabel(family.label) });
+    const removeButton = showsRemove ? (
+      <button
+        type="button"
+        className="settings-secondary model-remove"
+        onClick={() => removeFamily(family)}
+        disabled={Boolean(busy) || !removable}
+        aria-label={t("Remove {model}", { model: modelLabel(family.label) })}
+        title={removeTitle}
+      >
+        <I.trash />
+      </button>
+    ) : null;
     if (status === "checking") return <StatusPill status="checking" />;
-    if (status === "ready" && (web || pack?.removable)) {
+    if (status === "unsupported") return <StatusPill status="unsupported" />;
+    if (status === "ready") {
       return (
         <>
           <StatusPill status="ready" />
-          <button
-            type="button"
-            className="settings-secondary model-remove"
-            onClick={() => removeFamily(family)}
-            disabled={Boolean(busy)}
-            aria-label={t("Remove {model}", { model: family.label })}
-            title={web ? t("Remove {model} from this browser", { model: family.label }) : t("Remove {model}", { model: family.label })}
-          >
-            <I.trash />
-          </button>
+          {removeButton}
         </>
       );
     }
-    if (status === "ready") return <StatusPill status="ready" />;
-    if (status === "unsupported") return <StatusPill status="unsupported" />;
     const installing = busy === `installing-${family.id}`;
     const spaceShort = web && generatorsById.get(family.generatorId)?.setup?.spaceShort;
     const label = installing
@@ -622,6 +670,7 @@ export default function Settings() {
           {label}
         </button>
         <span id={`settings-install-reason-${family.id}`} className="sr-only">{reason}</span>
+        {removeButton}
       </>
     );
   };

@@ -150,6 +150,113 @@ function assert(condition, message) {
     assert(!vocalsLines.find((line) => line.id === "vocals-small")?.desktopOnly, "Vocals Small isn't offered on the web");
     assert(modelFamilies.downloadableModelById("fretformer-3-guitar")?.generatorId === V3_ID, "Fretformer 3 guitar pack lookup failed");
     assert(modelFamilies.downloadableModelById("fretformer-2")?.generatorId === V2_ID, "Fretformer 2 family lookup failed");
+    // Taking Fretformer 2 away moves the pick to the newest model that can run,
+    // and leaves it alone when none can (Generate offers that download).
+    const family = (id) => modelFamilies.MODEL_FAMILIES.find((item) => item.id === id);
+    const F2 = family("fretformer-2");
+    const picksAfter = (ready, settings, picks) => modelFamilies.pickAfterRemoval(F2, settings, installed(...ready), picks);
+    assert(JSON.stringify(picksAfter([V3_ID], { defaultGeneratorId: V2_ID })) === JSON.stringify({ defaultGeneratorId: V3_ID }), "the pick didn't move from Fretformer 2 to Fretformer 3");
+    assert(JSON.stringify(picksAfter([V1_ID], { defaultGeneratorId: V2_ID })) === JSON.stringify({ defaultGeneratorId: V1_ID }), "the pick didn't fall back to Fretformer 1");
+    assert(JSON.stringify(picksAfter([], { defaultGeneratorId: V2_ID })) === "{}", "a pick with no model ready did not stay");
+    assert(JSON.stringify(picksAfter([V3_ID], { defaultGeneratorId: V3_ID })) === "{}", "another model's pick moved");
+    assert(
+      JSON.stringify(picksAfter([V3_ID], { defaultGeneratorId: "autochart.fretformer.v2-inpaint-onnx", fillInDrafts: true })) === JSON.stringify({ defaultGeneratorId: V3_ID }),
+      "the Inpaint drafting pick didn't move with its family"
+    );
+    // A fresh install saves no pick and Settings resolves one anyway: the pick
+    // that shows the removed model moves, one that doesn't stays.
+    assert(
+      JSON.stringify(picksAfter([V3_ID], { defaultGeneratorId: "" }, { defaultGeneratorId: V2_ID })) === JSON.stringify({ defaultGeneratorId: V3_ID }),
+      "an empty saved pick that showed the removed model didn't move"
+    );
+    assert(
+      JSON.stringify(picksAfter([V3_ID], { defaultGeneratorId: "" }, { defaultGeneratorId: V3_ID })) === "{}",
+      "an empty saved pick that showed another model moved"
+    );
+    assert(
+      JSON.stringify(picksAfter([V3_ID], { defaultGeneratorId: "" }, { defaultGeneratorId: V1_ID })) === "{}",
+      "a shown pick of another model moved"
+    );
+    // The Inpaint model drafts only with "Write whole charts" on, so with it
+    // off the pick doesn't fall on it.
+    const F3_GUITAR = "fretformer-3-guitar";
+    const INPAINT_ID = "autochart.fretformer.v2-inpaint-onnx";
+    const offFretformer3 = (fillInDrafts) => modelFamilies.pickAfterRemoval(
+      { packId: F3_GUITAR, generatorId: V3_ID },
+      { defaultGeneratorId: "", fillInDrafts },
+      installed(INPAINT_ID),
+      { defaultGeneratorId: V3_ID }
+    );
+    assert(JSON.stringify(offFretformer3(false)) === "{}", "the pick fell on the Inpaint model with writing whole charts off");
+    assert(JSON.stringify(offFretformer3(true)) === JSON.stringify({ defaultGeneratorId: INPAINT_ID }), "the pick didn't fall back to the Inpaint model with writing whole charts on");
+    // The vocals pick is its own group: it moves to the vocals model that's left.
+    const VOCALS_SMALL = "autochart.fretformer.v3-vocals-small-onnx";
+    const VOCALS_LARGE = "autochart.fretformer.v3-vocals-large-onnx";
+    const vocalsPick = (ready, settings, picks) => modelFamilies.pickAfterRemoval(
+      { packId: "vocals-large", generatorId: VOCALS_LARGE },
+      settings,
+      installed(...ready),
+      picks
+    );
+    assert(
+      JSON.stringify(vocalsPick([VOCALS_SMALL], { defaultVocalsGeneratorId: VOCALS_LARGE })) === JSON.stringify({ defaultVocalsGeneratorId: VOCALS_SMALL }),
+      "the vocals pick didn't move to the other vocals model"
+    );
+    assert(
+      JSON.stringify(vocalsPick([], { defaultVocalsGeneratorId: VOCALS_LARGE })) === "{}",
+      "a vocals pick with no model ready did not stay"
+    );
+    assert(
+      JSON.stringify(vocalsPick([VOCALS_SMALL], { defaultVocalsGeneratorId: "" }, { defaultVocalsGeneratorId: VOCALS_LARGE })) === JSON.stringify({ defaultVocalsGeneratorId: VOCALS_SMALL }),
+      "an empty saved vocals pick that showed the removed model didn't move"
+    );
+    const generationQueue = await bundle("src/services/generationQueue.js", temp);
+    const queueParts = (overrides = {}) => Object.fromEntries(
+      ["guitar", "drums", "bass", "vocals"].map((part) => [part, {
+        enabled: part === "guitar",
+        generatorId: part === "guitar" ? V2_ID : "",
+        ...(overrides[part] || {}),
+      }])
+    );
+    const queueWith = (items, overrides) => ({
+      settings: { parts: queueParts(overrides) },
+      generators: { guitar: { id: V2_ID }, drums: null, bass: null, vocals: null },
+      items: items.map((item) => (Array.isArray(item) ? { disabledParts: [], runs: item } : { disabledParts: [], runs: [], ...item })),
+    });
+    const queuedSongs = generationQueue.queueSongsUsingGenerators;
+    assert(queuedSongs([V2_ID], queueWith([])) === 0, "an empty queue blocks a removal");
+    assert(
+      queuedSongs([V2_ID], queueWith([[{ part: "guitar", status: "waiting" }], [{ part: "guitar", status: "running" }]])) === 2,
+      "songs waiting to chart with the model were not counted"
+    );
+    assert(
+      queuedSongs([V2_ID], queueWith([[{ part: "guitar", status: "done" }]])) === 0,
+      "a song that already charted still blocks the removal"
+    );
+    assert(
+      queuedSongs([V2_ID], queueWith([[{ part: "guitar", status: "failed" }], [{ part: "guitar", status: "skipped" }], [{ part: "guitar", status: "done" }]])) === 0,
+      "a song whose runs for that part all ended still blocks the removal"
+    );
+    assert(
+      queuedSongs([V2_ID], queueWith([{ disabledParts: ["guitar"], runs: [{ part: "guitar", status: "waiting" }] }])) === 0,
+      "a song with that part turned off blocks the removal"
+    );
+    assert(queuedSongs([V2_ID], queueWith([{}])) === 1, "a song with nothing run yet was not counted");
+    assert(
+      queuedSongs([V2_ID], queueWith([[{ part: "guitar", status: "waiting" }]], { guitar: { enabled: false } })) === 0,
+      "a part turned off blocks the removal"
+    );
+    assert(
+      queuedSongs(["autochart.fretformer.v1-onnx"], queueWith([[{ part: "guitar", status: "waiting" }]])) === 0,
+      "another model's song blocks the removal"
+    );
+    assert(
+      queuedSongs([V2_ID], queueWith([[{ part: "vocals", status: "waiting" }]], {
+        guitar: { enabled: false },
+        vocals: { enabled: true, generatorId: V2_ID, mode: "timed" },
+      })) === 0,
+      "vocals made from timed lyrics run no model"
+    );
     const whatsNew = await bundle("src/data/whatsNew.js", temp);
     const notes = whatsNew.whatsNewBetween("0.2.1", "0.3.0");
     assert(notes[0]?.version === "0.3.0", "0.3.0 entry missing from whatsNewBetween");

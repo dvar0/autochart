@@ -153,3 +153,77 @@ export function unneededComponentIds(catalog, keepIds) {
   const keep = new Set(componentClosure(catalog, keepIds));
   return [...componentsById(catalog).keys()].filter((id) => !keep.has(id));
 }
+
+// Components outside the legacy repo keep every downloaded file in a folder
+// named after them; the old models keep theirs in a folder of their own.
+export function componentHasOwnFolder(component) {
+  return componentRepo(component) !== LEGACY_REPO;
+}
+
+// The folders in the models folder a component's downloaded files live in:
+// its own folder, or (the old models) the folder its files are in. The
+// licenses every model copies its notices into are not one of them.
+export function componentFolders(component) {
+  const folders = new Set();
+  for (const file of Array.isArray(component?.files) ? component.files : []) {
+    if (file?.source !== "remote") continue;
+    const folder = String(file.path || "").split("/")[0];
+    if (folder) folders.add(folder);
+  }
+  return [...folders];
+}
+
+// What stays when these components are gone: every chart model still on disk,
+// the components it requires, and the optional ones a newer model can use. An
+// old model lends its own optional components to nothing (a newer model that
+// requires one keeps it).
+export function componentsToKeep(catalog, presentIds, { byId = componentsById(catalog) } = {}) {
+  const anchors = [...presentIds].filter((id) => (byId.get(id)?.generatorIds || []).length || !componentHasOwnFolder(byId.get(id)));
+  const keep = new Set(componentClosure(catalog, anchors, { byId }));
+  for (const id of [...keep]) {
+    if (!componentHasOwnFolder(byId.get(id))) continue;
+    for (const optional of componentOptionalRequires(byId.get(id))) keep.add(optional);
+  }
+  return keep;
+}
+
+// What removing a pack takes with it: its own components, then the components
+// that stay on disk for no other reason (older versions go once finished).
+export function componentsToRemove(catalog, ownIds, presentIds, { byId = componentsById(catalog) } = {}) {
+  const own = new Set(ownIds);
+  const keep = componentsToKeep(catalog, [...presentIds].filter((id) => !own.has(id)), { byId });
+  const removed = [...own].filter((id) => byId.has(id));
+  for (const id of presentIds) {
+    if (own.has(id)) continue;
+    // A shared component with its own folder goes when nothing kept uses it.
+    if (keep.has(id) || !componentHasOwnFolder(byId.get(id)) || (byId.get(id)?.generatorIds || []).length) continue;
+    removed.push(id);
+  }
+  return { removed, keep };
+}
+
+// Bytes a removal gives back: the files of the removed components that live in
+// a folder it deletes, without the ones a component that stays has too (the
+// same bytes linked or copied into its own folder stay on disk).
+export function freedBytes(catalog, removedIds, keptIds) {
+  const byId = componentsById(catalog);
+  const folders = new Set();
+  for (const id of removedIds) {
+    for (const folder of componentFolders(byId.get(id))) folders.add(folder);
+  }
+  const keptSha = new Set();
+  for (const id of keptIds) {
+    for (const file of byId.get(id)?.files || []) if (file?.sha256) keptSha.add(file.sha256);
+  }
+  const counted = new Map();
+  for (const id of removedIds) {
+    for (const file of byId.get(id)?.files || []) {
+      if (!folders.has(String(file.path || "").split("/")[0])) continue;
+      if (file.sha256 && keptSha.has(file.sha256)) continue;
+      counted.set(file.sha256 || file.path, Number(file.size) || 0);
+    }
+  }
+  let total = 0;
+  for (const size of counted.values()) total += size;
+  return total;
+}

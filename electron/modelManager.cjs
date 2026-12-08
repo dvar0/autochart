@@ -480,7 +480,7 @@ function packDownloadPlan(pack, catalog, scannedComponents) {
 function insideFolder(filePath, folder) {
   if (!filePath || !String(folder || "").trim()) return false;
   const relative = path.relative(path.resolve(folder), path.resolve(filePath));
-  return Boolean(relative) && !relative.startsWith("..") && !path.isAbsolute(relative);
+  return Boolean(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
 // Whether a pack can be downloaded: every component it needs is in a repo
@@ -493,6 +493,75 @@ function packDownloadable(componentIds, catalog, settings = {}) {
     const repo = modelCatalog.componentRepo(byId.get(id));
     return repo === modelCatalog.LEGACY_REPO || Boolean(modelCatalog.repoBaseUrl(catalog, repo));
   });
+}
+
+// The models folder with its links followed, or "" when it isn't configured or
+// there yet. Model folders are compared with it real to real, so a link above
+// them (macOS's /var, a linked drive) doesn't read as a linked model.
+async function resolvedModelsFolder(modelsFolder) {
+  if (!String(modelsFolder || "").trim()) return "";
+  try {
+    return await fs.realpath(path.resolve(modelsFolder));
+  } catch {
+    return "";
+  }
+}
+
+// Where a model folder in that folder stands: on disk as a real directory, a
+// link (a development checkout's model folders are, and files somewhere else
+// entirely), or not there at all.
+async function modelFolderState(root, folder) {
+  if (!root) return "missing";
+  const folderPath = path.join(root, folder);
+  let stat;
+  try {
+    stat = await fs.lstat(folderPath);
+  } catch (error) {
+    if (error.code === "ENOENT") return "missing";
+    throw error;
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) return "linked";
+  let real;
+  try {
+    real = await fs.realpath(folderPath);
+  } catch {
+    return "missing";
+  }
+  return insideFolder(real, root) ? "real" : "linked";
+}
+
+// A model folder that is there, whatever it links to: removal counts one as
+// installed, so the bytes of what it needs don't count as freed.
+async function folderPresent(root, folder) {
+  if (!root) return false;
+  try {
+    return (await fs.stat(path.join(root, folder))).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+// Whether a pack's models can be removed from Settings, the reason when they
+// can't, and the bytes that removal gives back: what no model that stays has
+// too (the same bytes linked or copied into another model's folder stay).
+async function packRemovalInfo(pack, { catalog, root, presentIds, byId }) {
+  const own = (Array.isArray(pack.components) ? pack.components : []).map((id) => byId.get(id)).filter(Boolean);
+  const present = new Set(presentIds);
+  const foldersOf = (component) => (modelCatalog.componentHasOwnFolder(component) ? [component.id] : modelCatalog.componentFolders(component));
+  const folders = [...new Set(own.flatMap(foldersOf))];
+  const states = [];
+  for (const folder of folders) states.push(await modelFolderState(root, folder));
+  const removable = states.includes("real") && !states.includes("linked");
+  // Downloaded, but not as real folders in the models folder Autochart removes
+  // from: a development checkout's model folders (links), or another folder.
+  const installed = own.some((component) => present.has(component.id));
+  const { removed, keep } = modelCatalog.componentsToRemove(catalog, own.map((component) => component.id), presentIds, { byId });
+  return {
+    removable,
+    removeBlocked: installed && !removable ? "linked" : "",
+    // Only what's here gives bytes back.
+    freeBytes: modelCatalog.freedBytes(catalog, removed.filter((id) => present.has(id)), keep),
+  };
 }
 
 function worstStatus(statuses) {
@@ -1031,9 +1100,33 @@ async function scanModelSetupOnce({
   }
   const componentsById = Object.fromEntries(components.map((component) => [component.id, component]));
   const catalogById = modelCatalog.componentsById(loadedCatalog);
-  const packs = (Array.isArray(loadedCatalog.packs) ? loadedCatalog.packs : [])
-    .filter((pack) => runtimeSelection.supportsPlatformAndArchitecture(pack, CURRENT_PLATFORM, process.arch))
-    .map((pack) => {
+  const listedPacks = (Array.isArray(loadedCatalog.packs) ? loadedCatalog.packs : [])
+    .filter((pack) => runtimeSelection.supportsPlatformAndArchitecture(pack, CURRENT_PLATFORM, process.arch));
+  // What Settings can offer to remove for each pack: whether its model folders
+  // are real folders in the models folder, and what removing it gives back.
+  const removalRoot = await resolvedModelsFolder(settings.modelsFolder);
+  // What's here: a component with any of its own files, and a model folder that
+  // is there even without them, a linked one too, as removal counts them.
+  const presentIds = [];
+  for (const component of components) {
+    if (component.status !== "missing" && component.status !== "unsupported") {
+      presentIds.push(component.id);
+      continue;
+    }
+    if (component.status === "missing" && modelCatalog.componentHasOwnFolder(component) && await folderPresent(removalRoot, component.id)) {
+      presentIds.push(component.id);
+    }
+  }
+  const removalByPack = new Map();
+  for (const pack of listedPacks) {
+    removalByPack.set(pack.id, await packRemovalInfo(pack, {
+      catalog: loadedCatalog,
+      root: removalRoot,
+      presentIds,
+      byId: catalogById,
+    }));
+  }
+  const packs = listedPacks.map((pack) => {
     const packComponents = (Array.isArray(pack.components) ? pack.components : [])
       .map((id) => componentsById[id])
       .filter(Boolean);
@@ -1043,21 +1136,18 @@ async function scanModelSetupOnce({
     const status = packComponents.length
       ? closureStatus(packComponents.map((component) => component.status), neededComponents.map((component) => component.status))
       : "missing";
+    const removal = removalByPack.get(pack.id) || { removable: false, removeBlocked: "", freeBytes: 0 };
     return {
       ...pack,
       ...plan,
       installBytes: packInstallBytes(pack, loadedCatalog),
       downloadable: packDownloadable(plan.componentIds, loadedCatalog, settings),
-      // The newer models' parts can be removed from Settings (what another
-      // model uses stays) once they're in the models folder; the old repo's
-      // packs, and a dev checkout's own model folders, stay as they are.
-      removable: packComponents.length > 0 && packComponents.every((component) => (
-        modelCatalog.componentRepo(catalogById.get(component.id)) !== modelCatalog.LEGACY_REPO
-        && (component.files || []).some((file) => (
-          file.status === "ready" && String(file.path || "").startsWith(`${component.id}/`)
-          && insideFolder(file.resolvedPath, settings.modelsFolder)
-        ))
-      )),
+      // Every downloaded model can be removed from Settings, the old repo's
+      // ones too (what another model uses stays). A model whose folder a
+      // development checkout provides stays as it is: removeBlocked says why.
+      removable: removal.removable,
+      removeBlocked: removal.removeBlocked,
+      freeBytes: removal.freeBytes,
       status,
       ready: status === "ready",
       components: packComponents.map((component) => ({
