@@ -11,21 +11,17 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/compare-dark.png">
-    <img src="docs/screenshots/compare-light.png" width="49%" alt="Three takes of a song compared side by side">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/drums-dark.png">
+    <img src="docs/screenshots/drums-light.png" width="49%" alt="Editing a Pro Drums chart with snares, cymbals, and kicks on the drum roll">
   </picture>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/inpaint-dark.png">
-    <img src="docs/screenshots/inpaint-light.png" width="49%" alt="Inpainting one verse of a chart">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/vocals-dark.png">
+    <img src="docs/screenshots/vocals-light.png" width="49%" alt="Editing pitched vocal notes and lyrics over the vocal waveform">
   </picture>
   <br>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/stems-dark.png">
-    <img src="docs/screenshots/stems-light.png" width="49%" alt="Stems coming in while a song gets ready">
-  </picture>
-  <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/queue-dark.png">
-    <img src="docs/screenshots/queue-light.png" width="49%" alt="A queue of songs charting one after another">
+    <img src="docs/screenshots/queue-light.png" width="49%" alt="A full-band queue charting guitar, drums, bass, and vocals across songs">
   </picture>
 </p>
 
