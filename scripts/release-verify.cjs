@@ -593,7 +593,10 @@ async function main() {
     await runNode("Drums Edit data", "scripts/test-drum-edit.mjs");
     await runNode("Vocals lyrics and editing", "scripts/test-vocal-lyrics.mjs");
     await runNode("Live score song map", "scripts/test-live-score.cjs");
-    await runNode("Browser audio formats", "scripts/test-web-audio.cjs");
+    // Its fixtures need a full FFmpeg with Vorbis, Opus and MP3 encoders. CI
+    // runners don't have one before the bundled build, so CI runs it after.
+    if (spawnSync(process.env.FFMPEG || "ffmpeg", ["-version"]).error) console.log("[release] Browser audio formats skipped: no ffmpeg on PATH");
+    else await runNode("Browser audio formats", "scripts/test-web-audio.cjs");
     await runNode("Play session", "scripts/test-play-session.mjs");
     await runNode("Usage counts worker", "cloudflare/usage-counts/test.mjs");
     await runNode("Usage counts", "scripts/test-usage-counts.mjs");

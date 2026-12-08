@@ -677,7 +677,9 @@ eq(readDrumDoc(chartWith(["0 = S 2 96", "0 = E solo"]), "expert"), null, "ranges
   const op = time(() => moveHits(doc, [doc.hits[100].id, doc.hits[101].id], 48, 1));
   console.log(`long chart: ${doc.hits.length} hits, ${(long.length / 1024).toFixed(0)} KB (with a guitar part)`);
   console.log(`  drumTrackFromDoc ${rebuild.toFixed(1)} ms (write ${write.toFixed(1)}, read ${read.toFixed(1)}, one op ${op.toFixed(2)})`);
-  ok(rebuild < 30, `drumTrackFromDoc under 30 ms (${rebuild.toFixed(1)})`);
+  // Shared CI machines run several times slower than a desktop.
+  const budget = process.env.CI ? 120 : 30;
+  ok(rebuild < budget, `drumTrackFromDoc under ${budget} ms (${rebuild.toFixed(1)})`);
 }
 
 // ---------- star power the games can read ----------

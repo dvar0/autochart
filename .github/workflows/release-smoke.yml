@@ -198,6 +198,10 @@ jobs:
           fi
           npm run release:verify -- "${args[@]}"
 
+      - name: Check browser audio formats
+        if: ${{ matrix.platform == 'linux' }}
+        run: sudo apt-get install --yes --no-install-recommends ffmpeg && npm run test:web-audio
+
       - name: Remove macOS notarization private key
         if: ${{ always() && inputs.distribution == 'public-signed' && matrix.platform == 'darwin' }}
         shell: bash
@@ -376,11 +380,11 @@ jobs:
           const fs = require('fs');
           const file = `node_modules/.cache/autochart-ffmpeg/${process.platform}-${process.arch}/corresponding-source.tar.gz`;
           if (!fs.existsSync(file)) process.exit(0);
-          require('tar').t({ file, onentry(entry) {
-            if (entry.path !== 'config.log') { entry.resume(); return; }
+          require('tar').t({ file, async onEntry(entry) {
             const chunks = [];
-            entry.on('data', chunk => chunks.push(chunk));
-            entry.on('end', () => {
+            for await (const chunk of entry.body) if (entry.path === 'config.log') chunks.push(chunk);
+            if (entry.path !== 'config.log') return;
+            {
               const lines = Buffer.concat(chunks).toString().split('\n');
               const selected = new Set();
               for (let i = 0; i < lines.length; i++) {
@@ -388,7 +392,7 @@ jobs:
                 for (let j = Math.max(0, i - 3); j < Math.min(lines.length, i + 20); j++) selected.add(j);
               }
               for (const index of [...selected].sort((a, b) => a - b)) console.log(`${index + 1}: ${lines[index]}`);
-            });
+            }
           }}).catch(error => { console.error(error.message); process.exitCode = 1; });
           NODE
 
