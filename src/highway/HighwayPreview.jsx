@@ -474,18 +474,13 @@ function HighwayPreview(
         return { kind: "url", value: source.value };
       };
       try {
-        const replacingAudio = audioReadyRef.current
-          && (Number(audioLeadInSeconds) || 0) === loadedAudioLeadRef.current;
-        const shouldPlay = replacingAudio ? engine.running : playOnReadyRef.current;
-        const time = replacingAudio
-          ? engine.songTime - loadedAudioLeadRef.current + (Number(audioLeadInSeconds) || 0)
-          : initialTimeRef.current;
         const loaded = await mount();
         if (cancelled) return;
         const leadIn = Number(audioLeadInSeconds) || 0;
+        const replacingAudio = audioReadyRef.current;
         // The same take's timeline (a stem picked, or put back): swap it in
         // place, so playback carries on without a gap.
-        if (replacingAudio) {
+        if (replacingAudio && leadIn === loadedAudioLeadRef.current) {
           if (loaded.kind === "buffer") engine.swapBuffer(loaded.decoded);
           else {
             await engine.swapStream(source.value, { durationHint: audioDurationHintRef.current });
@@ -500,6 +495,10 @@ function HighwayPreview(
           }
           return;
         }
+        const shouldPlay = replacingAudio ? engine.running : playOnReadyRef.current;
+        const time = replacingAudio
+          ? engine.songTime - loadedAudioLeadRef.current + leadIn
+          : initialTimeRef.current;
         if (engine.running) engine.pause();
         if (loaded.kind === "buffer") engine.swapBuffer(loaded.decoded);
         else {
