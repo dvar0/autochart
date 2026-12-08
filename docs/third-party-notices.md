@@ -60,18 +60,9 @@ Autochart distributions as `docs/onnxruntime-third-party-notices.txt`.
 - Use: Application-side tar and tar.zst inspection and extraction after strict
   archive-entry validation.
 
-The shipped `tar` 7.5.22 runtime is the package's self-contained
-`dist/commonjs/index.min.js` bundle. It embeds `minipass` 7.1.3, `chownr`
-3.0.0, and `yallist` 5.0.0, which—like `tar` itself—declare the Blue Oak
-Model License 1.0.0. The complete license text covering those four components
-ships as `docs/blueoak-1.0.0.txt`.
-
-The same bundle embeds two components with distinct notices:
-
-- `@isaacs/fs-minipass` 4.0.1 — ISC. Its exact upstream copyright and license
-  notice ships as `docs/fs-minipass-isc.txt`.
-- `minizlib` 3.1.0 — MIT. Its exact upstream attribution, Node.js/Joyent
-  copyrights, and MIT license notice ship as `docs/minizlib-mit.txt`.
+The shipped `tar` 8.1.5 runtime is the package's self-contained
+`dist/commonjs/server/index.min.js` bundle with no runtime dependencies. The
+complete Blue Oak Model License 1.0.0 text ships as `docs/blueoak-1.0.0.txt`.
 
 ## yauzl and pend
 

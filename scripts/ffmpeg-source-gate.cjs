@@ -16,37 +16,25 @@ async function inspectFfmpegSourceArchive(archive, { target = { platform: proces
   for (const name of ["ffmpeg-build.sh", "ffmpeg-sources.json"]) expected.set(name, fileHash(path.join(__dirname, name)));
   const allowed = new Set([...expected.keys(), "README.txt", "config.log", "config.h", "build-info.json"]);
   const seen = new Set();
-  const checks = [];
   let totalBytes = 0;
-  let failure;
-  await tar.t({ file: archive, strict: true, onentry(entry) {
+  await tar.t({ file: archive, strict: true, async onEntry(entry) {
     const name = entry.path;
-    if (!allowed.has(name) || seen.has(name) || entry.type !== "File") failure ||= new Error(`Unexpected FFmpeg source entry: ${name}`);
+    if (!allowed.has(name) || seen.has(name) || entry.type !== "File") throw new Error(`Unexpected FFmpeg source entry: ${name}`);
     seen.add(name);
     totalBytes += entry.size;
-    if (totalBytes > 64 * 1024 * 1024) failure ||= new Error("FFmpeg source archive exceeds size limit.");
+    if (totalBytes > 64 * 1024 * 1024) throw new Error("FFmpeg source archive exceeds size limit.");
     const digest = crypto.createHash("sha256");
     const metadata = [];
-    checks.push(new Promise((resolve, reject) => {
-      entry.on("data", (chunk) => {
-        digest.update(chunk);
-        if (name === "build-info.json" && entry.size <= 8192) metadata.push(chunk);
-      });
-      entry.on("error", reject);
-      entry.on("end", () => {
-        try {
-          if (expected.has(name) && digest.digest("hex") !== expected.get(name)) throw new Error(`FFmpeg source input checksum mismatch: ${name}`);
-          if (name === "build-info.json") {
-            const info = JSON.parse(Buffer.concat(metadata));
-            if (info.target !== `${target.platform}-${target.arch}` || info.recipeSha256 !== recipeHash() || info.executableSha256 !== build.executableSha256) throw new Error("FFmpeg source build does not match the executable/target/recipe.");
-          }
-        } catch (error) { failure ||= error; }
-        resolve();
-      });
-    }));
+    for await (const chunk of entry.body) {
+      digest.update(chunk);
+      if (name === "build-info.json" && entry.size <= 8192) metadata.push(chunk);
+    }
+    if (expected.has(name) && digest.digest("hex") !== expected.get(name)) throw new Error(`FFmpeg source input checksum mismatch: ${name}`);
+    if (name === "build-info.json") {
+      const info = JSON.parse(Buffer.concat(metadata));
+      if (info.target !== `${target.platform}-${target.arch}` || info.recipeSha256 !== recipeHash() || info.executableSha256 !== build.executableSha256) throw new Error("FFmpeg source build does not match the executable/target/recipe.");
+    }
   } });
-  await Promise.all(checks);
-  if (failure) throw failure;
   for (const name of allowed) if (!seen.has(name)) throw new Error(`Missing FFmpeg source entry: ${name}`);
   return { entries: [...seen], totalBytes };
 }

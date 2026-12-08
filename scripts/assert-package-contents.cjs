@@ -14,34 +14,7 @@ const {
 const NODE_VERSION = manifest.node.version;
 const PROJECT_ROOT = path.join(__dirname, "..");
 const TAR_BUNDLE_COMPONENTS = [
-  { name: "tar", version: "7.5.22", license: "BlueOak-1.0.0", packagePath: "node_modules/tar/package.json" },
-  {
-    name: "@isaacs/fs-minipass",
-    version: "4.0.1",
-    license: "ISC",
-    packagePath: "node_modules/@isaacs/fs-minipass/package.json",
-  },
-  { name: "minipass", version: "7.1.3", license: "BlueOak-1.0.0", packagePath: "node_modules/minipass/package.json" },
-  { name: "minizlib", version: "3.1.0", license: "MIT", packagePath: "node_modules/minizlib/package.json" },
-  { name: "chownr", version: "3.0.0", license: "BlueOak-1.0.0", packagePath: "node_modules/chownr/package.json" },
-  {
-    name: "yallist",
-    version: "5.0.0",
-    license: "BlueOak-1.0.0",
-    packagePath: "node_modules/tar/node_modules/yallist/package.json",
-  },
-];
-const TAR_BUNDLE_NOTICES = [
-  {
-    bundledName: "@isaacs/fs-minipass",
-    checkedInPath: "docs/fs-minipass-isc.txt",
-    upstreamPath: "node_modules/@isaacs/fs-minipass/LICENSE",
-  },
-  {
-    bundledName: "minizlib",
-    checkedInPath: "docs/minizlib-mit.txt",
-    upstreamPath: "node_modules/minizlib/LICENSE",
-  },
+  { name: "tar", version: "8.1.5", license: "BlueOak-1.0.0", packagePath: "node_modules/tar/package.json" },
 ];
 
 function assertPackageMetadata(packagePath, expected, label) {
@@ -240,7 +213,6 @@ function isAllowedAppFile(relative, platform, arch, distAllowlist = new Set()) {
     "engine/licenses/model-pack-attribution.txt",
     "engine/licenses/msst-mit.txt",
     "docs/blueoak-1.0.0.txt",
-    "docs/fs-minipass-isc.txt",
     "docs/lgpl-2.1.txt",
     "docs/xiph-bsd.txt",
     "docs/libvpx-bsd.txt",
@@ -260,7 +232,6 @@ function isAllowedAppFile(relative, platform, arch, distAllowlist = new Set()) {
     "node_modules/wanakana/package.json",
     "node_modules/wanakana/LICENSE",
     "node_modules/wanakana/cjs/index.js",
-    "docs/minizlib-mit.txt",
     "docs/onnxruntime-third-party-notices.txt",
     "docs/third-party-notices.md",
     "docs/privacy.md",
@@ -270,7 +241,7 @@ function isAllowedAppFile(relative, platform, arch, distAllowlist = new Set()) {
     "node_modules/onnxruntime-common/package.json",
     "node_modules/onnxruntime-common/dist/cjs/package.json",
     "node_modules/tar/package.json",
-    "node_modules/tar/dist/commonjs/index.min.js",
+    "node_modules/tar/dist/commonjs/server/index.min.js",
     "node_modules/tar/dist/commonjs/package.json",
     "node_modules/yauzl/package.json",
     "node_modules/yauzl/index.js",
@@ -485,12 +456,6 @@ function assertPackageContents({
     TAR_BUNDLE_COMPONENTS[0],
     "Packaged tar runtime"
   );
-  for (const notice of TAR_BUNDLE_NOTICES) {
-    const upstreamPath = path.join(PROJECT_ROOT, notice.upstreamPath);
-    const checkedInPath = path.join(PROJECT_ROOT, notice.checkedInPath);
-    assertExactCopy(upstreamPath, checkedInPath, `Checked-in ${notice.bundledName} notice`);
-    assertExactCopy(upstreamPath, path.join(appDir, notice.checkedInPath), `Packaged ${notice.bundledName} notice`);
-  }
   const blueOakPath = path.join(PROJECT_ROOT, "docs", "blueoak-1.0.0.txt");
   const blueOakText = fs.readFileSync(blueOakPath, "utf8");
   if (!blueOakText.includes("Blue Oak Model License") ||

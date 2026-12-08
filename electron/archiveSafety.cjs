@@ -148,30 +148,17 @@ function inspectZip(archivePath, limits) {
 
 async function inspectTar(archivePath, limits) {
   const registry = new EntryRegistry(limits);
-  const controller = new AbortController();
-  let validationError = null;
-  try {
-    await tar.t({
-      file: archivePath,
-      strict: true,
-      preservePaths: true,
-      signal: controller.signal,
-      maxDecompressionRatio: registry.limits.maxDecompressionRatio,
-      filter(rawPath, entry) {
-        try {
-          const type = entry.type === "Directory" ? "directory" : entry.type === "File" || entry.type === "OldFile" ? "file" : "special";
-          registry.add(rawPath, type, type === "directory" ? 0 : entry.size);
-        } catch (error) {
-          validationError = error;
-          controller.abort();
-        }
-        return false;
-      },
-    });
-  } catch (error) {
-    if (!validationError) throw error;
-  }
-  if (validationError) throw validationError;
+  await tar.t({
+    file: archivePath,
+    strict: true,
+    preservePaths: true,
+    maxDecompressionRatio: registry.limits.maxDecompressionRatio,
+    filter(rawPath, entry) {
+      const type = entry.type === "Directory" ? "directory" : entry.type === "File" || entry.type === "OldFile" ? "file" : "special";
+      registry.add(rawPath, type, type === "directory" ? 0 : entry.size);
+      return false;
+    },
+  });
   if (!registry.entries.length) throw new Error("Archive contains no entries.");
   return { format: "tar", entries: registry.entries, totalBytes: registry.totalBytes };
 }
@@ -253,39 +240,25 @@ async function extractZip(archivePath, stagingRoot, manifest) {
 async function extractTar(archivePath, stagingRoot, manifest, limits) {
   const expected = new Map(manifest.entries.map((entry) => [entry.path.toLocaleLowerCase("en-US"), entry]));
   const seen = new Set();
-  const controller = new AbortController();
-  let validationError = null;
-  try {
-    await tar.x({
-      cwd: stagingRoot,
-      file: archivePath,
-      strict: true,
-      preservePaths: false,
-      noChmod: true,
-      signal: controller.signal,
-      maxDecompressionRatio: { ...DEFAULT_LIMITS, ...limits }.maxDecompressionRatio,
-      filter(rawPath, rawEntry) {
-        try {
-          const type = rawEntry.type === "Directory" ? "directory" : rawEntry.type === "File" || rawEntry.type === "OldFile" ? "file" : "special";
-          const entryPath = normalizeRelativePath(rawPath, { directory: type === "directory" });
-          const expectedEntry = expected.get(entryPath.toLocaleLowerCase("en-US"));
-          const size = type === "directory" ? 0 : rawEntry.size;
-          if (!expectedEntry || expectedEntry.type !== type || expectedEntry.size !== size || seen.has(expectedEntry.path)) {
-            throw new Error(`Tar archive changed after validation: ${entryPath}`);
-          }
-          seen.add(expectedEntry.path);
-          return true;
-        } catch (error) {
-          validationError = error;
-          controller.abort();
-          return false;
-        }
-      },
-    });
-  } catch (error) {
-    if (!validationError) throw error;
-  }
-  if (validationError) throw validationError;
+  await tar.x({
+    cwd: stagingRoot,
+    file: archivePath,
+    strict: true,
+    preservePaths: false,
+    chmod: false,
+    maxDecompressionRatio: { ...DEFAULT_LIMITS, ...limits }.maxDecompressionRatio,
+    filter(rawPath, rawEntry) {
+      const type = rawEntry.type === "Directory" ? "directory" : rawEntry.type === "File" || rawEntry.type === "OldFile" ? "file" : "special";
+      const entryPath = normalizeRelativePath(rawPath, { directory: type === "directory" });
+      const expectedEntry = expected.get(entryPath.toLocaleLowerCase("en-US"));
+      const size = type === "directory" ? 0 : rawEntry.size;
+      if (!expectedEntry || expectedEntry.type !== type || expectedEntry.size !== size || seen.has(expectedEntry.path)) {
+        throw new Error(`Tar archive changed after validation: ${entryPath}`);
+      }
+      seen.add(expectedEntry.path);
+      return true;
+    },
+  });
   if (seen.size !== manifest.entries.length) throw new Error("Tar extraction did not produce every validated entry.");
 }
 
