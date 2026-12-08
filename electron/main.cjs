@@ -1314,7 +1314,13 @@ function createWindow() {
     },
   });
 
-  win.once("ready-to-show", () => win.show());
+  // On Wayland a hidden window never paints, so ready-to-show can wait
+  // forever; the page finishing its load shows it too.
+  const reveal = () => {
+    if (!win.isDestroyed() && !win.isVisible()) win.show();
+  };
+  win.once("ready-to-show", reveal);
+  win.webContents.once("did-finish-load", reveal);
 
   const sendFullscreenState = () => {
     if (!win.isDestroyed()) {
