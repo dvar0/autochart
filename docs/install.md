@@ -41,7 +41,9 @@ The complete hash must match (letter case does not matter).
   `Autochart.exe`. These releases are unsigned. If SmartScreen shows
   “Windows protected your PC,” and you trust the verified download, select
   **More info → Run anyway**. Smart App Control or a managed computer's policy
-  may prevent this override.
+  may prevent this override. Autochart includes the Microsoft Visual C++
+  runtime files its engine needs, so a separate Visual C++ Redistributable
+  install is not required.
 - **macOS:** open the DMG, drag Autochart into Applications, and open it there.
   These releases have a local ad-hoc signature for bundle integrity, but no
   Apple Developer ID signature or notarization. If macOS blocks the initial

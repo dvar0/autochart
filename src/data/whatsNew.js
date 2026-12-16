@@ -15,6 +15,21 @@ import { msg } from "../i18n/index.js";
 
 export const WHATS_NEW = Object.freeze([
   {
+    version: "0.3.1",
+    headline: msg("Multitrack imports and Windows fixes"),
+    sub: msg("Import a chart folder and hear the whole band, even when each part has its own audio file."),
+    features: [
+      { icon: "folder", title: msg("Multitrack folders"), text: msg("Autochart mixes standard Clone Hero and YARG tracks into one song. If you only heard one part before, import the folder again.") },
+      { icon: "music", title: msg("Lead-in silence"), text: msg("Vocals and instruments now stay in sync with the audio when you preview, edit or compare takes with different lead-ins.") },
+      { icon: "gamepad", title: msg("Scroll in Compare"), text: msg("Scroll over any lane to pause and move all takes together, one beat at a time.") },
+    ],
+    fixes: [
+      msg("On Windows, pausing a song could prevent a project from saving or moving to the trash."),
+      msg("Autochart now includes the Visual C++ files needed to start chart generation on Windows."),
+    ],
+    notesUrl: "https://github.com/dvar0/autochart/releases/tag/v0.3.1",
+  },
+  {
     version: "0.3.0",
     headline: msg("Fretformer 3 is here"),
     sub: msg("Guitar, bass, Pro Drums and vocals, charted faster and all at once."),

@@ -41,22 +41,57 @@ export function wavBlob({ left, right, sampleRate }) {
   return new Blob([buffer], { type: "audio/wav" });
 }
 
+// Bounded source list shared with the desktop mixer (electron/main.cjs): a
+// backing track, band stems and split drums/vocals can add up past the old
+// song-plus-four-stems limit.
+export const MAX_MIX_SOURCES = 16;
+
 // The song audio and its part stems as one file for the project: on the
 // desktop a FLAC the main process makes (handed back as a file capability the
-// save takes), in the browser a WAV.
+// save takes), in the browser a WAV. Files picked from an archive or another
+// in-memory source have no disk path the main process can register, so they
+// use the browser decoder (OfflineAudioContext) in Electron too.
 export async function mixSongStems(songFile, stemFiles) {
   const files = [songFile, ...stemFiles];
+  if (files.length > MAX_MIX_SOURCES) throw new Error(`A song mix can hold at most ${MAX_MIX_SOURCES} files.`);
   if (hasElectronLibrary() && electronLibrary().mixSongStems) {
     const tokens = [];
+    let onDisk = true;
     for (const file of files) {
-      const capability = await electronFiles()?.registerLibraryAsset?.(file, "audio");
-      if (!capability?.token) throw new Error("The song's files aren't on disk.");
+      let capability = null;
+      try {
+        capability = await electronFiles()?.registerLibraryAsset?.(file, "audio");
+      } catch {
+        capability = null;
+      }
+      if (!capability?.token) {
+        onDisk = false;
+        break;
+      }
       tokens.push(capability.token);
     }
-    const mixed = await electronLibrary().mixSongStems({ tokens });
-    return { selectedFileToken: mixed.token, name: mixed.name, type: mixed.mime, size: mixed.size };
+    if (onDisk) {
+      const mixed = await electronLibrary().mixSongStems({ tokens });
+      return { selectedFileToken: mixed.token, name: mixed.name, type: mixed.mime, size: mixed.size };
+    }
   }
   const decoded = [];
-  for (const file of files) decoded.push(await decodeAudioFile(await file.arrayBuffer()));
+  for (const file of files) {
+    let bytes;
+    try {
+      bytes = await file.arrayBuffer();
+    } catch (error) {
+      const wrapped = new Error(`Could not read audio file "${file?.name || "audio"}".`);
+      wrapped.cause = error;
+      throw wrapped;
+    }
+    try {
+      decoded.push(await decodeAudioFile(bytes));
+    } catch (error) {
+      const wrapped = new Error(`Could not decode audio file "${file?.name || "audio"}".`);
+      wrapped.cause = error;
+      throw wrapped;
+    }
+  }
   return new File([wavBlob(sumStereo(decoded))], "song.wav", { type: "audio/wav" });
 }

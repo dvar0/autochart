@@ -64,12 +64,21 @@ not run for this audit.
 
 ## Scope limits
 
-Existing-song import is not a lossless round trip of arbitrary Clone Hero song
-folders. `src/services/songImport.js` selects one audio file and a subset of INI
-metadata. It does not mix/preserve a multistem song or retain custom INI options
-such as `delay`, HOPO settings, or the original video offset. MIDI-only import
-is explicitly unsupported. These limitations also matter when re-exporting an
-imported song; the generated-chart checks do not certify those cases.
+Existing-song import is not a lossless round trip of arbitrary Clone Hero
+song folders. Import reads the chart, metadata, media and standard
+multitrack audio; custom INI options beyond `delay` are not all retained.
+
+Reopening an Autochart stem export mixes its manifest-listed part files
+back into the song audio, instead of picking one stem as the mix. A plain
+folder with several standard Clone Hero / YARG stems (`song.<ext>` backing,
+`guitar`, `rhythm`, `bass`, `keys`, `vocals`, split `vocals_N`, `drums` or
+split `drums_N`, mixed formats/case) is summed into one full song for
+playback, generation and reopening; preview, crowd and unrelated audio are
+left out, alternate formats of one stem are deduplicated, and a mix failure
+stops the import with an error instead of opening one instrument. Other
+`.chart` tracks from the imported song, such as co-op and additional keys,
+are kept through export. Separate per-part editing of imported band stems
+is not provided.
 
 ## Project file
 

@@ -1,5 +1,24 @@
 # Release notes
 
+## 0.3.1
+
+- **Multitrack imports:** Import a Clone Hero or YARG folder with `notes.mid`,
+  `notes.midi` or `notes.chart` and Autochart mixes up to 16 standard audio
+  tracks into one song for playback and chart generation. This works with or
+  without `song.ogg` and includes split drums and vocals. Preview clips and
+  crowd audio stay out of the mix. If you only heard one instrument in a
+  previous import, **import the original folder again**.
+- **Lead-in silence:** Preview and Edit now use the selected take's lead-in
+  for vocals, bass, drums and guitar. Compare keeps takes aligned even when
+  they start with different amounts of silence.
+- **Compare:** Scroll over any lane to pause playback and move all takes
+  together by one beat. Scroll up to go forward or down to go back.
+- **Windows saves:** Fixed a file lock that could prevent saving a project
+  or moving it to the trash while audio or video was paused.
+- **Windows generation:** The installer and portable ZIP now include the
+  Microsoft Visual C++ runtime files needed by the chart engine. This fixes
+  a startup error on PCs with missing or outdated runtime files.
+
 ## 0.3.0
 
 Autochart 0.3.0 expands from guitar-only charting to full-band chart generation,

@@ -217,6 +217,11 @@ function decodeStream(src) {
       reject(new Error(`Could not read the song audio to put its parts back: ${path.basename(src)}`));
     });
   });
+  // Child stdout stays paused for backpressure, but an attached readable
+  // listener keeps the stream in buffered readable mode: without it, recent
+  // Node versions can discard bytes when a process closes before the mix
+  // loop reaches that input (matters once there are several stems).
+  child.stdout.on("readable", () => {});
   const input = { child, done, chunks: child.stdout[Symbol.asyncIterator](), buffered: Buffer.alloc(0), ended: false, error: null };
   done.catch((err) => { input.error = err; });
   return input;
@@ -240,6 +245,8 @@ function streamingFloatWavHeader() {
   header.writeUInt32LE(0xffffffff, 40);
   return header;
 }
+
+const MAX_MIX_SOURCES = 16;
 
 async function mixStemFiles(sources, dest) {
   const inputs = sources.map(decodeStream);
@@ -310,4 +317,4 @@ async function mixStemFiles(sources, dest) {
   }
 }
 
-module.exports = { writeStemAudio, mixStemFiles };
+module.exports = { writeStemAudio, mixStemFiles, MAX_MIX_SOURCES };

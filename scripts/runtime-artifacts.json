@@ -55,5 +55,30 @@
         "versionText": "ffmpeg version 9.0.1"
       }
     }
+  },
+  "vcRuntime": {
+    "target": "win32-x64",
+    "minimumVersion": "14.44.0.0",
+    "dlls": [
+      "msvcp140.dll",
+      "msvcp140_1.dll",
+      "msvcp140_atomic_wait.dll",
+      "vcruntime140.dll",
+      "vcruntime140_1.dll"
+    ],
+    "requiredImports": {
+      "onnxruntime.dll": [
+        "msvcp140.dll",
+        "msvcp140_1.dll",
+        "msvcp140_atomic_wait.dll",
+        "vcruntime140.dll",
+        "vcruntime140_1.dll"
+      ],
+      "onnxruntime_binding.node": [
+        "msvcp140.dll",
+        "vcruntime140.dll",
+        "vcruntime140_1.dll"
+      ]
+    }
   }
 }

@@ -27,6 +27,7 @@ const {
   fsyncHandle,
 } = require("./fileSafety.cjs");
 const { mediaCacheUrl } = require("./mediaProtocol.cjs");
+const { ENGINE_WINDOWS_VC_RUNTIME, WINDOWS_VC_RUNTIME_FAILURE, classifyEngineRuntimeError } = require("./runtimeDiagnostics.cjs");
 
 const MANIFEST_NAME = "manifest.json";
 const CURRENT_PLATFORM = process.platform;
@@ -1103,14 +1104,32 @@ async function runEngineProcess({ sender, manifest, job, jobPath, commandName = 
     if (active.canceled) killActiveChild(active);
     let stdoutBuffer = "";
     let stderrBuffer = "";
+    let stderrTail = "";
+    let runtimeFailureEvent = null;
     // The engine said its run is over (result written). Native teardown at
     // exit (WebGPU) can still crash after that; the result stands, and the
     // caller checks result.json either way.
     let finished = false;
     const forward = (event) => {
       if (event?.type === "stage" && event.stage === "done" && event.status === "completed") finished = true;
-      sendJobEvent(sender, job.jobId, event);
-      onForward?.(event);
+      let forwarded = event;
+      if (event?.type === "error") {
+        const runtimeFailure = classifyEngineRuntimeError(
+          { code: event.code, message: event.message },
+          { stderr: "" }
+        );
+        if (runtimeFailure) {
+          runtimeFailureEvent = {
+            code: runtimeFailure.code,
+            stage: event.stage || "engine-process",
+            message: WINDOWS_VC_RUNTIME_FAILURE,
+            logPath: processLog,
+          };
+          forwarded = { ...event, ...runtimeFailureEvent };
+        }
+      }
+      sendJobEvent(sender, job.jobId, forwarded);
+      onForward?.(forwarded);
     };
 
     child.stdout.on("data", (chunk) => {
@@ -1127,7 +1146,9 @@ async function runEngineProcess({ sender, manifest, job, jobPath, commandName = 
 
     child.stderr.on("data", (chunk) => {
       appendLog(chunk);
-      stderrBuffer += chunk.toString();
+      const text = chunk.toString();
+      stderrTail = (stderrTail + text).slice(-65536);
+      stderrBuffer += text;
       const lines = stderrBuffer.split(/\r?\n/);
       stderrBuffer = lines.pop() || "";
       for (const raw of lines) {
@@ -1171,6 +1192,27 @@ async function runEngineProcess({ sender, manifest, job, jobPath, commandName = 
         sendJobEvent(sender, job.jobId, { type: "log", stream: "stderr", message: `engine: the process ${how} after finishing; its result stands` });
         settle(resolve);
       } else {
+        const runtimeFailure = runtimeFailureEvent
+          ? { code: runtimeFailureEvent.code }
+          : classifyEngineRuntimeError(
+              { message: runtimeFailureEvent?.message || "" },
+              { stderr: stderrTail }
+            );
+        if (runtimeFailure) {
+          const err = new Error(`${WINDOWS_VC_RUNTIME_FAILURE} See ${processLog}`);
+          err.code = runtimeFailure.code || ENGINE_WINDOWS_VC_RUNTIME;
+          err.logPath = processLog;
+          err.stage = "engine-process";
+          sendJobEvent(sender, job.jobId, {
+            type: "error",
+            stage: "engine-process",
+            code: err.code,
+            logPath: processLog,
+            message: err.message,
+          });
+          settle(() => reject(err));
+          return;
+        }
         const err = new Error(`Engine ${signal ? `was stopped by ${signal}` : `exited with code ${code}`}. See ${processLog}`);
         sendJobEvent(sender, job.jobId, {
           type: "error",
@@ -1565,6 +1607,12 @@ async function runEngineJob(userDataPath, sender, payload, options, config) {
       );
       // Which step failed, as a count field: the error's own text never goes.
       failure.stage = result.failedStage || lastStage || "";
+      if (result.errorCode === ENGINE_WINDOWS_VC_RUNTIME) {
+        failure.code = ENGINE_WINDOWS_VC_RUNTIME;
+        failure.logPath = result.logPath || path.join(outputDir, "engine-process.log");
+        // Electron only carries the message of a rejected IPC call.
+        failure.message += ` See ${failure.logPath}`;
+      }
       throw failure;
     }
     const extra = await config.finalize({

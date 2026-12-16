@@ -567,6 +567,7 @@ async function main() {
     await runNode("Bundled FFmpeg audio behavior", "scripts/test-ffmpeg-audio.cjs");
     await runNode("Application security harness", "scripts/test-application-security.cjs");
     await runNode("Path-backed media persistence harness", "scripts/test-media-persistence.cjs");
+    await runNode("Windows media lock and save retry harness", "scripts/test-windows-media-locks.cjs");
     await runNode("Interrupted project save recovery", "scripts/test-library-recovery.cjs");
     await runNode("Imported audio/video metadata", "scripts/test-media-metadata.cjs");
     await runNode("Final-container readiness harness", "scripts/test-release-smoke.cjs");
@@ -574,11 +575,14 @@ async function main() {
     await runNode("Transactional export harness", "scripts/test-transactional-export.cjs");
     await runNode("Clone Hero export compatibility", "scripts/test-clone-hero-export.cjs");
     await runNode("Reopening an export with stems", "scripts/test-export-stems-reopen.cjs");
+    await runNode("Standard multitrack folder import", "scripts/test-multitrack-import.cjs");
     await runNode("Path-based generation IPC harness", "scripts/test-path-generation.cjs");
     await runNode("Engine process exit and event draining", "scripts/test-engine-process-exit.cjs");
+    await runNode("Engine Windows runtime diagnostics", "scripts/test-engine-runtime-diagnostics.cjs");
     await runNode("v0.1.0 frontend contract harness", "scripts/test-v010-frontend.cjs");
     await runNode("v0.1.0 backend contract harness", "scripts/test-v010-backend.cjs");
     await runNode("Highway playback and streaming regressions", "scripts/test-highway.cjs");
+    await runNode("Highway wheel seeking", "scripts/test-wheel-seek.cjs");
     await runNode("Window auto-fit regressions", "scripts/test-window-fit.cjs");
     await runNode("Chart interoperability fixtures", "scripts/test-chart-interoperability.cjs");
     await runNode("Imported chart sync timing", "engine/test/source-chart-timing.cjs");
@@ -589,6 +593,7 @@ async function main() {
     await runNode("Public download staging", "scripts/test-public-release-staging.cjs");
     await runNode("Notice path safety", "scripts/test-notice-paths.cjs");
     await runNode("Package allowlist regressions", "scripts/test-package-allowlist.cjs");
+    await runNode("Windows VC runtime packaging contract", "scripts/test-vc-runtime.cjs");
     await runNode("Translations", "scripts/test-i18n.cjs");
     await runNode("Drums Edit data", "scripts/test-drum-edit.mjs");
     await runNode("Vocals lyrics and editing", "scripts/test-vocal-lyrics.mjs");

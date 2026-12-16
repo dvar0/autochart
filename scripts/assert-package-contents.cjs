@@ -10,6 +10,11 @@ const {
   targetArch,
   targetSpecification,
 } = require("./verify-runtime-artifacts.cjs");
+const {
+  ALLOWED_DLLS: VC_RUNTIME_DLLS,
+  verifyLoadedVcRuntimeDlls,
+  verifyPackagedVcRuntime,
+} = require("./vc-runtime.cjs");
 
 const NODE_VERSION = manifest.node.version;
 const PROJECT_ROOT = path.join(__dirname, "..");
@@ -259,7 +264,16 @@ function isAllowedAppFile(relative, platform, arch, distAllowlist = new Set()) {
   if (/^node_modules\/kuromoji\/src\/.+\.js$/.test(relative)) return true;
   if (/^node_modules\/kuromoji\/dict\/[^/]+\.dat\.gz$/.test(relative)) return true;
   if (/^node_modules\/onnxruntime-common\/dist\/cjs\/[^/]+\.js$/.test(relative)) return true;
-  return relative.startsWith(`node_modules/onnxruntime-node/bin/napi-v6/${platform}/${arch}/`);
+  if (relative.startsWith(`node_modules/onnxruntime-node/bin/napi-v6/${platform}/${arch}/`)) {
+    const name = path.posix.basename(relative);
+    if (/^(?:msvcp140|vcruntime140|concrt140|vccorlib140)/i.test(name)) {
+      return platform === "win32" && arch === "x64" &&
+        relative === `node_modules/onnxruntime-node/bin/napi-v6/win32/x64/${name}` &&
+        VC_RUNTIME_DLLS.includes(name.toLowerCase());
+    }
+    return true;
+  }
+  return false;
 }
 
 // Every file the packaged main process, preload and engine load by a relative
@@ -404,11 +418,15 @@ function assertPackageContents({
   if (platform === "win32") {
     const sourcePackage = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, "package.json"), "utf8"));
     const signExts = sourcePackage.build?.win?.signExts;
-    const requiredExclusions = ["!node.exe", "!ffmpeg.exe"];
+    const requiredExclusions = [
+      "!node.exe",
+      "!ffmpeg.exe",
+      ...VC_RUNTIME_DLLS.map((name) => `!${name}`),
+    ];
     if (JSON.stringify(signExts) !== JSON.stringify(requiredExclusions)) {
       throw new Error(
-        "Windows packaging must preserve exact hash-pinned runtime bytes with build.win.signExts set only to " +
-        `${JSON.stringify(requiredExclusions)}.`
+        "Windows packaging must preserve exact hash-pinned runtime bytes and official Microsoft VC runtime bytes with " +
+        `build.win.signExts set only to ${JSON.stringify(requiredExclusions)}.`
       );
     }
   }
@@ -481,6 +499,10 @@ function assertPackageContents({
   );
   if (wrongNativeFiles.length) {
     throw new Error(`Packaged app contains ONNX Runtime files for another target:\n${wrongNativeFiles.join("\n")}`);
+  }
+  const resolvedAppOutDir = path.resolve(appOutDir);
+  if (platform === "win32" && normalizedArch === "x64") {
+    verifyPackagedVcRuntime(appDir, { platform, arch: normalizedArch });
   }
 
   for (const forbidden of ["engine/test/", "engine/models-onnx/", "scripts/", "fixtures/", "src/", "public/"]) {
@@ -563,6 +585,9 @@ function assertPackageContents({
       "Packaged installer dependency check"
     );
     assertCommand(ffmpegExecutable, ["-version"], ffmpegSpecification.versionText, "Bundled FFmpeg check");
+    if (platform === "win32" && normalizedArch === "x64") {
+      verifyLoadedVcRuntimeDlls(resolvedAppOutDir, { platform, arch: normalizedArch });
+    }
   }
 
   console.log(

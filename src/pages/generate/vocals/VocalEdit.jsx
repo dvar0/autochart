@@ -89,7 +89,7 @@ export function VocalEditTimeline({ project, ed, highwayRef, active }) {
   const clock = useHighwayClock(highwayRef, active, 0.25);
   // Hear the voice alone (the separated vocals stem), or the whole song.
   // The roll shows the voice's waveform (or the stem picked on the stage).
-  const stems = useStageStems(project, { takeLead: 0, chartOffset: Number(ed.track?.song?.offset) || 0, audio: false, look: "vocals" });
+  const stems = useStageStems(project, { takeLead: Number(project.audioLeadInSeconds) || 0, chartOffset: Number(ed.track?.song?.offset) || 0, audio: false, look: "vocals" });
   const voice = stems.picked === "vocals";
 
   return (

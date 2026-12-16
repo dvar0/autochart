@@ -84,9 +84,10 @@ function liveCompareOffset(project, liveAudioLead) {
 // switching tabs never moves the playhead or stops playback.
 // `resume` is where the stage picks up after it was swapped out for a
 // compare: { time, playing }.
-// partTrack: another part's take (drums, bass), shown on this same highway so
-// switching parts swaps the notes without rebuilding the board or decoding
-// the song again. It plays over the song itself, with no lead-in.
+// partTrack: another part's take (drums, bass, vocals), shown on this same
+// highway so switching parts swaps the notes without rebuilding the board or
+// decoding the song again. It plays on the active take's own audio (padded
+// when the take was charted with lead-in silence), the same as guitar.
 export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, editTrack = null, partTrack = null, editing: editingProp, onEditorPlaying, resume = null, onProgress, stemSlot = null, lyricTrack = null }) {
   const isLive = project.showingLiveStage && !partTrack;
   const live = project.liveGeneration;
@@ -220,24 +221,16 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
   // The stems on the stage: what's picked plays and is drawn on the board.
   const shownTrack = isLive ? live?.track || null : partTrack || editTrack || project.track;
   const stems = useStageStems(project, {
-    takeLead: partTrack ? 0 : Number(project.audioLeadInSeconds) || 0,
+    takeLead: Number(project.audioLeadInSeconds) || 0,
     chartOffset: Number(shownTrack?.song?.offset) || 0,
     enabled: !isLive,
   });
   // A writer's board covers the highway for the whole run. The highway stays
-  // mounted under it on the audio the new take plays with, so the song is
-  // decoded by the time the take arrives and the board fades straight into it.
+  // mounted under it on the active take's audio, so the song is decoded by
+  // the time the take arrives and the board fades straight into it.
   const underBoard = isLive && writer && !livePlaying && !download;
   const liveHighway = isLive && !underBoard;
-  // A part's take plays over the song itself, with no lead-in.
-  const onSong = Boolean(partTrack) || (underBoard && runPart !== "guitar");
-  // A streaming song's part take (bytes still null, a source URL instead)
-  // must not fall back to the padded guitar buffer — it has its own stream.
-  const takeAudio = onSong
-    ? (project.songBytes || (project.sourceAudioUrl ? null : project.audioBuffer))
-    : project.audioBuffer;
-  const takeAudioUrl = onSong ? project.sourceAudioUrl || project.audioUrl : project.audioUrl;
-  const takeLead = onSong ? 0 : Number(project.audioLeadInSeconds) || 0;
+  const takeLead = Number(project.audioLeadInSeconds) || 0;
 
   // Retain the transport while replacement audio loads, but stop it once the
   // cache read fails: the previous buffer may belong to a different timeline.
@@ -258,12 +251,12 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
               ref={highwayRef}
               track={underBoard ? null : shownTrack}
               instrument={underBoard ? runPart : ""}
-              audioBuffer={liveHighway ? liveAudioBuffer : takeAudio}
-              audioUrl={liveHighway ? liveAudioUrl : takeAudioUrl}
+              audioBuffer={liveHighway ? liveAudioBuffer : project.audioBuffer}
+              audioUrl={liveHighway ? liveAudioUrl : project.audioUrl}
               audioDurationHint={liveHighway && runAnalysisAudioUrl ? runAnalysisAudioUrl.duration || 0 : project.audioDurationHint || 0}
               audioStream={isLive ? null : stems.audioStream}
               audioLeadInSeconds={liveHighway ? liveAudioLead : takeLead}
-              videoOffset={liveHighway ? liveAudioLead : onSong ? 0 : project.activeVideoOffset}
+              videoOffset={liveHighway ? liveAudioLead : project.activeVideoOffset}
               background={project.background}
               className={underBoard ? "live-stage-highway is-under-board" : isLive ? "live-stage-highway" : "single-preview"}
               initialTime={resume?.time || 0}

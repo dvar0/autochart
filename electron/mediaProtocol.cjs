@@ -3,7 +3,6 @@
 const fs = require("fs/promises");
 const fsSync = require("fs");
 const path = require("path");
-const { Readable } = require("stream");
 const { mimeFromMediaFileName } = require("./mediaAssetPolicy.cjs");
 
 const MEDIA_SCHEME = "autochart-media";
@@ -139,49 +138,184 @@ function responseHeaders(source, size) {
   });
 }
 
-async function createMediaAssetResponse(source, request) {
+const MEDIA_CHUNK_BYTES = 256 * 1024;
+const CHANGED_MESSAGE = "Project media changed before it could be streamed.";
+
+function identityOf(stat) {
+  return {
+    device: stat.dev,
+    inode: stat.ino,
+    size: stat.size,
+    lastModified: stat.mtimeMs,
+  };
+}
+
+function sameFileIdentity(stat, identity) {
+  return Boolean(stat?.isFile()) &&
+    stat.dev === identity.device &&
+    stat.ino === identity.inode &&
+    stat.size === identity.size &&
+    stat.mtimeMs === identity.lastModified;
+}
+
+function withSourceRead(source, operation) {
+  return typeof source.withRead === "function" ? source.withRead(operation) : operation();
+}
+
+// Opens, verifies and closes on every pull. On Windows an open file inside a
+// project folder blocks renaming that folder (saves and trash), so a paused
+// playback stream must hold no handle between pulls. Re-checking the canonical
+// path identity on each open keeps the same replacement protection as one
+// long-lived handle.
+async function openValidatedMedia(source, expectedRef) {
   const noFollow = fsSync.constants.O_NOFOLLOW || 0;
   const handle = await fs.open(source.path, fsSync.constants.O_RDONLY | noFollow);
-  let handedOff = false;
   try {
     const stat = await handle.stat();
-    if (
-      !stat.isFile() ||
-      stat.dev !== source.device ||
-      stat.ino !== source.inode ||
-      stat.size !== source.size ||
-      stat.mtimeMs !== source.lastModified
-    ) {
-      throw new Error("Project media changed before it could be streamed.");
+    if (!sameFileIdentity(stat, expectedRef.current)) {
+      const current = identityOf(stat);
+      const accepted = stat.isFile() &&
+        typeof source.acceptIdentity === "function" &&
+        await source.acceptIdentity(expectedRef.current, current);
+      if (!accepted) throw new Error(CHANGED_MESSAGE);
+      expectedRef.current = current;
     }
-    let range;
-    try {
-      range = parseByteRange(requestHeader(request.headers, "range"), stat.size);
-    } catch {
-      const headers = responseHeaders(source, 0);
-      headers.set("Content-Range", `bytes */${stat.size}`);
-      return new Response(null, { status: 416, headers });
-    }
-    const start = range?.start ?? 0;
-    const end = range?.end ?? Math.max(0, stat.size - 1);
-    const length = stat.size === 0 ? 0 : end - start + 1;
-    const headers = responseHeaders(source, length);
-    if (range) headers.set("Content-Range", `bytes ${start}-${end}/${stat.size}`);
-    if (request.method === "HEAD" || length === 0) {
-      return new Response(null, { status: range ? 206 : 200, headers });
-    }
-    const stream = handle.createReadStream({ start, end, autoClose: true });
-    handedOff = true;
-    return new Response(Readable.toWeb(stream), {
-      status: range ? 206 : 200,
-      headers,
-    });
-  } finally {
-    if (!handedOff) await handle.close();
+    return { handle, stat };
+  } catch (error) {
+    await handle.close().catch(() => {});
+    throw error;
   }
 }
 
-function createMediaProtocolHandler({ getSource, getPreviewSource, getCacheSource, serveSource = createMediaAssetResponse }) {
+async function readMediaChunk(source, expectedRef, offset, length) {
+  return withSourceRead(source, async () => {
+    let opened;
+    try {
+      opened = await openValidatedMedia(source, expectedRef);
+    } catch (error) {
+      if (["ENOENT", "ELOOP", "ENOTDIR"].includes(error?.code)) throw new Error(CHANGED_MESSAGE);
+      throw error;
+    }
+    try {
+      if (offset < 0 || offset + length > expectedRef.current.size) throw new Error(CHANGED_MESSAGE);
+      const buffer = Buffer.allocUnsafe(length);
+      let total = 0;
+      while (total < length) {
+        const { bytesRead } = await opened.handle.read(buffer, total, length - total, offset + total);
+        if (!bytesRead) throw new Error(CHANGED_MESSAGE);
+        total += bytesRead;
+      }
+      return buffer;
+    } finally {
+      await opened.handle.close().catch(() => {});
+    }
+  });
+}
+
+async function createMediaAssetResponse(source, request, options = {}) {
+  const chunkBytes = Number.isSafeInteger(options.chunkBytes) && options.chunkBytes > 0
+    ? options.chunkBytes
+    : MEDIA_CHUNK_BYTES;
+  const expectedRef = {
+    current: {
+      device: source.device,
+      inode: source.inode,
+      size: source.size,
+      lastModified: source.lastModified,
+    },
+  };
+  // Validate and release before returning: the response itself never keeps a
+  // handle open while the consumer is paused.
+  const stat = await withSourceRead(source, async () => {
+    const opened = await openValidatedMedia(source, expectedRef);
+    await opened.handle.close();
+    return opened.stat;
+  });
+  let range;
+  try {
+    range = parseByteRange(requestHeader(request.headers, "range"), stat.size);
+  } catch {
+    const headers = responseHeaders(source, 0);
+    headers.set("Content-Range", `bytes */${stat.size}`);
+    return new Response(null, { status: 416, headers });
+  }
+  const start = range?.start ?? 0;
+  const end = range?.end ?? Math.max(0, stat.size - 1);
+  const length = stat.size === 0 ? 0 : end - start + 1;
+  const headers = responseHeaders(source, length);
+  if (range) headers.set("Content-Range", `bytes ${start}-${end}/${stat.size}`);
+  if (request.method === "HEAD" || length === 0) {
+    return new Response(null, { status: range ? 206 : 200, headers });
+  }
+  let offset = start;
+  let closed = false;
+  let controllerRef = null;
+  const signal = request.signal;
+  const abortBody = () => {
+    if (closed) return;
+    closed = true;
+    if (controllerRef) {
+      try { controllerRef.error(new Error("The media request was aborted.")); } catch { /* already closed */ }
+    }
+  };
+  if (signal) {
+    if (signal.aborted) abortBody();
+    else signal.addEventListener?.("abort", abortBody, { once: true });
+  }
+  const stream = new ReadableStream({
+    start(controller) {
+      controllerRef = controller;
+      if (closed || signal?.aborted) {
+        closed = true;
+        signal?.removeEventListener?.("abort", abortBody);
+        try { controller.error(new Error("The media request was aborted.")); } catch { /* already closed */ }
+      }
+    },
+    async pull(controller) {
+      if (closed) return;
+      const remaining = end - offset + 1;
+      if (remaining <= 0) {
+        closed = true;
+        signal?.removeEventListener?.("abort", abortBody);
+        controller.close();
+        return;
+      }
+      try {
+        const chunk = await readMediaChunk(source, expectedRef, offset, Math.min(chunkBytes, remaining));
+        if (closed) return;
+        offset += chunk.length;
+        controller.enqueue(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+        if (offset > end) {
+          closed = true;
+          signal?.removeEventListener?.("abort", abortBody);
+          controller.close();
+        }
+      } catch (error) {
+        if (!closed) {
+          closed = true;
+          signal?.removeEventListener?.("abort", abortBody);
+          controller.error(error);
+        }
+      }
+    },
+    cancel() {
+      closed = true;
+      signal?.removeEventListener?.("abort", abortBody);
+    },
+  // Do not start another open while the consumer is paused between reads.
+  }, { highWaterMark: 0 });
+  return new Response(stream, {
+    status: range ? 206 : 200,
+    headers,
+  });
+}
+
+function createMediaProtocolHandler({
+  getSource,
+  getPreviewSource,
+  getCacheSource,
+  serveSource = createMediaAssetResponse,
+}) {
   if (typeof getSource !== "function" || typeof serveSource !== "function") {
     throw new Error("Media protocol dependencies are required.");
   }

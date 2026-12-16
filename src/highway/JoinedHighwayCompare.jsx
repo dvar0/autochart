@@ -11,6 +11,7 @@ import { GameEngine, advanceVisualNotes, rearmVisualNotes } from "./GameEngine.j
 import { createHighwayRenderer, replaceHighwayRenderer } from "./createHighwayRenderer.js";
 import { SharedGLSurface } from "./sharedGLSurface.js";
 import { computeBeatGrid } from "./beatGrid.js";
+import { useStageWheelSeek } from "./stageWheel.js";
 import { t } from "../i18n/index.js";
 import HighwayBackground from "./HighwayBackground.jsx";
 import { annotateNotes, markFillNotes, markStarNotes, resolveStarPhrases } from "./noteFlags.js";
@@ -48,6 +49,19 @@ function phrasesKey(list) {
 }
 
 const isVocalChart = (chart) => chart?.track?.instrument === "vocals";
+
+// The wheel only seeks over a compared lane's own surface (the shared WebGL
+// slots' divs, the classic canvases and the vocal canvases), never over the
+// stage's controls or other overlays.
+function isCompareLaneTarget(target, stage) {
+  const classes = target?.classList;
+  return Boolean(
+    stage
+      && target
+      && stage.contains(target)
+      && (classes?.contains("joined-highway-canvas") || classes?.contains("joined-highway-shared-canvas"))
+  );
+}
 
 // The state the engine's clock and notes come from: the first fret-board
 // chart, since vocals have no notes to judge.
@@ -714,6 +728,30 @@ function JoinedHighwayCompare(
       window.removeEventListener("resize", resize);
     };
   }, [redrawCurrent]);
+
+  // The wheel steps every lane together on the base chart's timeline: up goes
+  // ahead, down back, a beat a notch. A touchpad's glide adds up to steps.
+  useStageWheelSeek({
+    stageRef,
+    acceptTarget: isCompareLaneTarget,
+    getState: () => {
+      const engine = engineRef.current;
+      const base = baseState(statesRef.current);
+      const tempoMap = base?.track?.tempoMap;
+      if (!engine || !tempoMap) return null;
+      return {
+        tempoMap,
+        resolution: base.track.song?.resolution || 192,
+        snap: "1/4",
+        chartTimeOffset: engine.chartTimeOffset,
+        running: engine.running,
+        chartTime: () => engine.chartTime,
+        duration: () => engine.duration,
+      };
+    },
+    pause: pausePreview,
+    seek: seekPreview,
+  });
 
   // Switching layout keeps the engine and playback; only the canvases change
   // size, which the stage's ResizeObserver doesn't see.

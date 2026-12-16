@@ -84,7 +84,11 @@ function createGenerationLifecycle({ emit = () => {} } = {}) {
     const message = String(error?.message || error);
     if (!failure || failure.stage !== details.stage) {
       failure = details;
-      emit({ type: "error", message: `${details.label} failed: ${message}` });
+      emit({
+        type: "error",
+        message: `${details.label} failed: ${message}`,
+        ...(error?.code ? { code: String(error.code) } : {}),
+      });
       emit({ type: "stage", stage: details.stage, status: "failed", message });
     }
     return details;

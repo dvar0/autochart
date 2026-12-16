@@ -18,8 +18,8 @@ const cacheOwnership = require("./cacheOwnership.cjs");
 const { migrateLegacyCache } = require("./cacheMigration.cjs");
 const { FileCapabilityRegistry } = require("./fileCapabilities.cjs");
 const { resolveLibrarySavePayload } = require("./libraryPayload.cjs");
-const { mixStemFiles } = require("./stemExport.cjs");
-const { prepareVideoPreview, getVideoPreviewSource } = require("./videoPreview.cjs");
+const { mixStemFiles, MAX_MIX_SOURCES } = require("./stemExport.cjs");
+const { prepareVideoPreview, getVideoPreviewSource, cancelPreviewsUnderPath } = require("./videoPreview.cjs");
 const {
   MEDIA_SCHEME,
   createMediaProtocolHandler,
@@ -35,6 +35,7 @@ const {
 } = require("./releaseSmoke.cjs");
 const { resolveNoticePath } = require("./noticePaths.cjs");
 const { windowDecoder } = require("./audioWindow.cjs");
+const { retryWindowsTransient } = require("./windowsFs.cjs");
 const appUpdatesModule = require("./appUpdates.cjs");
 const usageCountsModule = require("./usageCounts.cjs");
 const feedbackModule = require("./feedback.cjs");
@@ -820,7 +821,23 @@ function registerIpcHandlers() {
       ) {
         throw new Error("The confirmed project details no longer match the project being deleted.");
       }
-      await shell.trashItem(details.path);
+      await Promise.all([
+        windowDecoder.cancelUnderPath(details.path),
+        cancelPreviewsUnderPath(details.path),
+      ]);
+      await retryWindowsTransient(() => shell.trashItem(details.path), {
+        retryUncodedTrashError: true,
+        delays: [50, 150, 350],
+        verify: async () => {
+          const current = await libraryStore.getProjectDeletionDetails(context, payload.id);
+          if (
+            !sameResolvedPath(current.path, details.path) ||
+            current.title !== details.title
+          ) {
+            throw new Error("The confirmed project details no longer match the project being deleted.");
+          }
+        },
+      });
       libraryStore.forgetSummary(payload.id);
       return { ok: true, path: details.path, disposition: "trash" };
     });
@@ -866,7 +883,9 @@ function registerIpcHandlers() {
   // project save then copies in. Files left from earlier opens are cleared.
   ipcMain.handle("library:mixSongStems", async (event, payload = {}) => {
     const tokens = Array.isArray(payload.tokens) ? payload.tokens : [];
-    if (tokens.length < 2 || tokens.length > 5) throw new Error("A song and its part stems are required.");
+    if (tokens.length < 2 || tokens.length > MAX_MIX_SOURCES) {
+      throw new Error(`A song and its audio tracks are required (2 to ${MAX_MIX_SOURCES} files).`);
+    }
     const sources = [];
     for (const token of tokens) {
       const source = await fileCapabilities.consume(event.sender, token, { purpose: "library:audio" });
@@ -1045,7 +1064,10 @@ function registerIpcHandlers() {
       }
       return await run({ enginePayload, settings });
     } catch (err) {
-      throw new Error(err.message || fallbackError);
+      const error = new Error(err.message || fallbackError);
+      if (err?.code !== undefined) error.code = err.code;
+      if (err?.logPath !== undefined) error.logPath = err.logPath;
+      throw error;
     }
   }
 

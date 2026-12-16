@@ -90,11 +90,13 @@ const library = require("../electron/libraryStore.cjs");
       assert.equal(roundTrip.meta.charter, expectedCredit);
     }
     // The song's mix, not its preview clip or a stem, is the project's audio.
+    // Folders with several standard stems are mixed (covered in detail by
+    // test:multitrack-import); these cases keep single-file fallbacks.
     for (const [names, expected] of [
       [["preview.ogg", "song.opus"], "song.opus"],
-      [["bass.ogg", "crowd.ogg", "song.mp3"], "song.mp3"],
+      [["bass.ogg", "crowd.ogg"], "bass.ogg"],
       [["preview.mp3", "Some Song.flac"], "Some Song.flac"],
-      [["drums_1.ogg", "guitar.ogg", "preview.ogg"], "guitar.ogg"],
+      [["drums_1.ogg", "preview.ogg"], "drums_1.ogg"],
     ]) {
       const picked = await importSongFolder([new File([generated.chart.text], "notes.chart"),
         ...names.map((name) => new File(["OggS"], name))]);

@@ -16,6 +16,7 @@ import {
   writeEditableChart,
 } from "./edit/chartEditor.js";
 import { isUnsupportedGenerationTarget } from "./generationGate.js";
+import { engineFailureMessage } from "../../lib/engineErrors.js";
 import { canRetryUsingCpu } from "./hardwareRecovery.js";
 import { mergeScoreEvent } from "./liveDiffusion.js";
 import { mergeSongMap } from "./liveScore.js";
@@ -125,6 +126,7 @@ import { msg, t, tn } from "../../i18n/index.js";
 import { modelLabel } from "../../data/humanLabels.js";
 import { isGuitarTake, isImportedGuitarTake } from "../../../shared/finalSlots.js";
 import { exportsWithoutGuitar, hasVocalNotes } from "../../../shared/partTracks.js";
+import { versionLeadInMs } from "../../../shared/projectFile.js";
 import { finalPhraseTracks, openingPartFor } from "./partTakes.js";
 import { separationLeadInName } from "./separationNames.js";
 import { renderStemWav } from "./stemRender.js";
@@ -247,7 +249,7 @@ function sourceTransformFromVersion(version = null) {
 }
 
 function leadInSilenceMsFromVersion(version = null) {
-  return Number(version?.meta?.leadInSilenceMs) || 0;
+  return versionLeadInMs(version);
 }
 
 function demucsArtifactsFromSource(sourceArtifacts = {}, sourceTransforms = []) {
@@ -314,6 +316,243 @@ async function loadPreviewCacheAudio(analysisPath) {
 }
 // Padded lead-in audio files kept in memory while switching between takes.
 const PREVIEW_AUDIO_CACHE_SIZE = 3;
+const MISSING_ANALYSIS_AUDIO_TARGET = "\u0000missing-analysis-audio";
+let nextPreviewBufferId = 1;
+const previewBufferIds = new WeakMap();
+
+function previewBufferIdentity(buffer) {
+  if (!buffer || typeof buffer !== "object") return "";
+  let id = previewBufferIds.get(buffer);
+  if (!id) {
+    id = nextPreviewBufferId;
+    nextPreviewBufferId += 1;
+    previewBufferIds.set(buffer, id);
+  }
+  return `b${id}`;
+}
+
+// The preview buffer cache and loaded audio belong to one song and its media:
+// another song, or a replaced/cleared source, starts fresh without keeping
+// the previous audio in memory.
+function previewScopeKey(project) {
+  const imported = project?.importedSong || null;
+  const songId = imported?.id ?? project?.songId ?? "";
+  const url = imported?.audioUrl || "";
+  const pending = !imported && project?.sourceAudioFile ? previewBufferIdentity(project.sourceAudioFile) : "";
+  return [songId, previewBufferIdentity(imported?.audioBuffer), url, pending].join("\u0000");
+}
+
+// A take with lead-in silence needs its padded analysis audio; a blank or
+// non-string path is unusable, never a reason to fall back to the unpadded
+// source (that would put every note late). Zero lead-in plays the source.
+function usablePreviewAnalysisAudioPath(take) {
+  if (leadInSilenceMsFromVersion(take) <= 0) return "";
+  const path = take?.meta?.analysisAudioPath;
+  return typeof path === "string" && path.trim() ? path : "";
+}
+
+function missingPreviewAudioMessage() {
+  return t("This chart was generated with lead-in silence, but its padded audio cache is missing. Regenerate the chart before previewing.");
+}
+
+// The take whose audio the single preview (and its editors) play: another
+// part's selected take, or the selected guitar take. Compare plays one shared
+// audio, the longest lead-in any compared take was charted with; among tied
+// longest takes, prefer one whose padded cache path is usable.
+export function previewTakeFor({ previewMode, selectedSingleVersion, selectedCompareVersions, part = "guitar", partTake = null }) {
+  if (previewMode === "compare") {
+    const versions = (selectedCompareVersions || []).filter(Boolean);
+    if (!versions.length) return null;
+    const longestLeadInMs = Math.max(...versions.map((version) => leadInSilenceMsFromVersion(version)));
+    const longest = versions.filter((version) => leadInSilenceMsFromVersion(version) === longestLeadInMs);
+    if (longestLeadInMs > 0) {
+      return longest.find((version) => usablePreviewAnalysisAudioPath(version)) || longest[0];
+    }
+    return longest[0];
+  }
+  if (part && part !== "guitar") return partTake || null;
+  return selectedSingleVersion || null;
+}
+
+// The audio a take plays with: its padded cache audio when it was charted
+// with lead-in silence, else the unpadded source. audioLeadInSeconds describes
+// only the lead-in actually baked into that mounted audio.
+export function resolvePreviewAudioSource(take, { previewAudio = EMPTY_PREVIEW_AUDIO, sourceAudioBuffer = null, sourceAudioUrl = null, sourceAudioDuration = 0 } = {}) {
+  const leadInSeconds = leadInSilenceMsFromVersion(take) / 1000;
+  const needsPaddedAudio = leadInSeconds > 0;
+  const analysisAudioPath = needsPaddedAudio ? usablePreviewAnalysisAudioPath(take) : "";
+  if (needsPaddedAudio && !analysisAudioPath) {
+    // No usable padded cache path: never mount the unpadded source under a
+    // take charted with lead-in. The caller shows the missing-cache error.
+    return {
+      analysisAudioPath: "",
+      missingPaddedAudio: true,
+      audioBuffer: null,
+      audioUrl: null,
+      audioDurationHint: 0,
+      activeVideoOffset: leadInSeconds,
+      audioLeadInSeconds: leadInSeconds,
+    };
+  }
+  const entry = analysisAudioPath && previewAudio.path === analysisAudioPath ? previewAudio : null;
+  const previewBuffer = entry?.buffer || null;
+  const previewUrl = entry?.stream ? entry.url : null;
+  const previewDuration = entry?.stream ? entry.duration || 0 : 0;
+  return {
+    analysisAudioPath,
+    missingPaddedAudio: false,
+    audioBuffer: analysisAudioPath ? previewBuffer : sourceAudioBuffer,
+    audioUrl: analysisAudioPath ? previewUrl : sourceAudioUrl,
+    audioDurationHint: analysisAudioPath ? previewDuration : sourceAudioDuration,
+    activeVideoOffset: analysisAudioPath ? leadInSeconds : 0,
+    audioLeadInSeconds: analysisAudioPath ? leadInSeconds : 0,
+  };
+}
+
+// Loads the padded cache audio of whichever take is on stage (the selected
+// part take or the guitar take, or compare's longest-lead take). The loaded
+// state and cache are scoped to the current song/media, and the path is
+// tagged on the loaded state, so a switch never plays the previous take's or
+// song's audio under the new timeline.
+export function usePreviewAudio(project, { part = "guitar", partTake = null } = {}) {
+  const scopeKey = previewScopeKey(project);
+  const [renderScopeKey, setRenderScopeKey] = useState(scopeKey);
+  const [loadedPreview, setLoadedPreview] = useState(() => ({ scopeKey: null, ...EMPTY_PREVIEW_AUDIO }));
+  const previewAudioCacheRef = useRef({ scopeKey: null, entries: new Map() });
+  const previewAudioRequestRef = useRef(0);
+  const [previewAudioError, setPreviewAudioError] = useState({ scopeKey: null, key: "", message: "" });
+  const hasSongMedia = Boolean(project.importedSong || project.songId || project.sourceAudioFile);
+  // A new song/media can arrive before the project's own selection state has
+  // caught up (its props-change effect runs after this render). Don't act on
+  // the previous song's take under the new scope; wait for the next render.
+  const take = hasSongMedia && renderScopeKey === scopeKey ? previewTakeFor({
+    previewMode: project.previewMode,
+    selectedSingleVersion: project.selectedSingleVersion,
+    selectedCompareVersions: project.selectedCompareVersions,
+    part,
+    partTake,
+  }) : null;
+  const leadInMs = leadInSilenceMsFromVersion(take);
+  const needsPaddedAudio = leadInMs > 0;
+  const previewAnalysisAudioPath = needsPaddedAudio ? usablePreviewAnalysisAudioPath(take) : "";
+  const previewTargetKey = needsPaddedAudio
+    ? previewAnalysisAudioPath || MISSING_ANALYSIS_AUDIO_TARGET
+    : "";
+  const sourceAudioBuffer = project.importedSong?.audioBuffer || null;
+  const sourceAudioUrl = project.importedSong?.audioUrl || null;
+  const sourceAudioDuration = project.importedSong?.audioDurationSeconds || 0;
+
+  useEffect(() => {
+    let cancelled = false;
+    const requestId = ++previewAudioRequestRef.current;
+    const cacheHolder = previewAudioCacheRef.current;
+    const scopeChanged = cacheHolder.scopeKey !== scopeKey;
+    if (scopeChanged) {
+      previewAudioCacheRef.current = { scopeKey, entries: new Map() };
+      setRenderScopeKey(scopeKey);
+      setLoadedPreview({ scopeKey, ...EMPTY_PREVIEW_AUDIO });
+      setPreviewAudioError({ scopeKey, key: "", message: "" });
+    }
+    const cache = previewAudioCacheRef.current.entries;
+    if (!needsPaddedAudio) {
+      if (!scopeChanged) {
+        setPreviewAudioError((current) => (
+          current.scopeKey === scopeKey && current.key ? { scopeKey, key: "", message: "" } : current
+        ));
+      }
+      return () => {
+        cancelled = true;
+      };
+    }
+    if (!previewAnalysisAudioPath) {
+      setLoadedPreview({ scopeKey, ...EMPTY_PREVIEW_AUDIO });
+      setPreviewAudioError({
+        scopeKey,
+        key: previewTargetKey,
+        message: missingPreviewAudioMessage(),
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+    if (!scopeChanged) {
+      setPreviewAudioError((current) => (
+        current.scopeKey === scopeKey && current.key ? { scopeKey, key: "", message: "" } : current
+      ));
+    }
+    const cached = cache.get(previewAnalysisAudioPath);
+    if (cached) {
+      // Refresh its place in the small most-recently-used cache.
+      cache.delete(previewAnalysisAudioPath);
+      cache.set(previewAnalysisAudioPath, cached);
+      setLoadedPreview({ scopeKey, path: previewAnalysisAudioPath, ...cached });
+      setPreviewAudioError({ scopeKey, key: "", message: "" });
+      return () => {
+        cancelled = true;
+      };
+    }
+    // A long padded take is not read whole over IPC: it streams from a
+    // Range-capable autochart-media://cache/ URL instead (same path-boundary
+    // checks as readDemucsStem). Short takes still read into memory.
+    loadPreviewCacheAudio(previewAnalysisAudioPath)
+      .then((entry) => {
+        if (cancelled || requestId !== previewAudioRequestRef.current) return;
+        if (previewAudioCacheRef.current.entries !== cache) return;
+        cache.set(previewAnalysisAudioPath, entry);
+        for (const key of cache.keys()) {
+          if (cache.size <= PREVIEW_AUDIO_CACHE_SIZE) break;
+          cache.delete(key);
+        }
+        setLoadedPreview({ scopeKey, path: previewAnalysisAudioPath, ...entry });
+        setPreviewAudioError({ scopeKey, key: "", message: "" });
+      })
+      .catch(() => {
+        // The cached padded analysis audio is missing or unreadable. Without
+        // it the chart can't be aligned to the original (unpadded) source —
+        // falling back would put notes `leadInSeconds` late — so surface a
+        // hard error instead of silently hanging on "Loading chart…".
+        if (cancelled || requestId !== previewAudioRequestRef.current) return;
+        if (previewAudioCacheRef.current.entries !== cache) return;
+        setLoadedPreview({ scopeKey, ...EMPTY_PREVIEW_AUDIO });
+        setPreviewAudioError({
+          scopeKey,
+          key: previewTargetKey,
+          message: missingPreviewAudioMessage(),
+        });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [scopeKey, previewAnalysisAudioPath, previewTargetKey, needsPaddedAudio]);
+
+  useEffect(() => () => {
+    previewAudioRequestRef.current += 1;
+    previewAudioCacheRef.current = { scopeKey: null, entries: new Map() };
+  }, []);
+
+  // A cached take is ready on the render that selects it (no empty frame on
+  // the way back to a take heard before).
+  const cacheHolder = previewAudioCacheRef.current;
+  const cacheMatchesScope = cacheHolder.scopeKey === scopeKey;
+  const cachedEntry = previewAnalysisAudioPath && cacheMatchesScope && loadedPreview.path !== previewAnalysisAudioPath
+    ? cacheHolder.entries.get(previewAnalysisAudioPath) || null
+    : null;
+  const mountedPreviewAudio = loadedPreview.scopeKey === scopeKey && loadedPreview.path === previewAnalysisAudioPath
+    ? loadedPreview
+    : cachedEntry ? { path: previewAnalysisAudioPath, ...cachedEntry } : EMPTY_PREVIEW_AUDIO;
+  const source = resolvePreviewAudioSource(take, {
+    previewAudio: mountedPreviewAudio,
+    sourceAudioBuffer,
+    sourceAudioUrl,
+    sourceAudioDuration,
+  });
+  return {
+    ...source,
+    previewAudioError: previewTargetKey && previewAudioError.scopeKey === scopeKey && previewAudioError.key === previewTargetKey
+      ? previewAudioError.message
+      : "",
+  };
+}
 
 function effectiveGenerator(generators = [], generatorId = "", preferences = {}) {
   const selectable = selectableGeneratorsFrom(generators, preferences);
@@ -920,12 +1159,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   // The song's own sections (record.sections), which a part's run can write.
   const [songSections, setSongSections] = useState(null);
   const [sourceArtifacts, setSourceArtifacts] = useState(() => emptySourceArtifacts());
-  // Padded analysis audio for lead-in takes, tagged with the path it was read
-  // from so a take never plays another lead-in's audio. Recent files stay in
-  // previewAudioCacheRef, so switching between takes doesn't re-read them.
-  const [previewAudio, setPreviewAudio] = useState(EMPTY_PREVIEW_AUDIO);
-  const previewAudioCacheRef = useRef(new Map());
-  const [previewAudioError, setPreviewAudioError] = useState("");
   const [demucsAudition, setDemucsAudition] = useState(null);
   const [demucsAuditionLoadingKey, setDemucsAuditionLoadingKey] = useState("");
   const [demucsAuditionMode, setDemucsAuditionMode] = useState("single");
@@ -1220,9 +1453,10 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         return;
       }
       if (event.type === "error") {
-        setStatusMsg(event.message || t("Generation failed."));
+        const message = engineFailureMessage(event, t("Generation failed."));
+        setStatusMsg(message);
         setGenRun((run) =>
-          forActiveRun(run) ? { ...run, error: event.message || t("Generation failed.") } : run
+          forActiveRun(run) ? { ...run, error: message, errorCode: event.code || "" } : run
         );
         return;
       }
@@ -1367,7 +1601,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     setLiveAnalysisAudioBuffer(null);
     setLiveAnalysisAudioUrl(null);
     setLiveStageFocused(false);
-    setPreviewAudioError("");
     setJustGeneratedId("");
     clearTimeout(justGeneratedTimer.current);
     if (!importedSong) {
@@ -1397,8 +1630,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       setCompareSelection([]);
       setSourceArtifacts(emptySourceArtifacts());
       setSongParts({});
-      setPreviewAudio(EMPTY_PREVIEW_AUDIO);
-      previewAudioCacheRef.current.clear();
       revokeObjectUrlRef(demucsAuditionUrlRef);
       setDemucsAudition(null);
       setDemucsAuditionLoadingKey("");
@@ -1692,8 +1923,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       }
 
       setPendingAudio(f);
-      setPreviewAudio(EMPTY_PREVIEW_AUDIO);
-      previewAudioCacheRef.current.clear();
       setLiveAnalysisAudioBuffer(null);
       setLiveAnalysisAudioUrl(null);
       setGenRun(null);
@@ -1852,7 +2081,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const usesSourceChartSync = generationControls.timingDetector === SOURCE_CHART_TIMING_DETECTOR_ID;
   const sourceAudioBuffer = importedSong?.audioBuffer || null;
   const sourceAudioUrl = importedSong?.audioUrl || null;
-  const sourceAudioDuration = importedSong?.audioDurationSeconds || 0;
   const albumUrl = albumCleared ? null : pendingAlbumUrl || importedSong?.albumUrl || null;
   const sourceAudioFile = pendingAudioFile || importedSong?.audioFile || null;
   const sourceAudioName = pendingAudioFile?.name || importedSong?.audioName || "";
@@ -2226,7 +2454,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       setStatusMsg(t("Stems ready ({leadIn}).", { leadIn: separationLeadInName(artifact) }));
       return artifact;
     } catch (err) {
-      setStatusMsg(err.message || t("Separation failed."));
+      setStatusMsg(engineFailureMessage(err, t("Separation failed.")));
       throw err;
     } finally {
       setBusyAction("");
@@ -2679,15 +2907,17 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
               canceled: false,
               hardwareMode: hardwareMode === "cpu" ? "cpu" : genRunRef.current?.hardwareMode || "auto",
               runtimeFallback: genRunRef.current?.runtimeFallback || null,
-              error: err?.message || "",
+              error: engineFailureMessage(err, ""),
+              errorCode: err?.code || "",
             },
           },
         ]);
       }
-      setStatusMsg(err.message || t("Generation failed"));
+      const message = engineFailureMessage(err, t("Generation failed"));
+      setStatusMsg(message);
       setGenRun((run) =>
         run
-          ? { ...run, finishedAt: Date.now(), ok: false, error: run.error || err.message || t("Generation failed") }
+          ? { ...run, finishedAt: Date.now(), ok: false, error: run.error || message, errorCode: run.errorCode || err?.code || "" }
           : run
       );
     } finally {
@@ -2858,32 +3088,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const selectedCompareVersions = compareVersionIds
     .map((id, index) => decoratedVersions.find((v) => v.id === id) || partTakes.find((v) => v.id === id) || decoratedVersions[index] || decoratedVersions[0])
     .filter(Boolean);
-  const compareAudioVersion = selectedCompareVersions.reduce(
-    (best, version) =>
-      leadInSilenceMsFromVersion(version) > leadInSilenceMsFromVersion(best) ? version : best,
-    selectedCompareVersions[0]
-  );
-  const previewAudioVersion = previewMode === "compare" ? compareAudioVersion : selectedSingleVersion;
-  const previewAudioLeadInSeconds = leadInSilenceMsFromVersion(previewAudioVersion) / 1000;
-  const previewAnalysisAudioPath = previewAudioLeadInSeconds > 0
-    ? previewAudioVersion?.meta?.analysisAudioPath || ""
-    : "";
   const track = selectedSingleVersion?.track || baseTrack;
-  const previewAudioEntry = previewAudio.path === previewAnalysisAudioPath ? previewAudio : null;
-  const previewAudioBuffer = previewAudioEntry?.buffer || null;
-  const previewAudioUrl = previewAudioEntry?.stream ? previewAudioEntry.url : null;
-  const previewAudioDuration = previewAudioEntry?.stream ? previewAudioEntry.duration || 0 : 0;
-  const audioBuffer = previewAnalysisAudioPath ? previewAudioBuffer : sourceAudioBuffer;
-  // The streamable URL for whichever audio is mounted: the padded take's cache
-  // URL when a lead-in take is shown, else the source's own asset URL.
-  const audioUrl = previewAnalysisAudioPath ? previewAudioUrl : sourceAudioUrl;
-  const audioDurationHint = previewAnalysisAudioPath ? previewAudioDuration : sourceAudioDuration;
-  const activeVideoOffset = previewAnalysisAudioPath ? previewAudioLeadInSeconds : 0;
-  // Lead-in seconds baked into whichever audio buffer is currently mounted
-  // (0 for the original/unpadded source, >0 when the padded analysis audio is
-  // in use). LiveGeneration pairs this with genRun.leadInSeconds to align the
-  // streaming chart against the audio clock via HighwayPreview's compareOffset.
-  const audioLeadInSeconds = previewAnalysisAudioPath ? previewAudioLeadInSeconds : 0;
   const noteCount = selectedSingleVersion?.noteCount ?? importedSong?.meta?.noteCount ?? track?.notes?.length ?? 0;
   const diff = generationControls.difficulty || "expert";
   const difficultyName = DIFF[diff]?.name || "Expert";
@@ -3235,49 +3440,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       : setupStatus?.message ||
         selectedGeneratorSetup?.message ||
         (engineError ? engineError : "");
-
-  useEffect(() => {
-    let cancelled = false;
-    setPreviewAudioError("");
-    if (!previewAnalysisAudioPath) return undefined;
-    const cache = previewAudioCacheRef.current;
-    const cached = cache.get(previewAnalysisAudioPath);
-    if (cached) {
-      // Refresh its place in the small most-recently-used cache.
-      cache.delete(previewAnalysisAudioPath);
-      cache.set(previewAnalysisAudioPath, cached);
-      setPreviewAudio({ path: previewAnalysisAudioPath, ...cached });
-      return undefined;
-    }
-    // A long padded take is not read whole over IPC: it streams from a
-    // Range-capable autochart-media://cache/ URL instead (same path-boundary
-    // checks as readDemucsStem). Short takes still read into memory.
-    loadPreviewCacheAudio(previewAnalysisAudioPath)
-      .then((entry) => {
-        if (cancelled) return;
-        cache.set(previewAnalysisAudioPath, entry);
-        for (const key of cache.keys()) {
-          if (cache.size <= PREVIEW_AUDIO_CACHE_SIZE) break;
-          cache.delete(key);
-        }
-        setPreviewAudio({ path: previewAnalysisAudioPath, ...entry });
-      })
-      .catch(() => {
-        // The cached padded analysis audio is missing or unreadable. Without
-        // it the chart can't be aligned to the original (unpadded) source —
-        // falling back would put notes `leadInSeconds` late — so surface a
-        // hard error instead of silently hanging on "Loading chart…".
-        if (!cancelled) {
-          setPreviewAudio(EMPTY_PREVIEW_AUDIO);
-          setPreviewAudioError(
-            t("This chart was generated with lead-in silence, but its padded audio cache is missing. Regenerate the chart before previewing.")
-          );
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [previewAnalysisAudioPath]);
 
   // Load the in-flight run's analysis audio for the live board. Needed when the
   // run uses lead-in silence (the analysis audio is the PADDED source, so live
@@ -3752,7 +3914,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       return { regions: result.inpaint.regions };
     })()
       .catch((err) => {
-        if (err?.name !== "AbortError") setStatusMsg(err.message || t("Inpaint failed."));
+        if (err?.name !== "AbortError") setStatusMsg(engineFailureMessage(err, t("Inpaint failed.")));
         throw err;
       })
       .finally(() => unsubscribe());
@@ -3894,7 +4056,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       .catch((err) => {
         // Stopping is quiet; anything else says why. The run owns its errors,
         // so nothing is left for the caller to catch.
-        if (err?.name !== "AbortError") setStatusMsg(err.message || t("Timing the words failed. Try again."));
+        if (err?.name !== "AbortError") setStatusMsg(engineFailureMessage(err, t("Timing the words failed. Try again.")));
         setLyricsAlignRun((run) => (run?.jobId === jobId ? null : run));
       })
       .finally(() => {
@@ -4137,12 +4299,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     selectDemucsSeparation,
     // versions
     baseTrack,
-    audioBuffer,
-    audioUrl,
-    audioDurationHint,
-    audioLeadInSeconds,
-    previewAudioError,
-    activeVideoOffset,
     track,
     noteCount,
     decoratedVersions,

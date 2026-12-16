@@ -1,7 +1,7 @@
 {
   "name": "autochart",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "AI-assisted Clone Hero and YARG chart generation.",
   "license": "AGPL-3.0-or-later",
   "author": "Autochart",
@@ -37,11 +37,14 @@
     "test:feedback-ask": "node scripts/test-feedback-ask.mjs",
     "test:video-preview": "node scripts/test-video-preview.cjs",
     "test:media-protocol-range": "node scripts/test-media-protocol-range.cjs",
+    "test:windows-media-locks": "node scripts/test-windows-media-locks.cjs",
     "test:game-engine-stream": "node scripts/test-game-engine-stream.cjs",
     "test:i18n": "node scripts/test-i18n.cjs",
     "test:v010:frontend": "node scripts/test-v010-frontend.cjs",
     "test:highway": "node scripts/test-highway.cjs",
     "test:highway-playback": "electron scripts/test-highway-playback-electron.cjs",
+    "test:preview-lead-in": "electron scripts/test-preview-lead-in-electron.cjs",
+    "test:joined-wheel": "node scripts/test-wheel-seek.cjs && electron scripts/test-joined-wheel-electron.cjs",
     "test:generation-queue": "electron scripts/test-generation-queue.cjs",
     "test:generation-navigation": "electron scripts/test-generation-navigation.cjs",
     "test:library-folder-prompt": "electron scripts/test-library-folder-prompt-electron.cjs",
@@ -60,6 +63,7 @@
     "test:chart-interoperability": "node scripts/test-chart-interoperability.cjs",
     "test:clone-hero-export": "node scripts/test-clone-hero-export.cjs",
     "test:export-stems-reopen": "node scripts/test-export-stems-reopen.cjs",
+    "test:multitrack-import": "node scripts/test-multitrack-import.cjs",
     "test:yarg-export": "node scripts/test-yarg-export.cjs",
     "test:yarg-engine": "node scripts/test-yarg-engine.cjs",
     "test:play-session": "node scripts/test-play-session.mjs",
@@ -77,7 +81,9 @@
     "test:release-docs": "node scripts/test-release-docs.cjs",
     "ffmpeg:prepare": "node scripts/prepare-ffmpeg.cjs",
     "test:wave-metadata": "node scripts/test-wave-metadata.cjs",
-    "test:media-metadata": "node scripts/test-media-metadata.cjs"
+    "test:media-metadata": "node scripts/test-media-metadata.cjs",
+    "test:engine-runtime": "node scripts/test-engine-runtime-diagnostics.cjs",
+    "test:vc-runtime": "node scripts/test-vc-runtime.cjs"
   },
   "dependencies": {
     "@fontsource/baloo-2": "^5.2.7",
@@ -120,7 +126,7 @@
     "asar": false,
     "beforePack": "scripts/prepare-node-runtime.cjs",
     "npmRebuild": false,
-    "afterPack": "scripts/assert-package-contents.cjs",
+    "afterPack": "scripts/after-pack.cjs",
     "directories": {
       "output": "release"
     },
@@ -244,7 +250,12 @@
       ],
       "signExts": [
         "!node.exe",
-        "!ffmpeg.exe"
+        "!ffmpeg.exe",
+        "!msvcp140.dll",
+        "!msvcp140_1.dll",
+        "!msvcp140_atomic_wait.dll",
+        "!vcruntime140.dll",
+        "!vcruntime140_1.dll"
       ],
       "signtoolOptions": {
         "signingHashAlgorithms": [

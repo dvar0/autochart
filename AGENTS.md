@@ -2,6 +2,12 @@
 
 ## Commands
 
+- `npm run test:windows-media-locks` — paused media reads release handles between pulls, project saves/swaps use a per-project read barrier, pause/resume exact bytes across saves and copy fallback, replacement security, and bounded Windows EPERM/EBUSY/EACCES retry/revalidation checks
+- `npm run test:preview-lead-in` — real Electron preview/editor lead-in regressions: part takes (vocals, bass, drums, guitar), edits, take/part switches, compare, streamed vs buffered padded audio and stems
+- `npm run test:joined-wheel` — shared stage-wheel logic and real Electron joined-compare/single-preview wheel regressions: beat steps, trackpad accumulation, delta modes, lane hit targets, offsets/clamping, pause/progress, edit snap and play-mode guards
+- `npm run test:engine-runtime` — Windows Visual C++ runtime load-failure diagnostics: only DLL initialization/module-load failures are classified, carry a code and engine log path, and unrelated engine exits stay unblamed
+- `npm run test:vc-runtime` — Windows x64 app-local VC runtime packaging: official VS CRT directory discovery, Microsoft signature/version >=14.44, PE x64 architecture and actual ONNX imports, allowlist/integrity, and packaged placement/sign exclusions
+- `npm run test:multitrack-import` — standard Clone Hero / YARG multitrack folders (backing `song.<ext>`, guitar/rhythm/bass/keys/vocals, split drums/vocals, mixed formats/case, alternate-format dedupe, preview/crowd/unrelated exclusions) mix into the full song, with failure errors, the bounded desktop source cap and in-memory browser fallback; includes real MIDI + four stems, content-sum checks and manifest-authoritative export reopen
 - `npm run dev` — Vite dev server on :5173 (browser mode: folder import works through the picker and persists in IndexedDB; generation and native export require Electron)
 - `npm run electron:dev` — Vite + Electron concurrently; the real app
 - `npm run build` — production build to `dist/`

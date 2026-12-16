@@ -8,6 +8,7 @@ const { resolveFfmpegPath } = require("./ffmpegPath.cjs");
 const { isStrictChild, safeFolderName, strictFileName } = require("./pathSafety.cjs");
 const { fsyncDirectory: syncDirectory, fsyncHandle, promoteStagedFile, streamVerifiedToStaging } = require("./fileSafety.cjs");
 const { writeStemAudio } = require("./stemExport.cjs");
+const { retryWindowsTransient } = require("./windowsFs.cjs");
 const {
   ROLE_POLICY,
   assertInlineMediaAsset,
@@ -109,7 +110,7 @@ async function atomicWrite(filePath, data, beforeCommit = null) {
   try {
     await fs.writeFile(tmp, data);
     await beforeCommit?.();
-    await fs.rename(tmp, filePath);
+    await retryWindowsTransient(() => fs.rename(tmp, filePath), { verify: beforeCommit });
   } catch (err) {
     await fs.rm(tmp, { force: true });
     throw err;
@@ -363,7 +364,20 @@ async function swapStagedFolder({
   let promoted = false;
   try {
     if (expected) {
-      await fs.rename(destination, backup);
+      await retryWindowsTransient(() => fs.rename(destination, backup), {
+        verify: async () => {
+          await assertRoot();
+          if (!sameInode(await inspect(destination), expected)) {
+            throw new Error(`${label} directory changed during promotion.`);
+          }
+          if (await inspect(backup, { allowMissing: true })) {
+            throw new Error(`${label} backup destination changed during promotion.`);
+          }
+          if (!sameInode(await inspect(stage.path), stage)) {
+            throw new Error(`${label} staging directory changed during promotion.`);
+          }
+        },
+      });
       backedUp = true;
       if (!sameInode(await inspect(backup), expected)) {
         throw new Error(`${label} directory changed during promotion.`);
@@ -381,8 +395,24 @@ async function swapStagedFolder({
       throw new Error(`${label} backup changed during promotion.`);
     }
     await syncDirectory(root);
-    await fs.rename(stage.path, destination);
+    await retryWindowsTransient(() => fs.rename(stage.path, destination), {
+      verify: async () => {
+        await assertRoot();
+        if (await inspect(destination, { allowMissing: true })) {
+          throw new Error(`${label} destination changed during promotion.`);
+        }
+        if (!sameInode(await inspect(stage.path), stage)) {
+          throw new Error(`${label} staging directory changed during promotion.`);
+        }
+        if (backedUp && !sameInode(await inspect(backup), expected)) {
+          throw new Error(`${label} backup changed during promotion.`);
+        }
+      },
+    });
     promoted = true;
+    if (!sameInode(await inspect(destination), stage)) {
+      throw new Error(`${label} staging directory changed during promotion.`);
+    }
     await syncDirectory(root);
   } catch (promotionError) {
     try {
@@ -390,14 +420,43 @@ async function swapStagedFolder({
         if (!sameInode(await inspect(destination), stage)) {
           throw new Error(`Promoted ${noun} changed before rollback.`);
         }
-        await fs.rename(destination, stage.path);
+        if (await inspect(stage.path, { allowMissing: true })) {
+          throw new Error(`${label} staging path is occupied during rollback.`);
+        }
+        await retryWindowsTransient(() => fs.rename(destination, stage.path), {
+          verify: async () => {
+            await assertRoot();
+            if (!sameInode(await inspect(destination), stage)) {
+              throw new Error(`Promoted ${noun} changed before rollback.`);
+            }
+            if (await inspect(stage.path, { allowMissing: true })) {
+              throw new Error(`${label} staging path is occupied during rollback.`);
+            }
+          },
+        });
         promoted = false;
       }
       if (backedUp) {
         if (await inspect(destination, { allowMissing: true })) {
           throw new Error(`${label} destination is occupied during rollback.`);
         }
-        await fs.rename(backup, destination);
+        if (!sameInode(await inspect(backup), expected)) {
+          throw new Error(`${label} backup changed during rollback.`);
+        }
+        await retryWindowsTransient(() => fs.rename(backup, destination), {
+          verify: async () => {
+            await assertRoot();
+            if (await inspect(destination, { allowMissing: true })) {
+              throw new Error(`${label} destination is occupied during rollback.`);
+            }
+            if (!sameInode(await inspect(backup), expected)) {
+              throw new Error(`${label} backup changed during rollback.`);
+            }
+          },
+        });
+        if (!sameInode(await inspect(destination), expected)) {
+          throw new Error(`${label} backup changed during rollback.`);
+        }
         backedUp = false;
       }
       await syncDirectory(root);
@@ -415,7 +474,17 @@ async function swapStagedFolder({
 
   if (backedUp) {
     try {
-      await fs.rm(backup, { recursive: true, force: true });
+      await retryWindowsTransient(() => fs.rm(backup, { recursive: true, force: true }), {
+        verify: async () => {
+          await assertRoot();
+          if (!sameInode(await inspect(backup), expected)) {
+            throw new Error(`${label} backup changed before cleanup.`);
+          }
+        },
+      });
+      if (await inspect(backup, { allowMissing: true })) {
+        throw new Error(`${label} backup remained after cleanup.`);
+      }
       await syncDirectory(root);
     } catch (cleanupError) {
       // The new folder is already durably promoted. Keep the exact prior
@@ -479,10 +548,81 @@ function linkedProjectFile(relative, linkedNames) {
   return relative.startsWith(`${EXPORT_CACHE_NAME}/`) || linkedNames.has(relative);
 }
 
+// A save normally hard-links media into its stage, so a paused playback
+// stream keeps the same file identity across the folder swap. Filesystems
+// without hard links (some cloud/removable shares) copy instead, giving the
+// media a new inode; record that exact old->new identity transition for the
+// project's final path so the stream may follow a copy our own save made,
+// without ever accepting an unrelated replacement.
+const mediaCopyLineage = new Map();
+const MAX_MEDIA_LINEAGE_PER_PATH = 64;
+
+function mediaIdentity(value) {
+  return {
+    device: value?.device ?? value?.dev,
+    inode: value?.inode ?? value?.ino,
+    size: value?.size,
+    lastModified: value?.lastModified ?? value?.mtimeMs,
+  };
+}
+
+function sameMediaIdentity(left, right) {
+  return Boolean(left && right) &&
+    left.device === right.device &&
+    left.inode === right.inode &&
+    left.size === right.size &&
+    left.lastModified === right.lastModified;
+}
+
+function mediaLineageKey(filePath) {
+  const resolved = path.resolve(filePath);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function recordCopiedMediaIdentity(finalPath, fromStat, toStat) {
+  const from = mediaIdentity(fromStat);
+  const to = mediaIdentity(toStat);
+  if (sameMediaIdentity(from, to)) return;
+  const key = mediaLineageKey(finalPath);
+  let entries = mediaCopyLineage.get(key);
+  if (!entries) {
+    entries = [];
+    mediaCopyLineage.set(key, entries);
+  }
+  entries.push({ from, to });
+  if (entries.length > MAX_MEDIA_LINEAGE_PER_PATH) entries.splice(0, entries.length - MAX_MEDIA_LINEAGE_PER_PATH);
+  if (mediaCopyLineage.size > 2000) {
+    const oldest = mediaCopyLineage.keys().next().value;
+    if (oldest !== undefined) mediaCopyLineage.delete(oldest);
+  }
+}
+
+function acceptCopiedMediaIdentity(filePath, expected, current) {
+  const entries = mediaCopyLineage.get(mediaLineageKey(filePath));
+  if (!entries?.length) return false;
+  const expectedIdentity = mediaIdentity(expected);
+  const currentIdentity = mediaIdentity(current);
+  if (sameMediaIdentity(expectedIdentity, currentIdentity)) return true;
+  const seen = new Set();
+  const pending = [expectedIdentity];
+  while (pending.length) {
+    const cursor = pending.shift();
+    const marker = JSON.stringify(cursor);
+    if (seen.has(marker)) continue;
+    seen.add(marker);
+    for (const entry of entries) {
+      if (!sameMediaIdentity(entry.from, cursor)) continue;
+      if (sameMediaIdentity(entry.to, currentIdentity)) return true;
+      pending.push(entry.to);
+    }
+  }
+  return false;
+}
+
 // Returns the names it linked: those files hold nothing new, so the save
 // doesn't sync them (on Windows a sync opens a file for writing, which a
 // file another program has open can refuse).
-async function copyProjectContents(sourceDir, stageDir, manifest = null) {
+async function copyProjectContents(sourceDir, stageDir, manifest = null, options = {}) {
   const linked = new Set();
   const linkedNames = new Set([
     manifest?.assets?.audio,
@@ -499,7 +639,12 @@ async function copyProjectContents(sourceDir, stageDir, manifest = null) {
         await fs.mkdir(target);
         await visit(relative);
       } else if (entry.isFile() && linkedProjectFile(relative, linkedNames)) {
-        if (await linkOrCopyFile(source, target)) linked.add(relative);
+        if (await linkOrCopyFile(source, target)) {
+          linked.add(relative);
+        } else if (options.lineageProjectDir && linkedNames.has(relative)) {
+          const [fromStat, toStat] = await Promise.all([fs.lstat(source), fs.lstat(target)]);
+          recordCopiedMediaIdentity(path.join(options.lineageProjectDir, relative), fromStat, toStat);
+        }
       } else {
         await fs.cp(source, target, {
           // Independent copy-on-write files on APFS/Btrfs/etc.; ordinary copies on
@@ -520,13 +665,94 @@ async function copyProjectContents(sourceDir, stageDir, manifest = null) {
 }
 
 const projectWrites = new Map();
+const projectBarriers = new Map();
+
+// Per-project read/write barrier: saves and exports swap whole folders, so an
+// asset lookup, open, or positional read must not run in the gap between the
+// two renames. Reads are brief and concurrent; a save waits for in-flight
+// reads, and a paused media stream holds no lease between pulls.
+class ProjectBarrier {
+  constructor() {
+    this.activeReads = 0;
+    this.activeWrite = false;
+    this.queue = [];
+  }
+
+  runRead(operation) {
+    return this._schedule("read", operation);
+  }
+
+  runWrite(operation) {
+    return this._schedule("write", operation);
+  }
+
+  _schedule(type, operation) {
+    return new Promise((resolve, reject) => {
+      this.queue.push({ type, operation, resolve, reject });
+      this._drain();
+    });
+  }
+
+  _drain() {
+    if (this.activeWrite) return;
+    while (this.queue.length) {
+      const entry = this.queue[0];
+      if (entry.type === "write") {
+        if (this.activeReads > 0) return;
+        this.queue.shift();
+        this.activeWrite = true;
+        Promise.resolve()
+          .then(entry.operation)
+          .finally(() => {
+            this.activeWrite = false;
+            this._drain();
+          })
+          .then(entry.resolve, entry.reject);
+        return;
+      }
+      this.queue.shift();
+      this.activeReads += 1;
+      Promise.resolve()
+        .then(entry.operation)
+        .finally(() => {
+          this.activeReads -= 1;
+          this._drain();
+        })
+        .then(entry.resolve, entry.reject);
+    }
+  }
+}
+
+function projectBarrierFor(context, id) {
+  const key = mediaLineageKey(path.join(getLibraryRoot(context), safeSongId(id)));
+  let barrier = projectBarriers.get(key);
+  if (!barrier) {
+    barrier = new ProjectBarrier();
+    projectBarriers.set(key, barrier);
+  }
+  const cleanup = () => {
+    if (!barrier.activeWrite && barrier.activeReads === 0 && barrier.queue.length === 0 && projectBarriers.get(key) === barrier) {
+      projectBarriers.delete(key);
+    }
+  };
+  return { key, barrier, cleanup };
+}
+
+function withProjectRead(context, id, operation) {
+  const { barrier, cleanup } = projectBarrierFor(context, id);
+  const task = barrier.runRead(operation);
+  task.then(cleanup, cleanup);
+  return task;
+}
 
 function serializeProjectWrite(context, id, operation) {
-  const key = path.join(getLibraryRoot(context), safeSongId(id));
-  const previous = projectWrites.get(key) || Promise.resolve();
-  const task = previous.catch(() => {}).then(operation);
+  const { key, barrier, cleanup: cleanupBarrier } = projectBarrierFor(context, id);
+  const task = barrier.runWrite(operation);
   projectWrites.set(key, task);
-  const cleanup = () => { if (projectWrites.get(key) === task) projectWrites.delete(key); };
+  const cleanup = () => {
+    if (projectWrites.get(key) === task) projectWrites.delete(key);
+    cleanupBarrier();
+  };
   task.then(cleanup, cleanup);
   return task;
 }
@@ -611,7 +837,9 @@ async function writeSong(context, payload, options = {}) {
     }
     await fs.mkdir(stage);
     stageState = await directoryState(root, stage);
-    const linked = expectedProject ? await copyProjectContents(expectedProject.path, stage, existing) : new Set();
+    const linked = expectedProject
+      ? await copyProjectContents(expectedProject.path, stage, existing, { lineageProjectDir: candidate })
+      : new Set();
     const assertIdentity = async () => {
       await options.beforeWrite?.();
       await assertRootState(root, rootState);
@@ -726,7 +954,14 @@ async function writeSong(context, payload, options = {}) {
         // A replaced work path is never recursively removed.
       }
       if (sameDirectoryState(currentStage, stageState)) {
-        await fs.rm(stage, { recursive: true, force: true });
+        await retryWindowsTransient(() => fs.rm(stage, { recursive: true, force: true }), {
+          verify: async () => {
+            const now = await directoryState(root, stage, { allowMissing: true }).catch(() => null);
+            if (now && !sameDirectoryState(now, stageState)) {
+              throw new Error("Project staging directory changed during cleanup.");
+            }
+          },
+        });
       }
     }
   }
@@ -925,7 +1160,29 @@ async function recoverInterruptedSaves(context, root) {
     await serializeProjectWrite(context, id, async () => {
       const project = path.join(root, id);
       if (!(await realFolder(folder)) || await folderState(project)) return;
-      await fs.rename(folder, project);
+      let backupState;
+      try {
+        backupState = await directoryState(root, folder);
+      } catch {
+        return;
+      }
+      await retryWindowsTransient(() => fs.rename(folder, project), {
+        verify: async () => {
+          if (!(await realFolder(folder))) {
+            throw new Error(`Interrupted save backup changed before recovery: ${id}`);
+          }
+          const currentBackup = await directoryState(root, folder);
+          if (!sameDirectoryState(currentBackup, backupState)) {
+            throw new Error(`Interrupted save backup changed before recovery: ${id}`);
+          }
+          if (await folderState(project)) {
+            throw new Error(`Project appeared before interrupted save recovery: ${id}`);
+          }
+        },
+      });
+      if (!sameInode(await folderState(project), backupState)) {
+        throw new Error(`Recovered project changed before verification: ${id}`);
+      }
       await syncDirectory(root);
       console.warn(`[library] Restored project ${id} from an interrupted save.`);
     });
@@ -933,7 +1190,19 @@ async function recoverInterruptedSaves(context, root) {
   for (const { folder, id } of leftovers.filter((item) => item.kind === "stage" || item.kind === "export")) {
     await serializeProjectWrite(context, id, async () => {
       if (!(await realFolder(folder))) return;
-      await fs.rm(folder, { recursive: true, force: true });
+      const state = await directoryState(root, folder).catch(() => null);
+      if (!state) return;
+      await retryWindowsTransient(() => fs.rm(folder, { recursive: true, force: true }), {
+        verify: async () => {
+          if (!(await realFolder(folder))) return;
+          if (!sameDirectoryState(await directoryState(root, folder), state)) {
+            throw new Error(`Interrupted save staging directory changed before cleanup: ${id}`);
+          }
+        },
+      });
+      if (await realFolder(folder)) {
+        throw new Error(`Interrupted save staging directory remained after cleanup: ${id}`);
+      }
     });
   }
 }
@@ -959,7 +1228,8 @@ async function listSongs(context) {
     .filter((ent) => ent.isDirectory() && SAFE_ID_RE.test(ent.name))
     .map(async (ent) => {
       try {
-        return await readManifest(await canonicalProjectDir(context, ent.name));
+        return await withProjectRead(context, ent.name, async () =>
+          readManifest(await canonicalProjectDir(context, ent.name)));
       } catch {
         return null; /* skip corrupt or unsafe project folders */
       }
@@ -997,24 +1267,26 @@ async function listSongSummaries(context, { coverUrl = null } = {}) {
     .filter((ent) => ent.isDirectory() && SAFE_ID_RE.test(ent.name))
     .map(async (ent) => {
       try {
-        const dir = await canonicalProjectDir(context, ent.name);
-        seen.add(dir);
-        const stat = await fs.lstat(path.join(dir, MANIFEST_NAME));
-        const cached = summaryCache.get(dir);
-        if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size && cached.ino === stat.ino) return cached;
-        const manifest = await readManifest(dir);
-        let cover = null;
-        if (manifest.assets?.albumArt) {
-          try {
-            const art = await mediaAssetIn(dir, manifest, manifest.assets.albumArt, "albumArt");
-            cover = { name: art.name, revision: `${art.size}-${art.lastModified}` };
-          } catch {
-            /* the Library asks for it on its own */
+        return await withProjectRead(context, ent.name, async () => {
+          const dir = await canonicalProjectDir(context, ent.name);
+          seen.add(dir);
+          const stat = await fs.lstat(path.join(dir, MANIFEST_NAME));
+          const cached = summaryCache.get(dir);
+          if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size && cached.ino === stat.ino) return cached;
+          const manifest = await readManifest(dir);
+          let cover = null;
+          if (manifest.assets?.albumArt) {
+            try {
+              const art = await mediaAssetIn(dir, manifest, manifest.assets.albumArt, "albumArt");
+              cover = { name: art.name, revision: `${art.size}-${art.lastModified}` };
+            } catch {
+              /* the Library asks for it on its own */
+            }
           }
-        }
-        const entry = { mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino, summary: librarySummary(manifest, chartTimingKey), cover };
-        summaryCache.set(dir, entry);
-        return entry;
+          const entry = { mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino, summary: librarySummary(manifest, chartTimingKey), cover };
+          summaryCache.set(dir, entry);
+          return entry;
+        });
       } catch {
         return null; /* skip corrupt or unsafe project folders */
       }
@@ -1071,7 +1343,9 @@ async function assetUrl(context, id, fileName) {
 
 async function readAssetBuffer(context, id, fileName) {
   const source = await getMediaAssetSource(context, id, fileName);
-  return fs.readFile(source.path);
+  return typeof source.withRead === "function"
+    ? source.withRead(() => fs.readFile(source.path))
+    : fs.readFile(source.path);
 }
 
 async function getAssetSource(context, id, fileName) {
@@ -1085,10 +1359,28 @@ async function getAssetSource(context, id, fileName) {
 }
 
 async function getMediaAssetSource(context, id, fileName, expectedRole = "") {
-  // A bad name is refused before anything in the project is read.
+  // A bad name is refused before anything in the project is read. The lookup
+  // shares the project barrier with saves so it never sees the swap gap.
   strictFileName(fileName, "project media asset");
-  const projectDir = await canonicalProjectDir(context, id);
-  return mediaAssetIn(projectDir, await readManifest(projectDir), fileName, expectedRole);
+  return withProjectRead(context, id, async () => {
+    const projectDir = await canonicalProjectDir(context, id);
+    const source = await mediaAssetIn(projectDir, await readManifest(projectDir), fileName, expectedRole);
+    Object.defineProperties(source, {
+      withRead: {
+        enumerable: false,
+        value: (operation) => withProjectRead(context, id, operation),
+      },
+      acceptIdentity: {
+        enumerable: false,
+        value: (expected, current) => {
+          const resolved = path.resolve(source.path);
+          if (path.dirname(resolved) !== projectDir) return false;
+          return acceptCopiedMediaIdentity(source.path, expected, current);
+        },
+      },
+    });
+    return source;
+  });
 }
 
 async function mediaAssetIn(projectDir, manifest, fileName, expectedRole = "") {
@@ -1505,7 +1797,8 @@ function sameDestinationState(expected, current) {
 async function syncFile(filePath) {
   // Windows FlushFileBuffers requires write access; a read-only open returns EPERM.
   // Cloud folders such as OneDrive can still refuse fsync even with write access.
-  const handle = await fs.open(filePath, process.platform === "win32" ? "r+" : "r");
+  const flags = process.platform === "win32" ? "r+" : "r";
+  const handle = await retryWindowsTransient(() => fs.open(filePath, flags));
   try {
     await fsyncHandle(handle);
   } finally {
@@ -1616,7 +1909,7 @@ async function exportSongToFolder(userDataPath, songId, destDir, options = {}) {
     }
     return result;
   } finally {
-    await fs.rm(snapshot.dir, { recursive: true, force: true });
+    await retryWindowsTransient(() => fs.rm(snapshot.dir, { recursive: true, force: true }));
   }
 }
 
@@ -1790,7 +2083,14 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
         // A replaced work path is never recursively removed.
       }
       if (sameInode(currentStage, stageState)) {
-        await fs.rm(stageDir, { recursive: true, force: true });
+        await retryWindowsTransient(() => fs.rm(stageDir, { recursive: true, force: true }), {
+          verify: async () => {
+            const now = await folderState(stageDir).catch(() => null);
+            if (now && !sameInode(now, stageState)) {
+              throw new Error("Export staging directory changed during cleanup.");
+            }
+          },
+        });
       }
     }
   }

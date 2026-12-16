@@ -7,6 +7,7 @@ function invoke(channel, ...args) {
   return ipcRenderer.invoke(channel, ...args).catch((error) => {
     const clean = new Error(String(error?.message || error || "").replace(IPC_ERROR_PREFIX, ""));
     if (error?.code !== undefined) clean.code = error.code;
+    if (error?.logPath !== undefined) clean.logPath = error.logPath;
     throw clean;
   });
 }

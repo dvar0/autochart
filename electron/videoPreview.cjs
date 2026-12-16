@@ -7,12 +7,23 @@ const { spawn } = require("child_process");
 const { resolveFfmpegPath } = require("./ffmpegPath.cjs");
 const { lstatRegular, sameIdentity } = require("./fileSafety.cjs");
 const { MEDIA_SCHEME } = require("./mediaProtocol.cjs");
+const { isStrictChild } = require("./pathSafety.cjs");
+const { stopFileReader } = require("./windowsFs.cjs");
 
 // Originals remain the generation/export sources. Only undecodable renderer
 // backgrounds need this disposable, silent VP8 proxy (with autorotation).
 const VARIANT = "vp8-fit854-1200k-v1";
 const pending = new Map();
 const sources = new Map();
+const activeTranscodes = new Set();
+
+// Kills active preview conversions reading a project being trashed, so their
+// Windows FFmpeg handles don't block removing its folder.
+function cancelPreviewsUnderPath(pathPrefix) {
+  return Promise.all([...activeTranscodes]
+    .filter((entry) => isStrictChild(pathPrefix, entry.sourcePath))
+    .map((entry) => stopFileReader(entry.child)));
+}
 
 function transcode(source, destination) {
   return new Promise((resolve, reject) => {
@@ -23,10 +34,13 @@ function transcode(source, destination) {
       "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8",
       "-threads", "4", "-b:v", "1200k", "-pix_fmt", "yuv420p", destination,
     ], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+    const active = { sourcePath: source, child };
+    activeTranscodes.add(active);
     let stderr = "";
     child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-4000); });
-    child.on("error", reject);
+    child.on("error", (error) => { activeTranscodes.delete(active); reject(error); });
     child.on("close", (code) => {
+      activeTranscodes.delete(active);
       if (code === 0) return resolve(true);
       // Containers such as WebM and MP4 can contain only audio. Chromium's
       // missing decoded frame alone cannot distinguish that from a codec issue.
@@ -84,4 +98,4 @@ function getVideoPreviewSource(token) {
   return source;
 }
 
-module.exports = { prepareVideoPreview, getVideoPreviewSource };
+module.exports = { prepareVideoPreview, getVideoPreviewSource, cancelPreviewsUnderPath };

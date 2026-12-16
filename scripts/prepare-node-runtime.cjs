@@ -217,6 +217,10 @@ async function prepareNodeRuntime(context = {}) {
 
   await require("./prepare-ffmpeg.cjs").prepareFfmpeg({ projectDir, platform, arch });
   verifyFfmpegInstallation({ projectDir, platform, arch });
+  if (platform === "win32" && arch === "x64") {
+    const prepared = require("./vc-runtime.cjs").prepareVcRuntime({ projectDir, platform, arch });
+    if (prepared) console.log(`[win] Prepared Microsoft VC runtime ${manifest.vcRuntime.minimumVersion}+ from the official Visual Studio CRT directory.`);
+  }
 
   await fsPromises.mkdir(cacheRoot, { recursive: true });
   const archivePath = path.join(cacheRoot, details.archiveName);

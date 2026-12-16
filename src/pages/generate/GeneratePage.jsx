@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import useCoverAccent from "../../hooks/useCoverAccent.js";
 import { coverArtSeed } from "../../lib/coverArt/render.js";
-import useGenerateProject from "./useGenerateProject.js";
+import useGenerateProject, { usePreviewAudio } from "./useGenerateProject.js";
 import useParts from "./parts.jsx";
 import { PART_BY_ID } from "../../data/modelFamilies.js";
 import { DIFF } from "../../data/difficultyMetadata.js";
@@ -39,18 +39,23 @@ import { isEditTab } from "./WorkTabs.jsx";
 // piano roll. The stage stays put through every switch: one highway, one
 // playhead.
 export default function GeneratePage({ importedSong, initialFile = null, onOpenSongFolders, onSongTitle, onSaved, onGeneratedSong, onProjectIdentified, onSetup, onOpenSettings, active = true, workspaceKey, onBusyChange, theme = "light" }) {
-  const project = useGenerateProject({ importedSong, onSaved, onGeneratedSong, onProjectIdentified, visible: active });
+  const baseProject = useGenerateProject({ importedSong, onSaved, onGeneratedSong, onProjectIdentified, visible: active });
   const highwayRef = useRef(null);
-  const parts = useParts(project);
+  const parts = useParts(baseProject);
+  const activePartTake = parts.isGuitar
+    ? null
+    : parts.other?.takes.find((take) => take.id === parts.other.selectedId) || null;
+  const previewAudio = usePreviewAudio(baseProject, { part: parts.part, partTake: activePartTake });
+  const project = { ...baseProject, ...previewAudio };
   // The drums editor has its own keys, so guitar's step aside on that part.
   const { editor, guitarKeys, stageEdit } = PART_BY_ID[parts.part];
   // Bass is edited by the guitar editor, over its own take: its session
-  // stands in for the guitar's under the same tabs.
+  // stands in for the guitar's under the same tabs. Its take's own audio and
+  // lead-in stay on stage while it is open.
   const rollEditing = active && editor === "roll" && isEditTab(project.workTab);
   const rollEd = useRollPartEditor("bass", parts.bass, project, parts.editDifficulty, rollEditing);
-  // A part's take plays on the song itself, with no lead-in, as on the stage.
   const editProject = editor === "roll"
-    ? { ...project, ...rollEd, audioLeadInSeconds: 0, track: rollEd.editor.previewTrack }
+    ? { ...project, ...rollEd, track: rollEd.editor.previewTrack }
     : project;
   const ws = useEditWorkspace(editProject, highwayRef, { visible: active, keys: guitarKeys, stage: stageEdit, songSections: parts.songSections });
   const vocalEditing = active && editor === "vocals" && project.workTab === "edit";

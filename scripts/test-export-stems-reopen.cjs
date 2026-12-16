@@ -8,7 +8,8 @@
 //   - autochart.json names the stems the song audio leaves out;
 //   - the import sums them back in (and keeps the tables), or, when it can't,
 //     keeps song.ogg, drops the tables and says so;
-//   - a plain Clone Hero folder with band stems opens song.ogg as before;
+//   - a plain Clone Hero multitrack folder (song.ogg + guitar.ogg + drums.ogg)
+//     mixes its standard stems into the full song;
 //   - the desktop mix (bundled FFmpeg) and the browser sum give back the
 //     original, lead-in included.
 
@@ -126,11 +127,12 @@ function tone(frequency, frames, leadIn, gain) {
 
     calls.length = 0;
     const plain = await importSongFolder([file(chartText, "notes.chart"), ogg("song.ogg"), ogg("guitar.ogg"), ogg("drums.ogg")], { mixStems });
-    assert.equal(calls.length, 0, "a plain Clone Hero folder isn't mixed");
-    assert.equal(plain.audioBlob.name, "song.ogg");
+    assert.deepEqual(calls, [["song.ogg", ["guitar.ogg", "drums.ogg"]]], "a plain Clone Hero multitrack folder is mixed");
+    assert.equal(plain.audioBlob.name, "song.flac", "its project audio is the full mix");
 
+    calls.length = 0;
     const oldExport = await importSongFolder(exportFolder(whole, ["guitar.ogg"]), { mixStems });
-    assert.equal(calls.length, 0, "an export without stems isn't mixed");
+    assert.equal(calls.length, 0, "an export without stems isn't mixed, even beside stray stems");
     assert.equal(oldExport.audioBlob.name, "song.ogg");
     assert.deepEqual(oldExport.restore.tables.map((table) => table.stemSet), ["htdemucs"]);
 

@@ -211,7 +211,12 @@ build receipt records the executable and source archive hashes. The
 `beforePack`/`afterPack` path verifies those bytes before optional signing. Linux
 and Windows artifacts must retain those exact bytes. On Windows,
 `build.win.signExts` excludes the separately executed `node.exe` and
-`ffmpeg.exe` from optional Autochart publisher re-signing. In
+`ffmpeg.exe` from optional Autochart publisher re-signing. On Windows x64 the
+builder locates the official Visual Studio redistributable CRT directory,
+verifies the allowlisted x64 DLLs are Microsoft-signed and >= 14.44, and copies
+them unmodified beside the ONNX Runtime binding for both NSIS and ZIP; the
+same allowlist excludes them from re-signing, and the packaged runtime is
+checked under bundled Node and Electron-as-node. In
 `--require-signing` mode, `Autochart.exe` and the installer must pass the
 Authenticode gates. macOS signing rewrites Mach-O code-signature data, so only
 that optional target-native signed mode permits changed runtime executable

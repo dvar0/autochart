@@ -9,6 +9,7 @@ import {
 } from "react";
 import { createHighwayRenderer, replaceHighwayRenderer } from "./createHighwayRenderer.js";
 import { computeBeatGrid } from "./beatGrid.js";
+import { useStageWheelSeek } from "./stageWheel.js";
 import { t } from "../i18n/index.js";
 import { GameEngine } from "./GameEngine.js";
 import {
@@ -728,42 +729,26 @@ function HighwayPreview(
   // A touchpad's glide adds up to steps.
   const stageRef = useRef(null);
   const wheelSnapRef = useRef(null);
-  const visualOnlyRef = useRef(visualOnly);
-  visualOnlyRef.current = visualOnly;
-  useEffect(() => {
-    const stage = stageRef.current;
-    if (!stage) return undefined;
-    let glide = 0;
-    const onWheel = (e) => {
-      if (e.target !== canvasRef.current || e.ctrlKey || e.metaKey) return;
+  useStageWheelSeek({
+    stageRef,
+    acceptTarget: (target) => target === canvasRef.current,
+    getState: () => {
       const engine = engineRef.current;
       const grid = latestTrackRef.current;
-      if (!engine || !grid?.tempoMap || playModeRef.current || visualOnlyRef.current) return;
-      e.preventDefault();
-      const px = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1);
-      if (!px) return;
-      let steps;
-      if (Math.abs(px) >= 50) steps = Math.sign(px);
-      else {
-        glide += px;
-        steps = Math.trunc(glide / 40);
-        glide -= steps * 40;
-      }
-      if (!steps) return;
-      if (engine.running) pausePreview();
-      const resolution = grid.song?.resolution || 192;
-      const step = gridTicks(resolution, wheelSnapRef.current || "1/4") || gridTicks(resolution, "1/32");
-      const tick = grid.tempoMap.secondsToTick(engine.chartTime);
-      const ahead = -steps;
-      const target = ahead > 0
-        ? (Math.floor(tick / step + 1e-6) + ahead) * step
-        : Math.max(0, (Math.ceil(tick / step - 1e-6) + ahead) * step);
-      const value = grid.tempoMap.tickToSeconds(target) + engine.chartTimeOffset;
-      seekPreview(Math.max(0, Math.min(engine.duration || value, value)));
-    };
-    stage.addEventListener("wheel", onWheel, { passive: false });
-    return () => stage.removeEventListener("wheel", onWheel);
-  }, [pausePreview, seekPreview]);
+      if (!engine || !grid?.tempoMap || playModeRef.current || visualOnly) return null;
+      return {
+        tempoMap: grid.tempoMap,
+        resolution: grid.song?.resolution || 192,
+        snap: wheelSnapRef.current || "1/4",
+        chartTimeOffset: engine.chartTimeOffset,
+        running: engine.running,
+        chartTime: () => engine.chartTime,
+        duration: () => engine.duration,
+      };
+    },
+    pause: pausePreview,
+    seek: seekPreview,
+  });
 
   // Every animation frame of a judged run (called by the engine just before it draws): the input that arrived
   // goes into the session, then the session moves to this frame's time.
@@ -1101,12 +1086,6 @@ function HighwayPreview(
       {controlsOpen && <PlayControlsSheet hub={hubRef.current} part={track?.part || "guitar"} midi={midiState} onClose={closeControls} />}
     </div>
   );
-}
-
-// A grid's step in ticks ("1/16" is a sixteenth note), 0 for none.
-function gridTicks(resolution, snap) {
-  const den = Number(String(snap || "").split("/")[1]);
-  return den > 0 ? (resolution * 4) / den : 0;
 }
 
 export default forwardRef(HighwayPreview);

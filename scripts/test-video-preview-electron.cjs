@@ -25,13 +25,17 @@ const { lstatRegular } = require("../electron/fileSafety.cjs");
 let releasePreview;
 let previewGate = new Promise((resolve) => { releasePreview = resolve; });
 let previewRequests = 0;
+let heldReplies = 0;
 const pendingPreviews = new Set();
 videoPreviews.prepareVideoPreview = (...args) => {
   previewRequests += 1;
   const gate = previewGate;
   const task = (async () => {
     const url = await prepareVideoPreview(...args);
-    if (gate) await gate;
+    if (gate) {
+      heldReplies += 1;
+      try { await gate; } finally { heldReplies -= 1; }
+    }
     return url;
   })();
   pendingPreviews.add(task);
@@ -243,6 +247,7 @@ async function main() {
     })()`);
     await waitFor(() => evaluate("document.querySelectorAll('#video-test .video-preview-status').length === 2"), 'saved project opens with video pending');
     await evaluate('window.savedBackgroundReady = window.videoTest.resolveVideoBackground(window.videoTest.project.background); void 0;');
+    await waitFor(() => heldReplies >= 1, "saved video reply is held");
     console.log("video preview: saved project opened before conversion completed");
     const replacementMs = await evaluate(`(async () => {
       const start = performance.now();
@@ -254,6 +259,9 @@ async function main() {
     })()`);
     await waitFor(() => evaluate(`window.videoTest.project.songId !== ${JSON.stringify(saved.id)} && !window.videoTest.project.busy`), 'replacement source ready before video');
     await evaluate('window.replacementBackgroundReady = window.videoTest.resolveVideoBackground(window.videoTest.project.background); void 0;');
+    // Replacement can autosave away the video file. Delay only the reply,
+    // not the lookup or conversion of a file that is about to disappear.
+    await waitFor(() => heldReplies >= 2, "replacement video reply is held");
     console.log("video preview: replacement source opened before conversion completed");
     await evaluate(`(() => {
       const image = new File([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII='), c => c.charCodeAt(0))], 'replacement.png', {type: 'image/png'});

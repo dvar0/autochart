@@ -18,9 +18,10 @@ import { isVideoMedia, readMediaFileMetadata } from "./mediaMetadata.js";
 import { buildSourceReplacementRecord } from "../pages/generate/sourceReplacement.js";
 import { seedSeparation } from "./generation.js";
 import { getStoredAssetSource, recordFromImport, saveSongRecord, updateSongRecord } from "./songLibrary.js";
-import { mixSongStems } from "./stemMix.js";
+import { MAX_MIX_SOURCES, mixSongStems } from "./stemMix.js";
 
-const AUDIO_EXTS = [".ogg", ".oga", ".ogx", ".opus", ".mp3", ".wav", ".wave", ".flac", ".m4a", ".aac", ".aiff", ".aif"];
+// In preference order when a stem has multiple encodings.
+const AUDIO_EXTS = [".ogg", ".oga", ".ogx", ".opus", ".flac", ".wav", ".wave", ".m4a", ".aac", ".mp3", ".aiff", ".aif"];
 const ART_STEMS = ["album", "albumart", "artwork", "cover", "coverart", "folder", "front"];
 const BACKGROUND_STEMS = ["background", "bg", "stage", "venue"];
 const VIDEO_STEMS = ["background", "bg", "video"];
@@ -56,16 +57,124 @@ function namedLike(name, stems, exts) {
 
 // Clone Hero folders hold the song's mix as song.<ext>, often next to its
 // preview clip and the band's stems (guitar.ogg, drums_1.ogg, crowd.ogg...).
-// The mix comes first, then any audio that isn't a preview or a stem, and a
-// stem (the guitar first) only when nothing else is there.
-const NOT_THE_MIX = /^(preview|crowd|guitar|rhythm|bass|keys|backing|harmony|vocals(_\d)?|drums(_\d)?)$/;
+// A plain folder with several standard stems (a backing song.<ext> and/or
+// instrument stems) is mixed into one full song; preview, crowd and unrelated
+// audio are left out. A folder with only one standard stem falls back to it.
+const MIX_FAMILY_ORDER = ["backing", "guitar", "rhythm", "bass", "keys", "vocals", "drums"];
 
+function audioFormatRank(name) {
+  return AUDIO_EXTS.indexOf(extname(name));
+}
+
+function isExcludedAudio(name) {
+  const compact = compactStem(name);
+  return /^(?:preview|crowd)/.test(compact) || /(?:preview|crowd)$/.test(compact);
+}
+
+// The family and suffix of a standard Clone Hero / YARG stem, or null for
+// audio that isn't a standard multitrack file (a custom full mix).
+function stemIdentity(name) {
+  const compact = compactStem(name);
+  if (/^(?:song|backing)(?:track)?$/.test(compact)) return { family: "backing", suffix: 0 };
+  if (/^guitar$/.test(compact)) return { family: "guitar", suffix: 0 };
+  if (/^(?:rhythm|rhythmguitar)$/.test(compact)) return { family: "rhythm", suffix: 0 };
+  if (/^(?:bass|bassguitar)$/.test(compact)) return { family: "bass", suffix: 0 };
+  if (/^(?:keys|keyboard|keyboards)$/.test(compact)) return { family: "keys", suffix: 0 };
+  const vocals = compact.match(/^(?:vocals?)(\d*)$/);
+  if (vocals) return { family: "vocals", suffix: vocals[1] ? Number(vocals[1]) : 0 };
+  const drums = compact.match(/^(?:drums?)(\d*)$/);
+  if (drums) return { family: "drums", suffix: drums[1] ? Number(drums[1]) : 0 };
+  return null;
+}
+
+function stemKey(identity) {
+  return identity.suffix ? `${identity.family}:${identity.suffix}` : identity.family;
+}
+
+function preferredStemName(identity, name) {
+  const compact = compactStem(name);
+  if (identity.family === "backing") return compact === "song" ? 0 : 1;
+  if (identity.family === "drums") return compact === "drums" ? 0 : 1;
+  if (identity.family === "vocals") return compact === "vocals" ? 0 : 1;
+  return 0;
+}
+
+// Alternate encodings of one stem (guitar.ogg and guitar.wav) collapse to the
+// preferred file; numbered stems (drums_1.ogg..drums_4.ogg, vocals_1/vocals_2)
+// stay separate tracks that are summed together.
+function compareDuplicateStems(a, b) {
+  return audioFormatRank(a.name) - audioFormatRank(b.name)
+    || preferredStemName(a, a.name) - preferredStemName(b, b.name)
+    || a.name.localeCompare(b.name)
+    || a.order - b.order;
+}
+
+function compareStems(a, b) {
+  return MIX_FAMILY_ORDER.indexOf(a.family) - MIX_FAMILY_ORDER.indexOf(b.family)
+    || a.suffix - b.suffix
+    || a.name.localeCompare(b.name);
+}
+
+function compareCustomMixes(a, b) {
+  return audioFormatRank(a.name) - audioFormatRank(b.name)
+    || a.order - b.order;
+}
+
+// How a folder's audio becomes the project's full song:
+//   { kind: "single", file, metadataFile } — one full mix / lone stem
+//   { kind: "mix", files, metadataFile } — standard stems summed in order
+// Metadata reads from the backing (song.*) when there is one, else the first
+// file. Unrelated audio isn't picked as the song when standard stems exist.
+export function folderAudioPlan(fileList) {
+  const files = Array.from(fileList || []);
+  const audio = [];
+  files.forEach((file, order) => {
+    const name = basename(file);
+    if (!hasExt(name, AUDIO_EXTS) || isExcludedAudio(name)) return;
+    const identity = stemIdentity(name);
+    audio.push(identity
+      ? { file, name, order, ...identity, key: stemKey(identity) }
+      : { file, name, order, custom: true });
+  });
+  const byKey = new Map();
+  for (const entry of audio) {
+    if (!entry.key) continue;
+    const prior = byKey.get(entry.key);
+    if (!prior || compareDuplicateStems(entry, prior) < 0) byKey.set(entry.key, entry);
+  }
+  const stems = [...byKey.values()].sort(compareStems);
+  const custom = audio.filter((entry) => entry.custom).sort(compareCustomMixes);
+  const backing = stems.find((entry) => entry.family === "backing");
+  if (stems.length >= 2) {
+    return {
+      kind: "mix",
+      files: stems.map((entry) => entry.file),
+      metadataFile: (backing || stems[0]).file,
+    };
+  }
+  if (stems.length === 1) {
+    if (!backing && custom.length) {
+      return { kind: "single", file: custom[0].file, metadataFile: custom[0].file };
+    }
+    return { kind: "single", file: stems[0].file, metadataFile: stems[0].file };
+  }
+  if (custom.length) {
+    return { kind: "single", file: custom[0].file, metadataFile: custom[0].file };
+  }
+  return null;
+}
+
+// The directory's audio as the old single-file picker reads an Autochart
+// export: its manifest, not the presence of part stems, decides how the song
+// audio is put back together (song.ogg or song.* first, then any custom mix,
+// then the guitar stem).
 function songAudioFile(files) {
   const audio = files.filter((file) => hasExt(basename(file), AUDIO_EXTS));
   const stemOf = (file) => {
     const name = basename(file);
     return name.slice(0, -extname(name).length);
   };
+  const NOT_THE_MIX = /^(preview|crowd|guitar|rhythm|bass|keys|backing|harmony|vocals(_\d+)?|drums(_\d+)?)$/;
   return audio.find((file) => basename(file) === "song.ogg")
     || audio.find((file) => stemOf(file) === "song")
     || audio.find((file) => !NOT_THE_MIX.test(stemOf(file)))
@@ -175,7 +284,7 @@ export async function importSongFolder(fileList, { difficulty = "expert", mixSte
   const chartFile = find((n) => n === "notes.chart");
   const midFile = find((n) => n === "notes.mid" || n === "notes.midi");
   const iniFile = find((n) => n === "song.ini");
-  const audioFile = songAudioFile(files);
+  const folderPlan = folderAudioPlan(files);
   const artFile = find((n) => namedLike(n, ART_STEMS, IMAGE_EXTS));
 
   // Background: Clone Hero songs may ship a video (video.mp4 / video.webm)
@@ -184,7 +293,7 @@ export async function importSongFolder(fileList, { difficulty = "expert", mixSte
   const bgImageFile = find((n) => namedLike(n, BACKGROUND_STEMS, IMAGE_EXTS));
 
   if (!chartFile && !midFile) throw new Error(t("No notes.chart or notes.mid found in the selected folder."));
-  if (!audioFile) throw new Error(t("No audio file found in the selected folder."));
+  if (!folderPlan) throw new Error(t("No audio file found in the selected folder."));
 
   const ini = iniFile ? parseSongIni(await fileText(iniFile)) : {};
   // A notes.mid holds pitched vocals (a .chart only holds lyrics), kept with
@@ -203,6 +312,15 @@ export async function importSongFolder(fileList, { difficulty = "expert", mixSte
   const projectFile = find((n) => n === PROJECT_FILE);
   const project = projectFile ? parseProjectFile(await projectFile.text()) : null;
   if (projectFile && !project) warnings.push(t("{file} couldn't be read, so only the chart was opened.", { file: PROJECT_FILE }));
+  // An Autochart export's manifest is authoritative: it alone decides whether
+  // its audio is whole or needs its part stems put back. Plain folders use
+  // the standard multitrack plan above.
+  let audioPlan = folderPlan;
+  let audioFile = folderPlan.kind === "single" ? folderPlan.file : folderPlan.metadataFile;
+  if (project) {
+    audioFile = songAudioFile(files);
+    audioPlan = { kind: "single", file: audioFile, metadataFile: audioFile };
+  }
   let restore = null;
   let chartText = chartFile ? withIniDelay(await fileText(chartFile), ini) : "";
   if (project) {
@@ -288,10 +406,40 @@ export async function importSongFolder(fileList, { difficulty = "expert", mixSte
     }
   }
 
+  // A plain standard multitrack folder (Clone Hero / YARG stems, with or
+  // without a backing song.<ext>) is summed into the project's full song.
+  // Never silently keep one instrument when the mix fails.
+  let audioBlob = audioPlan.kind === "mix" ? null : audioFile;
+  if (audioPlan.kind === "mix") {
+    const names = audioPlan.files.map(basename);
+    if (audioPlan.files.length > MAX_MIX_SOURCES) {
+      throw new Error(t(
+        "This song folder has too many audio tracks to mix ({count}). Autochart can mix up to {max} tracks at once. Remove or merge extra tracks and try again.",
+        { count: audioPlan.files.length, max: MAX_MIX_SOURCES },
+      ));
+    }
+    let mixed = null;
+    let mixFailure = null;
+    try {
+      mixed = await mixStems(audioPlan.files[0], audioPlan.files.slice(1));
+    } catch (error) {
+      mixFailure = error;
+    }
+    if (!mixed) {
+      if (mixFailure) console.warn("[import] Could not mix the song's audio tracks:", mixFailure);
+      const error = new Error(t(
+        "Couldn't mix this song folder's audio tracks ({files}) into one song. Check that each file is valid audio, then try again.",
+        { files: names.join(", ") },
+      ));
+      if (mixFailure) error.cause = mixFailure;
+      throw error;
+    }
+    audioBlob = mixed;
+  }
+
   // An export made with part stems holds the song minus them as its song
   // audio: they go back in, and the separation it carries fits again. If they
   // can't, the project keeps what's there and separates on its next run.
-  let audioBlob = audioFile;
   const songStems = project ? songStemFiles(project, files.map(basename)) : null;
   if (songStems) {
     let mixed = null;

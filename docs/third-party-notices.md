@@ -52,6 +52,17 @@ ONNX Runtime's compiled distributions contain additional third-party software.
 The complete notice for the shipped version (v1.27.0) ships with packaged
 Autochart distributions as `docs/onnxruntime-third-party-notices.txt`.
 
+## Microsoft Visual C++ Runtime (Windows)
+
+- Upstream: https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist
+- Copyright: Microsoft Corporation
+- License: Microsoft Visual C++ Redistributable terms (permitted app-local redistribution with Visual Studio)
+- Use: On Windows x64, Autochart ships the unmodified, Microsoft-signed
+  Microsoft Visual C++ x64 runtime DLLs `msvcp140.dll`, `msvcp140_1.dll`,
+  `msvcp140_atomic_wait.dll`, `vcruntime140.dll`, and `vcruntime140_1.dll`
+  beside the ONNX Runtime native binding. They are copied from the official
+  Visual Studio redistributable CRT directory and are not re-signed.
+
 ## node-tar
 
 - Upstream: https://github.com/isaacs/node-tar

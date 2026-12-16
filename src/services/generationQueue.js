@@ -16,6 +16,7 @@ import { isJapaneseText } from "../../shared/jaLyrics.js";
 import { separatedStemSets } from "../../shared/librarySummary.js";
 import { guessLanguage, parseLyrics } from "../lib/chart/lyrics.js";
 import { canRetryUsingCpu } from "../pages/generate/hardwareRecovery.js";
+import { engineFailureMessage } from "../lib/engineErrors.js";
 import { lyricSetPatch } from "../pages/generate/vocals/LyricSets.jsx";
 import { FINAL_SLOT_ORDER } from "./finalChart.js";
 import { ensureFinalVersionSaved } from "./finalChartSave.js";
@@ -1170,7 +1171,7 @@ function handleEvent(event) {
 }
 
 function cleanError(error) {
-  const message = String(error?.message || error || t("Generation failed."));
+  const message = engineFailureMessage(error, t("Generation failed."));
   return /\bENOENT\b/.test(message) ? t("This project's song file is missing.") : message;
 }
 

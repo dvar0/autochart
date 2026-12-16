@@ -5,6 +5,8 @@
 // `-t` after it; at most MAX_RUNNING decodes run at once, the rest queue, and
 // a cancel marks stale windows (outside the range the renderer still wants)
 // and kills their processes, so a seek never waits behind an old window.
+const { isStrictChild } = require("./pathSafety.cjs");
+const { stopFileReader } = require("./windowsFs.cjs");
 const { spawn } = require("child_process");
 const { resolveFfmpegPath } = require("./ffmpegPath.cjs");
 
@@ -91,6 +93,23 @@ class WindowDecoder {
   // quitting): queued ones are dropped and running decodes killed.
   cancelAll() {
     for (const scope of [...this.scopes.keys()]) this.cancel(scope, []);
+  }
+
+  // Kills queued and running decodes reading a file inside pathPrefix (a
+  // project being trashed), so a Windows FFmpeg handle can't block removal.
+  cancelUnderPath(pathPrefix) {
+    const closing = [];
+    for (const entry of [...this.scopes.values()]) {
+      for (const job of [...entry.values()]) {
+        if (job.stale) continue;
+        if (!isStrictChild(pathPrefix, job.filePath)) continue;
+        job.stale = true;
+        if (job.child) closing.push(stopFileReader(job.child));
+        this._settle(job, new Error("The audio window was superseded."));
+      }
+    }
+    this.queue = this.queue.filter((job) => !job.stale);
+    return Promise.all(closing);
   }
 
   _settle(job, error, value) {
