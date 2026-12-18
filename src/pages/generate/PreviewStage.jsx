@@ -7,7 +7,7 @@ import { activeLyricPhrase, resolveLyricPhrases } from "../../highway/noteFlags.
 import { isSongMedia } from "../../services/mediaMetadata.js";
 import { dragHasFiles, readDrop, songFoldersFromFolderPick, songFoldersFromFileList, songFoldersFromPickedFiles } from "../../services/droppedItems.js";
 import { SongArchiveError } from "../../services/songArchives.js";
-import { sniffRbContainer } from "../../services/rbImport.js";
+import { isRbImportError, sniffRbContainer } from "../../services/rbImport.js";
 import RbPackSheet from "../../components/RbPackSheet.jsx";
 import { I } from "../../icons.jsx";
 import { takeCardName, takeTitle } from "./takeNames.js";
@@ -1076,7 +1076,7 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
           setFolderError(t("{name} isn't a song or media file that can be opened.", { name: file.name || "?" }));
         }
       }
-    }).catch((err) => setFolderError(err instanceof SongArchiveError ? err.message : t("That drop couldn't be read.")));
+    }).catch((err) => setFolderError(err instanceof SongArchiveError || isRbImportError(err) ? err.message : t("That drop couldn't be read.")));
   };
 
   // Both layouts are the same highways on one engine, so switching keeps
@@ -1318,7 +1318,7 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
                 if (folders.packs?.length) setRbPacks(folders.packs);
                 else if (folders.length) openSongFolders(folders);
               })
-              .catch((err) => setFolderError(err instanceof SongArchiveError ? err.message : t("Those files couldn't be read.")));
+              .catch((err) => setFolderError(err instanceof SongArchiveError || isRbImportError(err) ? err.message : t("Those files couldn't be read.")));
           }}
         />
         <label
@@ -1333,25 +1333,31 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
             onChange={async (e) => {
               const picked = Array.from(e.target.files || []);
               e.target.value = "";
-              if (picked.length === 1) {
-                const file = picked[0];
-                const kind = await sniffRbContainer(file).catch(() => null);
-                if (kind) {
-                  const folders = await songFoldersFromPickedFiles(picked);
-                  if (folders.packs?.length) setRbPacks(folders.packs);
-                  else if (folders.length) openSongFolders(folders);
+              try {
+                if (picked.length === 1) {
+                  const file = picked[0];
+                  const kind = await sniffRbContainer(file).catch(() => null);
+                  if (kind) {
+                    const folders = await songFoldersFromPickedFiles(picked);
+                    if (folders.packs?.length) setRbPacks(folders.packs);
+                    else if (folders.length) openSongFolders(folders);
+                    return;
+                  }
+                  if (isSongMedia(file)) {
+                    setFolderError("");
+                    handleMediaFile(file);
+                  } else {
+                    setFolderError(t("{name} isn't a song or media file that can be opened.", { name: file.name || "?" }));
+                  }
                   return;
                 }
-                if (isSongMedia(file)) {
-                  setFolderError("");
-                  handleMediaFile(file);
-                } else {
-                  setFolderError(t("{name} isn't a song or media file that can be opened.", { name: file.name || "?" }));
+                if (picked.length > 1) {
+                  const folders = await songFoldersFromFolderPick(picked);
+                  if (folders.packs?.length) setRbPacks(folders.packs);
+                  else if (folders.length) openSongFolders(folders);
                 }
-                return;
-              }
-              if (picked.length > 1) {
-                openSongFolders(picked.map((file) => ({ name: file.name, file })));
+              } catch (err) {
+                setFolderError(err instanceof SongArchiveError || isRbImportError(err) ? err.message : t("Those files couldn't be read."));
               }
             }}
             hidden

@@ -17,9 +17,10 @@ export default function RbPackSheet({ packs = [], singleSelect = false, onImport
       year: song.year ?? song.rbSource?.year ?? "",
       parts: song.parts || song.rbSource?.parts || [],
       locked: song.audioLocked ?? song.rbSource?.audioLocked ?? false,
+      unusable: song.audioUnusable ?? song.rbSource?.audioUnusable ?? false,
       source: song.rbSource,
     }))), [packs]);
-  const unlocked = useMemo(() => rows.filter((row) => !row.locked && row.source), [rows]);
+  const unlocked = useMemo(() => rows.filter((row) => !row.locked && !row.unusable && row.source), [rows]);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(() => new Set(singleSelect ? [] : unlocked.map((row) => row.key)));
 
@@ -40,7 +41,7 @@ export default function RbPackSheet({ packs = [], singleSelect = false, onImport
   }, [rows, query]);
 
   const toggle = (row) => {
-    if (row.locked || !row.source) return;
+    if (row.locked || row.unusable || !row.source) return;
     setSelected((current) => {
       if (singleSelect) return new Set([row.key]);
       const next = new Set(current);
@@ -50,8 +51,15 @@ export default function RbPackSheet({ packs = [], singleSelect = false, onImport
     });
   };
 
-  const chosen = rows.filter((row) => selected.has(row.key) && !row.locked && row.source);
-  const allLocked = rows.length > 0 && unlocked.length === 0;
+  const chosen = rows.filter((row) => selected.has(row.key) && !row.locked && !row.unusable && row.source);
+  const allBlocked = rows.length > 0 && unlocked.length === 0;
+  const allLocked = allBlocked && rows.every((row) => row.locked);
+  const blockedReason = (row) => row.locked
+    ? t("This song's audio is locked, so it can't be imported.")
+    : t("This song's audio file is damaged, so it can't be imported.");
+  const blockedBadge = (row) => row.locked
+    ? t("Audio locked — can't be imported")
+    : t("Audio damaged — can't be imported");
   const packName = packs.length === 1 ? (packs[0].title || packs[0].file?.name || "") : "";
 
   return (
@@ -94,8 +102,8 @@ export default function RbPackSheet({ packs = [], singleSelect = false, onImport
               <button
                 type="button"
                 className="btn-quiet"
-                onClick={() => setSelected(new Set(filtered.filter((row) => !row.locked && row.source).map((row) => row.key)))}
-                disabled={!filtered.some((row) => !row.locked && row.source)}
+                onClick={() => setSelected(new Set(filtered.filter((row) => !row.locked && !row.unusable && row.source).map((row) => row.key)))}
+                disabled={!filtered.some((row) => !row.locked && !row.unusable && row.source)}
               >
                 {t("Select all")}
               </button>
@@ -104,27 +112,30 @@ export default function RbPackSheet({ packs = [], singleSelect = false, onImport
               </button>
             </div>
           )}
-          {allLocked && (
+          {allBlocked && (
             <p className="rb-pack-note" role="status">
-              {t("All songs in this file have locked audio and can't be imported.")}
+              {allLocked
+                ? t("All songs in this file have locked audio and can't be imported.")
+                : t("All songs in this file can't be imported.")}
             </p>
           )}
           <div className="rb-pack-list" role={singleSelect ? "radiogroup" : "group"}>
             {filtered.length === 0 ? (
               <p className="rb-pack-empty">{t("No songs found in {name}.", { name: packName || (packs.length === 1 ? packs[0]?.file?.name || "" : t("this file")) })}</p>
             ) : filtered.map((row) => {
-              const active = selected.has(row.key) && !row.locked;
+              const blocked = row.locked || row.unusable;
+              const active = selected.has(row.key) && !blocked;
               return (
                 <button
                   key={row.key}
                   type="button"
                   role={singleSelect ? "radio" : "checkbox"}
                   aria-checked={active}
-                  aria-disabled={row.locked || undefined}
-                  disabled={row.locked || !row.source}
-                  className={"rb-pack-row" + (row.locked ? " is-locked" : "") + (active ? " is-selected" : "")}
+                  aria-disabled={blocked || undefined}
+                  disabled={blocked || !row.source}
+                  className={"rb-pack-row" + (blocked ? " is-locked" : "") + (active ? " is-selected" : "")}
                   onClick={() => toggle(row)}
-                  title={row.locked ? t("This song's audio is locked, so it can't be imported.") : undefined}
+                  title={blocked ? blockedReason(row) : undefined}
                 >
                   <span className="rb-pack-check" aria-hidden="true">{active ? <I.check /> : null}</span>
                   <span className="rb-pack-main">
@@ -136,7 +147,7 @@ export default function RbPackSheet({ packs = [], singleSelect = false, onImport
                   <span className="rb-pack-parts" aria-hidden="true">
                     {row.parts.map((part) => <PartIcon key={part} part={part} />)}
                   </span>
-                  {row.locked && <span className="rb-pack-badge">{t("Audio locked — can't be imported")}</span>}
+                  {blocked && <span className="rb-pack-badge">{blockedBadge(row)}</span>}
                 </button>
               );
             })}

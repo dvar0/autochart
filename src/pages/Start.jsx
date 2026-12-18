@@ -8,7 +8,7 @@ import {
   CAN_PICK_FOLDERS, dragHasFiles, dragLooksLikeFolders, readDrop, songFoldersFromFolderPick, songFoldersFromPickedFiles,
 } from "../services/droppedItems.js";
 import { SongArchiveError, isSongArchive } from "../services/songArchives.js";
-import { sniffRbContainer } from "../services/rbImport.js";
+import { isRbImportError, sniffRbContainer } from "../services/rbImport.js";
 import RbPackSheet from "../components/RbPackSheet.jsx";
 
 // Song pickers accept any file and sniff its contents: Rock Band CON/LIVE
@@ -520,7 +520,7 @@ export default function Start({ onSong, onOpenChart, onOpenSettings, confirmClos
         return openSong(file);
       }
       return undefined;
-    }).catch((error) => setOpenError(error instanceof SongArchiveError ? error.message : t("That drop couldn't be read. Try Open a Clone Hero song instead.")));
+    }).catch((error) => setOpenError(error instanceof SongArchiveError || isRbImportError(error) ? error.message : t("That drop couldn't be read. Try Open a Clone Hero song instead.")));
   };
 
   const openPicked = (folders) => {
@@ -536,7 +536,7 @@ export default function Start({ onSong, onOpenChart, onOpenSettings, confirmClos
     if (!picked.length) return;
     (CAN_PICK_FOLDERS ? songFoldersFromFolderPick(picked) : songFoldersFromPickedFiles(picked))
       .then(openPicked)
-      .catch((error) => setOpenError(error instanceof SongArchiveError ? error.message : t("Those files couldn't be read.")));
+      .catch((error) => setOpenError(error instanceof SongArchiveError || isRbImportError(error) ? error.message : t("Those files couldn't be read.")));
   };
 
   const pickChosenFile = (event) => {
@@ -552,7 +552,7 @@ export default function Start({ onSong, onOpenChart, onOpenSettings, confirmClos
         const picked = Array.from(input.files || []);
         input.value = "";
         songFoldersFromPickedFiles(picked).then(openPicked)
-          .catch((error) => setOpenError(error instanceof SongArchiveError ? error.message : t("Those files couldn't be read.")));
+          .catch((error) => setOpenError(error instanceof SongArchiveError || isRbImportError(error) ? error.message : t("Those files couldn't be read.")));
       } else {
         input.value = "";
         void openSong(file);

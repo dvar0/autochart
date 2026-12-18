@@ -36,6 +36,7 @@ import {
   addToQueue, getQueue, queueMarks, queueSummary, removeFromQueue, setQueueOpen, subscribeQueue, toggleInQueue,
 } from "../services/generationQueue.js";
 import { SongArchiveError } from "../services/songArchives.js";
+import { isRbImportError } from "../services/rbImport.js";
 import QueuePanel from "./QueuePanel.jsx";
 import {
   deleteProjectRecord,
@@ -580,7 +581,8 @@ export default function Library({
       // Archives that couldn't be opened are left out, and said so.
       if (skipped.length) setStatusMsg(skipped.join(" "));
       if (packs.length) {
-        setRbPacks(packs);
+        const loose = folders.length || songs.length ? songs : [];
+        setRbPacks({ packs, loose });
       } else if (folders.length || songs.length > 1 || (queueOpen && songs.length)) {
         if (bulkImportBusy()) setImportError(t("Songs are still importing. Drop more once they're in."));
         else {
@@ -592,7 +594,7 @@ export default function Library({
       } else if (file) {
         onCreate?.(file);
       }
-    }).catch((err) => setImportError(err instanceof SongArchiveError ? err.message : t("That drop couldn't be read.")));
+    }).catch((err) => setImportError(err instanceof SongArchiveError || isRbImportError(err) ? err.message : t("That drop couldn't be read.")));
   };
 
   // Show projects as they land, and pick the first one imported. Coming back
@@ -1023,16 +1025,20 @@ export default function Library({
       <LibraryFolderPrompt gate={libraryFolderGate} onOpenSettings={() => setPage?.("settings")} />
       {rbPacks && (
         <RbPackSheet
-          packs={rbPacks}
+          packs={rbPacks.packs}
           onClose={() => setRbPacks(null)}
           onImport={(sources) => {
+            const loose = rbPacks.loose || [];
             setRbPacks(null);
-            if (!sources.length) return;
+            if (!sources.length && !loose.length) return;
             if (bulkImportBusy()) {
               setImportError(t("Songs are still importing. Drop more once they're in."));
               return;
             }
-            const folders = sources.map((source) => ({ name: source.title || "", rbSource: source }));
+            const folders = [
+              ...loose,
+              ...sources.map((source) => ({ name: source.title || "", rbSource: source })),
+            ];
             startBulkImport(folders, { onSaved: queueOpen ? (saved) => addToQueue([saved]) : undefined })
               .catch((err) => setImportError(err.message || String(err)));
           }}
