@@ -2032,7 +2032,7 @@ async function testRbMidiEdgeCases() {
   const sameHopo = guitarAt(openRemap(["0 = N 0 0", "120 = N 0 0", "120 = N 5 0"]));
   ok(!sameHopo.some(([, fret]) => fret === 5), "A2 same-fret note never gets a forced HOPO marker");
   const chordStrum = guitarAt(openRemap(["0 = N 0 0", "0 = N 1 0", "120 = N 1 0"]));
-  ok(chordStrum.some(([tick, fret]) => tick === 120 && fret === 6), "A2 same-fret note after a chord gets forced strum");
+  ok(!chordStrum.some(([tick, fret]) => tick === 120 && fret === 6), "A2 note pulled off a chord containing it is not forced strum");
 
   // A3: left-hand positions, keys animation, drum animation, moods.
   const handResult = openRemap(["0 = N 0 0", "480 = N 2 0"]);
@@ -2057,8 +2057,17 @@ async function testRbMidiEdgeCases() {
   eq(animNotes.filter(([tick]) => tick === 720).map(([, key]) => key).sort((a, b) => a - b), [38, 39], "A3 two cymbals hit together use both hands crash");
   const snareTom = buildRbMidi(makeChart({ sections: drumSections(["0 = N 1 0", "0 = N 2 0"]) }), { audioDurationSec: 30 });
   eq(drumLow(snareTom).filter(([tick]) => tick === 0).map(([, key]) => key).sort((a, b) => a - b), [26, 27], "A3 snare and yellow tom use both hands on the snare");
-  const sourceAnim = buildRbMidi(makeChart({ sections: drumSections(["0 = N 30 60", "480 = N 1 0"]) }), { audioDurationSec: 30 });
-  eq([...new Set(drumLow(sourceAnim).map(([, key]) => key))], [30], "A3 source animation notes are kept instead of generated");
+  const accentDrums = buildRbMidi(makeChart({ sections: drumSections(["0 = N 1 0", "0 = N 34 0", "480 = N 1 0"]) }), { audioDurationSec: 30 });
+  const accentLow = drumLow(accentDrums);
+  ok(accentLow.some(([tick, key]) => tick === 0 && (key === 26 || key === 27)), "A3 .chart accent lane does not suppress generated drum animation");
+  ok(!accentLow.some(([, key]) => key === 34), "A3 .chart dynamics lane is not written as an animation pitch");
+  const keptAnim = new Track("PART DRUMS");
+  keptAnim.note(0, 60, 30, 96);
+  const keptAnimResult = buildRbMidi(makeChart({ sections: drumSections(["0 = N 1 0", "480 = N 1 0"]) }), {
+    keptTracks: [{ name: "PART DRUMS", body: Uint8Array.from(keptAnim.encode()) }],
+    audioDurationSec: 30,
+  });
+  eq([...new Set(drumLow(keptAnimResult).map(([, key]) => key))], [30], "A3 source drum animation from kept MIDI is kept instead of generated");
   const moodResult = openRemap(["0 = N 0 0", "2880 = N 2 0"]);
   const moodEvents = midiTextEvents(parseMidi(moodResult.midiBytes), "PART GUITAR");
   const moodTexts = moodEvents.map(([tick, text]) => [tick, text]);
@@ -2188,7 +2197,7 @@ async function testRbMidiEdgeCases() {
     }],
   });
   same(squeezed.length, 2, "B9b squeezed note joins a nearby phrase instead of a one-note phrase");
-  ok(squeezed.some(([, length]) => length >= 1400), "B9b note 240 ticks away extends the previous phrase");
+  eq(squeezed.map(([, length]) => length), [960, 720], "B9b note ending near a following phrase extends that phrase");
   const farShort = vocalPhrases({
     resolution: 480,
     lines: [{ id: "lead", notes: [[0, 96, 60, "A"], [1200, 96, 60, "B"]], phrases: [], star: [], percussion: [] }],
@@ -2247,6 +2256,138 @@ async function testRbMidiEdgeCases() {
   same(dtaToSongIni({ name: "Song Name (2x Bass Pedal)" }).name, "Song Name", "C12 imported song.ini title stripped");
   same(importedTakeName({ importedFrom: "rock-band", twoXBassPedal: true }), "Imported Rock Band (2x Kick)", "C12 take name notes 2x kick");
   same(importedTakeName({ importedFrom: "rock-band" }), "Imported Rock Band", "C12 regular take name unchanged");
+
+  // Review round: MIDI edge cases and cleanup.
+  const fretSequence = (input) => guitarAt(openRemap(input))
+    .filter(([, fret]) => fret >= 0 && fret <= 4)
+    .sort((a, b) => a[0] - b[0])
+    .map(([, fret]) => fret);
+  const sameNeighbourRelation = (before, after, label) => {
+    same(after.length, before.length, `${label}: same note count`);
+    for (let i = 0; i + 1 < before.length; i += 1) {
+      ok((before[i] === before[i + 1]) === (after[i] === after[i + 1]), `${label}: neighbour ${i} keeps equality`);
+    }
+  };
+  const chordPulled = guitarAt(openRemap(["0 = N 0 0", "0 = N 1 0", "120 = N 0 0"]));
+  const pulledAt120 = chordPulled.filter(([tick]) => tick === 120).map(([, fret]) => fret);
+  ok(pulledAt120.includes(0) && !pulledAt120.includes(6), "R1 single note pulled off a chord containing it is not forced strum");
+
+  const openDescending = ["0 = N 4 0", "120 = N 3 0", "240 = N 2 0", "360 = N 1 0", "480 = N 0 0", "600 = N 7 0"];
+  eq(fretSequence(openDescending), [4, 3, 1, 2, 1, 0], "R4 descending open run swaps R and Y instead of colliding on orange");
+  sameNeighbourRelation([4, 3, 2, 1, 0, 7], fretSequence(openDescending), "R4 descending run preserves neighbour equality");
+  const openRepeated = ["0 = N 7 0", "120 = N 0 0", "240 = N 0 0", "360 = N 1 0", "480 = N 2 0", "600 = N 3 0", "720 = N 4 0"];
+  eq(fretSequence(openRepeated), [0, 1, 1, 2, 1, 3, 4], "R4 repeated ascending open run swaps R and Y without collision");
+  sameNeighbourRelation([7, 0, 0, 1, 2, 3, 4], fretSequence(openRepeated), "R4 repeated run preserves neighbour equality");
+  const openAscending = ["0 = N 7 0", "120 = N 0 0", "240 = N 1 0", "360 = N 2 0", "480 = N 3 0", "600 = N 4 0"];
+  sameNeighbourRelation([7, 0, 1, 2, 3, 4], fretSequence(openAscending), "R4 ascending run preserves neighbour equality");
+
+  const keySustain = buildRbMidi(makeChart({ sections: keysSections(["0 = N 0 960", "240 = N 1 0"]) }), { audioDurationSec: 30 });
+  const greenKeys = pairedMidiNotes(midiTrackEvents(parseMidi(keySustain.midiBytes), "PART KEYS"), (event) => event.key === 96);
+  same(greenKeys.length, 1, "R5 keys green sustain note present");
+  same(greenKeys[0].length, 960, "R5 keys sustain is not trimmed at the next chord on another fret");
+
+  const richSection = buildRbMidi(makeChart({
+    events: ['0 = E "section <color=#ff0000>Chorus 1</color>"'],
+    sections: singleSections(["0 = N 0 0"]),
+  }), { audioDurationSec: 30 });
+  ok(midiTextEvents(parseMidi(richSection.midiBytes), "EVENTS").some(([, text]) => text === "[prc_chorus_1]"), "R8 rich-text tags stripped from section name before token");
+
+  const endingNote = vocalPhrases({
+    resolution: 480,
+    lines: [{ id: "lead", notes: [[0, 480, 60, "A"]], phrases: [[520, 480]], star: [], percussion: [] }],
+  });
+  same(endingNote.length, 1, "R9 note joins a following phrase measured from the note's end");
+  same(endingNote[0][1], 1000, "R9 note ending 40 ticks before a phrase extends that phrase");
+
+  const fast54Boundary = makeChart({
+    sync: ["0 = B 610000", "0 = TS 5 4", "2400 = TS 4 4"],
+    sections: singleSections(["0 = N 0 0", "1200 = N 1 0"]),
+  });
+  const glide = makeChart({
+    sync: ["0 = B 120000", "0 = TS 4 2", "200 = TS 3 2"],
+    sections: singleSections(["0 = N 0 0", "1200 = N 1 0"]),
+  });
+  for (const [label, chart] of [["R3 5/4 at 610 BPM then 4/4", fast54Boundary], ["R3 time signature boundary 200 ticks after a beat", glide]]) {
+    const result = buildRbMidi(chart, { audioDurationSec: 30 });
+    const midi = parseMidi(result.midiBytes);
+    const beats = midiTrackEvents(midi, "BEAT").filter((event) => event.kind === "on");
+    const endTickForBeat = midiTextEvents(midi, "EVENTS").find(([, text]) => text === "[end]")[0];
+    ok(beats.length > 5 && beats.at(-1).tick >= endTickForBeat - 480, `${label}: BEAT reaches the end of the song`);
+    let maxGap = 0;
+    for (let i = 1; i < beats.length; i += 1) maxGap = Math.max(maxGap, beats[i].tick - beats[i - 1].tick);
+    ok(maxGap <= 960, `${label}: BEAT keeps stepping after the time-signature change (max gap ${maxGap})`);
+  }
+
+  const assertNoEventAtEnd = (result, label) => {
+    const midi = parseMidi(result.midiBytes);
+    const endTick = midiTextEvents(midi, "EVENTS").find(([, text]) => text === "[end]")[0];
+    for (const track of midi.tracks) {
+      for (const event of track.events) {
+        if (event.tick < endTick) continue;
+        const isEnd = track.name.trim().toUpperCase() === "EVENTS" && event.kind === "text" && event.text === "[end]";
+        if (!isEnd) throw new Error(`${label}: ${track.name} has an event at ${event.tick}, [end] is ${endTick}`);
+      }
+    }
+    return endTick;
+  };
+  const longVenue = new Track("VENUE");
+  longVenue.text(0, "[KEEP_VENUE]");
+  longVenue.text(60000, "[KEEP_LATE]");
+  const venueEnd = buildRbMidi(makeChart({ sections: singleSections(["0 = N 0 0"]) }), {
+    keptTracks: [{ name: "VENUE", body: Uint8Array.from(longVenue.encode()) }],
+    audioDurationSec: 30,
+  });
+  const venueEndTick = assertNoEventAtEnd(venueEnd, "R6 kept venue");
+  const lateVenueTick = midiTextEvents(parseMidi(venueEnd.midiBytes), "VENUE").find(([, text]) => text === "[KEEP_LATE]")[0];
+  ok(lateVenueTick < venueEndTick, "R6 kept VENUE track is counted in the end computation");
+
+  const earlyMusicEnd = makeChart({
+    events: ['0 = E "music_end"', '40000 = E "solo"', '41000 = E "soloend"'],
+    sections: singleSections(["0 = N 0 0", "36000 = N 2 0"]),
+  });
+  const earlyResult = buildRbMidi(earlyMusicEnd, { audioDurationSec: 37 });
+  const earlyEndTick = assertNoEventAtEnd(earlyResult, "R6 early music_end");
+  const earlyGuitarTicks = midiTrackEvents(parseMidi(earlyResult.midiBytes), "PART GUITAR").map((event) => event.tick);
+  ok(earlyGuitarTicks.length > 0 && earlyGuitarTicks.every((tick) => tick < earlyEndTick), "R6 notes and solos after an early music_end stay before [end]");
+
+  const cameraResult = buildRbMidi(makeChart({ sections: singleSections(["0 = N 0 0"]) }), { audioDurationSec: 37 });
+  assertNoEventAtEnd(cameraResult, "R6 generated venue");
+
+  const utf8Kept = new Track("PART REAL_KEYS_X");
+  utf8Kept.meta(0, META.text, "canción");
+  utf8Kept.meta(0, META.lyric, "¿qué?");
+  utf8Kept.note(0, 96, 60, 96);
+  const latin1TrackBody = (() => {
+    const name = [..."PART KEYS_ANIM_RH"].map((ch) => ch.charCodeAt(0));
+    const text = [0x6e, 0x69, 0xf1, 0x6f];
+    const lyric = [0x63, 0x61, 0x6e, 0x63, 0x69, 0xf3, 0x6e];
+    return Uint8Array.of(
+      0x00, 0xff, 0x03, name.length, ...name,
+      0x00, 0xff, 0x01, text.length, ...text,
+      0x00, 0xff, 0x05, lyric.length, ...lyric,
+      0x00, 0x90, 60, 96,
+      0x60, 0x80, 60, 0,
+      0x00, 0xff, 0x2f, 0x00,
+    );
+  })();
+  const keptTextResult = buildRbMidi(makeChart({ sections: singleSections(["0 = N 0 0"]) }), {
+    keptTracks: [
+      { name: "PART REAL_KEYS_X", body: Uint8Array.from(utf8Kept.encode()) },
+      { name: "PART KEYS_ANIM_RH", body: latin1TrackBody },
+    ],
+    audioDurationSec: 30,
+  });
+  const keptTextMidi = parseMidi(keptTextResult.midiBytes);
+  const keysTextEvents = midiTrackEvents(keptTextMidi, "PART REAL_KEYS_X").filter((event) => event.kind === "text");
+  ok(keysTextEvents.some((event) => event.type === META.text && event.text === "canción"), "R7 kept UTF-8 text is transcoded to Latin-1");
+  ok(keysTextEvents.some((event) => event.type === META.lyric && event.text === "¿qué?"), "R7 kept UTF-8 lyric is transcoded to Latin-1");
+  ok(bytesAt(keptTextResult.midiBytes, [99, 97, 110, 99, 105, 243, 110]) >= 0, "R7 kept UTF-8 text writes Latin-1 bytes");
+  ok(bytesAt(keptTextResult.midiBytes, [99, 97, 110, 99, 105, 195, 179, 110]) < 0, "R7 kept UTF-8 text is not left as UTF-8");
+  const keptLatin = midiTrackEvents(keptTextMidi, "PART KEYS_ANIM_RH").filter((event) => event.kind === "text");
+  ok(keptLatin.some((event) => event.type === META.text && event.text === "niño"), "R7 kept Latin-1 text is left as Latin-1");
+  ok(keptLatin.some((event) => event.type === META.lyric && event.text === "canción"), "R7 kept Latin-1 lyric is left as Latin-1");
+  ok(bytesAt(keptTextResult.midiBytes, [110, 105, 241, 111]) >= 0, "R7 kept Latin-1 bytes are not replaced twice");
+  ok(bytesAt(keptTextResult.midiBytes, [110, 105, 195, 177, 111]) < 0, "R7 kept Latin-1 text is not encoded as UTF-8");
 }
 
 async function collectAsync(iterable) {
