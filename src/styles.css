@@ -9650,6 +9650,25 @@ html.is-dragging-take * { cursor: grabbing !important; }
 .rb-pack-parts .part-icon { width: 16px; height: 16px; }
 .rb-pack-badge { flex: none; font-size: var(--fs-sm); color: var(--text-dim); background: var(--surface); border-radius: 999px; padding: 2px 7px; white-space: nowrap; }
 .rb-pack-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 4px; }
+.rb-missing-sheet { width: min(440px, calc(100vw - 24px)); }
+.rb-missing-body { min-height: 0; gap: 12px; }
+.rb-missing-intro { margin: 0; color: var(--text-dim); font-size: var(--fs-sm); line-height: 1.45; }
+.rb-missing-list { display: flex; flex-direction: column; gap: 6px; min-height: 0; overflow-y: auto; }
+.rb-missing-row {
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+  border-radius: var(--r-box); background: var(--surface-2);
+}
+.rb-missing-part {
+  display: inline-flex; align-items: center; gap: 8px; min-width: 96px;
+  color: var(--text); font-size: var(--fs-sm); font-weight: 600;
+}
+.rb-missing-part .part-icon { width: 18px; height: 18px; }
+.rb-missing-diffs { display: flex; flex-wrap: wrap; gap: 4px; }
+.rb-missing-diff {
+  padding: 2px 8px; border-radius: 999px; background: var(--surface);
+  color: var(--text-dim); font-size: var(--fs-xs); font-weight: 600;
+}
+.rb-missing-error { margin: 0; color: var(--red-solid); font-size: var(--fs-sm); }
 /* ---------- split action buttons + export format menu ---------- */
 .split-btn {
   position: relative;
@@ -9804,12 +9823,27 @@ html.is-dragging-take * { cursor: grabbing !important; }
   text-align: left;
   cursor: pointer;
 }
-.export-menu-label {
+.export-menu-copy {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 5px 0;
+}
+.export-menu-label {
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.export-menu-note {
+  color: var(--text-faint);
+  font-family: var(--font-ui);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  line-height: 1.2;
 }
 .export-menu-ext {
   flex: none;

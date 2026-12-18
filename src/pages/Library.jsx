@@ -35,6 +35,7 @@ import {
 } from "../services/bulkImport.js";
 import { dragHasFiles, dragLooksLikeSongs, readDrop } from "../services/droppedItems.js";
 import RbPackSheet from "../components/RbPackSheet.jsx";
+import RbMissingSheet from "../components/RbMissingSheet.jsx";
 import {
   addToQueue, getQueue, queueMarks, queueSummary, removeFromQueue, setQueueOpen, subscribeQueue, toggleInQueue,
 } from "../services/generationQueue.js";
@@ -459,6 +460,7 @@ export default function Library({
   const queueOpen = queue.open;
   const [dropHot, setDropHot] = useState("");
   const [rbPacks, setRbPacks] = useState(null);
+  const [rbMissingSheet, setRbMissingSheet] = useState(null);
   const [importError, setImportError] = useState(null);
   const [statusMsg, setStatusMsg] = useState("");
 
@@ -835,10 +837,11 @@ export default function Library({
       return;
     }
     setDetailAction("exporting");
+    let finalVersion = null;
     try {
       const rec = await getSongRecord(songId);
       if (!rec) throw new Error(t("This project is gone from the library."));
-      const finalVersion = await ensureFinalVersionSaved(rec);
+      finalVersion = await ensureFinalVersionSaved(rec);
       const result = await exportChart(songId, finalVersion.id, format.id);
       if (result.canceled) {
         setStatusMsg(result.message || t("Export canceled."));
@@ -847,7 +850,11 @@ export default function Library({
       }
       await loadLibrary();
     } catch (err) {
-      setImportError(err.message || t("Final chart export failed"));
+      if (err?.code === "RB_MISSING_DIFFICULTIES") {
+        setRbMissingSheet({ songId, versionId: finalVersion?.id || null, missing: err.details?.missing || {}, parts: err.details?.parts || null });
+      } else {
+        setImportError(err.message || t("Final chart export failed"));
+      }
     } finally {
       setDetailAction("");
     }
@@ -1069,6 +1076,7 @@ export default function Library({
         />
       )}
       {bulk && <ImportNotice bulk={bulk} onStop={stopBulkImport} onUndo={handleUndoImport} onDismiss={dismissBulkImport} />}
+      {rbMissingSheet && <RbMissingSheet {...rbMissingSheet} onClose={() => setRbMissingSheet(null)} />}
       <div className="library-drop-veil" aria-hidden="true">
         <span>
           {queueOpen

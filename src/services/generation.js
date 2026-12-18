@@ -13,6 +13,8 @@ import {
   hasElectronLibrary,
 } from "./runtimeBridge.js";
 import { noteExportForFeedback } from "./feedbackAsk.js";
+import { RB_MISSING_DIFFICULTIES_CODE, rbMissingForRecord } from "./rbExportCheck.js";
+import { RB_MISSING_DIFFICULTIES_MESSAGE } from "../../shared/rbMidi.js";
 
 // A finished export counts toward the feedback ask; a canceled one doesn't.
 function countExport(result) {
@@ -387,6 +389,13 @@ export async function exportChart(songId, versionId = null, format = null) {
     if (isRb3Format(format)) {
       if (!electronLibrary()?.exportSongRb3) {
         throw new Error(t("Rock Band 3 export is available in the desktop app."));
+      }
+      const { missing, parts } = rbMissingForRecord(rec, versionId);
+      if (Object.keys(missing).length) {
+        throw Object.assign(new Error(t(RB_MISSING_DIFFICULTIES_MESSAGE)), {
+          code: RB_MISSING_DIFFICULTIES_CODE,
+          details: { missing, parts, songId, versionId },
+        });
       }
       const result = await invokeLibraryExport("exportSongRb3", { songId, versionId, labels: exportRb3Labels() }, { forcePng: true });
       if (result.canceled) return { canceled: true, message: t("Export canceled.") };

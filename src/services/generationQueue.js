@@ -26,6 +26,7 @@ import {
   exportChartToChosenFolder,
   generateQueueChart,
   keepAwake,
+  listGenerators,
   projectRunsActive,
   saveChartToCloneHeroLibrary,
   subscribeGenerationEvents,
@@ -178,6 +179,18 @@ function normalizeLyrics(raw) {
   };
 }
 
+function normalizePartOverrides(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out = {};
+  for (const part of QUEUE_PARTS) {
+    const difficulties = Array.isArray(raw[part]?.difficulties)
+      ? raw[part].difficulties.filter((d) => FINAL_SLOT_ORDER.includes(d))
+      : [];
+    if (difficulties.length) out[part] = { difficulties };
+  }
+  return out;
+}
+
 function persist() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({
@@ -190,6 +203,7 @@ function persist() {
         lengthKnown: item.lengthKnown,
         separated: item.separated,
         disabledParts: item.disabledParts,
+        partOverrides: item.partOverrides || {},
         hardwareMode: item.hardwareMode,
         saved: item.saved,
         lyrics: {
@@ -257,6 +271,7 @@ function newItem({ songId, title, artist, durationSec, separated, disabledParts,
     separated: Array.isArray(separated) ? separated : [],
     disabledParts: Array.isArray(disabledParts) ? disabledParts.filter((p) => QUEUE_PARTS.includes(p)) : [],
     runs: [],
+    partOverrides: {},
     lyrics: normalizeLyrics(lyrics),
     stage: "",
     onCpu: false,
@@ -315,6 +330,7 @@ function ensureLoaded() {
       lengthKnown: Boolean(item.lengthKnown),
       saved: Boolean(item.saved),
       hardwareMode: item.hardwareMode === "cpu" ? "cpu" : "auto",
+      partOverrides: normalizePartOverrides(item.partOverrides),
       runs: (item.runs || []).map(restoredRun),
     }));
     state = {
@@ -433,11 +449,12 @@ function vocalsUsesLyricsLookup(queue = state) {
 // reuse it; otherwise guitar, drums, bass, vocals.
 function plan(item) {
   const kept = item.runs.filter((run) => run.status !== "waiting");
-  const activeParts = QUEUE_PARTS.filter(
-    (part) => state.settings.parts[part]?.enabled
-      && queuePartAvailable(part, state)
-      && !item.disabledParts.includes(part)
-  );
+  const overrides = normalizePartOverrides(item.partOverrides);
+  const activeParts = QUEUE_PARTS.filter((part) => {
+    if (item.disabledParts.includes(part)) return false;
+    if (overrides[part]?.difficulties?.length) return queuePartAvailable(part, state);
+    return Boolean(state.settings.parts[part]?.enabled) && queuePartAvailable(part, state);
+  });
   const stemSetsReady = new Set(item.separated);
   for (const run of kept) {
     if (run.status === "running") {
@@ -459,7 +476,10 @@ function plan(item) {
   const waiting = [];
   const plannedStems = new Set(stemSetsReady);
   for (const part of orderedParts) {
-    const cfg = state.settings.parts[part];
+    const baseCfg = state.settings.parts[part];
+    const cfg = overrides[part]?.difficulties?.length
+      ? { ...baseCfg, difficulties: overrides[part].difficulties }
+      : baseCfg;
     const gen = state.generators[part];
     const supported = gen ? generatorDifficultyIds(gen) : FINAL_SLOT_ORDER;
     const diffs = part === "vocals"
@@ -518,7 +538,8 @@ export function itemPercent(item) {
 // Summarizes one part's state on a song row: "na", "off", "waiting", "running",
 // "done", "skipped", or "failed", plus its progress percent when running.
 export function partRunState(item, part, queue = getQueue()) {
-  if (!queue.settings.parts[part]?.enabled || !queuePartAvailable(part, queue)) {
+  const overridden = Boolean(item.partOverrides?.[part]?.difficulties?.length);
+  if ((!overridden && !queue.settings.parts[part]?.enabled) || !queuePartAvailable(part, queue)) {
     return { status: "na", percent: 0 };
   }
   if (item.disabledParts.includes(part)) {
@@ -1040,11 +1061,64 @@ export function toggleInQueue(record) {
   else addToQueue([record]);
 }
 
+// Queues exactly the missing Rock Band 3 difficulties for one song and
+// starts the queue. Loads the model list first when the queue panel has not
+// been opened yet.
+export async function queueMissingDifficulties(songId, missing = {}) {
+  getQueue();
+  if (!state.manifestLoaded) {
+    const manifest = await listGenerators();
+    if (manifest?.generators) setQueueManifest(manifest);
+  }
+  const record = await getSongRecord(songId);
+  if (!record) throw new Error(t("This project is gone from the library."));
+  const overrides = {};
+  const unavailable = [];
+  for (const part of QUEUE_PARTS) {
+    if (part === "vocals") continue;
+    const requested = Array.isArray(missing?.[part])
+      ? missing[part].filter((d) => FINAL_SLOT_ORDER.includes(d))
+      : [];
+    if (!requested.length) continue;
+    if (!queuePartAvailable(part, state)) {
+      unavailable.push(part);
+      continue;
+    }
+    const generator = state.generators[part];
+    const supported = generator ? generatorDifficultyIds(generator) : FINAL_SLOT_ORDER;
+    const difficulties = requested.filter((d) => supported.includes(d));
+    if (!difficulties.length) unavailable.push(part);
+    else overrides[part] = { difficulties };
+  }
+  if (unavailable.length) {
+    throw new Error(t("A model for {part} isn't ready yet.", {
+      part: t(PART_BY_ID[unavailable[0]]?.label || unavailable[0]),
+    }));
+  }
+  if (!Object.keys(overrides).length) return { queued: false };
+  let item = state.items.find((candidate) => candidate.songId === record.id);
+  if (!item) {
+    item = itemFromRecord(record);
+    state.items = [...state.items, item];
+  }
+  item.partOverrides = overrides;
+  item.disabledParts = QUEUE_PARTS.filter((part) => !overrides[part]);
+  item.saved = false;
+  item.saveError = "";
+  state.open = true;
+  state.note = "";
+  plan(item);
+  changed();
+  void startQueue();
+  return { queued: true };
+}
+
 // Turns a part off or on for one waiting song only.
 export function toggleQueueItemPart(songId, part) {
   const item = getQueue().items.find((candidate) => candidate.songId === songId);
   if (!item || !QUEUE_PARTS.includes(part)) return;
-  if (!state.settings.parts[part]?.enabled || !queuePartAvailable(part, state)) return;
+  const overridden = Boolean(item.partOverrides?.[part]?.difficulties?.length);
+  if ((!overridden && !state.settings.parts[part]?.enabled) || !queuePartAvailable(part, state)) return;
   const partRuns = item.runs.filter((run) => run.part === part);
   if (partRuns.some((run) => run.status === "running" || run.status === "done")) return;
   const disabled = item.disabledParts.includes(part);
@@ -1400,7 +1474,11 @@ export async function startQueue() {
   // stand-in models the panel shows while it loads.
   if (!state.manifestLoaded) return;
   const anyEnabled = QUEUE_PARTS.some((part) => state.settings.parts[part]?.enabled && queuePartAvailable(part, state));
-  if (!anyEnabled) return;
+  const anyOverride = state.items.some((item) => QUEUE_PARTS.some((part) =>
+    !item.disabledParts.includes(part)
+    && item.partOverrides?.[part]?.difficulties?.length
+    && queuePartAvailable(part, state)));
+  if (!anyEnabled && !anyOverride) return;
   stopRequested = false;
   clearWhenStopped = new Set();
   stopSignal = new Promise((resolve) => {

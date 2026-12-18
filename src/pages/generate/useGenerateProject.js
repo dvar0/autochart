@@ -1019,6 +1019,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const [cpuRetries, setCpuRetries] = useState([]);
   const takenRetriesRef = useRef(new WeakSet());
   const [statusMsg, setStatusMsg] = useState("");
+  const [rbMissingSheet, setRbMissingSheet] = useState(null);
   // Bumped on each successful library save so the deck button can flash a
   // confirmation. A timestamp (not a bool) lets repeat saves re-trigger it.
   const [librarySavedAt, setLibrarySavedAt] = useState(0);
@@ -3017,8 +3018,9 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     }
     setBusyAction("exporting");
     setStatusMsg("");
+    let finalVersion = null;
     try {
-      const finalVersion = await ensureFinalVersionSaved();
+      finalVersion = await ensureFinalVersionSaved();
       const result = await exportChart(songId, finalVersion.id, format.id);
       if (result.canceled) {
         setStatusMsg(result.message || t("Export canceled."));
@@ -3027,7 +3029,11 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       markProjectExported(songId);
       setStatusMsg(result.message || t("Exported final chart to {path}", { path: result.path }));
     } catch (err) {
-      setStatusMsg(err.message || t("Final chart export failed"));
+      if (err?.code === "RB_MISSING_DIFFICULTIES") {
+        setRbMissingSheet({ songId, versionId: finalVersion?.id || null, missing: err.details?.missing || {}, parts: err.details?.parts || null });
+      } else {
+        setStatusMsg(err.message || t("Final chart export failed"));
+      }
     } finally {
       setBusyAction("");
     }
@@ -4274,6 +4280,8 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     keepSeparating,
     handleSave,
     handleExportFinal,
+    rbMissingSheet,
+    closeRbMissingSheet: () => setRbMissingSheet(null),
     handleSaveFinalToLibrary,
     videoSheetOpen,
     openVideoSheet,

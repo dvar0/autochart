@@ -46,9 +46,10 @@ export const EXPORT_FORMATS = [
   {
     id: "rb3-xbox360",
     label: msg("Rock Band 3 · Xbox 360"),
+    note: msg("For Xenia and modded Xbox 360"),
     ext: "",
     group: "rock-band",
-    ready: { desktop: false, web: false },
+    ready: { desktop: true, web: false },
     libraryReady: { desktop: false, web: false },
     defaultable: true,
     library: false,

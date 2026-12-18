@@ -147,9 +147,12 @@ export default function ExportMenu({
           onFocus={() => setActive(index)}
           onClick={(event) => choose(format, event)}
         >
-          <span className="export-menu-label">
-            {t(format.label)}
-            {format.ellipsis ? "…" : ""}
+          <span className="export-menu-copy">
+            <span className="export-menu-label">
+              {t(format.label)}
+              {format.ellipsis ? "…" : ""}
+            </span>
+            {format.note && <span className="export-menu-note">{t(format.note)}</span>}
           </span>
           <span className={"export-menu-ext" + (format.film ? " export-menu-film" : "")} aria-hidden="true">
             {format.film ? <I.film /> : format.ext}

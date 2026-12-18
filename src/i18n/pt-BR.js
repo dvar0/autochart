@@ -1851,4 +1851,12 @@ export default {
   "This clip is too long to fit in {size}. Try a shorter range.": "Este clipe é longo demais para caber em {size}. Tente um trecho menor.",
   "up to {size}": "até {size}",
   "Video encoding isn't available on this device.": "A codificação de vídeo não está disponível neste dispositivo.",
+  "Save Rock Band 3 package": "Salvar pacote do Rock Band 3",
+  "Rock Band 3 export is available in the desktop app.": "A exportação para Rock Band 3 está disponível no aplicativo para desktop.",
+  "For Xenia and modded Xbox 360": "Para Xenia e Xbox 360 modificado",
+  "Rock Band 3 needs Easy, Medium, Hard, and Expert for each part. Generate the missing difficulties first.": "O Rock Band 3 precisa de Fácil, Médio, Difícil e Expert em cada parte. Gere primeiro as dificuldades que faltam.",
+  "Missing difficulties": "Faltam dificuldades",
+  "Generate missing difficulties": "Gerar dificuldades que faltam",
+  "Could not start generation.": "Não foi possível iniciar a geração.",
+  "A model for {part} isn't ready yet.": "O modelo para {part} ainda não está pronto.",
 };

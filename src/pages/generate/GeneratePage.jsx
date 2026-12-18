@@ -25,6 +25,7 @@ import useDrumEditor from "./drums/useDrumEditor.js";
 import { DrumEditRail, DrumEditTimeline } from "./drums/DrumEdit.jsx";
 import LibraryFolderPrompt from "../../components/LibraryFolderPrompt.jsx";
 import VideoExportSheet from "../../components/VideoExportSheet.jsx";
+import RbMissingSheet from "../../components/RbMissingSheet.jsx";
 
 import UnsupportedGenerationState from "./UnsupportedGenerationState.jsx";
 import { targetLabel } from "../../data/supportedTargets.js";
@@ -200,6 +201,7 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
       {project.videoSheetOpen && (
         <VideoExportSheet project={project} parts={parts} onClose={project.closeVideoSheet} />
       )}
+      {project.rbMissingSheet && <RbMissingSheet {...project.rbMissingSheet} onClose={project.closeRbMissingSheet} />}
     </div>
   );
 }
