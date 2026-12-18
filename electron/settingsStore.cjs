@@ -21,6 +21,8 @@ const INTERNAL_SETTINGS_KEYS = new Set([
   "defaults",
 ]);
 const READ_ONLY_SETTINGS_KEYS = new Set(["settingsRecovery", "pathDefaults", "homeFolder"]);
+const EXPORT_FORMAT_IDS = new Set(["folder", "sng", "zip", "rb3-xbox360", "rb3-ps3", "rb4-ps4", "ghwtde"]);
+const LIBRARY_SAVE_FORMAT_IDS = new Set(["folder", "sng"]);
 
 const DEFAULT_SETTINGS = {
   setupComplete: false,
@@ -49,6 +51,10 @@ const DEFAULT_SETTINGS = {
   // Exports write each charted part's sound as its own stem file, and song.ogg
   // as the song minus them, so the games can mute a part on a miss (stemExport.cjs).
   exportStems: false,
+  // Default Export target and default "Save to Clone Hero / YARG" target
+  // (src/data/exportFormats.js ids).
+  exportFormat: "folder",
+  librarySaveFormat: "folder",
   // Once a day, look for a newer release (electron/appUpdates.cjs).
   checkForUpdates: true,
   // The one-time usage counts notice was answered (components/UsageNoticeSheet.jsx).
@@ -110,6 +116,10 @@ function normalizeSettings(settings = {}, defaults = {}) {
     : DEFAULT_SETTINGS.updateChannel;
   next.theme = ["system", "light", "dark"].includes(next.theme) ? next.theme : DEFAULT_SETTINGS.theme;
   next.language = ["system", "en", "es", "pt-BR"].includes(next.language) ? next.language : DEFAULT_SETTINGS.language;
+  next.exportFormat = EXPORT_FORMAT_IDS.has(next.exportFormat) ? next.exportFormat : DEFAULT_SETTINGS.exportFormat;
+  next.librarySaveFormat = LIBRARY_SAVE_FORMAT_IDS.has(next.librarySaveFormat)
+    ? next.librarySaveFormat
+    : DEFAULT_SETTINGS.librarySaveFormat;
   // Older versions saved their model download source here, which would keep
   // them on that revision's files after an update.
   delete next.assetBaseUrl;

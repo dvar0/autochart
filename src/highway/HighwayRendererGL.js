@@ -14,6 +14,7 @@ import { HighwayRenderer } from "./HighwayRenderer.js";
 import { MISS_COLOR, MISS_ALPHA, TAIL_NONE, TAIL_BURN, TAIL_DIM, tailLook } from "./playLook.js";
 import { createProjection } from "./projection.js";
 import { GL_CONTEXT_ATTRS } from "./sharedGLSurface.js";
+import { createCanvas } from "./canvasCreate.js";
 import {
   HighwayCore,
   OVERSTRUM_LIFE,
@@ -920,7 +921,7 @@ class SpriteAtlas {
     return page.y + page.rowH + cellH <= this.size;
   }
   _newPage() {
-    const canvas = document.createElement("canvas");
+    const canvas = createCanvas();
     canvas.width = canvas.height = this.size;
     const page = {
       index: this.pages.length,
@@ -988,7 +989,7 @@ let support = null;
 export function webglHighwaySupported() {
   if (support !== null) return support;
   try {
-    const canvas = document.createElement("canvas");
+    const canvas = createCanvas();
     // Software WebGL is slower than the canvas highway, so it doesn't count.
     const gl = canvas.getContext("webgl2", { failIfMajorPerformanceCaveat: true });
     if (!gl) return (support = false);
@@ -1024,7 +1025,7 @@ export class HighwayRendererGL extends HighwayCore {
     this._laneBuf = new Float32Array(15);
     // The 2D painters, borrowed to paint gems, frets and flames once.
     this._painter = Object.create(HighwayRenderer.prototype);
-    this._scratch = document.createElement("canvas");
+    this._scratch = createCanvas();
     if (this._surface) {
       this._lost = this._surface.lost;
       this.gl = this._surface.gl;
@@ -1162,7 +1163,7 @@ export class HighwayRendererGL extends HighwayCore {
     this._devWidth = r.width;
     this._devHeight = r.height;
     this._dpr = dpr;
-    this.proj = createProjection(r.cssWidth, r.cssHeight, this.lookAhead, this.zMax, this.laneCount);
+    this.proj = createProjection(r.cssWidth, r.cssHeight, this.lookAhead, this.zMax, this.laneCount, this._projectionCaps);
     this._projectionZ = this.zMax;
     this._onResize(dpr);
   }
@@ -1991,15 +1992,15 @@ export class HighwayRendererGL extends HighwayCore {
     const color = shadeRgb(rgb(KICK_COLOR), 0.25);
     const n = Math.max(3, Math.round(fx.particleCount * 1.5 * this._kickPower));
     for (let i = 0; i < n; i++) {
-      const u = ((i + Math.random()) / n) * 2 - 1;
+      const u = ((i + this.random()) / n) * 2 - 1;
       const x = p.centerX + u * half * 0.95;
       const y = strikeY + this._archAt(x) + p.gemRadiusNear * scale * 0.3;
-      const ang = -Math.PI / 2 + u * 0.7 + (Math.random() - 0.5) * 0.7;
-      const spd = (fx.particleSpeed * 0.8 + Math.random() * fx.particleSpeedJitter) * scale;
+      const ang = -Math.PI / 2 + u * 0.7 + (this.random() - 0.5) * 0.7;
+      const spd = (fx.particleSpeed * 0.8 + this.random() * fx.particleSpeedJitter) * scale;
       this._particles.push({
         x, y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd, born: songTime,
-        life: (fx.particleLife + Math.random() * fx.particleLifeJitter) * 0.8,
-        r: (1.5 + Math.random() * 2) * scale, color,
+        life: (fx.particleLife + this.random() * fx.particleLifeJitter) * 0.8,
+        r: (1.5 + this.random() * 2) * scale, color,
       });
     }
   }

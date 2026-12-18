@@ -480,11 +480,15 @@ async function sngBlob(files) {
 }
 
 // Export: one .sng to drop into the songs folder, or a .zip of the folder
-// (Settings > Export as).
-export async function downloadCloneHeroSong(songId, versionId = null) {
+// (Settings > Export). `formatOverride` runs one export in a picked format
+// without changing the saved default.
+export async function downloadCloneHeroSong(songId, versionId = null, formatOverride = null) {
   const { record, versionId: exportedId, files } = await cloneHeroFiles(songId, versionId);
   const folder = cloneHeroFolderName(record.meta);
-  const zip = (await getAppSettings().catch(() => ({}))).exportFormat === "zip";
+  const requested = formatOverride === "zip" || formatOverride === "sng"
+    ? formatOverride
+    : (await getAppSettings().catch(() => ({}))).exportFormat;
+  const zip = requested === "zip";
   const name = `${folder}.${zip ? "zip" : "sng"}`;
   download(zip ? await zipBlob(folder, files) : await sngBlob(files), name);
   countExport(record, zip ? "zip" : "sng");

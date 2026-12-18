@@ -1,5 +1,6 @@
 import { electronSettings } from "./runtimeBridge.js";
 import { t } from "../i18n/index.js";
+import { normalizeFormatId } from "../data/exportFormats.js";
 
 const STORAGE_KEY = "autochart.settings";
 
@@ -22,8 +23,10 @@ const DEFAULT_SETTINGS = {
   keepStems: false,
   exportStems: false,
   checkForUpdates: true,
-  // Browser version: what Export downloads, "sng" or "zip".
+  // Default Export target; browser defaults to ".sng" downloads.
   exportFormat: "sng",
+  // Default target for "Save to Clone Hero / YARG".
+  librarySaveFormat: "folder",
   // Browser version: send usage counts (src/web/usageCounts.js).
   shareUsageCounts: true,
   // Desktop only: the one-time usage counts notice was answered.
@@ -53,19 +56,43 @@ export function writeStored(key, value) {
   }
 }
 
+function normalizeBrowserSettings(settings) {
+  const next = { ...DEFAULT_SETTINGS, ...settings };
+  next.exportFormat = normalizeFormatId(next.exportFormat, "export", "web");
+  next.librarySaveFormat = normalizeFormatId(next.librarySaveFormat, "library", "web");
+  return next;
+}
+
 function readBrowserSettings() {
   try {
     const raw = readStored(STORAGE_KEY);
-    return raw ? { ...DEFAULT_SETTINGS, ...JSON.parse(raw) } : { ...DEFAULT_SETTINGS };
+    return normalizeBrowserSettings(raw ? JSON.parse(raw) : {});
   } catch {
-    return { ...DEFAULT_SETTINGS };
+    return normalizeBrowserSettings({});
   }
 }
 
 function writeBrowserSettings(settings) {
-  const next = { ...DEFAULT_SETTINGS, ...settings };
+  const next = normalizeBrowserSettings(settings);
   writeStored(STORAGE_KEY, JSON.stringify(next));
   return next;
+}
+
+const settingsListeners = new Set();
+
+export function subscribeAppSettings(listener) {
+  settingsListeners.add(listener);
+  return () => settingsListeners.delete(listener);
+}
+
+function announceSettings(settings) {
+  for (const listener of [...settingsListeners]) {
+    try {
+      listener(settings);
+    } catch {
+      // A listener's own error must not block the settings update.
+    }
+  }
 }
 export async function getAppSettings() {
   if (hasElectronSettings()) return electronSettings().get();
@@ -75,9 +102,13 @@ export async function getAppSettings() {
 export async function updateAppSettings(patch) {
   const bridge = electronSettings();
   if (hasElectronSettings() && bridge?.update) {
-    return bridge.update(patch);
+    const next = await bridge.update(patch);
+    announceSettings(next);
+    return next;
   }
-  return writeBrowserSettings({ ...readBrowserSettings(), ...patch });
+  const next = writeBrowserSettings({ ...readBrowserSettings(), ...patch });
+  announceSettings(next);
+  return next;
 }
 
 // The folder picker is the system's own window; its title and button come

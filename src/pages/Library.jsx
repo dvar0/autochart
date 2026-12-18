@@ -3,7 +3,10 @@ import { askConfirm } from "../components/ConfirmDialog.jsx";
 import LibraryFolderPrompt from "../components/LibraryFolderPrompt.jsx";
 import ProgressRing from "../components/ProgressRing.jsx";
 import SongCover from "../components/SongCover.jsx";
+import SplitButton from "../components/SplitButton.jsx";
 import { DIFF } from "../data/difficultyMetadata.js";
+import { defaultFormatId, isFormatReady, resolveFormat, stubExportMessage } from "../data/exportFormats.js";
+import { isWebApp } from "../services/runtimeBridge.js";
 import {
   GAME_LIBRARY_NAME,
   GAME_LIBRARY_SAVE_LABEL,
@@ -333,27 +336,31 @@ function DetailPanel({
           <I.queue /> <span>{inQueue ? t("View in queue") : t("Add to queue")}</span>
         </button>
         <div className="detail-action-row">
-          <button
+          <SplitButton
+            kind="export"
             className="act slim ghost"
-            onClick={() => onExportFinal(song.id)}
+            placement="up"
+            icon={<I.upload />}
+            label={actionBusy === "exporting" ? t("Exporting…") : t("Export")}
             disabled={actionDisabled}
-            title={summary.canExportFinal ? t("Export final chart") : summary.finalBlocker}
-          >
-            <I.upload /> <span>{actionBusy === "exporting" ? t("Exporting…") : t("Export")}</span>
-          </button>
-          <button
+            blockedTitle={summary.canExportFinal ? "" : summary.finalBlocker}
+            onAction={(formatId) => onExportFinal(song.id, formatId)}
+          />
+          <SplitButton
+            kind="library"
             className="act slim purple"
-            onClick={(event) => onSaveFinal(song.id, event.currentTarget)}
-            aria-label={
+            placement="up"
+            icon={<I.check />}
+            label={t(actionBusy === "saving-library" ? GAME_LIBRARY_SAVING_LABEL : GAME_LIBRARY_SAVE_LABEL)}
+            ariaLabel={
               actionBusy === "saving-library"
                 ? t("Saving final chart to {library}", { library: GAME_LIBRARY_NAME })
                 : t("Save final chart to {library}", { library: GAME_LIBRARY_NAME })
             }
             disabled={actionDisabled}
-            title={summary.canExportFinal ? t("Save an Autochart copy to {library}", { library: GAME_LIBRARY_NAME }) : summary.finalBlocker}
-          >
-            <I.check /> <span>{t(actionBusy === "saving-library" ? GAME_LIBRARY_SAVING_LABEL : GAME_LIBRARY_SAVE_LABEL)}</span>
-          </button>
+            blockedTitle={summary.canExportFinal ? "" : summary.finalBlocker}
+            onAction={(formatId, event) => onSaveFinal(song.id, event?.currentTarget, formatId)}
+          />
         </div>
         <button
           className="act slim quiet-danger"
@@ -434,6 +441,7 @@ export default function Library({
   theme = "light",
   filter = "all",
   onCounts,
+  onVideoExport,
 }) {
   const [view, setView] = useState("grid");
   const busyProjectIdsRef = useRef(busyProjectIds);
@@ -813,15 +821,25 @@ export default function Library({
     }
   };
 
-  const handleExportFinal = async (songId) => {
+  const handleExportFinal = async (songId, formatId = null) => {
     setImportError(null);
     setStatusMsg("");
+    const platform = isWebApp() ? "web" : "desktop";
+    const format = resolveFormat(formatId || defaultFormatId("export", platform), "export", platform);
+    if (format.id === "video") {
+      if (onVideoExport) await onVideoExport(songId);
+      return;
+    }
+    if (!isFormatReady(format, platform, "export")) {
+      setStatusMsg(stubExportMessage(format));
+      return;
+    }
     setDetailAction("exporting");
     try {
       const rec = await getSongRecord(songId);
       if (!rec) throw new Error(t("This project is gone from the library."));
       const finalVersion = await ensureFinalVersionSaved(rec);
-      const result = await exportChart(songId, finalVersion.id);
+      const result = await exportChart(songId, finalVersion.id, format.id);
       if (result.canceled) {
         setStatusMsg(result.message || t("Export canceled."));
       } else {
@@ -854,9 +872,15 @@ export default function Library({
     }
   };
 
-  const handleSaveFinal = (songId, trigger) => {
+  const handleSaveFinal = (songId, trigger, formatId = null) => {
     setImportError(null);
     setStatusMsg("");
+    const platform = isWebApp() ? "web" : "desktop";
+    const format = resolveFormat(formatId || defaultFormatId("library", platform), "library", platform);
+    if (!isFormatReady(format, platform, "library")) {
+      setStatusMsg(stubExportMessage(format));
+      return Promise.resolve();
+    }
     return libraryFolderGate.run(() => saveFinalToLibrary(songId), trigger);
   };
 

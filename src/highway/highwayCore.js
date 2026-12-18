@@ -135,8 +135,20 @@ export function rgbaCss(color, a) {
 }
 
 export class HighwayCore {
-  constructor(canvas, { lookAhead = 1.4, zMax = 1.75, hitEffects = true, effectProfile = "lite" } = {}) {
+  constructor(canvas, { lookAhead = 1.4, zMax = 1.75, hitEffects = true, effectProfile = "lite", fixedSize = null, now = null, random = null, maxAspect = 0, maxDesignWidth = 0 } = {}) {
     this.canvas = canvas;
+    // Video export draws lanes into fixed-size canvases (no layout DOM) and
+    // overrides the clock and RNG so frames are deterministic.
+    this._fixedSize = fixedSize
+      ? {
+          width: Math.max(1, Math.round(fixedSize.width)),
+          height: Math.max(1, Math.round(fixedSize.height)),
+          dpr: Math.max(0.05, Number(fixedSize.dpr) || 1),
+        }
+      : null;
+    this._projectionCaps = { maxAspect, maxDesignWidth };
+    this.now = typeof now === "function" ? now : () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+    this.random = typeof random === "function" ? random : Math.random;
     this.instrument = "guitar";
     this.laneCount = LANE_COUNT;
     this.laneColors = LANE_COLORS;
@@ -359,18 +371,27 @@ export class HighwayCore {
   }
 
   resize() {
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const rect = this.canvas.getBoundingClientRect();
-    const w = Math.max(1, Math.round(rect.width));
-    const h = Math.max(1, Math.round(rect.height));
+    let dpr;
+    let w;
+    let h;
+    if (this._fixedSize) {
+      dpr = this._fixedSize.dpr;
+      w = this._fixedSize.width;
+      h = this._fixedSize.height;
+    } else {
+      dpr = Math.min(2, window.devicePixelRatio || 1);
+      const rect = this.canvas.getBoundingClientRect();
+      w = Math.max(1, Math.round(rect.width));
+      h = Math.max(1, Math.round(rect.height));
+    }
     if (w === this.cssWidth && h === this.cssHeight && dpr === this._dpr &&
-        this.proj.lookAhead === this.lookAhead && this._projectionZ === this.zMax) return;
+        this.proj && this.proj.lookAhead === this.lookAhead && this._projectionZ === this.zMax) return;
     this.cssWidth = w;
     this.cssHeight = h;
     this.canvas.width = Math.round(w * dpr);
     this.canvas.height = Math.round(h * dpr);
     this._dpr = dpr;
-    this.proj = createProjection(w, h, this.lookAhead, this.zMax, this.laneCount);
+    this.proj = createProjection(w, h, this.lookAhead, this.zMax, this.laneCount, this._projectionCaps);
     this._projectionZ = this.zMax;
     this._onResize(dpr);
   }
@@ -416,7 +437,7 @@ export class HighwayCore {
       return;
     }
     if (!current && !next) return;
-    const now = performance.now();
+    const now = this.now();
     const fade = this.reduceMotion ? 0 : STEM_FADE_MS;
     this._stemLeaving = current && fade ? { ...current, from: this._stemFadeIn(current, now), at: now } : null;
     if (next) next.at = now;
@@ -425,7 +446,7 @@ export class HighwayCore {
   }
 
   // True while a stem crossfade is still running (a paused board redraws until done).
-  stemFading(now = performance.now()) {
+  stemFading(now = this.now()) {
     const look = this._stemLeaving || this._stemLook;
     return !!look && !!this._stemFade && now - look.at < this._stemFade;
   }
@@ -436,7 +457,7 @@ export class HighwayCore {
   }
 
   _drawStemGraph(songTime) {
-    const now = performance.now();
+    const now = this.now();
     const leaving = this._stemLeaving;
     if (leaving) {
       const alpha = leaving.from * (1 - this._stemFadeIn(leaving, now));
@@ -907,12 +928,12 @@ export class HighwayCore {
     const y = this._hitBurstY(x, strikeY, scale);
     const color = this._particleColor(this.laneColors[lane] || "#ffffff");
     for (let i = 0; i < fx.particleCount; i++) {
-      const ang = -Math.PI / 2 + (Math.random() - 0.5) * Math.PI * 0.9;
-      const spd = (fx.particleSpeed + Math.random() * fx.particleSpeedJitter) * scale;
+      const ang = -Math.PI / 2 + (this.random() - 0.5) * Math.PI * 0.9;
+      const spd = (fx.particleSpeed + this.random() * fx.particleSpeedJitter) * scale;
       this._particles.push({
         x, y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd, born: songTime,
-        life: fx.particleLife + Math.random() * fx.particleLifeJitter,
-        r: (2 + Math.random() * 2.5) * scale, color,
+        life: fx.particleLife + this.random() * fx.particleLifeJitter,
+        r: (2 + this.random() * 2.5) * scale, color,
       });
     }
   }
@@ -942,9 +963,9 @@ export class HighwayCore {
       lane,
       born: songTime,
       life: fx.flameLife * this._flameLifeScale,
-      seed: Math.random() * 100,
-      lean: (Math.random() - 0.5) * 0.3,
-      sprite: (Math.random() * 4) | 0,
+      seed: this.random() * 100,
+      lean: (this.random() - 0.5) * 0.3,
+      sprite: (this.random() * 4) | 0,
     });
   }
 }

@@ -8,22 +8,24 @@ export const LANE_COLORS = FRET_COLORS;
 // line to the horizon — effectively the scroll speed.
 // `laneCount` is 5 for guitar and 4 for drums; the board keeps its width and
 // the lanes share it.
-export function createProjection(width, height, lookAhead = 1.4, zMax = 1.75, laneCount = LANE_COUNT) {
+export function createProjection(width, height, lookAhead = 1.4, zMax = 1.75, laneCount = LANE_COUNT, caps = {}) {
   // Cap the board's *design* size. On a large/fullscreen canvas the raw
   // dimensions would make the board both oversized and steeply raked (it would
   // span 20%→90% of a 1080p+ height). Clamping to a comfortable design area and
   // centering it keeps the highway a sane size and angle on big screens, while
   // smaller embedded canvases (below the caps) are left exactly as before.
-  const designH = Math.min(height, 720);
+  const maxDesignHeight = Number(caps.maxDesignHeight) > 0 ? Number(caps.maxDesignHeight) : 720;
+  const designH = Math.min(height, maxDesignHeight);
   // Keep the board from stretching too wide on landscape canvases. A wide board
   // fans the outer lanes far from the vanishing point, so notes sweep diagonally
   // (down *and* outward) and read as faster — even though the actual timing is
-  // fixed by lookAhead and never changes with resolution. Capping the width to a
-  // modest multiple of the runway height holds the steeper, calmer proportion at
+  // fixed by lookAhead and never changes with resolution. Capping the width to
+  // a modest multiple of the runway height holds the steeper, calmer proportion at
   // any size, the same look you get by hand when narrowing the window. The board
   // stays centered automatically since it's built around centerX = width / 2.
-  const maxAspect = 1.25;
-  const designW = Math.min(width, 1000, designH * maxAspect);
+  const maxAspect = Number(caps.maxAspect) > 0 ? Number(caps.maxAspect) : 1.25;
+  const maxDesignWidth = Number(caps.maxDesignWidth) > 0 ? Number(caps.maxDesignWidth) : 1000;
+  const designW = Math.min(width, maxDesignWidth, designH * maxAspect);
   const offsetY = (height - designH) / 2;
 
   const centerX = width / 2;

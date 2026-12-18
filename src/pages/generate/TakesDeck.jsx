@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import DensityStrip from "../../highway/DensityStrip.jsx";
+import SplitButton from "../../components/SplitButton.jsx";
 import { DIFF } from "../../data/difficultyMetadata.js";
 import {
   GAME_LIBRARY_NAME,
@@ -1092,14 +1093,28 @@ export default function TakesDeck({ project, parts = null }) {
               <span className="final-timing-warning" title={finalTimingIssue}>{t("Timing mismatch")}</span>
             )}
 
-            <button
-              className={
-                "deck-save-library" +
-                (savingLibrary ? " is-saving" : "") +
-                (justSavedLibrary ? " just-saved" : "")
+            <SplitButton
+              kind="library"
+              className="deck-save-library"
+              placement="up"
+              stateClass={savingLibrary ? "is-saving" : justSavedLibrary ? "just-saved" : ""}
+              icon={
+                savingLibrary ? (
+                  <span className="cta-spinner" aria-hidden="true" />
+                ) : justSavedLibrary ? (
+                  <span className="save-check-pop" aria-hidden="true"><I.check /></span>
+                ) : (
+                  <I.check />
+                )
               }
-              onClick={finalHasSomething ? handleSaveFinalToLibrary : showWhereToAssign}
-              aria-label={
+              label={
+                savingLibrary
+                  ? t(GAME_LIBRARY_SAVING_LABEL)
+                  : justSavedLibrary
+                    ? t(GAME_LIBRARY_SAVED_LABEL)
+                    : t(GAME_LIBRARY_SAVE_LABEL)
+              }
+              ariaLabel={
                 savingLibrary
                   ? t("Saving final chart to {library}", { library: GAME_LIBRARY_NAME })
                   : justSavedLibrary
@@ -1107,43 +1122,36 @@ export default function TakesDeck({ project, parts = null }) {
                     : t("Save final chart to {library}", { library: GAME_LIBRARY_NAME })
               }
               disabled={finalBlocked}
-              title={
+              blockedTitle={
                 !songId
                   ? t("Import and save a song first")
                   : !finalHasSomething
                     ? t("Assign at least one difficulty")
-                    : finalTimingIssue || t("Save an Autochart copy to your {library} songs folder", { library: GAME_LIBRARY_NAME })
+                    : finalTimingIssue || ""
               }
-            >
-              {savingLibrary ? (
-                <>
-                  <span className="cta-spinner" aria-hidden="true" /> {t(GAME_LIBRARY_SAVING_LABEL)}
-                </>
-              ) : justSavedLibrary ? (
-                <>
-                  <span className="save-check-pop" aria-hidden="true"><I.check /></span> {t(GAME_LIBRARY_SAVED_LABEL)}
-                </>
-              ) : (
-                <>
-                  <I.check /> {t(GAME_LIBRARY_SAVE_LABEL)}
-                </>
-              )}
-            </button>
+              onAction={(formatId, event) =>
+                finalHasSomething ? handleSaveFinalToLibrary(formatId, event) : showWhereToAssign()
+              }
+            />
 
-            <button
+            <SplitButton
+              kind="export"
               className="deck-export"
-              onClick={finalHasSomething ? handleExportFinal : showWhereToAssign}
+              placement="up"
+              icon={<I.upload />}
+              label={busyAction === "exporting" ? t("Exporting…") : t("Export")}
               disabled={finalBlocked}
-              title={
+              blockedTitle={
                 !songId
                   ? t("Import and save a song first")
                   : !finalHasSomething
                     ? t("Assign at least one difficulty")
-                    : finalTimingIssue || undefined
+                    : finalTimingIssue || ""
               }
-            >
-              <I.upload /> {busyAction === "exporting" ? t("Exporting…") : t("Export")}
-            </button>
+              onAction={(formatId, event) =>
+                finalHasSomething ? handleExportFinal(formatId, event) : showWhereToAssign()
+              }
+            />
 
             <button
               className={"deck-compare-btn" + (previewMode === "compare" ? " active" : "")}

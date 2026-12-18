@@ -58,6 +58,7 @@ export default function App() {
   // Desktop only: the update notice in the rail, and the sheets it opens.
   const [updateState, setUpdateState] = useState(null);
   const [sheet, setSheet] = useState(null);
+  const [videoRequest, setVideoRequest] = useState(null);
   const queueRunning = useSyncExternalStore(subscribeQueue, getQueue).running;
   const autoOpened = useRef(false);
 
@@ -424,6 +425,20 @@ export default function App() {
     setLibraryRefresh((n) => n + 1);
   };
 
+  // Library's Export > Video opens the song on the project page and asks the
+  // project to open its video sheet.
+  const handleLibraryVideoExport = async (songId) => {
+    try {
+      const rec = await getSongRecord(songId);
+      if (!rec) return;
+      const data = await recordToImported(rec);
+      handleImport(data);
+      setVideoRequest({ songId, seq: Date.now() });
+    } catch (error) {
+      console.warn("[video] Could not open the project:", error);
+    }
+  };
+
   const handleSetupDone = () => {
     setPage("generate");
   };
@@ -468,6 +483,7 @@ export default function App() {
               theme={theme}
               filter={libFilter}
               onCounts={setLibCounts}
+              onVideoExport={handleLibraryVideoExport}
             />
           )}
           {projects.map((project) => (
@@ -486,6 +502,8 @@ export default function App() {
               onProjectIdentified={(songId) => handleProjectIdentified(project.key, songId)}
               onSetup={() => setPage("setup")}
               onOpenSettings={() => setPage("settings")}
+              videoRequest={videoRequest && videoRequest.songId === project.songId ? videoRequest : null}
+              onVideoRequestHandled={() => setVideoRequest(null)}
             />
           ))}
           {page === "settings" && <Settings setPage={setPage} />}

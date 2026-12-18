@@ -5,6 +5,7 @@
 import { KICK_COLOR, OPEN_NOTE_COLOR } from "../data/notePalette.js";
 import { DRUM_MARK_CSS, GHOST_ALPHA, FILL_CSS } from "./drumPick.js";
 import { MISS_COLOR, MISS_ALPHA, TAIL_NONE, TAIL_BURN, TAIL_DIM, tailLook } from "./playLook.js";
+import { createCanvas } from "./canvasCreate.js";
 import {
   HighwayCore,
   OVERSTRUM_LIFE,
@@ -119,7 +120,7 @@ export class HighwayRenderer extends HighwayCore {
   _makeLayer(paint) {
     const p = this.proj;
     const dpr = this._dpr || 1;
-    const layer = document.createElement("canvas");
+    const layer = createCanvas();
     layer.width = Math.max(1, Math.round(p.width * dpr));
     layer.height = Math.max(1, Math.round(p.height * dpr));
     const ctx = layer.getContext("2d");
@@ -301,7 +302,7 @@ export class HighwayRenderer extends HighwayCore {
     const q = Math.max(0, Math.min(32, Math.round(scale * 32)));
     let strip = this._rungCache.get(q);
     if (!strip) {
-      strip = document.createElement("canvas");
+      strip = createCanvas();
       strip.width = 1;
       strip.height = 32;
       const c = strip.getContext("2d");
@@ -698,7 +699,7 @@ export class HighwayRenderer extends HighwayCore {
     const drum = kind === "tom" || kind === "cymbal";
     const repaint = !sprite || (star && !drum && sprite.starAngle !== angle);
     if (!sprite) {
-      sprite = document.createElement("canvas");
+      sprite = createCanvas();
       sprite.width = sprite.height = half * 2;
       this._gemSprites.set(key, sprite);
     }
@@ -1520,7 +1521,7 @@ export class HighwayRenderer extends HighwayCore {
 
     this._flameSpriteCache = [0, 1, 2, 3].map((variant) => {
       const rng = rngFor(0x9e3779b9 + variant * 7919);
-      const canvas = document.createElement("canvas");
+      const canvas = createCanvas();
       canvas.width = W;
       canvas.height = H;
       const c = canvas.getContext("2d");
@@ -1843,7 +1844,7 @@ export class HighwayRenderer extends HighwayCore {
     // Include the soft halo without allocating a large mostly empty texture.
     const half = Math.ceil(r * 2.75);
     const dpr = this._dpr || 1;
-    const canvas = document.createElement("canvas");
+    const canvas = createCanvas();
     canvas.width = canvas.height = Math.max(1, Math.round(half * 2 * dpr));
     const spriteCtx = canvas.getContext("2d");
     spriteCtx.setTransform(dpr, 0, 0, dpr, 0, 0);

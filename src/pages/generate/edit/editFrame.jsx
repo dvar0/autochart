@@ -120,7 +120,7 @@ export function usePastePlacement() {
 // (`children`, an .edit-menu.edit-help) is fixed to the window under the
 // button, so the scrolling rail never clips it, and scrolls inside itself
 // when the window is short.
-export function HelpButton({ open, onToggle, children }) {
+export function HelpButton({ open, onToggle, children, label = null }) {
   const buttonRef = useRef(null);
   const [pos, setPos] = useState(null);
   useLayoutEffect(() => {
@@ -155,8 +155,8 @@ export function HelpButton({ open, onToggle, children }) {
         className="rail-help-btn"
         onClick={onToggle}
         aria-expanded={open}
-        aria-label={t("Mouse and keys")}
-        title={t("Mouse and keys")}
+        aria-label={label || t("Mouse and keys")}
+        title={label || t("Mouse and keys")}
       >
         ?
       </button>

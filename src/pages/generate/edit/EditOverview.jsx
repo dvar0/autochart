@@ -35,15 +35,20 @@ function barProfile(doc, bars) {
 // How close (in px) the pointer must be to a section start to snap to it.
 const SNAP_PX = 8;
 
-export default function EditOverview({ doc, bars, sections, regions, lifted = null, origin = null, pending, loops = [], activeLoop = -1, view, playheadTick, endTick, onScrub, onSection, laneColors = FRET_COLORS, openColor = "#a66be3" }) {
+export default function EditOverview({ doc, bars, sections, regions, lifted = null, origin = null, pending, loops = [], activeLoop = -1, view, playheadTick, endTick, onScrub, onSection, laneColors = FRET_COLORS, openColor = "#a66be3", variant = "editor", range = null, onRangeChange = null, quietSections = false, timeTicks = null, formatTick = null, beatTicks = null, scrubLabel = "", formatScrubValue = null }) {
   const canvasRef = useRef(null);
   const trackRef = useRef(null);
   const scrubRef = useRef(null);
+  const scrubRowRef = useRef(null);
+  const rowScrubRef = useRef(null);
+  const dragRef = useRef(null);
   const [hover, setHover] = useState(null);
   const [scrubbing, setScrubbing] = useState(false);
+  const [mapWidth, setMapWidth] = useState(0);
   const total = Math.max(1, endTick);
   const pct = (tick) => `${(Math.max(0, Math.min(total, tick)) / total) * 100}%`;
   const span = (a, b) => ({ left: pct(a), width: `${(Math.max(0, Math.min(total, b) - Math.max(0, a)) / total) * 100}%` });
+  const rangeMode = variant === "range";
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -52,6 +57,7 @@ export default function EditOverview({ doc, bars, sections, regions, lifted = nu
     const paint = () => {
       const w = track.clientWidth;
       const h = track.clientHeight;
+      setMapWidth(w);
       const dpr = window.devicePixelRatio || 1;
       canvas.width = Math.floor(w * dpr);
       canvas.height = Math.floor(h * dpr);
@@ -135,28 +141,252 @@ export default function EditOverview({ doc, bars, sections, regions, lifted = nu
   };
   const scrubHandlers = { onPointerDown: startScrub, onPointerMove: moveScrub, onPointerUp: endScrub, onPointerCancel: endScrub };
 
+  // Range mode (the video sheet's song map): the top row is the playhead's
+  // own slider; the strip below draws the range, drags its grips to resize,
+  // drags inside it to move, or clicks to move the playhead. The parent snaps
+  // edges to beats and follows the playhead.
+  const startRowScrub = (e) => {
+    if (e.button !== 0 || !scrubRowRef.current) return;
+    e.preventDefault();
+    e.stopPropagation();
+    scrubRowRef.current.focus?.({ preventScroll: true });
+    try {
+      scrubRowRef.current.setPointerCapture(e.pointerId);
+    } catch {
+      // capture is a nicety
+    }
+    const rect = scrubRowRef.current.getBoundingClientRect();
+    const tick = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))) * total;
+    rowScrubRef.current = { pointerId: e.pointerId, tick, frame: 0 };
+    setScrubbing(true);
+    onScrub?.(tick, "start");
+  };
+  const moveRowScrub = (e) => {
+    const active = rowScrubRef.current;
+    if (!active || !scrubRowRef.current) return;
+    const rect = scrubRowRef.current.getBoundingClientRect();
+    const tick = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))) * total;
+    active.tick = tick;
+    if (active.frame) return;
+    active.frame = requestAnimationFrame(() => {
+      active.frame = 0;
+      if (rowScrubRef.current === active) onScrub?.(active.tick, "move");
+    });
+  };
+  const endRowScrub = (e) => {
+    const active = rowScrubRef.current;
+    if (!active) return;
+    if (active.frame) cancelAnimationFrame(active.frame);
+    rowScrubRef.current = null;
+    try {
+      scrubRowRef.current?.releasePointerCapture?.(e.pointerId);
+    } catch {
+      // already released
+    }
+    setScrubbing(false);
+    onScrub?.(active.tick, "end");
+  };
+  const onRowKeyDown = (e) => {
+    const key = e.key;
+    if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End") return;
+    e.preventDefault();
+    e.stopPropagation();
+    const current = playheadTick ?? 0;
+    let next = current;
+    if (key === "Home") next = range?.startTick ?? 0;
+    else if (key === "End") next = range?.endTick ?? total;
+    else if (key === "ArrowRight") {
+      const grid = beatTicks?.length ? beatTicks : [0, total];
+      const found = grid.find((tick) => tick > current + 1e-4);
+      next = found != null ? found : total;
+    } else {
+      const grid = beatTicks?.length ? beatTicks : [0, total];
+      let found = null;
+      for (let i = grid.length - 1; i >= 0; i -= 1) {
+        if (grid[i] < current - 1e-4) {
+          found = grid[i];
+          break;
+        }
+      }
+      next = found != null ? found : 0;
+    }
+    onScrub?.(Math.max(0, Math.min(total, next)), "end");
+  };
+
+  const startRangeDrag = (e, kind) => {
+    if (e.button !== 0 || !trackRef.current) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = trackRef.current.getBoundingClientRect();
+    const tickAtX = (clientX) => Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)) * total;
+    const startTick = range?.startTick ?? 0;
+    const endTick = range?.endTick ?? total;
+    const grabTick = tickAtX(e.clientX);
+    const drag = {
+      kind,
+      startTick0: startTick,
+      endTick0: endTick,
+      downX: e.clientX,
+      downTick: grabTick,
+      grabOffset: grabTick - startTick,
+      moved: false,
+      last: { startTick, endTick },
+    };
+    dragRef.current = drag;
+    setScrubbing(true);
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      dragRef.current = null;
+      setScrubbing(false);
+      setHover(null);
+    };
+    const apply = (next, phase, ev, edge) => {
+      drag.last = next;
+      const meta = { phase, kind, altKey: Boolean(ev?.altKey) };
+      if (edge) meta.edge = edge;
+      onRangeChange?.(next, meta);
+    };
+    const onMove = (ev) => {
+      if (dragRef.current !== drag) return;
+      const tick = tickAtX(ev.clientX);
+      const real = drag.moved || Math.abs(ev.clientX - drag.downX) >= 3;
+      if (!real) return;
+      drag.moved = true;
+      if (kind === "draw") {
+        const edge = tick >= drag.downTick ? "end" : "start";
+        apply({ startTick: Math.min(drag.downTick, tick), endTick: Math.max(drag.downTick, tick) }, "move", ev, edge);
+      } else if (kind === "move") {
+        const spanTicks = drag.endTick0 - drag.startTick0;
+        const nextStart = Math.max(0, Math.min(total - spanTicks, tick - drag.grabOffset));
+        apply({ startTick: nextStart, endTick: nextStart + spanTicks }, "move", ev);
+      } else if (kind === "resize-start") {
+        apply({ startTick: Math.min(tick, drag.endTick0), endTick: drag.endTick0 }, "move", ev);
+      } else if (kind === "resize-end") {
+        apply({ startTick: drag.startTick0, endTick: Math.max(tick, drag.startTick0) }, "move", ev);
+      }
+    };
+    const finish = (ev) => {
+      cleanup();
+      if (!drag.moved) {
+        if (kind === "draw" || kind === "move") {
+          onScrub?.(Math.max(0, Math.min(total, drag.downTick)), "end");
+        }
+        return;
+      }
+      apply(drag.last, "end", ev);
+    };
+    const onUp = (ev) => finish(ev);
+    const onCancel = (ev) => finish(ev);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+  };
+
+  const startTrackPointer = (e) => {
+    if (!rangeMode) return startScrub(e);
+    if (e.button !== 0 || !trackRef.current) return;
+    const rect = trackRef.current.getBoundingClientRect();
+    const tick = tickAt(e);
+    const startTick = range?.startTick ?? 0;
+    const endTick = range?.endTick ?? total;
+    const xOf = (value) => rect.left + (Math.max(0, Math.min(total, value)) / total) * rect.width;
+    const grabPx = 9;
+    if (range && Math.abs(e.clientX - xOf(startTick)) <= grabPx) return startRangeDrag(e, "resize-start");
+    if (range && Math.abs(e.clientX - xOf(endTick)) <= grabPx) return startRangeDrag(e, "resize-end");
+    if (range && tick > startTick && tick < endTick) return startRangeDrag(e, "move");
+    return startRangeDrag(e, "draw");
+  };
+
   const onSectionDown = (e) => {
     if (e.button !== 0) return;
     const section = sections.find((s) => { const t = tickAt(e); return t >= s.startTick && t < s.endTick; });
-    if (section) onSection?.(section);
+    if (section) onSection?.(section, e);
   };
 
   const hoverTick = hover?.tick ?? null;
   const hoverSeconds = hoverTick != null && doc ? doc.tempoMap.tickToSeconds(hoverTick) : null;
   const hoverPct = hoverTick != null ? (hoverTick / total) * 100 : 0;
 
+  const rangeOverlaps = (section) => Boolean(range)
+    && section.endTick > range.startTick + 1e-4
+    && section.startTick < range.endTick - 1e-4;
+
+  const headTick = Math.max(0, Math.min(total, playheadTick ?? 0));
+  const headX = mapWidth ? (headTick / total) * mapWidth : 0;
+  const scrubTicks = rangeMode && timeTicks?.length ? timeTicks : [];
+
   return (
-    <div className={"song-map" + (scrubbing ? " scrubbing" : "")}>
-      <div className="map-sections" onPointerDown={onSectionDown}>
-        {sections.map((section) => (
-          <span
-            key={section.id}
-            className={"strip-section" + (regionsCover(regions, section) ? " selected" : "")}
-            style={{ ...span(section.startTick, section.endTick), "--sec": section.color }}
-          >
-            <b>{section.name}</b>
+    <div className={"song-map" + (rangeMode ? " video-map" : "") + (scrubbing ? " scrubbing" : "")}>
+      {rangeMode && (
+        <div
+          className="video-scrub"
+          ref={scrubRowRef}
+          role="slider"
+          tabIndex={0}
+          aria-label={scrubLabel}
+          aria-valuemin={0}
+          aria-valuemax={Math.round(total * 1000) / 1000}
+          aria-valuenow={Math.round(headTick * 1000) / 1000}
+          aria-valuetext={formatScrubValue ? formatScrubValue(headTick) : fmtTime(headTick)}
+          onPointerDown={startRowScrub}
+          onPointerMove={moveRowScrub}
+          onPointerUp={endRowScrub}
+          onPointerCancel={endRowScrub}
+          onKeyDown={onRowKeyDown}
+        >
+          <span className="video-scrub-labels" aria-hidden="true">
+            {scrubTicks.map((tick, index) => {
+              const clamped = Math.max(0, Math.min(total, tick));
+              const label = formatTick ? formatTick(tick) : fmtTime(tick);
+              const isStart = index === 0 && clamped <= 1e-4;
+              const isEnd = !isStart && tick >= total - 1e-4;
+              const widthPx = label.length * 6.7;
+              const xPx = mapWidth ? (clamped / total) * mapWidth : 0;
+              const leftPx = isStart ? 12 : isEnd ? mapWidth - 12 - widthPx : xPx - widthPx / 2;
+              const hidden = mapWidth > 0 && leftPx < headX + 10 && leftPx + widthPx > headX - 10;
+              return (
+                <span
+                  key={`l${index}`}
+                  className={"video-scrub-label" + (isStart ? " is-start" : "") + (isEnd ? " is-end" : "")}
+                  style={{
+                    ...(isStart || isEnd ? {} : { left: pct(tick) }),
+                    opacity: hidden ? 0 : 1,
+                  }}
+                >
+                  {label}
+                </span>
+              );
+            })}
+            {scrubTicks.map((tick, index) => (
+              <i key={`m${index}`} className="video-scrub-mark" style={{ left: pct(tick) }} />
+            ))}
           </span>
-        ))}
+          <span className="video-playhead-handle" style={{ left: pct(headTick) }} aria-hidden="true">
+            <svg viewBox="0 0 16 24" width="16" height="24">
+              <rect className="vp-edge vp-head" x="2" y="3" width="12" height="18" rx="6" />
+              <rect className="vp-fill vp-head" x="2" y="3" width="12" height="18" rx="6" />
+              <path className="vp-grip vp-head" d="M5.5 9.5h5M5.5 12h5M5.5 14.5h5" />
+            </svg>
+          </span>
+        </div>
+      )}
+      <div className="map-sections" onPointerDown={onSectionDown}>
+        {sections.map((section) => {
+          const selected = quietSections ? rangeOverlaps(section) : regionsCover(regions, section);
+          return (
+            <span
+              key={section.id}
+              className={"strip-section" + (quietSections ? " quiet" : "") + (selected ? " selected" : "")}
+              style={quietSections
+                ? span(section.startTick, section.endTick)
+                : { ...span(section.startTick, section.endTick), "--sec": section.color }}
+            >
+              <b>{section.name}</b>
+            </span>
+          );
+        })}
         {origin && <span className="strip-origin" style={span(origin.startTick, origin.endTick)} />}
         {regions.map((region) => (
           <span
@@ -173,10 +403,16 @@ export default function EditOverview({ doc, bars, sections, regions, lifted = nu
       <div
         className="map-track"
         ref={trackRef}
-        {...scrubHandlers}
-        onPointerLeave={() => { if (!scrubRef.current) setHover(null); }}
+        {...(rangeMode ? { onPointerDown: startTrackPointer } : scrubHandlers)}
+        onPointerLeave={() => { if (!scrubRef.current && !dragRef.current) setHover(null); }}
       >
         {view && <span className="track-view" style={span(view.startTick, view.endTick)} />}
+        {rangeMode && range && range.startTick > 0.0001 && (
+          <span className="video-map-dim" style={{ left: 0, width: pct(range.startTick) }} />
+        )}
+        {rangeMode && range && range.endTick < total - 0.0001 && (
+          <span className="video-map-dim" style={{ left: pct(range.endTick), right: 0 }} />
+        )}
         {regions.map((region) => (
           <span key={`t${region.startTick}`} className="track-sel" style={span(region.startTick, region.endTick)} />
         ))}
@@ -184,10 +420,10 @@ export default function EditOverview({ doc, bars, sections, regions, lifted = nu
         {loops.map((loop, index) => (
           <span key={`l${loop.startTick}`} className={"track-loop" + (index === activeLoop ? " on" : "")} style={span(loop.startTick, loop.endTick)} />
         ))}
-        {hoverTick != null && !scrubbing && (
+        {!rangeMode && hoverTick != null && !scrubbing && (
           <span className={"track-hover" + (hover.section ? " snapped" : "")} style={{ left: `${hoverPct}%`, "--sec": hover.section?.color }} />
         )}
-        {hoverSeconds != null && (
+        {!rangeMode && hoverSeconds != null && (
           <span className={"track-time" + (hoverPct > 50 ? " flip" : "")} style={{ left: `${hoverPct}%` }}>
             {hover.section && <b style={{ "--sec": hover.section.color }}>{hover.section.name}</b>}
             {fmtTime(hoverSeconds)}
@@ -198,15 +434,36 @@ export default function EditOverview({ doc, bars, sections, regions, lifted = nu
       {pending?.regions.map((region) => (
         <span key={`p${region.startTick}`} className="strip-pending" style={span(region.startTick, region.endTick)} />
       ))}
-      <span className="map-playhead" style={{ left: pct(playheadTick) }} {...scrubHandlers}>
-        <svg viewBox="0 0 16 54" width="16" height="54" aria-hidden="true">
-          <rect className="ph-edge" x="7" y="-2" width="2" height="58" />
-          <rect className="ph-edge ph-head" x="2" y="14" width="12" height="18" rx="6" />
-          <rect className="ph-fill" x="7" y="-2" width="2" height="58" />
-          <rect className="ph-fill ph-head" x="2" y="14" width="12" height="18" rx="6" />
-          <path className="ph-grip ph-head" d="M5.5 20.5h5M5.5 23h5M5.5 25.5h5" />
-        </svg>
-      </span>
+      {rangeMode && range && (
+        <>
+          <span className="video-range" style={span(range.startTick, range.endTick)} aria-hidden="true" />
+          <span
+            className="video-grip is-start"
+            style={{ left: pct(range.startTick) }}
+            onPointerDown={(e) => startRangeDrag(e, "resize-start")}
+            role="presentation"
+          />
+          <span
+            className="video-grip is-end"
+            style={{ left: pct(range.endTick) }}
+            onPointerDown={(e) => startRangeDrag(e, "resize-end")}
+            role="presentation"
+          />
+        </>
+      )}
+      {rangeMode ? (
+        <span className="video-map-head" style={{ left: pct(headTick) }} aria-hidden="true" />
+      ) : (
+        <span className="map-playhead" style={{ left: pct(playheadTick) }} {...scrubHandlers}>
+          <svg viewBox="0 0 16 54" width="16" height="54" aria-hidden="true">
+            <rect className="ph-edge" x="7" y="-2" width="2" height="58" />
+            <rect className="ph-edge ph-head" x="2" y="14" width="12" height="18" rx="6" />
+            <rect className="ph-fill" x="7" y="-2" width="2" height="58" />
+            <rect className="ph-fill ph-head" x="2" y="14" width="12" height="18" rx="6" />
+            <path className="ph-grip ph-head" d="M5.5 20.5h5M5.5 23h5M5.5 25.5h5" />
+          </svg>
+        </span>
+      )}
     </div>
   );
 }

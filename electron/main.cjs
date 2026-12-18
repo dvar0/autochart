@@ -41,10 +41,12 @@ const appUpdatesModule = require("./appUpdates.cjs");
 const usageCountsModule = require("./usageCounts.cjs");
 const feedbackModule = require("./feedback.cjs");
 const { createLyricsLookup } = require("./lyricsLookup.cjs");
+const { registerVideoExportIpc } = require("./videoExport.cjs");
 const fileCapabilities = new FileCapabilityRegistry();
 const releaseSmokePaths = resolveReleaseSmokePaths();
 const releaseSmokeSenderIds = new Set();
 let lyricsLookup = null;
+let videoExport = null;
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -576,6 +578,20 @@ function registerUpdateHandlers() {
 const generatingProjects = new Map();
 
 function registerIpcHandlers() {
+  videoExport = registerVideoExportIpc({
+    app, ipcMain, dialog, shell, BrowserWindow,
+    // The scene's audio is the project's own audio file (the mix the player
+    // plays), resolved here in the main process; the renderer never sends
+    // audio bytes over IPC.
+    resolveAudioPath: async (songId) => {
+      const context = await libraryContext();
+      const record = await libraryStore.getSong(context, songId);
+      const audioName = record?.assets?.audio;
+      if (!audioName) throw new Error("This project has no audio file to export.");
+      const source = await libraryStore.getMediaAssetSource(context, songId, audioName, "audio");
+      return source.path;
+    },
+  });
   registerCloseGuardIpc();
   ipcMain.handle(
     RELEASE_SMOKE_CHANNEL,
@@ -1475,6 +1491,23 @@ if (hasSingleInstanceLock) {
     quitRequested = true;
     windowDecoder.cancelAll();
     engineManager.cancelAllJobs();
+    videoExport?.cancelAll().catch(() => {});
+  });
+
+  // Let a running video export kill its FFmpeg and remove its temp files
+  // before the process exits.
+  let videoQuitReady = false;
+  let videoQuitPending = null;
+  app.on("will-quit", (event) => {
+    if (!videoExport || videoQuitReady) return;
+    event.preventDefault();
+    if (!videoQuitPending) {
+      videoQuitPending = videoExport.cancelAll().catch(() => {}).finally(() => {
+        videoQuitReady = true;
+        videoQuitPending = null;
+        app.quit();
+      });
+    }
   });
 
   app.on("window-all-closed", () => {

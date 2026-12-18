@@ -90,6 +90,15 @@ contextBridge.exposeInMainWorld("autochart", {
       return () => ipcRenderer.removeListener("window:closeRequest", listener);
     },
   },
+  video: {
+    chooseSavePath: (payload) => invoke("video:chooseSavePath", payload),
+    beginEncode: (payload) => invoke("video:beginEncode", payload),
+    writeVideoChunk: (payload) => invoke("video:writeVideoChunk", payload),
+    getProgress: (payload) => invoke("video:getProgress", payload),
+    finalizeMux: (payload) => invoke("video:finalizeMux", payload),
+    cancelExport: (payload) => invoke("video:cancelExport", payload),
+    showInFolder: (payload) => invoke("video:showInFolder", payload),
+  },
   library: {
     isAvailable: () => true,
     saveSong: (payload) => invoke("library:saveSong", payload),

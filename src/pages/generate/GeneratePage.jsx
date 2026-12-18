@@ -24,6 +24,7 @@ import { LyricsSheet, VocalEditRail, VocalEditTimeline } from "./vocals/VocalEdi
 import useDrumEditor from "./drums/useDrumEditor.js";
 import { DrumEditRail, DrumEditTimeline } from "./drums/DrumEdit.jsx";
 import LibraryFolderPrompt from "../../components/LibraryFolderPrompt.jsx";
+import VideoExportSheet from "../../components/VideoExportSheet.jsx";
 
 import UnsupportedGenerationState from "./UnsupportedGenerationState.jsx";
 import { targetLabel } from "../../data/supportedTargets.js";
@@ -38,7 +39,7 @@ import { isEditTab } from "./WorkTabs.jsx";
 // deck; Inpaint and Edit swap them for the editor panel and the song map +
 // piano roll. The stage stays put through every switch: one highway, one
 // playhead.
-export default function GeneratePage({ importedSong, initialFile = null, onOpenSongFolders, onSongTitle, onSaved, onGeneratedSong, onProjectIdentified, onSetup, onOpenSettings, active = true, workspaceKey, onBusyChange, theme = "light" }) {
+export default function GeneratePage({ importedSong, initialFile = null, onOpenSongFolders, onSongTitle, onSaved, onGeneratedSong, onProjectIdentified, onSetup, onOpenSettings, active = true, workspaceKey, onBusyChange, theme = "light", videoRequest = null, onVideoRequestHandled = null }) {
   const baseProject = useGenerateProject({ importedSong, onSaved, onGeneratedSong, onProjectIdentified, visible: active });
   const highwayRef = useRef(null);
   const parts = useParts(baseProject);
@@ -49,6 +50,14 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
   const project = { ...baseProject, ...previewAudio };
   // The drums editor has its own keys, so guitar's step aside on that part.
   const { editor, guitarKeys, stageEdit } = PART_BY_ID[parts.part];
+
+  // Library's Export > Video opens the project and then the video sheet.
+  useEffect(() => {
+    if (!videoRequest) return;
+    project.openVideoSheet?.();
+    onVideoRequestHandled?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [videoRequest]);
   // Bass is edited by the guitar editor, over its own take: its session
   // stands in for the guitar's under the same tabs. Its take's own audio and
   // lead-in stay on stage while it is open.
@@ -188,6 +197,9 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
         </div>
         <LibraryFolderPrompt gate={project.libraryFolderGate} onOpenSettings={onOpenSettings} />
       </div>
+      {project.videoSheetOpen && (
+        <VideoExportSheet project={project} parts={parts} onClose={project.closeVideoSheet} />
+      )}
     </div>
   );
 }

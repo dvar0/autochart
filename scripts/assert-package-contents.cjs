@@ -226,13 +226,17 @@ function isAllowedAppFile(relative, platform, arch, distAllowlist = new Set()) {
     "engine/licenses/msst-mit.txt",
     "docs/blueoak-1.0.0.txt",
     "docs/lgpl-2.1.txt",
+    "docs/gpl-2.0.txt",
     "docs/xiph-bsd.txt",
     "docs/libvpx-bsd.txt",
     "docs/dav1d-bsd.txt",
+    "docs/svt-av1-clear-bsd.txt",
+    "docs/aom-patent-1.0.txt",
     "docs/lgpl-3.0.txt",
     "docs/gpl-3.0.txt",
     "docs/moonscraper-bsd.txt",
     "docs/apache-2.0.txt",
+    "docs/mpl-2.0.txt",
     "docs/ipadic.txt",
     "node_modules/kuromoji/package.json",
     "node_modules/kuromoji/LICENSE-2.0.txt",
@@ -489,7 +493,7 @@ function assertPackageContents({
     throw new Error("Packaged Blue Oak notice is not the complete version 1.0.0 license text.");
   }
   assertExactCopy(blueOakPath, path.join(appDir, "docs", "blueoak-1.0.0.txt"), "Packaged Blue Oak notice");
-  for (const notice of ["lgpl-2.1.txt", "xiph-bsd.txt", "libvpx-bsd.txt", "dav1d-bsd.txt", "lgpl-3.0.txt", "gpl-3.0.txt", "moonscraper-bsd.txt"]) {
+  for (const notice of ["gpl-2.0.txt", "lgpl-2.1.txt", "xiph-bsd.txt", "libvpx-bsd.txt", "dav1d-bsd.txt", "svt-av1-clear-bsd.txt", "aom-patent-1.0.txt", "lgpl-3.0.txt", "gpl-3.0.txt", "moonscraper-bsd.txt"]) {
     assertExactCopy(path.join(PROJECT_ROOT, "docs", notice), path.join(appDir, "docs", notice), `Packaged FFmpeg/Xiph notice ${notice}`);
   }
 

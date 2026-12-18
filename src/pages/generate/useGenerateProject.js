@@ -38,6 +38,7 @@ import {
 import { updateAppSettings } from "../../services/appSettings.js";
 import { count, editFlush, editOp } from "../../services/usageCounts.js";
 import { isWebApp } from "../../services/runtimeBridge.js";
+import { defaultFormatId, isFormatReady, resolveFormat, stubExportMessage } from "../../data/exportFormats.js";
 import { difficultyName as difficultyKey, guitarTakeCounts } from "../../../shared/usageFields.js";
 import { withStoredParts } from "../../../shared/takeMerge.js";
 import { activeModelInstalls, installAssets, subscribeModelInstallEvents, subscribeModelInstalls } from "../../services/modelSetup.js";
@@ -1093,6 +1094,9 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   // song again. Keyed by file identity, so a fresh separation counts again.
   const [goneTables, setGoneTables] = useState(() => new Set());
   const [background, setBackground] = useState(null);
+  const [videoSheetOpen, setVideoSheetOpen] = useState(false);
+  const openVideoSheet = useCallback(() => setVideoSheetOpen(true), []);
+  const closeVideoSheet = useCallback(() => setVideoSheetOpen(false), []);
   const [pendingBgFile, setPendingBgFile] = useState(null);
   const [pendingBgFromAudio, setPendingBgFromAudio] = useState(false);
   const [previewMode, setPreviewMode] = useState("single");
@@ -2991,20 +2995,31 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     return finalVersion;
   };
 
-  const handleExportFinal = async () => {
+  const handleExportFinal = async (formatId = null) => {
     if (!songId) {
       setStatusMsg(t("Open or generate a saved song before exporting."));
+      return;
+    }
+    const platform = isWebApp() ? "web" : "desktop";
+    const format = resolveFormat(formatId || defaultFormatId("export", platform), "export", platform);
+    if (format.id === "video") {
+      setStatusMsg("");
+      setVideoSheetOpen(true);
       return;
     }
     if (finalTimingIssue) {
       setStatusMsg(finalTimingIssue);
       return;
     }
+    if (!isFormatReady(format, platform, "export")) {
+      setStatusMsg(stubExportMessage(format));
+      return;
+    }
     setBusyAction("exporting");
     setStatusMsg("");
     try {
       const finalVersion = await ensureFinalVersionSaved();
-      const result = await exportChart(songId, finalVersion.id);
+      const result = await exportChart(songId, finalVersion.id, format.id);
       if (result.canceled) {
         setStatusMsg(result.message || t("Export canceled."));
         return;
@@ -3035,13 +3050,19 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     }
   };
 
-  const handleSaveFinalToLibrary = async (event) => {
+  const handleSaveFinalToLibrary = async (formatId = null, event = null) => {
     if (!songId) {
       setStatusMsg(t("Open or generate a saved song before saving to {library}.", { library: GAME_LIBRARY_NAME }));
       return;
     }
     if (finalTimingIssue) {
       setStatusMsg(finalTimingIssue);
+      return;
+    }
+    const platform = isWebApp() ? "web" : "desktop";
+    const format = resolveFormat(formatId || defaultFormatId("library", platform), "library", platform);
+    if (!isFormatReady(format, platform, "library")) {
+      setStatusMsg(stubExportMessage(format));
       return;
     }
     await libraryFolderGate.run(saveFinalToLibrary, event?.currentTarget);
@@ -4254,6 +4275,9 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     handleSave,
     handleExportFinal,
     handleSaveFinalToLibrary,
+    videoSheetOpen,
+    openVideoSheet,
+    closeVideoSheet,
     librarySavedAt,
     libraryFolderGate,
     deckTab,

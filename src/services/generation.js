@@ -364,10 +364,10 @@ async function invokeLibraryExport(action, payload) {
  * @param {string=} versionId
  * @returns {Promise<{ path?: string, format?: string, message?: string, canceled?: boolean }>}
  */
-export async function exportChart(songId, versionId = null) {
+export async function exportChart(songId, versionId = null, format = null) {
   if (!songId) throw new Error("No project selected to export.");
   if (webExport()) {
-    return countExport(await webExport().download(songId, versionId));
+    return countExport(await webExport().download(songId, versionId, format));
   }
 
   if (hasElectronLibrary()) {

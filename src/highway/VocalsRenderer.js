@@ -95,6 +95,13 @@ export class VocalsRenderer {
     this.band = Boolean(options.band);
     this.reduceMotion = false;
     this.playMode = false;
+    this._fixedSize = options.fixedSize
+      ? {
+          width: Math.max(1, Math.round(options.fixedSize.width)),
+          height: Math.max(1, Math.round(options.fixedSize.height)),
+          dpr: Math.max(0.05, Number(options.fixedSize.dpr) || 1),
+        }
+      : null;
     this.notes = [];
     this._beatTimes = [];
     this._beatStrength = null;
@@ -113,11 +120,13 @@ export class VocalsRenderer {
     this._lineLayouts = new Map();
     this.resize();
     // Words are measured in the app's fonts; once they load, measure again.
-    document.fonts?.ready?.then(() => {
-      if (!this.ctx) return;
-      this._clearTextCaches();
-      if (this._lastTime != null) this.draw(this._lastTime);
-    });
+    if (typeof document !== "undefined") {
+      document.fonts?.ready?.then(() => {
+        if (!this.ctx) return;
+        this._clearTextCaches();
+        if (this._lastTime != null) this.draw(this._lastTime);
+      });
+    }
   }
 
   // ── The highway renderer's calls ──────────────────────────────────────
@@ -289,10 +298,19 @@ export class VocalsRenderer {
   }
 
   resize() {
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const rect = this.canvas.getBoundingClientRect();
-    const w = Math.max(1, Math.round(rect.width));
-    const h = Math.max(1, Math.round(rect.height));
+    let dpr;
+    let w;
+    let h;
+    if (this._fixedSize) {
+      dpr = this._fixedSize.dpr;
+      w = this._fixedSize.width;
+      h = this._fixedSize.height;
+    } else {
+      dpr = Math.min(2, window.devicePixelRatio || 1);
+      const rect = this.canvas.getBoundingClientRect();
+      w = Math.max(1, Math.round(rect.width));
+      h = Math.max(1, Math.round(rect.height));
+    }
     if (w === this.cssWidth && h === this.cssHeight && dpr === this._dpr) return;
     this.cssWidth = w;
     this.cssHeight = h;

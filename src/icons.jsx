@@ -715,4 +715,19 @@ export const I = {
       <path d="M15 12.6v4.8M12.6 15h4.8" />
     </svg>
   ),
+  // A strip of film: video export.
+  film: (p) => (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      {...p}
+    >
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4" />
+    </svg>
+  ),
 };
