@@ -11,22 +11,26 @@ model-index:
     results: []
   - name: Fretformer 2 Lite
     results: []
-  - name: Fretformer v1
+  - name: Fretformer 1
     results: []
 ---
 
-# Autochart models — Fretformer 2 and Fretformer v1
+# Autochart models — Fretformer 2 and Fretformer 1
 
 This repository contains the FP32 ONNX model packs used by **Autochart** to
 generate five-fret guitar charts for Clone Hero and YARG. Inference runs
 locally on the user's computer.
 
+For new charts, use Fretformer 3 instead:
+<https://huggingface.co/Dvaro/fretformer-3>. This repository holds the
+older guitar models. Autochart downloads them from Settings.
+
 | Folder | Model | Used for |
 | --- | --- | --- |
-| `fretformer-v2/` | Fretformer 2 | Writing charts (recommended) |
+| `fretformer-v2/` | Fretformer 2 | Writing charts |
 | `fretformer-v2-inpaint/` | Fretformer 2 Inpaint | Redoing the bars you pick, comes with Fretformer 2 |
 | `fretformer-v2-lite/` | Fretformer 2 Lite | Experimental: faster, less accurate, with its own inpaint model |
-| `fretformer-v1/` | Fretformer v1 | The first model |
+| `fretformer-v1/` | Fretformer 1 | The first model |
 
 Each folder is complete on its own. Folders share some graphs byte for byte
 (Beat This and the transcriber's mel features); Autochart downloads each
@@ -39,11 +43,11 @@ levels and music with limited chart availability. Generated charts need
 human review and may benefit from timing, note, or playability edits.
 
 Fretformer supports Easy, Medium, Hard, and Expert difficulty conditioning.
-Fretformer v1 has controls for speed, chords, technique, movement, and
-repetition; Fretformer 2 for speed, chords, HOPOs, taps, and movement, and it
-also places solo and section markers. Inpaint rewrites picked bars to fit the
-chart around them. These controls guide generation; they do not guarantee a
-particular result.
+Fretformer 1 has style controls for Density, Chords, Technique, Movement
+and Repetition. Fretformer 2 has controls for Density, Chords, HOPOs,
+Taps and Movement, and it also places solo and section markers. Inpaint
+rewrites picked bars to fit the chart around them. These controls guide
+generation. They do not guarantee a particular result.
 
 ## Pipeline and contents
 
@@ -107,7 +111,7 @@ repository commit with the matching application catalog.
 
 ## Licenses and attribution
 
-**Fretformer 2, Fretformer 2 Inpaint, Fretformer 2 Lite, and Fretformer v1
+**Fretformer 2, Fretformer 2 Inpaint, Fretformer 2 Lite, and Fretformer 1
 weights and ONNX exports:** Autochart contributors, CC BY-NC-SA 4.0. Noncommercial use,
 attribution, and share-alike conditions apply to the Fretformer materials.
 See `licenses/cc-by-nc-sa-4.0.txt`.
@@ -124,7 +128,7 @@ exported to ONNX. Upstream: <https://github.com/CPJKU/beat_this>.
 The repository's license tag describes Fretformer. Demucs and Beat This
 retain their component-specific MIT licenses. See
 `licenses/fretformer-2-attribution.txt` (Fretformer 2 and Lite) and
-`licenses/model-pack-attribution.txt` (Fretformer v1) for file coverage,
+`licenses/model-pack-attribution.txt` (Fretformer 1) for file coverage,
 modification notices, and upstream citations. The Autochart application is separately licensed
 under AGPL-3.0-or-later.
 

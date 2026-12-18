@@ -1,91 +1,124 @@
 # Getting a useful chart
 
-Start with the default settings and a song you know. Listen and preview before
-changing several controls at once: it is easier to judge a new take when you
-know what changed.
+Start with default settings and a song you know. Change one control at a
+time. A take is easier to judge when you know what changed.
 
-## Generate from audio
+## Choose a part
 
-Import your audio, choose Easy, Medium, Hard, or Expert, and generate. Notes
-appear in the preview as transcription progresses. Once the take is ready,
-preview several sections and assign it to a final difficulty slot. Export uses
-the assigned final difficulties, so choose the takes you want to play first.
+Each part has its own tab, model, takes and final slots. The rail shows
+only the settings that part's model reads.
 
-A difficulty setting guides the model; it does not guarantee that every passage
-will suit a player at that level. Check chord size, note density, and awkward
-transitions, especially when preparing something for a new player.
+| Part | Difficulties | Settings to know |
+| --- | --- | --- |
+| Guitar | Easy, Medium, Hard, Expert | Style faders. Notes per second in **More settings** |
+| Bass | Easy, Medium, Hard, Expert | Style faders |
+| Drums | Easy, Medium, Hard, Expert | No style faders |
+| Vocals | Expert only | Pasted or found lyrics, and a language |
 
-## Add an easier difficulty to an existing chart
+Style faders guide the model. They do not force exact counts. Leaving
+them on Auto is fine.
 
-1. Import a song folder containing `notes.chart` and audio. MIDI chart import
-   is not supported in this version.
-2. Keep **Imported chart sync** as the timing detector. Autochart selects it
-   by default for imported charts and reuses their tempo map and time signatures.
-3. Choose the difficulty you want to add and generate a take.
-4. Compare it with the original. Keep the imported Expert chart assigned to
-   Expert, for example, and assign your new take to Medium.
-5. Export the combined final chart and scan the song in your game.
+To add a part or difficulty, import the song folder and generate the
+missing part. A `.chart` folder and a `notes.mid` or `notes.midi` folder
+both import. Autochart opens the parts it can edit as takes and keeps
+the other tracks for export.
 
-The new difficulty is generated from audio using the imported timing. It is
-not a note-by-note reduction of the original Expert chart. Original imported
-difficulties remain available; assigning a new take to a final slot changes
-which version is exported in that slot.
+## Timing
 
-Imported chart sync preserves the existing timing rather than running Beat This.
-Lead-in silence and timing smoothing are disabled in that mode. Change the
-detector only if you deliberately want to detect timing again; a different
-timing basis may not be suitable for combining takes with the original chart.
+**Beat map** sits in **More settings**.
 
-## If the music starts immediately
+| Beat map | Use it when |
+| --- | --- |
+| **Imported chart sync** | Adding a part or difficulty to an imported chart. The imported tempo map and time signatures are reused |
+| **Automatic timing** | The song came from audio, or you want timing detected again |
 
-For songs with sound right at 0:00, try a small amount of **Lead-in silence**
-if the opening timing is poor. The maintainer has found this useful on some
-songs; it is an experiment, not a guaranteed fix.
+Imported chart sync is the default for an imported chart. **Lead-in
+silence** and **Smoothing** are off in that mode. **Beat finder** is not
+used there. A different timing basis may not be suitable for combining
+takes with the original chart.
 
-Changing lead-in reruns separation and detected timing against the padded audio,
-so allow additional processing time. It affects the generated take's playback
-and exported audio, not just the visible preview. This control is unavailable
-with Imported chart sync.
+**Beat finder** picks the detector for Automatic timing.
 
-## If a take misses the music you wanted
+| Beat finder | Notes |
+| --- | --- |
+| **Diffusion** | Default with a Fretformer 3 model. Newer, and slower on a CPU |
+| **Standard** | Beat This. Faster, and the one older models use. On desktop, picking it downloads **Beat This beat finder** (about 87 MB) once, and Diffusion runs until it is installed. In the browser, it downloads with the first run that picks it |
 
-Try another take or a different audio separation and compare the result. The
-separation chooser lets you prepare and audition stems and select the separation
-used by a new chart. Different separations can change what transcription picks
-up; they do not guarantee an improvement.
+Both finders read the song audio. Changing only the separation does not
+change the beat grid. Switching beat finder does.
 
-Beat This reads the input audio directly in the current implementation. Changing
-only the separation does not mean its detected beat grid changes. Changing the
-lead-in changes the timing input; importing a sync track bypasses detection.
+## Notes per second
 
-Sparse passages can be model behavior, but do not assume every missing section
-is intentional. Listen to the audio and preview the start, middle, and ending.
-An early last note alone does not prove an error: the song may have an outro
-with nothing useful to chart.
+On the guitar tab, **More settings → Notes per second** sets a target
+density. Auto leaves the target to the model. A set target guides note
+count. It does not guarantee an exact count in every passage.
 
-## Current limits
+## Lead-in silence
 
-- The model can omit musical details, leave long gaps, or generate patterns
-  that need note edits. Automatic timing can choose the wrong pulse or miss
-  tempo changes.
-- Fretformer 1 reads at most **1,280 beat intervals** and has an
-  **8,192-token decoding budget**, so a long or densely timed song can come
-  out with an incomplete chart even when generation finishes. These are not
-  fixed minute limits: tempo and chart density matter. Fretformer 2 and 3
-  chart a song longer than that a stretch at a time, up to 16,384 beats.
-- The in-app highway is a visual preview. Test actual playability in your game.
-- Existing-song import selects one audio file and a subset of metadata. It
-  does not preserve arbitrary multistem arrangements or all custom INI options.
-- Minimum RAM and representative full-song generation times across computers
-  have not been established. CPU is supported, but performance varies.
+For a song with sound right at 0:00, try a small amount of **Lead-in
+silence** if the opening timing is poor. It is an experiment, not a
+guaranteed fix. Changing it reruns separation and timing against the
+padded audio, so allow more processing time. It affects the take and the
+exported audio.
 
-If GPU generation fails and **Retry using CPU** is offered, that retry keeps
-the song and options without changing your saved hardware preference. Hardware
-mode is also available in Settings.
+Exports keep the longest lead-in any take in the project used. Takes
+made with less move later by the difference. See
+[Clone Hero compatibility](clone-hero-compatibility.md#lead-in-silence).
+
+## Test and fix a take
+
+Play the take on the highway before you assign it. The highway judges
+keyboard, controller and MIDI input and keeps score and combo. Slow
+playback down to 25% at the same pitch for hard spots. Check the start,
+the middle and the ending. A difficulty setting guides the model. It
+does not guarantee that every passage suits that level. Check chord
+size, note density and awkward transitions.
+
+When a take needs work, the tabs in the rail help:
+
+- **Inpaint**: guitar, bass and drums. Pick bars and generate those bars
+  again. The part's model must be downloaded.
+- **Edit**: fix notes, drums or vocal syllables by hand on the roll or
+  the highway.
+- **Lyrics**: vocals. Paste lyrics, open **Find lyrics**, or make a take
+  from lyrics with times. The vocals model reads English, Spanish,
+  Portuguese and Japanese. A Japanese take can be shown and exported as
+  Romaji, Kana or Original.
+
+Generate another take when a passage misses the music you wanted, and
+compare takes side by side. Different separations can change what the
+model picks up. They do not guarantee an improvement.
+
+## Queue
+
+On desktop, the Library queue charts a list of songs and parts one run
+at a time. On a song page, **Add to the queue** queues another part
+while a run is active, on desktop and in the browser. When a queued
+vocals run has no lyrics yet, the queue looks them up. See
+[privacy](privacy.md).
+
+## Long songs
+
+Fretformer 2, Fretformer 3 and Vocals chart a long song a stretch at a
+time, up to 16,384 beats. Fretformer 1 stops after about 1,280 beats,
+so a long song can end without notes. Tempo and density matter more
+than minutes.
+
+On a CPU, start with a short song. Generation is faster on a GPU.
+
+## If GPU generation fails
+
+Use **Retry using CPU** when it is offered. The retry keeps the song
+and options. It does not change your saved hardware preference.
+Hardware mode is in **Settings**: **Automatic**, **WebGPU**, **CUDA**
+(Linux only) or **CPU**.
 
 ## Sharing a result
 
-Listen and playtest before sharing. Keep original charter credit and generated
-difficulty labels, and follow the site's rules about generated content.
-Autochart adds [provenance metadata](chart-metadata.md) to exports containing
-generated notes; it does not upload charts to a chart-sharing service.
+Listen and playtest before sharing. Keep original charter credit and
+generated difficulty labels, and follow the site's rules about generated
+content. Autochart adds [provenance metadata](chart-metadata.md) to
+exports with generated notes. It does not upload charts anywhere.
+Import keeps other `.chart` tracks and unopened `notes.mid` tracks. See
+the [compatibility audits](clone-hero-compatibility.md#scope-limits) for
+import limits.

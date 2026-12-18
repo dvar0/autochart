@@ -10,15 +10,15 @@ Autochart is local-first. Your songs, charts and projects never leave your devic
 
 ## Network access
 
-Network access is limited to downloading the chart generation package files named by Autochart's shipped, pinned catalog from the package source configured by the user or release configuration, to checking for app updates, to looking up lyrics (see below for when), to sending usage counts (see [Usage counts](#usage-counts)), and to sending a feedback message when you write one (see [Feedback](#feedback)). The catalog itself ships with Autochart; setup does not fetch or trust a remote catalog. Autochart does not upload songs, project files, charts, media, diagnostics, or identifiers. The one thing it can send that you wrote yourself is a feedback message (see [Feedback](#feedback)). After the package is installed, generation runs against local model/runtime files.
+Network access is limited to downloading the chart generation package files named by Autochart's shipped, pinned catalog from the public Autochart model repositories on Hugging Face, to checking for app updates, to looking up lyrics (see below for when), to sending usage counts (see [Usage counts](#usage-counts)), and to sending a feedback message when you write one (see [Feedback](#feedback)). The catalog itself ships with Autochart; setup does not fetch or trust a remote catalog. Autochart does not upload songs, project files, charts, media, diagnostics, or identifiers. The one thing it can send that you wrote yourself is a feedback message (see [Feedback](#feedback)). After the package is installed, generation runs against local model/runtime files. Links you click in the app, such as the tip link and the privacy link, open in your browser.
 
-The default package source is the public Autochart model repository on Hugging
-Face, pinned to a fixed commit. Downloads do not require a Hugging Face account
+The model files come from the public Autochart model repositories on Hugging
+Face, each pinned to a fixed commit. Downloads do not require a Hugging Face account
 or token. Like any download host, Hugging Face and its delivery infrastructure
 receive the connection's IP address and requested file URLs. After a model
 download finishes, Autochart asks Hugging Face for one more small file
-(`meta.yaml`) so the repository's public download count goes up; it sends
-nothing else.
+(`meta.yaml`) for each repository the download used, so each repository's
+public download count goes up; it sends nothing else.
 
 Once a day, Autochart downloads a small signed file from the latest GitHub
 release to see whether a newer version is out, and the release's picture when
@@ -35,20 +35,20 @@ a song up there in two cases:
 
 - when you open **Find lyrics** in the vocals tab (it searches as it opens),
   and again each time you search in it;
-- in the desktop app, when the Library queue is set to make vocals: each song
-  in the queue that has no lyrics yet is looked up on its own, and the closest
-  match is saved to the project, so the vocals run can read it. Turn vocals off
-  in the queue's parts to stop these lookups. The queue's lyrics search looks
-  up again when you use it.
+- when a queue is set to make vocals: each song in the queue that has no
+  lyrics yet is looked up on its own, and the closest match is saved to the
+  project, so the vocals run can read it. Turn vocals off in the queue's
+  parts to stop these lookups. The queue's lyrics search looks up again
+  when you use it. The browser version has no Library queue. A song page
+  there can still queue its other parts, vocals included, and that queue
+  looks lyrics up the same way. The browser queue is not restored after a
+  restart, unlike the desktop queue.
 
 Each lookup sends the song's title and artist (its file name when it has no
 title), its length in whole seconds when known, or the words you type in a
 search box, along with the app's name and version. Nothing else is sent: no
 audio, no lyrics, no file paths. Like any website, LRCLIB receives the
-connection's IP address and the requested URLs. The browser version has no
-queue, so there it looks up only from Find lyrics.
-
-A release may bundle the package instead of downloading it; that does not add a new service or data collection path.
+connection's IP address and the requested URLs.
 
 ## Local processing
 
@@ -56,14 +56,14 @@ FFmpeg, ONNX Runtime, and the chart-generation engine process media locally for 
 
 ## User control
 
-Settings lets users choose project, model, cache, and export folders and clear the app-owned cache. Deleting a project affects only the selected project storage (or moves the native project directory to the operating system Trash). Autochart does not scan unrelated folders or transmit their contents.
+Settings lets you choose the **Clone Hero / YARG songs**, **Projects**, **Cache** and **Model files** folders, and clear the Cache. Deleting a project affects only the selected project storage (or moves the native project directory to the operating system Trash). Autochart does not scan unrelated folders or transmit their contents.
 
 ## Browser version
 
 The browser version runs the same engine inside the page. The song file you
 pick is read in the browser and never uploaded. Models download from Hugging
-Face into the browser's storage (with the same one `meta.yaml` request after a
-download), separations stay in its private file storage,
+Face into the browser's storage (with the same per-repository `meta.yaml`
+requests after a download), separations stay in its private file storage,
 and the open song lives in the tab's memory until you export it. Like any
 website, the host serving the page (Cloudflare) receives the connection's IP
 address and the requested URLs.

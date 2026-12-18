@@ -12,21 +12,33 @@ These are hard blockers, not reminders:
 
 - [ ] **Noncommercial model distribution:** the release, model download,
   hosting, promotion, and any bundled service are not primarily intended for
-  commercial advantage or monetary compensation. If the planned use is
-  commercial or ambiguous, do not publish the Fretformer pack or an installer
-  that offers it until separate permission is documented.
+  commercial advantage or monetary compensation. Three license regimes
+  apply, and all of them block a commercial or ambiguous use until separate
+  permission is documented: the legacy Fretformer 1/2 weights
+  (CC-BY-NC-SA-4.0), the Fretformer 3 components including the stem and mel
+  models (Fretformer 3 Model License 1.0, `LICENSE-MODELS.md`), and the
+  Diffusion beat finder component (CC-BY-NC-4.0, including its predictions).
+  Do not publish a pack, or an installer that offers one, under an ambiguous
+  use.
 - [ ] App license is AGPL-3.0-or-later (top-level `LICENSE`).
 - [ ] The packaged application contains that `LICENSE`, and the standalone
   Node runtime contains the exact upstream `LICENSE` and bundled notices beside
   its executable.
-- [ ] Fretformer is identified as CC-BY-NC-SA-4.0; Demucs and Beat This
-  derivatives retain MIT notices. The packaged app contains the four legal
-  files under `engine/licenses/`; setup copies and verifies their catalog-pinned
-  size and SHA-256 into the selected model installation.
-- [ ] The asset host contains every `source: "remote"` path pinned by the
+- [ ] Model licenses ship as they are now: the eleven files in
+  `engine/licenses/` (the CC-BY-NC-SA and CC-BY-NC texts, the Fretformer 3
+  Model License and its notice, the Apache text for the vocals components,
+  and the MIT notices for Demucs, Beat This and the stem model's training
+  code) plus `LICENSE-MODELS.md`. Demucs and Beat This derivatives retain MIT
+  notices; the vocals models are Apache-2.0 fine-tunes. Setup copies and
+  verifies the catalog-pinned size and SHA-256 of the bundled files into the
+  selected model installation. `docs/third-party-notices.md` names every
+  component and its regime.
+- [ ] Every model host contains every `source: "remote"` path pinned by the
   shipped `engine/catalog.json` with exactly its declared byte size and
-  SHA-256. Bundled legal files are never requested from the host. A remote
-  `catalog.json` is not trusted and cannot change a released app's file set.
+  SHA-256, at the revision the catalog pins for that component's repo (four
+  repos; see "Model hosts" below). Bundled legal files are never requested
+  from a host. A remote `catalog.json` is not trusted and cannot change a
+  released app's file set.
 - [ ] **Public artifact transparency:** release notes and download pages label
   Windows and macOS artifacts as unsigned, link their SHA-256 checksums, and
   explain the expected operating-system warning. Do not imply that Apple or
@@ -41,9 +53,30 @@ does not establish an external review requirement or provide legal approval.
 The source-publication and attribution requirements above still apply.
 
 For the next release, record actual results in [testing-status.md](testing-status.md).
-Changes since the last release that need their own checks are listed in
-[next-update-checklist.md](next-update-checklist.md).
 User installation instructions are in [install.md](install.md); FFmpeg build and source packaging instructions are in [ffmpeg-source-status.md](ffmpeg-source-status.md).
+
+## Model hosts, Worker, feed and web deploy
+
+These steps sit outside the verifier and must happen in this order:
+
+- [ ] **Model hosts public and pinned.** Every repo in `engine/catalog.json`
+  (`legacy`, `audio`, `f3`, `vocals`) is public, and the catalog pins each
+  published revision. Regenerate and check the catalog with
+  `uv run scripts/prepare-huggingface.py --catalog --check`
+  (see [huggingface-release.md](huggingface-release.md) for the upload flow).
+  A repo with no pinned revision is not downloadable, so smoke and setup
+  cannot pass until every repo the release offers is public at its pin.
+- [ ] **Usage-counts Worker redeployed first.** Before the release ships:
+  `npx wrangler deploy --config cloudflare/usage-counts/wrangler.toml`.
+  An old Worker drops new count events and fields and cannot accept
+  `/api/feedback`.
+- [ ] **Web app deployed.** `npm run web:deploy` builds the browser app with
+  `VITE_AUTOCHART_COUNTS_URL=/api/count` and deploys `cloudflare/web-app/`.
+- [ ] **`update.json` signed and published with the release.** See
+  [github-release.md](github-release.md): the feed is signed with
+  `AUTOCHART_UPDATE_SIGNING_KEY`, installed copies read it from
+  `releases/latest/download/update.json`, and `npm run test:app-updates`
+  checks the signature and offer state offline.
 
 ## Supported target and fallback matrix
 
@@ -52,7 +85,7 @@ engine, packaging scripts, and the Settings UI:
 
 | Target | Package | CPU baseline | Accelerated providers | Fallback requirement | FFmpeg |
 | --- | --- | --- | --- | --- | --- |
-| Linux x64 | AppImage | Required | WebGPU | Provider initialization failure reports and reruns on CPU | 9.0.1 |
+| Linux x64 | AppImage | Required | WebGPU; CUDA on Linux | Provider initialization failure reports and reruns on CPU | 9.0.1 |
 | Windows x64 | NSIS/zip | Required | WebGPU | Provider initialization failure reports and reruns on CPU | 9.0.1 |
 | macOS Apple Silicon | DMG | Required | WebGPU | Provider initialization failure reports and reruns on CPU | 9.0.1 |
 
@@ -90,7 +123,7 @@ every target's original files inside the source bundle, grouped by target:
 - `Autochart-${version}-${os}-${arch}-ffmpeg-corresponding-source.tar.gz` and
   `Autochart-${version}-${os}-${arch}-ffmpeg-corresponding-source.tar.gz.sha256`:
   Corresponding Source for the exact bundled FFmpeg executable on that target.
-  Generated automatically from the same pinned FFmpeg, libogg, libvorbis, libvpx and dav1d
+  Generated automatically from the same pinned FFmpeg, x264, libogg, libvorbis, libvpx, dav1d and SVT-AV1
   sources used to build the bundled executable, with its offline build recipe.
 - The target's original `SHA256SUMS.txt` verification record.
 - For `public-unsigned`, `UNSIGNED-RELEASE.txt`, generated by the verifier with
@@ -161,43 +194,124 @@ Expected result:
 ## Manual App QA
 
 - Launch the packaged app from a clean user data folder.
-- Complete first-run setup with default folders.
-- Import a Clone Hero `.chart` song folder.
-- Generate an Expert chart from audio.
-- Confirm live generation preview updates during chart generation.
-- Save the project, quit, relaunch, and confirm it persists.
+- Complete first-run setup with default folders: setup offers **Fretformer 3
+  Guitar** (707,805,061 bytes with the shared audio parts) with the other
+  parts as picks, downloads, and opens Generate on Fretformer 3. Picking Bass
+  or Drums as well only adds their own files. Quit during the download and
+  reopen: it offers **Finish download** and only fetches what is missing.
+- Import a Clone Hero `.chart` song folder, and a folder with only a
+  `notes.mid`: every instrument and difficulty comes in, and exporting it
+  again keeps the parts Autochart cannot edit.
+- Generate an Expert chart from audio, for guitar and for bass, Pro Drums,
+  Vocals Small and Vocals Large (desktop), on WebGPU and on CPU; Vocals Small
+  also runs in the browser.
+- Confirm the live generation preview and live score update during chart
+  generation.
+- Save the project, quit, relaunch, and confirm it persists. Saving a large
+  project stays quick on NTFS, APFS, ext4 and an exFAT drive (media is
+  hard-linked into the new copy, copied only when linking fails). Deleting a
+  song from the Library while it is open in a tab closes the tab; deleting a
+  song that is being charted is refused.
 - Assign at least one final difficulty and export a Clone Hero folder.
 - Configure a Clone Hero/YARG library folder and save an Autochart copy.
 - Play back the exported folder in Clone Hero or YARG.
+- A song with sung vocals exports a `notes.mid`; it loads in YARG and Clone
+  Hero with every part, and the lyrics show.
+- Turn on **Mute a part on a miss**, export, and play in YARG: the part goes
+  quiet on a miss. Reopen that export in Autochart: the song plays in full
+  (the parts' own files are mixed back in) and its stems come back.
+- Export while editing the same song: the export finishes, and the edit is
+  still there afterwards.
+- The Library queue makes every part for several songs, looks up lyrics on
+  LRCLIB for the songs it makes vocals for, and Stop stops it. The vocals
+  Lyrics tab makes a timed take from LRCLIB lyrics and from an `.lrc` file.
+- Inpaint redoes picked bars on guitar, bass and Pro Drums. Guitar's
+  **Notes per second** setting (More settings) changes the density; bass,
+  drums and vocals runs never send it.
+- Delete Fretformer 1, Fretformer 2 (its Inpaint model goes with it) and a
+  Fretformer 3 part from Settings: the dialog shows the space it frees, the
+  other models still generate, and projects keep their takes. Deleting the
+  model **New projects start with** uses moves the pick to another downloaded
+  model. With songs waiting in the Library queue for a model, deleting it is
+  refused until they finish.
+- Performance shows CUDA only on Linux; a saved CUDA setting on Windows or
+  macOS runs on WebGPU.
+- Play guitar, bass and drums with the keyboard and a controller; a MIDI drum
+  kit works for drums. Speed (25 to 100%) keeps the pitch, with stems playing.
+- Send feedback from the desktop app and the browser version: the message
+  arrives, and a second quick one is refused by the rate limit. The feedback
+  card comes after 5 exports, top right, and shows at most twice; the coffee
+  card comes once, after 10, never in the same session as the feedback card,
+  and its button opens the Ko-fi page. **Buy me a coffee** in the rail opens
+  the Ko-fi page in the browser (desktop and browser version).
+- Update from a previous install: the rail shows the update offer, **What's
+  new** opens once with the release entry, and installing it keeps existing
+  projects, their Fretformer 1 and 2 takes, and those models in Settings
+  (they still generate); new projects start on Fretformer 3.
 - Try a missing-model setup path and confirm the error points back to setup/download source.
 - Import a multi-gigabyte background video and confirm saving streams it
   disk-to-disk without a renderer memory spike; reopen it and seek through playback.
 
 ## Unified Release Verification
 
-The default command is fail-fast and has no `--skip-*` options:
+The default command is fail-fast. Its only opt-out is `--skip-yarg-core`,
+which skips the YARG.Core gates on a machine without .NET or a pinned
+YARG.Core checkout; CI on runners without .NET passes it, and a public
+release must run those gates locally instead:
 
 ```bash
 npm run release:verify
 ```
-It runs, in order: production dependency audit; installer/archive, FFmpeg
-Corresponding Source, application-security, path-backed-media, final-container
-readiness, and smoke deletion-boundary tests; transactional-export and
-path-generation behavioral harnesses; engine exit/event draining;
-frontend/backend contracts, highway,
-chart interoperability, release-documentation, notice-path and package-allowlist
-regressions; one production renderer build; real
-Electron media-protocol/CSP and preload/IPC harnesses; generation smoke;
-`engine/test/generate-onnx-smoke.cjs`,
-`engine/test/transcribe-cfg-batch-parity.cjs`, and
-`engine/test/webgpu-parity.cjs`; one native package build; the packaged-content
-allowlist; packaged generation through the artifact's bundled Node, engine,
-ONNX Runtime, and FFmpeg; and release checksums. Electron Builder's `afterPack`
-allowlist also
-checks the unpacked app during package creation. The verifier calls Electron
-Builder directly after the one Vite build, passes `--publish never`, and does
-not rebuild the renderer through `dist:*`. Publishing is a separate deliberate
-step after every checklist gate is complete.
+
+It runs, in order (`scripts/release-verify.cjs`):
+
+- Production dependency audit (`npm audit --omit=dev`).
+- Security and integrity harnesses: installer/archive, the update feed and
+  install, FFmpeg Corresponding Source, bundled FFmpeg audio, application
+  security, path-backed media persistence, interrupted project-save
+  recovery, imported audio/video metadata, final-container readiness, and
+  smoke deletion boundaries.
+- Behavioral and contract harnesses: transactional export, Clone Hero
+  export compatibility, reopening an export with stems, path-based
+  generation IPC, engine process exit and event draining, the v0.1.0
+  frontend and backend contracts, highway playback and streaming, window
+  auto-fit, chart interoperability, imported chart sync timing and its
+  timing stage/cache, chart metadata and AI provenance, imported
+  final-chart assembly, release documentation alignment, public download
+  staging, notice path safety, package allowlist, and translations.
+- Feature harnesses: drums Edit data, vocals lyrics and editing, the live
+  score song map, browser audio formats (skipped with a printed line when
+  no `ffmpeg` is on PATH), the play session, the usage-counts Worker, usage
+  counts, the feedback ask, the web model store, and the web engine models.
+- YARG.Core gates (`--skip-yarg-core` is the only opt-out): the YARG
+  scanner and chart loader (`scripts/test-yarg-export.cjs`, pinned by
+  `AUTOCHART_YARG_CORE_PATH`), notes.mid export and import read by
+  YARG.Core, and YARG engine parity (the checkout named by
+  `AUTOCHART_YARG_ENGINE_CORE_PATH`, else its default location). A public
+  release fails when these cannot run; a local run warns and moves on.
+- One production renderer build; Electron media CSP/CORS/range streaming,
+  fullscreen ownership, system theme, navigation and durable takes, the
+  Library queue, the songs-folder prompt, end-of-song playback, and the
+  preload/release-smoke IPC harnesses.
+- Generation smoke, then a second Fretformer 1 generation smoke, then the
+  five direct engine gates: `engine/test/generate-onnx-smoke.cjs` (1/5),
+  `engine/test/transcribe-cfg-batch-parity.cjs` (2/5),
+  `engine/test/decoder-inplace-parity.cjs` (3/5),
+  `engine/test/webgpu-parity.cjs` (4/5), and
+  `engine/test/decoder-layerkv-parity.cjs` (5/5).
+- On Linux, a WebGPU-requested generation with an unavailable Vulkan driver
+  list, requiring an explicit GPU-to-CPU fallback event, a completed CPU
+  result, and streamed notes.
+- One native package build (Electron Builder called directly after the one
+  Vite build, `--publish never`; the renderer is not rebuilt through
+  `dist:*`); the packaged-content allowlist (also run by `afterPack` during
+  package creation); packaged generation through the artifact's bundled
+  Node, engine, ONNX Runtime and FFmpeg; on a public release, the
+  application source archive and the unsigned-release notice; the staged
+  FFmpeg Corresponding Source; and release checksums.
+
+Publishing is a separate deliberate step after every checklist gate is
+complete.
 
 On Linux, before packaging, the verifier also runs a separate WebGPU-requested
 generation with an unavailable Vulkan driver list in that subprocess's
@@ -351,19 +465,18 @@ documented `public-unsigned` release mode.
 ## Release Notes Template
 
 ```text
-Autochart 0.1.0
+Autochart <version>
 
 Signature status:
 - Windows and macOS downloads are unsigned. Expect the platform warning described on the release page.
 - Verify the downloaded file against SHA256SUMS.txt before opening it.
 
 Supported generation targets:
-- Linux x64: CPU, WebGPU
+- Linux x64: CPU, WebGPU, CUDA
 - Windows x64: CPU, WebGPU
 - macOS Apple Silicon: CPU, WebGPU
 
 Known limitations:
-- .chart import only; notes.mid import is not wired up yet.
 - macOS Intel, Windows ARM, and Linux ARM are not generation targets in this build.
-- First setup downloads the large ONNX model pack from the configured download source.
+- First setup downloads the ONNX model pack from the configured download source.
 ```

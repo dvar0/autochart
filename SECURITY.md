@@ -7,7 +7,9 @@ this repository when available.
 
 If that private reporting option is unavailable, open an issue asking for a
 private contact method without including vulnerability details. Do not post
-credentials, private files, or an exploit in a public issue.
+credentials, private files, or an exploit in a public issue. The in-app
+**Send feedback** sheet is not a security reporting channel. Do not put
+vulnerability details there.
 
 A useful private report includes the app version, OS/architecture, reproduction
 steps, expected and observed behavior, and impact. A minimal synthetic file is

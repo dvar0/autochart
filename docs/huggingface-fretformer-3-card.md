@@ -27,6 +27,9 @@ shared audio analysis in the `autochart-audio` repository.
 | `f3-bass-1/` | Bass |
 | `f3-drums-1/` | Pro drums |
 
+Each part charts Easy to Expert. Inpaint for guitar, bass and drums uses
+these same folders. There is no separate Inpaint download.
+
 Generated charts are drafts for personal play and need human review.
 
 ## License and attribution

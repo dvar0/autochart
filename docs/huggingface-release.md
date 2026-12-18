@@ -57,6 +57,9 @@ for example:
 release-onboarding/huggingface/autochart-models/
 ```
 
+That folder is disposable generated output: review it, upload it, and do not
+commit it.
+
 The script refuses to overwrite an existing folder. Use `--output` for a new
 destination, or re-audit an existing payload:
 
@@ -98,15 +101,17 @@ uv run scripts/test-huggingface-privacy.py
 
 ## Create the Hub repository and upload
 
-Use a public **model** repository named `autochart-models`, with gating disabled.
-The model card supplies the Fretformer license tag and component-specific MIT
-notices. Use a project-facing account/organization and review the publishing
-account's public username, display name, profile, and affiliations: the Hub
-exposes repository ownership and the authenticated commit author. An
-organization alone does not hide the uploading account. Local file scanning
-cannot anonymize that hosting identity.
+Use public **model** repositories with gating disabled: `autochart-models`
+(legacy), `autochart-audio`, `fretformer-3`, and `autochart-vocals`. Each
+model card supplies its license tag and component-specific notices. Use a
+project-facing account/organization and review the publishing account's
+public username, display name, profile, and affiliations: the Hub exposes
+repository ownership and the authenticated commit author. An organization
+alone does not hide the uploading account. Local file scanning cannot
+anonymize that hosting identity.
 
-After reviewing the staged payload and publishing identity:
+After reviewing the staged payload and publishing identity, upload one repo
+at a time:
 
 ```bash
 hf auth login
@@ -114,7 +119,23 @@ hf auth whoami
 hf upload PUBLIC_NAMESPACE/autochart-models \
   release-onboarding/huggingface/autochart-models . \
   --commit-message "Add Fretformer 2 ONNX model pack"
+
+hf upload PUBLIC_NAMESPACE/autochart-audio \
+  release-onboarding/huggingface/autochart-audio . \
+  --commit-message "Add shared audio components"
+
+hf upload PUBLIC_NAMESPACE/fretformer-3 \
+  release-onboarding/huggingface/fretformer-3 . \
+  --commit-message "Add Fretformer 3 model pack"
+
+hf upload PUBLIC_NAMESPACE/autochart-vocals \
+  release-onboarding/huggingface/autochart-vocals . \
+  --commit-message "Add Vocals model pack"
 ```
+
+Stage the matching payload first with `uv run scripts/prepare-huggingface.py`
+for the legacy repo, or `--repo audio`, `--repo f3`, `--repo vocals` for the
+others.
 
 Upload only that folder. It contains no Git history or local audit logs.
 The `hf` HTTP upload uses the authenticated Hub account, not the local Git
@@ -123,11 +144,31 @@ this workflow is about keeping personal details out of the public payload.
 
 ## Pin and verify the public source
 
-The current published pack and app default use:
+The shipped `engine/catalog.json` pins four repositories: the legacy
+`autochart-models` at
+`8a88855d745f0b508f68ac606d7cbdac2878c87d`, and `autochart-audio`,
+`fretformer-3`, and `autochart-vocals` at their own pinned revisions. The
+app's default pack is Fretformer 3 Guitar, downloaded from the `fretformer-3`
+repo plus the shared audio components it requires.
 
-```text
-https://huggingface.co/Dvaro/autochart-models/resolve/8a88855d745f0b508f68ac606d7cbdac2878c87d
+New revisions are pinned through the catalog, never by editing a URL
+constant in the app:
+
+```bash
+uv run scripts/prepare-huggingface.py --catalog --revision audio=<commit sha>
+uv run scripts/prepare-huggingface.py --catalog --revision f3=<commit sha>
+uv run scripts/prepare-huggingface.py --catalog --revision vocals=<commit sha>
 ```
+
+One `--revision` per repo; commit the regenerated catalog. Each component
+then downloads from its own repo at its pinned revision
+(`shared/modelCatalog.js`). `DEFAULT_ASSET_BASE_URL` in
+`electron/assetInstaller.cjs` is only the legacy repo's fallback URL; it
+does not govern the newer repos. For a smoke test against an unpublished
+upload, verify it first with
+`npm run smoke:generate -- --wipe --asset-base-url <url>` (one download
+source for every repo), or point `AUTOCHART_ASSETS_BASE_URL` at the mirror
+or test host.
 
 Run the clean-install generation smoke using the app's default:
 
@@ -135,8 +176,6 @@ Run the clean-install generation smoke using the app's default:
 npm run smoke:generate -- --wipe
 ```
 
-For future packs, verify the new upload with `--asset-base-url` before changing
-`DEFAULT_ASSET_BASE_URL` in `electron/assetInstaller.cjs`, then update the
-installation/release documentation and run the release verification gates.
 Model changes require new catalog hashes and a new pinned Hub revision. The
-app never trusts a downloaded replacement catalog.
+app never trusts a downloaded replacement catalog. Update the
+installation/release documentation and run the release verification gates.

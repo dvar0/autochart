@@ -21,4 +21,4 @@ ffmpeg -nostdin -hide_banner -loglevel error -n \
 ```
 
 The generation-only tool is not shipped with Autochart. Running the regression
-uses Autochart's bundled LGPL FFmpeg to create and decode the VP8 preview.
+uses Autochart's bundled GPL FFmpeg to create and decode the VP8 preview.

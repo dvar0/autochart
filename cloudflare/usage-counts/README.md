@@ -9,6 +9,12 @@ feedback (Help and feedback → Send feedback, `POST /api/feedback`). What
 is counted, and what never is, is in [docs/privacy.md](../../docs/privacy.md).
 The events and fields it accepts are in `shared/usageEvents.js`.
 
+The desktop app sends only after the one-time usage notice was answered and
+the "improve Autochart" switch is on, and only from a packaged build (a
+release-smoke run stays out) or when `AUTOCHART_COUNTS_URL` names an
+endpoint; an empty `AUTOCHART_COUNTS_URL` disables sending. An unpackaged
+development build without that variable sends nothing.
+
 It runs on Cloudflare's free plan. Past the free daily limits (100,000 requests,
 100,000 database writes) the Worker answers with an error until the next UTC
 day: counts are lost for the rest of that day and nothing is billed. The page
@@ -54,6 +60,14 @@ One row lands in the `feedback` table (schema.sql, migrations/0002_feedback.sql)
 id, created (UTC to the minute), kind, text, contact, version, os, client, lang.
 The IP address and request headers are never read or stored. The daily cron
 deletes rows older than 365 days. `queries.sql` has the reading queries.
+
+## Totals
+
+`GET /api/totals` answers the browser version's chart total for the hub site:
+`{ charts, updatedAt }`, where `charts` is the sum of `generate_finished`
+counts and `updatedAt` is when the totals were computed. The response is
+cached for one hour (`Cache-Control: public, max-age=3600`, and the same
+window in the edge cache).
 
 ## Reading the counts
 

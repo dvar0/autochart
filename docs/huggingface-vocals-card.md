@@ -28,6 +28,11 @@ the `autochart-audio` repository.
 | `vocals-0.6b-1/` | Vocals Small | Fretformer 3 Model License 1.0 (from Qwen3-ASR, Apache 2.0) |
 | `vocal-aligner-1/` | Places each syllable where it's sung (both models) | Apache License 2.0 |
 
+Vocals charts are Expert only. The models read lyrics in English,
+Spanish and Portuguese, and Japanese through romaji readings in the app.
+Vocals Large is desktop-only in Autochart. Vocals Small runs on desktop
+and in the browser.
+
 ## License and attribution
 
 - `vocals-1.7b-1/` and `vocals-0.6b-1/`: **Fretformer 3 Model License 1.0**

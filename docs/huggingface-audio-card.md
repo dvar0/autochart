@@ -16,15 +16,17 @@ hide where a derived model came from, or use these files in a commercial product
 # Autochart audio analysis
 
 The shared audio analysis that Autochart's Fretformer 3 and vocals models
-run before charting. Inference runs locally on the user's computer; the app
-downloads each folder once, whatever model needs it.
+run before charting. Inference runs locally on the user's computer. The
+app downloads each folder once when a model needs it. The Beat This
+folder is optional. It downloads when the Standard beat finder is picked
+for a Fretformer 3 part.
 
 | Folder | What it does | License |
 | --- | --- | --- |
 | `melsplit-1/` | Fretformer 3 Melsplit: splits the song into six stems' mel spectrograms | Fretformer 3 Model License 1.0 |
 | `mel-80-1/` | The mel features the chart models read | Fretformer 3 Model License 1.0 |
 | `md-beat-1/` | Diffusion beat finder: beats and downbeats (CPU and GPU builds) | CC BY-NC 4.0 |
-| `beat-this-ft4-1/` | Beat This beat finder, fine-tuned | MIT |
+| `beat-this-ft4-1/` | Beat This beat finder, fine-tuned (optional) | MIT |
 
 A folder name ends in its version: a changed file means a new folder, and the
 old one stays for the app versions that pin it.

@@ -8,6 +8,11 @@ reference. This file describes the format well enough to write that port without
 Reference build: YARG.Core nightly at commit `e2d44e8d` (the checkout the harness was developed against; the build
 hashes the commit, so a different Core rebuilds the harness). Outputs are byte-identical across runs.
 
+The JavaScript port this format is checked against is `src/lib/play/yarg/` (play mode's session is
+`src/lib/play/session.js`). Run the parity check with `npm run test:yarg-engine`: it runs these cases and
+fuzz batches through both the reference harness and the port on the same charts, inputs and frame times, and
+`--gate` fails unless every coverage counter was reached.
+
 - [1. Running it](#1-running-it)
 - [2. Case files](#2-case-files)
 - [3. What the harness does, in order](#3-what-the-harness-does-in-order)
@@ -30,6 +35,10 @@ node scripts/yarg-engine/runCs.cjs --describe [outFile.md]       # prints the ta
 ```
 
 The Core is `--core`, else `$AUTOCHART_YARG_CORE_PATH`, else `~/.local/share/autochart-tools/YARG.Core-nightly`.
+The release verifier (`scripts/release-verify.cjs`) resolves the engine checkout from
+`$AUTOCHART_YARG_ENGINE_CORE_PATH`, else the same default location, and passes it as
+`AUTOCHART_YARG_CORE_PATH` to the notes.mid and engine parity gates; the scanner gate uses
+`AUTOCHART_YARG_CORE_PATH` directly.
 The harness project is generated outside the repo (`$AUTOCHART_YARG_ENGINE_BUILD`, default
 `<tmpdir>/autochart-yarg-engine-harness`), rebuilt only when the sources or the Core commit change, and the DLL is run
 directly. The exit code is non-zero when a case cannot run or the engine throws (play), or when the arguments are bad;
