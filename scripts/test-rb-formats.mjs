@@ -97,6 +97,25 @@ import { songStemFiles } from "../shared/projectFile.js";
 const require = createRequire(import.meta.url);
 const { resolveFfmpegPath } = require("../electron/ffmpegPath.cjs");
 
+// The bundled FFmpeg reads WAV, not raw f32le, so tests feed float WAV like the exporter does.
+function floatWavHeader(sampleRate, channels, dataBytes) {
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + dataBytes, 4);
+  header.write("WAVEfmt ", 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(3, 20);
+  header.writeUInt16LE(channels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * channels * 4, 28);
+  header.writeUInt16LE(channels * 4, 32);
+  header.writeUInt16LE(32, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(dataBytes, 40);
+  return header;
+}
+
+
 let checks = 0;
 const eq = (actual, expected, label) => {
   checks += 1;
@@ -831,9 +850,9 @@ async function testRbExportPieces() {
   try {
     const encoded = spawnSync(resolveFfmpegPath(), [
       "-hide_banner", "-loglevel", "error", "-y",
-      "-f", "f32le", "-ar", String(rate), "-ac", String(channels), "-i", "pipe:0",
+      "-f", "wav", "-i", "pipe:0",
       "-c:a", "libvorbis", "-q:a", "5", oggPath,
-    ], { input: pcm, maxBuffer: 16 * 1024 * 1024 });
+    ], { input: Buffer.concat([floatWavHeader(rate, channels, pcm.length), pcm]), maxBuffer: 16 * 1024 * 1024 });
     if (encoded.status !== 0) throw new Error(`10ch libvorbis encode failed: ${encoded.stderr}`);
     const ogg = new Uint8Array(fs.readFileSync(oggPath));
     const pages = scanOggPages(ogg);

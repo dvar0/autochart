@@ -55,9 +55,7 @@ export default function RbMissingSheet({ songId = "", missing = {}, onClose }) {
         aria-label={t("Missing difficulties")}
       >
         <header className="ms-head">
-          <div>
-            <h2>{t("Missing difficulties")}</h2>
-          </div>
+          <h2>{t("Missing difficulties")}</h2>
           <button
             type="button"
             className="ms-close"
@@ -66,7 +64,7 @@ export default function RbMissingSheet({ songId = "", missing = {}, onClose }) {
             aria-label={t("Close")}
             title={t("Close (Esc)")}
           >
-            <I.close />
+            <I.plus />
           </button>
         </header>
         <div className="settings-sheet-body rb-missing-body">

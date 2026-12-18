@@ -83,7 +83,7 @@ export default function RbPackSheet({ packs = [], singleSelect = false, onImport
             aria-label={t("Close song picker")}
             title={t("Close (Esc)")}
           >
-            <I.close />
+            <I.plus />
           </button>
         </header>
         <div className="settings-sheet-body rb-pack-body">
