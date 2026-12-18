@@ -5,9 +5,7 @@ import { DIFF } from "../data/difficultyMetadata.js";
 import { PART_BY_ID } from "../data/modelFamilies.js";
 import { PartIcon } from "../pages/generate/parts.jsx";
 import { queueMissingDifficulties } from "../services/generationQueue.js";
-
-const PART_ORDER = ["guitar", "bass", "drums", "keys"];
-const DIFF_ORDER = ["easy", "medium", "hard", "expert"];
+import { rbMissingRows } from "../../shared/rbMissingQueue.js";
 
 // Rock Band 3 export needs Easy, Medium, Hard and Expert on every charted
 // part. This sheet names what is missing and queues generation for exactly
@@ -16,13 +14,11 @@ export default function RbMissingSheet({ songId = "", missing = {}, onClose }) {
   useLanguage();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const rows = PART_ORDER
-    .map((part) => ({
-      part,
-      label: t(PART_BY_ID[part]?.label || part),
-      difficulties: DIFF_ORDER.filter((difficulty) => Array.isArray(missing[part]) && missing[part].includes(difficulty)),
-    }))
-    .filter((row) => row.difficulties.length);
+  const rows = rbMissingRows(missing).map((row) => ({
+    ...row,
+    label: row.part === "keys" ? t("Keys") : t(PART_BY_ID[row.part]?.label || row.part),
+  }));
+  const queueable = rows.some((row) => row.generatable);
 
   useEffect(() => {
     const onKey = (event) => {
@@ -37,7 +33,12 @@ export default function RbMissingSheet({ songId = "", missing = {}, onClose }) {
     setBusy(true);
     setError("");
     try {
-      await queueMissingDifficulties(songId, missing);
+      const result = await queueMissingDifficulties(songId, missing);
+      if (!result?.queued) {
+        setError(t("Nothing could be queued."));
+        setBusy(false);
+        return;
+      }
       onClose?.();
     } catch (err) {
       setError(err?.message || t("Could not start generation."));
@@ -73,7 +74,12 @@ export default function RbMissingSheet({ songId = "", missing = {}, onClose }) {
           </p>
           <div className="rb-missing-list">
             {rows.map((row) => (
-              <div key={row.part} className="rb-missing-row" data-part={row.part}>
+              <div
+                key={row.part}
+                className={"rb-missing-row" + (row.generatable ? "" : " is-unavailable")}
+                data-part={row.part}
+                data-generatable={row.generatable ? "true" : "false"}
+              >
                 <span className="rb-missing-part">
                   <PartIcon part={row.part} />
                   {row.label}
@@ -85,6 +91,11 @@ export default function RbMissingSheet({ songId = "", missing = {}, onClose }) {
                     </span>
                   ))}
                 </span>
+                {!row.generatable && (
+                  <span className="rb-missing-note">
+                    {t("Keys needs all four difficulties in the chart already.")}
+                  </span>
+                )}
               </div>
             ))}
           </div>
@@ -93,7 +104,7 @@ export default function RbMissingSheet({ songId = "", missing = {}, onClose }) {
             <button type="button" className="settings-secondary" onClick={onClose} disabled={busy}>
               {t("Cancel")}
             </button>
-            <button type="button" className="btn-primary" onClick={() => void generate()} disabled={busy || !rows.length}>
+            <button type="button" className="btn-primary" onClick={() => void generate()} disabled={busy || !queueable}>
               <I.queue aria-hidden="true" />
               {t("Generate missing difficulties")}
             </button>

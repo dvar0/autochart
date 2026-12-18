@@ -14,6 +14,7 @@ import {
 } from "../data/modelFamilies.js";
 import { isJapaneseText } from "../../shared/jaLyrics.js";
 import { separatedStemSets } from "../../shared/librarySummary.js";
+import { mergeMissingOverrides, resetRequestedRuns } from "../../shared/rbMissingQueue.js";
 import { guessLanguage, parseLyrics } from "../lib/chart/lyrics.js";
 import { canRetryUsingCpu } from "../pages/generate/hardwareRecovery.js";
 import { engineFailureMessage } from "../lib/engineErrors.js";
@@ -1099,10 +1100,14 @@ export async function queueMissingDifficulties(songId, missing = {}) {
   let item = state.items.find((candidate) => candidate.songId === record.id);
   if (!item) {
     item = itemFromRecord(record);
+    item.partOverrides = overrides;
+    item.disabledParts = QUEUE_PARTS.filter((part) => !overrides[part]);
     state.items = [...state.items, item];
+  } else {
+    item.partOverrides = mergeMissingOverrides(item.partOverrides, overrides);
+    item.disabledParts = item.disabledParts.filter((part) => !overrides[part]);
+    resetRequestedRuns(item.runs, overrides, newRun);
   }
-  item.partOverrides = overrides;
-  item.disabledParts = QUEUE_PARTS.filter((part) => !overrides[part]);
   item.saved = false;
   item.saveError = "";
   state.open = true;

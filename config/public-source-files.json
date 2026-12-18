@@ -382,6 +382,7 @@
     "shared/rbDta.js",
     "shared/rbMidi.js",
     "shared/rbMilo.js",
+    "shared/rbMissingQueue.js",
     "shared/rbMogg.js",
     "shared/rbRba.js",
     "shared/rbSong.js",

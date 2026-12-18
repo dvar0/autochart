@@ -1859,4 +1859,7 @@ export default {
   "Generate missing difficulties": "Generar dificultades faltantes",
   "Could not start generation.": "No se pudo iniciar la generación.",
   "A model for {part} isn't ready yet.": "El modelo para {part} aún no está listo.",
+  "Keys": "Teclas",
+  "Keys needs all four difficulties in the chart already.": "Teclas necesita las cuatro dificultades ya en el chart.",
+  "Nothing could be queued.": "No se pudo poner nada en la cola.",
 };

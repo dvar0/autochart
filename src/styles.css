@@ -9655,9 +9655,11 @@ html.is-dragging-take * { cursor: grabbing !important; }
 .rb-missing-intro { margin: 0; color: var(--text-dim); font-size: var(--fs-sm); line-height: 1.45; }
 .rb-missing-list { display: flex; flex-direction: column; gap: 6px; min-height: 0; overflow-y: auto; }
 .rb-missing-row {
-  display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 12px;
   border-radius: var(--r-box); background: var(--surface-2);
 }
+.rb-missing-row.is-unavailable { opacity: .78; }
+.rb-missing-note { flex-basis: 100%; color: var(--text-dim); font-size: var(--fs-xs); line-height: 1.35; }
 .rb-missing-part {
   display: inline-flex; align-items: center; gap: 8px; min-width: 96px;
   color: var(--text); font-size: var(--fs-sm); font-weight: 600;
