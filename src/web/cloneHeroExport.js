@@ -16,6 +16,7 @@ import {
   audioLeadInMs, buildProjectFile, delayChart, exportableTables, isProjectFileName, PROJECT_FILE, separationForVersion, tablesFileName, versionLeadInMs,
 } from "../../shared/projectFile.js";
 import { SPLIT_RATE, chartedStems, separationLeadInMs } from "../../shared/stemSplit.js";
+import { mixMoggAudioBufferMulti, parseMoggHeader, rbStemMapMixPlan } from "../../shared/rbMogg.js";
 import StemSplitWorker from "./stemSplit.worker.js?worker&inline";
 import { buildSng, iniToSngMetadata } from "../../shared/sng.js";
 import { exportCover } from "../lib/coverArt/exportCover.js";
@@ -37,7 +38,7 @@ function countExport(record, format) {
 // export's CLONE_HERO_ASSET_NAMES). Saving again replaces them all, so a
 // file from an earlier save (song.ogg next to a new song.wav, or a part stem
 // from a "Mute a part on a miss" save) can't linger.
-const MANAGED_FILE = /^(?:notes\.(?:chart|mid|midi)|song\.(?:ini|ogg|mp3|opus|wav|flac|m4a|aac|aiff?|mp4)|(?:guitar|bass|drums|vocals)\.(?:ogg|wav)|album\.(?:png|jpe?g)|background\.(?:png|jpe?g|webp|mp4)|video\.(?:mp4|webm|ogv))$/i;
+const MANAGED_FILE = /^(?:notes\.(?:chart|mid|midi)|song\.(?:ini|ogg|mp3|opus|wav|flac|m4a|aac|aiff?|mp4)|(?:guitar|bass|drums|vocals|keys|rhythm)(?:_\d+)?\.(?:ogg|wav)|album\.(?:png|jpe?g)|background\.(?:png|jpe?g|webp|mp4)|video\.(?:mp4|webm|ogv))$/i;
 const VIDEO = new Set(["webm", "mp4"]);
 
 function extOf(name = "", mime = "") {
@@ -95,6 +96,116 @@ async function songAudio(record, leadInMs) {
   if (!leadInMs && GAME_AUDIO.has(ext)) return { name: `song.${ext}`, data: blob };
   const decoded = await decodeAudioFile(await blob.arrayBuffer());
   return { name: "song.wav", data: wavFromDecoded(leadInMs ? withLeadIn(decoded, leadInMs) : decoded) };
+}
+
+async function decodeOggChannels(bytes, channels, sampleRate) {
+  const Context = globalThis.OfflineAudioContext || globalThis.webkitOfflineAudioContext;
+  if (!Context) throw new Error("No OfflineAudioContext");
+  const arrayBuffer = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+    ? bytes.buffer
+    : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  const context = new Context(Math.min(32, Math.max(2, channels)), 1, sampleRate || 44100);
+  const buffer = await context.decodeAudioData(arrayBuffer);
+  if (buffer.numberOfChannels < channels) throw new Error("Multichannel decode failed");
+  return buffer;
+}
+
+function stemDestBase(key, entries, index, entry) {
+  if (key === "backing" || key === "other") return entries.length === 1 ? "song" : `song_${index + 1}`;
+  const originalBase = String(entry?.name || "").replace(/\.[^.]+$/, "").split("/").pop().toLowerCase();
+  if (/^(?:drums|vocals)_\d+$/.test(originalBase)) return originalBase;
+  if (entries.length === 1) return key;
+  return `${key}_${index + 1}`;
+}
+
+function paddedAndPanned(left, right, leadInMs, sampleRate) {
+  return withLeadIn({ left, right, sampleRate }, leadInMs);
+}
+
+async function realFolderStemAudio(record, leadInMs) {
+  const declaration = record.assets.stems;
+  const blobs = record._blobs?.stems || {};
+  const files = [];
+  const stems = [];
+  let wroteSong = false;
+  const usedNames = new Set();
+  for (const [key, entries] of Object.entries(declaration.stems || {})) {
+    for (let index = 0; index < entries.length; index += 1) {
+      const entry = entries[index];
+      const blob = Array.isArray(blobs[key]) ? blobs[key][index] : null;
+      if (!blob) throw new Error(`Missing stored stem ${key}`);
+      let destBase = stemDestBase(key, entries, index, entry);
+      if (usedNames.has(destBase)) destBase = `${destBase}_${index + 1}`;
+      usedNames.add(destBase);
+      const ext = extOf(entry.name || blob.name, blob.type);
+      if (!leadInMs && GAME_AUDIO.has(ext)) {
+        files.push({ name: `${destBase}.${ext}`, data: blob });
+      } else {
+        const decoded = await decodeAudioFile(await blob.arrayBuffer());
+        const audio = leadInMs ? withLeadIn(decoded, leadInMs) : decoded;
+        files.push({ name: `${destBase}.wav`, data: wavFromDecoded(audio) });
+      }
+      if (destBase === "song") wroteSong = true;
+    }
+    if (!["backing", "other"].includes(key)) stems.push(key);
+  }
+  if (!wroteSong) {
+    const mixBlob = record._blobs?.audio;
+    if (!mixBlob) throw new Error("Missing song audio");
+    const decoded = await decodeAudioFile(await mixBlob.arrayBuffer());
+    const zero = { left: new Float32Array(decoded.left.length), right: new Float32Array(decoded.left.length), sampleRate: decoded.sampleRate };
+    const audio = leadInMs ? withLeadIn(zero, leadInMs) : zero;
+    files.push({ name: "song.wav", data: wavFromDecoded(audio) });
+  }
+  return { files, stems, realStems: Object.keys(declaration.stems || {}) };
+}
+
+async function realMoggStemAudio(record, leadInMs) {
+  const declaration = record.assets.stems;
+  const sourceBlob = record._blobs?.stems?.source;
+  if (!sourceBlob) throw new Error("Missing stored Rock Band audio");
+  const headBytes = new Uint8Array(await sourceBlob.slice(0, 4096).arrayBuffer());
+  const header = parseMoggHeader(headBytes);
+  const channels = header.channels || declaration.map?.channelCount || 0;
+  const sampleRate = header.sampleRate || 44100;
+  if (!channels) throw new Error("Unknown channel count");
+  const sourceBytes = new Uint8Array(await sourceBlob.arrayBuffer());
+  const audioBuffer = await decodeOggChannels(sourceBytes, channels, sampleRate);
+  const exportPlan = rbStemMapMixPlan(declaration.map);
+  const built = mixMoggAudioBufferMulti(audioBuffer, exportPlan, { ffmpegOrder: true });
+  const mixBlob = record._blobs?.audio;
+  if (!mixBlob) throw new Error("Missing song audio");
+  const decodedMix = await decodeAudioFile(await mixBlob.arrayBuffer());
+  const fullMix = decodedMix.sampleRate === built.mix.sampleRate
+    ? decodedMix
+    : { ...stereoAt(decodedMix, built.mix.sampleRate), sampleRate: built.mix.sampleRate };
+  const frames = Math.max(fullMix.left.length, built.mix.left.length);
+  const restLeft = new Float32Array(frames);
+  const restRight = new Float32Array(frames);
+  for (let i = 0; i < frames; i += 1) {
+    const fmL = i < fullMix.left.length ? fullMix.left[i] : 0;
+    const fmR = i < fullMix.right.length ? fullMix.right[i] : 0;
+    restLeft[i] = fmL - (i < built.mix.left.length ? built.mix.left[i] : 0);
+    restRight[i] = fmR - (i < built.mix.right.length ? built.mix.right[i] : 0);
+  }
+  const files = [];
+  const stemIds = [];
+  for (const [id, stem] of Object.entries(built.stems)) {
+    const audio = paddedAndPanned(stem.left, stem.right, leadInMs, built.mix.sampleRate);
+    files.push({ name: `${id}.wav`, data: wavFromDecoded(audio) });
+    stemIds.push(id);
+  }
+  const rest = paddedAndPanned(restLeft, restRight, leadInMs, built.mix.sampleRate);
+  files.push({ name: "song.wav", data: wavFromDecoded(rest) });
+  return { files, stems: stemIds, realStems: Object.keys(declaration.map?.stems || {}) };
+}
+
+async function realStemAudioFiles(record, leadInMs) {
+  const declaration = record.assets?.stems;
+  if (!declaration) return null;
+  if (declaration.origin === "folder-import") return realFolderStemAudio(record, leadInMs);
+  if (declaration.origin === "rb-mogg") return realMoggStemAudio(record, leadInMs);
+  return null;
 }
 
 // ----- part stems ("Mute a part on a miss") -----
@@ -191,21 +302,38 @@ export async function cloneHeroFiles(songId, versionId = null) {
   // Sung vocals make the chart a notes.mid; otherwise the words go in the .chart.
   const notesFile = exportNotesFile(exportedChartText, record, leadInMs);
   const files = [{ name: notesFile.name, data: new Blob([notesFile.data], { type: notesFile.name.endsWith(".mid") ? "audio/midi" : "text/plain" }) }];
-  // "Mute a part on a miss": each charted part's sound as its own file and
-  // the song as itself minus them; anything that can't line up (the setting,
-  // the separation, a decode the browser can't do) exports song audio alone.
-  let stemAudio = null;
-  if ((await getAppSettings().catch(() => ({}))).exportStems === true) {
-    stemAudio = await splitExportAudio(record, version, leadInMs, {
-      chartText: exportedChartText,
-      parts: merged.parts,
-      sungVocals: notesFile.sungVocals === true,
-    }).catch(() => null);
+  // Real stems (stored originals): export them whenever the project has them,
+  // whatever the "Mute a part on a miss" setting says. A browser that can't
+  // decode a stored multichannel Ogg falls back to the full mix alone.
+  const hasStoredStems = Boolean(record.assets?.stems);
+  let storedStems = null;
+  if (hasStoredStems) {
+    storedStems = await realStemAudioFiles(record, leadInMs).catch(() => null);
   }
-  if (stemAudio) {
-    files.push(...stemAudioFiles(stemAudio));
+  let songStems = [];
+  let realStems = [];
+  if (storedStems) {
+    files.push(...storedStems.files);
+    songStems = storedStems.stems || [];
+    realStems = storedStems.realStems || [];
   } else {
-    files.push(await songAudio(record, leadInMs));
+    // "Mute a part on a miss": each charted part's sound as its own file and
+    // the song as itself minus them; anything that can't line up (the setting,
+    // the separation, a decode the browser can't do) exports song audio alone.
+    let stemAudio = null;
+    if (!hasStoredStems && (await getAppSettings().catch(() => ({}))).exportStems === true) {
+      stemAudio = await splitExportAudio(record, version, leadInMs, {
+        chartText: exportedChartText,
+        parts: merged.parts,
+        sungVocals: notesFile.sungVocals === true,
+      }).catch(() => null);
+    }
+    if (stemAudio) {
+      files.push(...stemAudioFiles(stemAudio));
+      songStems = Object.keys(stemAudio.stems);
+    } else {
+      files.push(await songAudio(record, leadInMs));
+    }
   }
   // Square art for the games: wide covers cropped, missing ones generated.
   const album = record._blobs?.albumArt;
@@ -249,7 +377,8 @@ export async function cloneHeroFiles(songId, versionId = null) {
     version,
     chartText: notesFile.name === "notes.chart" ? notesFile.data : exportedChartText,
     stemSets,
-    songStems: stemAudio ? Object.keys(stemAudio.stems) : [],
+    songStems,
+    realStems,
   });
   files.push({ name: PROJECT_FILE, data: new Blob([projectJson], { type: "application/json" }) });
   return { record, versionId: version?.id || null, files };

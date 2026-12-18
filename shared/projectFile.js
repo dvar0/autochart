@@ -138,7 +138,7 @@ function exportedParts(parts) {
 
 // The part stems an export can write (stemSplit.js chartedStems). With them,
 // the folder's song audio is the song minus those parts.
-const SONG_STEMS = ["guitar", "bass", "drums", "vocals"];
+const SONG_STEMS = ["guitar", "bass", "drums", "vocals", "keys", "rhythm"];
 const SONG_STEM_EXTS = [".ogg", ".wav"];
 
 // The stem files a reopened export adds back to its song audio to get the
@@ -161,7 +161,7 @@ export function songStemFiles(file, fileNames) {
 // autochart.json for an export of `version` with this notes.chart text.
 // stemSets: the tables files written beside it. songStems: the part stems
 // written as their own files, which the song audio leaves out.
-export async function buildProjectFile(record, { version = null, chartText, stemSets = [], songStems = [] }) {
+export async function buildProjectFile(record, { version = null, chartText, stemSets = [], songStems = [], realStems = [] }) {
   const project = portable({
     source: record.source,
     status: record.status,
@@ -185,6 +185,7 @@ export async function buildProjectFile(record, { version = null, chartText, stem
     leadInSilenceMs: audioLeadInMs(record, version),
     tables: Object.fromEntries(stemSets.map((stemSet) => [stemSet, tablesFileName(stemSet)])),
     ...(songStems.length ? { songStems: songStems.filter((name) => SONG_STEMS.includes(name)) } : {}),
+    ...(realStems.length ? { realStems: [...new Set(realStems)] } : {}),
     project,
   }, null, 1);
 }

@@ -465,4 +465,60 @@ export function mixMoggAudioBufferMulti(audioBuffer, multiPlan, { ffmpegOrder = 
   };
 }
 
+/**
+ * Rebuilds a multi-mix plan from a stored RB stem map (for export). Keeps
+ * every mapped stem except `backing`/`other` by default, applying the stored
+ * over-1.0 gain so exported stems match the mix. `mixPlan` sums just these
+ * exported stems; the caller derives song.ogg as full mix minus that sum.
+ */
+export function rbStemMapMixPlan(stemMap, { gain = null, exclude = ["backing", "other"] } = {}) {
+  const channelCount = Math.max(0, Math.floor(Number(stemMap?.channelCount) || 0));
+  const storedGain = gain === null ? Number(stemMap?.gain) : gain;
+  const factor = Number.isFinite(storedGain) && storedGain > 0 ? storedGain : 1;
+  const stemPlans = [];
+  const channelOwner = new Int8Array(channelCount).fill(-1);
+  const mixGainsL = new Float32Array(channelCount);
+  const mixGainsR = new Float32Array(channelCount);
+  for (const [id, entry] of Object.entries(stemMap?.stems || {})) {
+    if (exclude.includes(id) || !entry || !Array.isArray(entry.channels)) continue;
+    const channels = [];
+    const gainsL = new Float32Array(channelCount);
+    const gainsR = new Float32Array(channelCount);
+    let isMonoCentered = true;
+    for (let i = 0; i < entry.channels.length; i += 1) {
+      const ch = Number(entry.channels[i]);
+      if (!Number.isInteger(ch) || ch < 0 || ch >= channelCount) continue;
+      const rawPan = Number(entry.pans?.[i]);
+      const pan = Math.max(-1, Math.min(1, Number.isFinite(rawPan) ? rawPan : 0));
+      const rawVol = Number(entry.vols?.[i]);
+      const vol = Math.max(-96, Math.min(24, Number.isFinite(rawVol) ? rawVol : 0));
+      const amp = 10 ** (vol / 20) * factor;
+      const [left, right] = panGains(pan);
+      gainsL[ch] = amp * left;
+      gainsR[ch] = amp * right;
+      mixGainsL[ch] = gainsL[ch];
+      mixGainsR[ch] = gainsR[ch];
+      channels.push(ch);
+      if (Math.abs(pan) >= 0.01) isMonoCentered = false;
+    }
+    if (!channels.length) continue;
+    const owner = stemPlans.length;
+    for (const ch of channels) channelOwner[ch] = owner;
+    stemPlans.push({ id, channels, gainsL, gainsR, isMonoCentered });
+  }
+  return {
+    passthrough: false,
+    mixPlan: {
+      channelCount,
+      passthrough: false,
+      stems: {},
+      crowdChannels: [],
+      gainsL: mixGainsL,
+      gainsR: mixGainsR,
+    },
+    stemPlans,
+    channelOwner,
+  };
+}
+
 // Room for future .con export: buildMoggHeader(oggLength) belongs here.

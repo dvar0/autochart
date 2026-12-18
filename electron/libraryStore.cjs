@@ -1612,8 +1612,15 @@ function runFfmpeg(args) {
   });
 }
 
-async function writeCloneHeroAudio(src, destDir, sourceFileName, cacheDir, leadInSilenceMs = 0) {
-  const destName = "song.ogg";
+async function writeCloneHeroAudioFile(
+  src,
+  destDir,
+  destName,
+  sourceFileName,
+  cacheDir,
+  leadInSilenceMs = 0,
+  { quality = 5, cachePrefix = "song" } = {},
+) {
   const dest = path.join(destDir, destName);
   if (isOggAudioAsset(sourceFileName) && !leadInSilenceMs) {
     await fs.copyFile(src, dest, COPYFILE_FICLONE);
@@ -1631,22 +1638,119 @@ async function writeCloneHeroAudio(src, destDir, sourceFileName, cacheDir, leadI
       ]
     : ["-map", "0:a:0", "-vn"];
   const variant = leadInSilenceMs ? `-lead-in-${leadInSilenceMs}` : "";
-  const cachePath = await cachePathForSource(cacheDir, src, "song", ".ogg", `ogg-vorbis-q5-v1${variant}`);
+  const q = Number.isFinite(Number(quality)) ? Number(quality) : 5;
+  const cachePath = await cachePathForSource(
+    cacheDir,
+    src,
+    cachePrefix,
+    ".ogg",
+    `ogg-vorbis-q${q}-v1${variant}${cachePrefix === "song" ? "" : `-${destName}`}`,
+  );
   try {
     await copyCachedOrTranscode({
       cachePath,
       dest,
-      args: ["-y", "-i", src, ...audio, "-c:a", "libvorbis", "-q:a", "5"],
+      args: ["-y", "-i", src, ...audio, "-c:a", "libvorbis", "-q:a", String(q)],
     });
   } catch (err) {
     if (!/Unknown encoder 'libvorbis'|Encoder not found/i.test(String(err?.stderr || err?.message || ""))) throw err;
-    const fallbackCachePath = await cachePathForSource(cacheDir, src, "song", ".ogg", `ogg-vorbis-native-q5-v1${variant}`);
+    const fallbackCachePath = await cachePathForSource(
+      cacheDir,
+      src,
+      cachePrefix,
+      ".ogg",
+      `ogg-vorbis-native-q${q}-v1${variant}${cachePrefix === "song" ? "" : `-${destName}`}`,
+    );
     await copyCachedOrTranscode({
       cachePath: fallbackCachePath,
       dest,
-      args: ["-y", "-i", src, ...audio, "-ac", "2", "-c:a", "vorbis", "-strict", "-2", "-q:a", "5"],
+      args: ["-y", "-i", src, ...audio, "-ac", "2", "-c:a", "vorbis", "-strict", "-2", "-q:a", String(q)],
     });
   }
+}
+
+async function writeCloneHeroAudio(src, destDir, sourceFileName, cacheDir, leadInSilenceMs = 0) {
+  await writeCloneHeroAudioFile(src, destDir, "song.ogg", sourceFileName, cacheDir, leadInSilenceMs);
+}
+
+function folderStemDestBase(key, entries, index, entry) {
+  if (key === "backing" || key === "other") return entries.length === 1 ? "song" : `song_${index + 1}`;
+  const originalBase = path.basename(String(entry?.name || "").replace(/\.[^.]+$/, "")).toLowerCase();
+  if (/^(?:drums|vocals)_\d+$/.test(originalBase)) return originalBase;
+  if (entries.length === 1) return key;
+  return `${key}_${index + 1}`;
+}
+
+async function writeStoredRealStems({ song, internalDir, stageDir, cacheDir, leadInSilenceMs }) {
+  const declaration = song.assets?.stems;
+  if (!declaration) return null;
+  if (declaration.origin === "rb-mogg") {
+    const { writeRbRealStems } = require("./realStemExport.cjs");
+    const sourceAsset = await canonicalProjectFile(internalDir, declaration.source, "stem source asset");
+    if (!song.assets?.audio) throw new Error("Add song audio before exporting to Clone Hero / YARG.");
+    const mixAsset = await canonicalProjectFile(internalDir, song.assets.audio, "audio asset");
+    const result = await writeRbRealStems({
+      sourceOggPath: sourceAsset.path,
+      mixPath: mixAsset.path,
+      stemMap: declaration.map,
+      stageDir,
+      leadInSilenceMs,
+    });
+    return {
+      files: result.files,
+      stems: result.stems,
+      realStems: Object.keys(declaration.map.stems || {}),
+    };
+  }
+  if (declaration.origin === "folder-import") {
+    const files = [];
+    const stems = [];
+    let wroteSong = false;
+    const usedNames = new Set();
+    for (const [key, entries] of Object.entries(declaration.stems || {})) {
+      for (let index = 0; index < entries.length; index += 1) {
+        const entry = entries[index];
+        const source = await canonicalProjectFile(internalDir, entry.file, "stem asset");
+        let destBase = folderStemDestBase(key, entries, index, entry);
+        if (usedNames.has(destBase)) destBase = `${destBase}_${index + 1}`;
+        usedNames.add(destBase);
+        const destName = `${destBase}.ogg`;
+        await writeCloneHeroAudioFile(
+          source.path,
+          stageDir,
+          destName,
+          entry.name || source.name,
+          cacheDir,
+          leadInSilenceMs,
+          { quality: 5, cachePrefix: "realstem" },
+        );
+        files.push(destName);
+        if (destBase === "song") wroteSong = true;
+      }
+      if (!["backing", "other"].includes(key)) stems.push(key);
+    }
+    if (!wroteSong) {
+      // With no backing song.ogg everything audible is in the kept stems, so
+      // the rest is silence of the song's length (plus any lead-in).
+      const { countDecodedFrames, writeSilentOgg } = require("./realStemExport.cjs");
+      const audioAsset = song.assets?.audio
+        ? await canonicalProjectFile(internalDir, song.assets.audio, "audio asset")
+        : null;
+      if (audioAsset) {
+        const sampleRate = 48000;
+        const frames = await countDecodedFrames(audioAsset.path, sampleRate);
+        const leadInFrames = Math.max(0, Math.round(((Number(leadInSilenceMs) || 0) / 1000) * sampleRate));
+        await writeSilentOgg({ dest: path.join(stageDir, "song.ogg"), frames, sampleRate, leadInFrames });
+        files.push("song.ogg");
+      }
+    }
+    return {
+      files,
+      stems,
+      realStems: Object.keys(declaration.stems || {}),
+    };
+  }
+  return null;
 }
 
 async function writeCloneHeroBackground(src, destDir, bg, cacheDir) {
@@ -2106,7 +2210,8 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
   // own stem file, when the separation the export's audio was made with can
   // provide them at the audio's lead-in. Otherwise the export is as before.
   let stemNames = [];
-  if (options.exportStems) {
+  const hasStoredRealStems = Boolean(song.assets?.stems);
+  if (!hasStoredRealStems && options.exportStems) {
     const { chartedStems, separationLeadInMs } = await import("../shared/stemSplit.js");
     const separation = projectFile.separationForVersion(song, exportVersion, leadInSilenceMs);
     stemNames = separation && separationLeadInMs(separation) === leadInSilenceMs && tables.length
@@ -2123,6 +2228,7 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
 
   let stageState = null;
   let songStems = [];
+  let realStemKeys = [];
   try {
     if (destinationState) {
       try {
@@ -2164,15 +2270,29 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
     );
 
     if (audioSourcePath) {
-      // Part stems replace song.ogg with the song minus them; anything the
-      // split can't do falls back to the single file.
-      const stemResult = stemNames.length
-        ? await writeStemAudio({ audioSourcePath, padAudioMs, tables, stems: stemNames, stageDir })
+      const realStems = song.assets?.stems
+        ? await writeStoredRealStems({
+            song,
+            internalDir,
+            stageDir,
+            cacheDir: exportCacheDir,
+            leadInSilenceMs,
+          })
         : null;
-      if (!stemResult) {
-        await writeCloneHeroAudio(audioSourcePath, stageDir, path.basename(audioSourcePath), exportCacheDir, padAudioMs);
+      if (realStems) {
+        songStems = realStems.stems || [];
+        realStemKeys = realStems.realStems || [];
+      } else {
+        // Part stems replace song.ogg with the song minus them; anything the
+        // split can't do falls back to the single file.
+        const stemResult = stemNames.length
+          ? await writeStemAudio({ audioSourcePath, padAudioMs, tables, stems: stemNames, stageDir })
+          : null;
+        if (!stemResult) {
+          await writeCloneHeroAudio(audioSourcePath, stageDir, path.basename(audioSourcePath), exportCacheDir, padAudioMs);
+        }
+        songStems = stemResult?.stems || [];
       }
-      songStems = stemResult?.stems || [];
     }
     if (preparedAlbum) {
       await atomicWrite(path.join(stageDir, preparedAlbum.name), preparedAlbum.data);
@@ -2189,6 +2309,7 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
       chartText: notesFile.name === "notes.chart" ? notesFile.data : chartText,
       stemSets: tables.map((table) => table.stemSet),
       songStems,
+      realStems: realStemKeys,
     });
     await atomicWrite(path.join(stageDir, projectFile.PROJECT_FILE), projectJson);
     for (const table of tables) {
