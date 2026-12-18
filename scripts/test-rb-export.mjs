@@ -25,8 +25,9 @@ import {
   encodeRgbaToPng,
   encodeRgbaToXboxTex,
 } from "../shared/rbTex.js";
-import { buildRbSongDta, resolveStfsSongAssets } from "../shared/rbSong.js";
-import { extractRbSongs } from "../shared/rbDta.js";
+import { buildRbSongDta, resolveStfsSongAssets, tierToRbRank } from "../shared/rbSong.js";
+import { extractRbSongs, parseDta } from "../shared/rbDta.js";
+import { rbMissingRows, mergeMissingOverrides, resetRequestedRuns } from "../shared/rbMissingQueue.js";
 import { Track, bytesToBase64, fileBytes } from "../shared/chartMidi.js";
 import { midiToChart } from "../src/lib/chart/midiChart.js";
 import { readMidiVocals } from "../src/lib/chart/vocals.js";
@@ -397,7 +398,150 @@ async function readConAudioAndMetadata(conPath, workDir) {
   await fs.writeFile(oggPath, moggBytes.subarray(header.oggOffset));
   const artBytes = await stfs.readFile(assets.artEntry);
   const artPng = await (await import("../shared/rbTex.js")).decodeXboxTexToPng(artBytes, { swapXbox16: true });
-  return { stfs, song, assets, header, moggBytes, oggPath, artPng };
+  return { stfs, song, assets, header, moggBytes, oggPath, artPng, dtaBytes };
+}
+
+async function readConDtaProps(conPath) {
+  const buffer = await fs.readFile(conPath);
+  const source = {
+    size: buffer.length,
+    async read(offset, length) {
+      return new Uint8Array(buffer.buffer, buffer.byteOffset + offset, length);
+    },
+  };
+  const stfs = await openStfs(source);
+  const root = parseDta(await stfs.readFile("songs/songs.dta"))[0];
+  const props = {};
+  for (const item of root.items.slice(1)) {
+    if (item.type !== "list") continue;
+    const key = item.items[0] && (item.items[0].type === "symbol" || item.items[0].type === "string") ? String(item.items[0].value) : "";
+    if (key) props[key] = item;
+  }
+  return props;
+}
+
+function propNode(node, key) {
+  return node?.items?.find((item) => item.type === "list" && item.items[0] && String(item.items[0].value) === key) || null;
+}
+
+function dtaShape(node) {
+  if (!node) return null;
+  if (node.type !== "list") return node.type;
+  return node.items.map(dtaShape);
+}
+
+function validateSongsDtaShape(dtaBytes, { channels = 12 } = {}) {
+  const parsed = parseDta(dtaBytes);
+  same(parsed.length, 1, "exported songs.dta parses to one top-level song");
+  const root = parsed[0];
+  same(root.items[0].type, "symbol", "songs.dta starts with short-name symbol");
+  const props = {};
+  for (const item of root.items.slice(1)) {
+    if (item.type !== "list") continue;
+    const key = item.items[0] && (item.items[0].type === "symbol" || item.items[0].type === "string") ? String(item.items[0].value) : "";
+    if (key) props[key] = item;
+  }
+  const expected = {
+    name: ["symbol", "string"],
+    artist: ["symbol", "string"],
+    master: ["symbol", "number"],
+    song_scroll_speed: ["symbol", "number"],
+    bank: ["symbol", "string"],
+    drum_bank: ["symbol", "symbol"],
+    anim_tempo: ["symbol", "number"],
+    song_length: ["symbol", "number"],
+    preview: ["symbol", "number", "number"],
+    genre: ["symbol", "symbol"],
+    sub_genre: ["symbol", "symbol"],
+    vocal_gender: ["symbol", "symbol"],
+    version: ["symbol", "number"],
+    format: ["symbol", "number"],
+    album_art: ["symbol", "number"],
+    year_released: ["symbol", "number"],
+    rating: ["symbol", "number"],
+    song_id: ["symbol", "number"],
+    tuning_offset_cents: ["symbol", "number"],
+    guide_pitch_volume: ["symbol", "number"],
+    game_origin: ["symbol", "symbol"],
+    encoding: ["symbol", "symbol"],
+    album_name: ["symbol", "string"],
+    album_track_number: ["symbol", "number"],
+    author: ["symbol", "string"],
+  };
+  for (const key of Object.keys(expected)) {
+    ok(props[key], `exported songs.dta has ${key}`);
+    eq(dtaShape(props[key]), expected[key], `songs.dta ${key} shape matches real CONs`);
+  }
+  const rank = props.rank;
+  same(rank.items.length, 10, "songs.dta rank has nine properties");
+  eq(rank.items.slice(1).map(dtaShape), new Array(9).fill(["symbol", "number"]), "songs.dta rank entries are flat (key value) lists");
+  ok(rank.items.slice(1).every((item) => item.type === "list" && item.items[0]?.type === "symbol" && item.items[1]?.type === "number"), "songs.dta rank is not double-wrapped");
+  const solo = props.solo;
+  if (solo) {
+    same(solo.items[0].value, "solo", "songs.dta solo key");
+    ok(solo.items.slice(1).every((item) => item.type === "list" && item.items.every((part) => part.type === "symbol")), "songs.dta solo lists symbol parts");
+  }
+  const song = props.song;
+  const songKeys = song.items.slice(1).filter((item) => item.type === "list").map((item) => String(item.items[0].value));
+  eq(songKeys, ["name", "tracks_count", "tracks", "pans", "vols", "cores", "vocal_parts", "drum_solo", "drum_freestyle", "mute_volume", "mute_volume_vocals", "hopo_threshold"], "songs.dta song keys/order match real CONs");
+  eq(dtaShape(propNode(song, "name")), ["symbol", "string"], "songs.dta song.name shape");
+  eq(dtaShape(propNode(song, "tracks_count")), ["symbol", new Array(6).fill("number")], "songs.dta tracks_count shape");
+  const tracksNode = propNode(song, "tracks");
+  same(tracksNode.items[0].value, "tracks", "songs.dta tracks key");
+  const trackList = tracksNode.items[1];
+  same(trackList.type, "list", "songs.dta tracks value is a list");
+  ok(trackList.items.length >= 1 && trackList.items.every((track) => track.type === "list" && track.items[0]?.type === "symbol" && track.items[1]?.type === "list" && track.items[1].items.every((ch) => ch.type === "number")), "songs.dta tracks entries are (instrument (channels...))");
+  for (const key of ["pans", "vols", "cores"]) {
+    eq(dtaShape(propNode(song, key)), ["symbol", new Array(channels).fill("number")], `songs.dta song.${key} shape`);
+  }
+  eq(dtaShape(propNode(song, "vocal_parts")), ["symbol", "number"], "songs.dta vocal_parts shape");
+  for (const key of ["drum_solo", "drum_freestyle"]) {
+    eq(dtaShape(propNode(song, key)), ["symbol", ["symbol", ["symbol", "symbol", "symbol", "symbol", "symbol"]]], `songs.dta ${key} shape`);
+  }
+  for (const key of ["mute_volume", "mute_volume_vocals", "hopo_threshold"]) {
+    eq(dtaShape(propNode(song, key)), ["symbol", "number"], `songs.dta ${key} shape`);
+  }
+}
+
+function testMissingQueueHelpers() {
+  const keysOnly = rbMissingRows({ keys: ["easy", "medium", "hard"] });
+  eq(keysOnly.map((row) => [row.part, row.generatable, row.difficulties]), [["keys", false, ["easy", "medium", "hard"]]], "keys rows show missing but not generatable");
+  ok(!keysOnly.some((row) => row.generatable), "keys-only has nothing queueable");
+  const mixed = rbMissingRows({ guitar: ["hard", "expert", "bogus"], keys: ["easy"] });
+  eq(mixed.map((row) => [row.part, row.generatable]), [["guitar", true], ["keys", false]], "mixed missing rows mark only keys non-generatable");
+  ok(mixed.some((row) => row.generatable), "mixed missing rows have queueable work");
+  eq(mixed[0].difficulties, ["hard", "expert"], "missing rows filter valid difficulties");
+
+  const merged = mergeMissingOverrides(
+    { bass: { difficulties: ["hard"] }, guitar: { difficulties: ["easy"] } },
+    { guitar: { difficulties: ["hard", "expert"] }, drums: { difficulties: ["medium"] } },
+  );
+  eq(merged, {
+    bass: { difficulties: ["hard"] },
+    guitar: { difficulties: ["easy", "hard", "expert"] },
+    drums: { difficulties: ["medium"] },
+  }, "missing overrides merge without touching other pairs");
+
+  const createRun = (part, difficulty) => ({
+    part, difficulty, status: "waiting", separates: false, sep: 0, beats: 0, chart: 0,
+    error: "", canUseCpu: false, jobId: "", skipReason: "",
+  });
+  const runs = [
+    { ...createRun("guitar", "easy"), status: "done" },
+    { ...createRun("guitar", "medium"), status: "failed", error: "boom" },
+    { ...createRun("guitar", "hard"), status: "skipped", skipReason: "no material" },
+    { ...createRun("guitar", "expert"), status: "running", jobId: "job-1", chart: 0.5 },
+    { ...createRun("bass", "easy"), status: "done" },
+    { ...createRun("drums", "hard"), status: "failed", error: "other" },
+  ];
+  const reset = resetRequestedRuns(runs, { guitar: { difficulties: ["easy", "medium", "hard", "expert"] } }, createRun);
+  same(reset, 3, "reset only non-running runs for requested pairs");
+  eq(runs.slice(0, 3).map((run) => [run.status, run.error, run.skipReason]), [["waiting", "", ""], ["waiting", "", ""], ["waiting", "", ""]], "done/failed/skipped requested runs become waiting");
+  same(runs[3].status, "running", "running requested run untouched");
+  same(runs[3].jobId, "job-1", "running run keeps its job");
+  same(runs[4].status, "done", "other part run untouched");
+  same(runs[5].status, "failed", "other pair run untouched");
+  same(runs[5].error, "other", "other pair keeps its error");
 }
 
 async function saveProject(context, payload) {
@@ -478,7 +622,19 @@ async function testRbMoggExport(root, context) {
   });
   ok(saved.assets.stems, "rb-mogg project saved stems");
   const dest = path.join(root, "rb_mogg_export_rb3con");
-  const result = await rbExport.exportSongToRb3Con(context, record.id, dest, { versionId: "imported" });
+  const greenRgba = new Uint8Array(256 * 256 * 4);
+  for (let i = 0; i < 256 * 256; i += 1) {
+    greenRgba[i * 4] = 30;
+    greenRgba[i * 4 + 1] = 215;
+    greenRgba[i * 4 + 2] = 60;
+    greenRgba[i * 4 + 3] = 255;
+  }
+  const wrongNameArt = await encodeRgbaToPng(256, 256, greenRgba);
+  // A PNG named album.jpg is ignored like the folder export; saved art stays.
+  const result = await rbExport.exportSongToRb3Con(context, record.id, dest, {
+    versionId: "imported",
+    albumArt: { name: "album.jpg", data: wrongNameArt },
+  });
   same(result.format, "rb3-con", "export result format");
   ok(result.path === dest, "export result path");
   ok(result.size > 100000, "exported CON has content");
@@ -504,6 +660,7 @@ async function testRbMoggExport(root, context) {
   }
   artAvg = artAvg.map((value) => value / (256 * 256));
   ok(Math.abs(artAvg[0] - 190) < 12 && Math.abs(artAvg[1] - 70) < 12 && Math.abs(artAvg[2] - 35) < 12, "exported art keeps source color");
+  validateSongsDtaShape(con.dtaBytes, { channels: 12 });
 
   const decoded = decodePcmChannels(con.oggPath, 12);
   const skipFrames = Math.round((result.totalLeadInMs / 1000) * RATE) + 2000;
@@ -529,6 +686,9 @@ async function testRbMoggExport(root, context) {
   same(reimported.dtaSong.genre, "classicrock", "reimported genre token");
   same(reimported.dtaSong.ranks.guitar, 240, "reimported rank from meta.partTiers");
   same(reimported.dtaSong.ranks.keys, 355, "reimported keys rank from meta.partTiers");
+  same(reimported.dtaSong.ranks.real_guitar, 240, "kept Pro guitar keeps a rank");
+  same(reimported.dtaSong.ranks.real_bass, 0, "absent Pro bass rank is 0");
+  same(reimported.dtaSong.ranks.real_keys, 0, "absent Pro keys rank is 0");
   eq(reimported.dtaSong.tracks.vocals, [6, 7], "reimported tracks vocals pair");
   eq(reimported.dtaSong.tracks.keys, [8, 9], "reimported tracks keys pair");
   eq(reimported.dtaSong.pans, new Array(12).fill(0).flatMap((_, i) => [i % 2 === 0 ? -1 : 1]), "reimported pans");
@@ -902,6 +1062,63 @@ async function testErrorsAndAtomicity(root, context) {
   ok(result.size > 1000, "successful export replaces destination");
   ok((await fs.readFile(okDest)).length > 1000, "existing regular file replaced");
   eq((await fs.readdir(root)).filter((name) => name.includes(".tmp-")), [], "success leaves no temp package");
+
+  // A symlinked parent folder is allowed (only the destination file is lstat'ed).
+  const realParent = path.join(root, "real-parent");
+  await fs.mkdir(realParent);
+  const linkedParent = path.join(root, "linked-parent");
+  await fs.symlink(realParent, linkedParent, "dir");
+  const linkedDest = path.join(linkedParent, "sym_parent_rb3con");
+  const linkedResult = await rbExport.exportSongToRb3Con(context, "rb_good", linkedDest, { albumArt: { name: "album.png", data: png } });
+  ok(linkedResult.size > 1000, "symlinked parent folder accepted");
+  ok((await fs.stat(path.join(realParent, "sym_parent_rb3con"))).isFile(), "package written through symlinked parent");
+
+  // Ranks are 0 unless the part track is in the exported MIDI; band uses present parts only.
+  const goodRanks = (await readConDtaProps(path.join(realParent, "sym_parent_rb3con"))).rank;
+  const rankValue = (node, key) => {
+    const entry = node.items.slice(1).find((item) => item.type === "list" && String(item.items[0]?.value) === key);
+    return entry ? Number(entry.items[1]?.value) : null;
+  };
+  same(rankValue(goodRanks, "guitar"), tierToRbRank("guitar", 3), "present guitar rank uses imported tier");
+  same(rankValue(goodRanks, "bass"), 0, "absent bass rank is 0");
+  same(rankValue(goodRanks, "drum"), 0, "absent drums rank is 0");
+  same(rankValue(goodRanks, "vocals"), 0, "absent vocals rank is 0");
+  same(rankValue(goodRanks, "keys"), 0, "absent keys rank is 0");
+  same(rankValue(goodRanks, "real_guitar"), tierToRbRank("guitar", 3), "present kept Pro guitar gets a rank");
+  same(rankValue(goodRanks, "real_bass"), 0, "absent real bass rank is 0");
+  same(rankValue(goodRanks, "real_keys"), 0, "absent real keys rank is 0");
+  same(rankValue(goodRanks, "band"), tierToRbRank("band", 3), "band rank uses present part only");
+
+  const noProRecord = makeRecord({
+    id: "rb_no_pro",
+    title: "No Pro",
+    artist: "Rank Artist",
+    chartText: fullChart({ offset: 0, parts: ["guitar"] }),
+    durationSec: 6,
+    extraMeta: {
+      partTiers: { diff_guitar: 2, diff_bass: 5, diff_drums: 4, diff_keys: 6, diff_vocals: 5, diff_band: 6 },
+    },
+    extra: { otherTracks: null },
+  });
+  await libraryStore.saveSong(context, {
+    record: noProRecord,
+    assets: { audio: { name: "song.wav", mime: "audio/wav", data: pcmWavStereo({ freq: 440, seconds: 6, amp: 0.2 }) }, albumArt: null, background: null },
+  });
+  const noProDest = path.join(root, "no_pro_rb3con");
+  await rbExport.exportSongToRb3Con(context, "rb_no_pro", noProDest, { albumArt: { name: "album.png", data: png } });
+  const noProRanks = (await readConDtaProps(noProDest)).rank;
+  same(rankValue(noProRanks, "guitar"), tierToRbRank("guitar", 2), "no-Pro guitar rank");
+  for (const key of ["bass", "drum", "vocals", "keys", "real_guitar", "real_bass", "real_keys"]) {
+    same(rankValue(noProRanks, key), 0, `no-Pro absent ${key} rank is 0`);
+  }
+  same(rankValue(noProRanks, "band"), tierToRbRank("band", 2), "no-Pro band rank uses present guitar only, not stale band tier");
+  validateSongsDtaShape(await (async () => {
+    const conBuf = await fs.readFile(noProDest);
+    const src = { size: conBuf.length, async read(o, l) { return new Uint8Array(conBuf.buffer, conBuf.byteOffset + o, l); } };
+    return (await openStfs(src)).readFile("songs/songs.dta");
+  })(), { channels: 10 });
+
+  testMissingQueueHelpers();
 }
 
 async function main() {

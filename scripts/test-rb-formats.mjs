@@ -893,6 +893,39 @@ async function testRbExportPieces() {
     await fs.promises.rm(oggPath, { force: true });
   }
 
+  // Ogg pages whose granule is all-ones (no packet ends on the page) read as -1
+  // and are skipped by the seek table; the last valid page gives totalSamples.
+  const makeOggPage = (low, high, marker) => {
+    const page = new Uint8Array(29);
+    page.set([0x4f, 0x67, 0x67, 0x53], 0);
+    page[4] = 0;
+    page[5] = 0;
+    const view = new DataView(page.buffer);
+    view.setUint32(6, low >>> 0, true);
+    view.setUint32(10, high >>> 0, true);
+    view.setUint32(22, 0, true);
+    page[26] = 1;
+    page[27] = 1;
+    page[28] = marker;
+    return page;
+  };
+  const minusOnePageA = makeOggPage(0xffffffff, 0xffffffff, 0x41);
+  const minusOnePageB = makeOggPage(0xffffffff, 0xffffffff, 0x42);
+  const validA = makeOggPage(0, 0, 0x43);
+  const validB = makeOggPage(50000, 0, 0x44);
+  const validC = makeOggPage(100000, 0, 0x45);
+  const syntheticOgg = concatBytes([validA, validB, minusOnePageA, validC, minusOnePageB]);
+  const syntheticPages = scanOggPages(syntheticOgg);
+  eq(syntheticPages.map((page) => page.granulePos), [0, 50000, -1, 100000, -1], "Ogg scanner reads all-ones granule as -1");
+  const syntheticMap = buildOggMap(syntheticPages);
+  same(syntheticMap.totalSamples, 100000, "Ogg map ignores -1 pages and takes last valid granule");
+  same(syntheticMap.seekCount, 6, "Ogg map seek count uses real last sample");
+  ok(syntheticMap.entries.every((entry) => entry.byteOffset !== 2 * 29 && entry.byteOffset !== 4 * 29), "Ogg seek entries skip -1 pages");
+  const chunked = createOggPageScanner();
+  chunked.add(syntheticOgg.subarray(0, 37));
+  chunked.add(syntheticOgg.subarray(37));
+  eq(chunked.finish().map((page) => page.granulePos), [0, 50000, -1, 100000, -1], "chunked Ogg scanner keeps -1 granule");
+
   // PNG decode round-trip, downsample and DXT1 Xbox texture encode.
   const rgba = new Uint8Array(16 * 16 * 4);
   for (let y = 0; y < 16; y += 1) {
@@ -1095,6 +1128,37 @@ async function testRbExportPieces() {
   eq(dtaSong.ranks, { band: 267, guitar: 139, bass: 135, drum: 178, vocals: 353, keys: 327, real_guitar: 264, real_bass: 208, real_keys: 327 }, "DTA ranks");
   ok(dtaText.replace(/\s+/g, " ").includes("tracks_count (2 2 2 2 2 2)"), "DTA tracks_count all stereo pairs");
 
+  // Tree shape of every list-valued field matches real RB3 CON songs.dta
+  // files (rank is a flat property list, not a nested list).
+  const dtaTree = parseDta(dtaText)[0];
+  const propNode = (node, key) => node.items.find((item) => item.type === "list" && item.items[0] && String(item.items[0].value) === key);
+  const propKeys = (node) => node.items.slice(1).filter((item) => item.type === "list" && item.items[0]).map((item) => String(item.items[0].value));
+  const shape = (node) => {
+    if (!node) return null;
+    if (node.type !== "list") return node.type;
+    return node.items.map(shape);
+  };
+  const rankProp = propNode(dtaTree, "rank");
+  eq(rankProp.items.slice(1).map((item) => shape(item)), new Array(9).fill(["symbol", "number"]), "DTA rank is a flat list of key/number properties");
+  ok(!rankProp.items.slice(1).some((item) => item.type === "list" && item.items[0]?.type !== "symbol"), "DTA rank has no extra list wrapper");
+  const songProp = propNode(dtaTree, "song");
+  const songKeys = propKeys(songProp);
+  eq(songKeys, ["name", "tracks_count", "tracks", "pans", "vols", "cores", "vocal_parts", "drum_solo", "drum_freestyle", "mute_volume", "mute_volume_vocals", "hopo_threshold"], "DTA song property order matches real CONs");
+  const songPropMap = Object.fromEntries(songProp.items.slice(1).filter((item) => item.type === "list" && item.items[0]).map((item) => [String(item.items[0].value), item]));
+  eq(shape(songPropMap.tracks_count), ["symbol", new Array(6).fill("number")], "DTA tracks_count shape");
+  eq(shape(songPropMap.tracks), ["symbol", new Array(5).fill(["symbol", ["number", "number"]])], "DTA tracks shape");
+  eq(shape(songPropMap.pans), ["symbol", new Array(12).fill("number")], "DTA pans shape");
+  eq(shape(songPropMap.vols), ["symbol", new Array(12).fill("number")], "DTA vols shape");
+  eq(shape(songPropMap.cores), ["symbol", new Array(12).fill("number")], "DTA cores shape");
+  eq(shape(songPropMap.vocal_parts), ["symbol", "number"], "DTA vocal_parts shape");
+  eq(shape(songPropMap.drum_solo), ["symbol", ["symbol", ["symbol", "symbol", "symbol", "symbol", "symbol"]]], "DTA drum_solo shape");
+  eq(shape(songPropMap.drum_freestyle), ["symbol", ["symbol", ["symbol", "symbol", "symbol", "symbol", "symbol"]]], "DTA drum_freestyle shape");
+  eq(shape(propNode(dtaTree, "preview")), ["symbol", "number", "number"], "DTA preview shape");
+  eq(shape(propNode(dtaTree, "drum_bank")), ["symbol", "symbol"], "DTA drum_bank is a symbol");
+  eq(shape(propNode(dtaTree, "bank")), ["symbol", "string"], "DTA bank is a string");
+  eq(shape(propNode(dtaTree, "solo")), ["symbol", ["symbol", "symbol", "symbol"]], "DTA solo shape");
+  eq(shape(propNode(dtaTree, "album_name")), ["symbol", "string"], "DTA album_name shape");
+
   const dtaNoKeys = buildRbSongDta({
     shortName: "guitar_only",
     title: "Guitar Only",
@@ -1182,6 +1246,23 @@ function midiTrackEvents(midi, name) {
 
 function midiTextEvents(midi, name) {
   return midiTrackEvents(midi, name).filter((event) => event.kind === "text" && event.type === 1).map((event) => [event.tick, event.text]);
+}
+
+function pairedMidiNotes(events, predicate = () => true) {
+  const active = new Map();
+  const notes = [];
+  for (const event of events) {
+    if (event.kind === "on" && predicate(event)) {
+      if (!active.has(event.key)) active.set(event.key, []);
+      active.get(event.key).push({ tick: event.tick, key: event.key });
+    } else if (event.kind === "off" && active.get(event.key)?.length) {
+      const note = active.get(event.key).shift();
+      note.end = event.tick;
+      note.length = event.tick - note.tick;
+      notes.push(note);
+    }
+  }
+  return notes.sort((a, b) => a.tick - b.tick || a.key - b.key);
 }
 
 async function testRbMidi() {
@@ -1382,7 +1463,165 @@ async function testRbMidi() {
     return (delta / 480) * (tempo.usPerQuarter / 1000);
   });
   ok(extremeSpacing.every((ms) => ms >= 200 && ms <= 1500), "BEAT spacing stays within 200..1500ms");
+  // Clamping a source tempo does not move chart notes off the audio timing.
+  const extremeConverted = midiToChart(extreme.midiBytes, { ini: { hopo_frequency: 170 } });
+  const extremeConvertedTiming = chartTiming(extremeConverted.chartText);
+  const extremeNotes = pairedMidiNotes(midiTrackEvents(extremeMidi, "PART GUITAR"), (event) => event.key >= 60 && event.key <= 100);
+  const extremeTimes = [...new Set(extremeNotes.map((note) => Math.round((tickToMs(extremeConvertedTiming, note.tick) + extremeConvertedTiming.offsetMs - extreme.totalLeadInMs) * 10) / 10))].sort((a, b) => a - b);
+  const extremeSourceTiming = chartTiming(extremeChart);
+  const extremeExpected = [0, 192].map((tick) => Math.round((tickToMs(extremeSourceTiming, tick) + extremeSourceTiming.offsetMs) * 10) / 10).sort((a, b) => a - b);
+  eq(extremeTimes.length, 2, "clamped tempo fixture has two note times");
+  for (let i = 0; i < 2; i += 1) close(extremeTimes[i], extremeExpected[i], 1, `clamped tempo note ${i} stays at original audio time`);
   ok(result.endMs >= 30000, "endMs covers the song audio");
+
+  // Small positive chart Offset (0.05): the lead-in is padded so its tempo
+  // stays within 40..300 BPM and note times in audio are unchanged.
+  const smallOffsetChart = [
+    "[Song]", "{", '  Name = "Offset Test"', '  Offset = 0.05', "  Resolution = 192", "}",
+    "[SyncTrack]", "{", "  0 = B 120000", "  0 = TS 4 2", "}",
+    "[Events]", "{", "}",
+    "[EasySingle]", "{", "  1152 = N 0 0", "  1344 = N 1 0", "}",
+    "[MediumSingle]", "{", "  1152 = N 1 0", "  1344 = N 2 0", "}",
+    "[HardSingle]", "{", "  1152 = N 7 0", "  1344 = N 2 0", "}",
+    "[ExpertSingle]", "{", "  1152 = N 2 0", "  1344 = N 3 0", "}",
+  ].join("\n") + "\n";
+  const offsetTiming = chartTiming(smallOffsetChart);
+  const originalNoteMs = tickToMs(offsetTiming, 1152) + offsetTiming.offsetMs;
+  ok(originalNoteMs > 2450, "offset fixture first note already past 2450ms");
+  const offsetResult = buildRbMidi(smallOffsetChart, { audioDurationSec: 30 });
+  const offsetMidi = parseMidi(offsetResult.midiBytes);
+  const offsetTempos = midiTrackEvents(offsetMidi, "TEMPO").filter((event) => event.kind === "tempo");
+  ok(offsetTempos.every((event) => event.usPerQuarter >= 200000 && event.usPerQuarter <= 1500000), "small positive Offset lead-in tempo within 40..300 BPM");
+  ok(offsetResult.totalLeadInMs >= 450, "small positive Offset pads extra audio lead-in");
+  const offsetConverted = midiToChart(offsetResult.midiBytes, { ini: { hopo_frequency: 170 } });
+  const offsetConvertedTiming = chartTiming(offsetConverted.chartText);
+  const offsetGuitar = pairedMidiNotes(midiTrackEvents(offsetMidi, "PART GUITAR"), (event) => event.key >= 60 && event.key <= 84);
+  ok(offsetGuitar.length > 0, "offset fixture has guitar notes");
+  const exportedNoteMs = tickToMs(offsetConvertedTiming, offsetGuitar[0].tick) + offsetConvertedTiming.offsetMs - offsetResult.totalLeadInMs;
+  close(exportedNoteMs, originalNoteMs, 2, "small positive Offset note time matches original in audio");
+
+  // Harmonies: vocal_parts counts written harmony tracks; HARM3 has no
+  // phrase/overdrive/percussion markers, HARM2 has phrases but no overdrive
+  // or percussion, and HARM1 overdrive snaps to HARM1's phrases.
+  const harmonyVocals = {
+    resolution: 192,
+    lines: [
+      { id: "lead", notes: [[0, 192, 60, "Hello"], [192, 96, 62, "World"]], phrases: [[0, 192], [192, 96]], star: [[0, 300]], percussion: [48] },
+      { id: "harm2", notes: [[0, 192, 55, "Ooh"], [192, 96, 62, "Yeah"]], phrases: [[0, 288]], star: [[0, 288]], percussion: [0] },
+      { id: "harm3", notes: [[0, 192, 52, "Ah"], [192, 96, 59, "Oh"]], phrases: [[0, 288]], star: [[0, 288]], percussion: [0] },
+    ],
+  };
+  const harmonyResult = buildRbMidi(rbChartFixture(), { vocals: harmonyVocals, audioDurationSec: 30 });
+  same(harmonyResult.vocalParts, 3, "vocal_parts is 1 + written harmony tracks");
+  const harmonyMidi = parseMidi(harmonyResult.midiBytes);
+  const harmonyNames = harmonyMidi.tracks.map((track) => track.name.trim().toUpperCase());
+  ok(harmonyNames.includes("PART VOCALS") && harmonyNames.includes("HARM1") && harmonyNames.includes("HARM2") && harmonyNames.includes("HARM3"), "three harmonies write PART VOCALS and HARM1..HARM3");
+  const harm3Ons = midiTrackEvents(harmonyMidi, "HARM3").filter((event) => event.kind === "on");
+  ok(!harm3Ons.some((event) => event.key === 105), "HARM3 has no phrase markers");
+  ok(!harm3Ons.some((event) => event.key === 116 || event.key === 96), "HARM3 has no overdrive or percussion markers");
+  const harm2Ons = midiTrackEvents(harmonyMidi, "HARM2").filter((event) => event.kind === "on");
+  ok(harm2Ons.some((event) => event.key === 105), "HARM2 carries phrase markers");
+  ok(!harm2Ons.some((event) => event.key === 116 || event.key === 96), "HARM2 has no overdrive or percussion markers");
+  const harm1Events = midiTrackEvents(harmonyMidi, "HARM1");
+  ok(harm1Events.some((event) => event.kind === "on" && event.key === 96), "HARM1 carries lead vocal percussion");
+  ok(midiTrackEvents(harmonyMidi, "PART VOCALS").some((event) => event.kind === "on" && event.key === 96), "PART VOCALS carries lead vocal percussion");
+  const harm1Phrases = pairedMidiNotes(harm1Events, (event) => event.key === 105).map((note) => [note.tick, note.end]);
+  const harm1Stars = pairedMidiNotes(harm1Events, (event) => event.key === 116);
+  ok(harm1Stars.length > 0, "HARM1 carries overdrive");
+  ok(harm1Stars.every((star) => harm1Phrases.some(([start, end]) => start === star.tick && end === star.end)), "HARM1 overdrive snaps to HARM1 phrase boundaries");
+
+  const harm3OnlyVocals = {
+    resolution: 192,
+    lines: [
+      { id: "lead", notes: [[0, 192, 60, "Hi"]], phrases: [[0, 192]], star: [], percussion: [] },
+      { id: "harm3", notes: [[0, 192, 52, "Ah"]], phrases: [[0, 192]], star: [], percussion: [] },
+    ],
+  };
+  const harm3OnlyResult = buildRbMidi(rbChartFixture(), { vocals: harm3OnlyVocals, audioDurationSec: 30 });
+  same(harm3OnlyResult.vocalParts, 2, "harm3 without harm2 writes two vocal parts");
+  const harm3OnlyMidi = parseMidi(harm3OnlyResult.midiBytes);
+  const harm3OnlyNames = harm3OnlyMidi.tracks.map((track) => track.name.trim().toUpperCase());
+  ok(harm3OnlyNames.includes("HARM1") && harm3OnlyNames.includes("HARM2") && !harm3OnlyNames.includes("HARM3"), "harm3-only renumbers written harmony track as HARM2");
+
+  // Every vocal note gets a non-empty lyric event; phrase-initial "+" is
+  // replaced by the pitched/unpitched fallback; long notes trim to the next note.
+  const lyricVocals = {
+    resolution: 192,
+    lines: [{
+      id: "lead",
+      notes: [[0, 480, 60, "+"], [192, 192, 62, ""], [400, 96, null, "+"], [496, 96, 40, "La"]],
+      phrases: [[0, 192], [192, 192], [400, 96], [496, 96]],
+      star: [[0, 450]],
+      percussion: [],
+    }],
+  };
+  const lyricResult = buildRbMidi(rbChartFixture(), { vocals: lyricVocals, audioDurationSec: 30 });
+  const lyricMidi = parseMidi(lyricResult.midiBytes);
+  const lyricTrackEvents = midiTrackEvents(lyricMidi, "PART VOCALS");
+  const lyricNotes = pairedMidiNotes(lyricTrackEvents, (event) => event.key >= 36 && event.key <= 84);
+  same(lyricNotes.length, 4, "all four vocal notes emitted");
+  const lyricMeta = lyricTrackEvents.filter((event) => event.kind === "text" && event.type === 5);
+  const lyricAt = new Map();
+  for (const event of lyricMeta) lyricAt.set(event.tick, event.text);
+  ok(lyricNotes.every((note) => lyricAt.has(note.tick) && lyricAt.get(note.tick).trim().length > 0), "every vocal note has a non-empty lyric event");
+  eq(lyricNotes.map((note) => lyricAt.get(note.tick)), ["ooh", "ooh", "#", "La"], "phrase-initial + falls back to ooh/# by pitch");
+  for (let i = 0; i + 1 < lyricNotes.length; i += 1) {
+    ok(lyricNotes[i].end <= lyricNotes[i + 1].tick, "vocal notes trimmed to not overlap the next note");
+  }
+  same(lyricNotes[0].length, lyricNotes[1].tick - lyricNotes[0].tick, "long first vocal note trimmed to the next note after retiming");
+
+  // Tom markers end before the next hit on their lane; BEAT notes never overlap.
+  const tomChart = [
+    "[Song]", "{", '  Name = "Tom Test"', "  Offset = 0.5", "  Resolution = 192", "}",
+    "[SyncTrack]", "{", "  0 = B 120000", "  0 = TS 4 2", "}",
+    "[Events]", "{", "}",
+    "[EasyDrums]", "{", "  0 = N 0 0", "}",
+    "[MediumDrums]", "{", "  0 = N 0 0", "}",
+    "[HardDrums]", "{", "  0 = N 0 0", "}",
+    "[ExpertDrums]", "{", "  0 = N 2 0", "  96 = N 2 0", "  384 = N 2 0", "}",
+  ].join("\n") + "\n";
+  const tomResult = buildRbMidi(tomChart, { audioDurationSec: 30 });
+  const tomMidi = parseMidi(tomResult.midiBytes);
+  const tomMarks = pairedMidiNotes(midiTrackEvents(tomMidi, "PART DRUMS"), (event) => event.key === 110);
+  same(tomMarks.length, 3, "tom markers emitted for each pad hit");
+  // First gap is two chart ticks -> after rescaling to 480, 20 ticks apart.
+  ok(tomMarks[0].end < tomMarks[1].tick, "tom marker ends before next lane hit");
+  ok(tomMarks.every((mark, index) => index + 1 >= tomMarks.length || mark.end < tomMarks[index + 1].tick), "all tom markers stop before the next hit");
+  ok(tomMarks.every((mark) => mark.length <= 120), "tom marker length capped at 120");
+  const beatNotes = pairedMidiNotes(midiTrackEvents(midi, "BEAT"), (event) => event.key === 12 || event.key === 13);
+  ok(beatNotes.length >= 2, "beat track has notes");
+  ok(beatNotes.every((beat) => beat.length <= 120), "BEAT note length <= 120");
+  ok(beatNotes.every((beat, index) => index + 1 >= beatNotes.length || beat.end < beatNotes[index + 1].tick), "BEAT notes end before the next beat");
+  ok(beatNotes[0].end === Math.min(beatNotes[0].tick + 120, beatNotes[1].tick - 1), "BEAT length is min(120, next - tick - 1)");
+
+  // 2x kick (95) counts in drum span and density.
+  const denseDrumNotes = Array.from({ length: 22 }, (_, index) => `  ${index * 8} = N 1 0`);
+  const doubleKickChart = [
+    "[Song]", "{", '  Name = "Kick Test"', "  Offset = 0.5", "  Resolution = 192", "}",
+    "[SyncTrack]", "{", "  0 = B 120000", "  0 = TS 4 2", "}",
+    "[Events]", "{", "}",
+    "[EasyDrums]", "{", "  0 = N 0 0", "}",
+    "[MediumDrums]", "{", "  0 = N 0 0", "}",
+    "[HardDrums]", "{", "  0 = N 0 0", "}",
+    "[ExpertDrums]", "{", ...denseDrumNotes, "  1920 = N 32 0", "}",
+  ].join("\n") + "\n";
+  const doubleKickResult = buildRbMidi(doubleKickChart, { audioDurationSec: 30 });
+  same(doubleKickResult.ranksHint.drum, tierToRbRank("drum", 3), "2x kick counted in drum expertNotes, span and density");
+  ok(doubleKickResult.ranksHint.drum !== tierToRbRank("drum", 2), "2x kick changes drum rank from ignoring count");
+  ok(doubleKickResult.ranksHint.drum !== tierToRbRank("drum", 6), "2x kick changes drum rank from ignoring span");
+
+  // Practice section tokens use stock names only; custom names stay [section ...].
+  const sectionChart = rbChartFixture().replace('[Events]\n{\n  0 = E "section Intro"\n  192 = E "section Verse 1"\n  192 = E "[mix 0 drums0d]"\n}', [
+    "[Events]", "{", '  0 = E "section guitar_solo"', '  96 = E "section keys_solo"', '  192 = E "section percussion_solo"', '  288 = E "section chorus_1a"', '  384 = E "section drum_solo"', '  480 = E "section my_custom_part"', '  576 = E "section intro_heavy"', '  672 = E "[mix 0 drums0d]"', "}",
+  ].join("\n"));
+  const sectionResult = buildRbMidi(sectionChart, { audioDurationSec: 30 });
+  const sectionTexts = midiTextEvents(parseMidi(sectionResult.midiBytes), "EVENTS").map(([, text]) => text);
+  for (const token of ["[prc_gtr_solo]", "[prc_keyboard_solo]", "[prc_perc_solo]", "[prc_chorus_1a]", "[prc_intro_heavy]"]) {
+    ok(sectionTexts.includes(token), `section token ${token}`);
+  }
+  ok(sectionTexts.includes("[section drum_solo]"), "unverified section name stays free text");
+  ok(sectionTexts.includes("[section my_custom_part]"), "custom section name stays free text");
+
   return checks;
 }
 
