@@ -185,27 +185,22 @@ export default function RbMissingSheet({
             ))}
           </div>
           {error && <p className="rb-missing-error" role="alert">{error}</p>}
-          <footer className="rb-pack-foot rb-missing-foot">
-            <button type="button" className="settings-secondary" onClick={onClose} disabled={busy}>
-              {t("Cancel")}
-            </button>
-            <div className="rb-missing-copy">
-              <button
-                type="button"
-                className="settings-secondary rb-missing-copy-btn"
-                onClick={() => void exportCopies()}
-                disabled={busy || !totalRows}
-              >
-                {t("Export with copies")}
-              </button>
-              {copyLines.length > 0 && (
-                <span className="rb-missing-copy-note">{copyLines.join(" ")}</span>
-              )}
-            </div>
+          <footer className="rb-missing-foot">
             <button type="button" className="btn-primary" onClick={() => void generate()} disabled={busy || !anyQueueable}>
               <I.queue aria-hidden="true" />
               {t("Generate missing difficulties")}
             </button>
+            <button
+              type="button"
+              className="settings-secondary"
+              onClick={() => void exportCopies()}
+              disabled={busy || !totalRows}
+            >
+              {t("Export with copies")}
+            </button>
+            {copyLines.length > 0 && (
+              <p className="rb-missing-copy-note">{copyLines.join(" ")}</p>
+            )}
           </footer>
         </div>
       </section>

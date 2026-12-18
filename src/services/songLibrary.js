@@ -472,7 +472,11 @@ export async function recordToCard(r) {
     charter: m.charter || "Imported",
     // Guitar takes (an imported chart's difficulties too) and the parts' takes.
     takes: withImportedGuitarTakes(r.versions || []).filter(isGuitarTake).length + partTakeCount(r),
-    hasChart: Boolean(r.chart?.text || (r.versions || []).some((version) => version.chart?.text)),
+    // A Library listing drops chart text (shared/librarySummary.js) and keeps
+    // `hasText` and each part's filled difficulties instead.
+    hasChart: Boolean(r.chart?.text
+      || (r.versions || []).some((version) => version.chart?.text || version.chart?.hasText)
+      || Object.values(r.partSummary?.finalSlots || {}).some((slots) => slots.length > 0)),
     added: ADDED_DATE.format(new Date(r.createdAt)),
     status: r.status || "charted",
     fav: Boolean(r.meta?.favorite),

@@ -1,4 +1,5 @@
 import { isMissingLibraryFolderError } from "../hooks/useLibraryFolderGate.js";
+import { partFinalSlots } from "../../shared/partTracks.js";
 import {
   DEFAULT_GENERATION_CONTROLS,
   GENERATION_PRESETS,
@@ -1619,7 +1620,9 @@ export async function exportQueue(formatId = "folder", options = {}) {
       record = null;
     }
     if (!record) continue;
-    const hasChart = Boolean(record.chart?.text || (record.versions || []).some((version) => version.chart?.text));
+    const hasChart = Boolean(record.chart?.text
+      || (record.versions || []).some((version) => version.chart?.text)
+      || Object.values(partFinalSlots(record)).some((slots) => Object.values(slots).some(Boolean)));
     if (!hasChart) continue;
     targets.push({ item, record, versionId: null, resolveError: null });
   }

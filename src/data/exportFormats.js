@@ -123,7 +123,7 @@ export const BATCH_FORMATS = [
   {
     id: "rb3-pack",
     label: msg("Rock Band 3 · one pack"),
-    note: msg("All songs in one package"),
+    note: msg("All songs in one package, for Xenia and modded Xbox 360"),
     ext: "",
     group: "rock-band",
     ready: { desktop: true, web: false },
@@ -132,7 +132,7 @@ export const BATCH_FORMATS = [
   {
     id: "rb3-con-each",
     label: msg("Rock Band 3 · one per song"),
-    note: msg("Separate packages in a folder"),
+    note: msg("One package per song, for Xenia and modded Xbox 360"),
     ext: "",
     group: "rock-band",
     ready: { desktop: true, web: false },
