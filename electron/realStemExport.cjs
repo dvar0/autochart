@@ -88,11 +88,14 @@ function frameReader(stream, channels) {
   return { readFrames };
 }
 
-function startEncoder(dest, sampleRate) {
+function startEncoder(dest, sampleRate, codec = "libvorbis") {
+  const codecArgs = codec === "vorbis"
+    ? ["-ac", "2", "-c:a", "vorbis", "-strict", "-2", "-q:a", "6"]
+    : ["-c:a", "libvorbis", "-q:a", "6"];
   const child = spawn(resolveFfmpegPath(), [
     "-hide_banner", "-loglevel", "error", "-y",
     "-ignore_length", "1", "-f", "wav", "-i", "pipe:0",
-    "-c:a", "libvorbis", "-q:a", "6", dest,
+    ...codecArgs, dest,
   ], { stdio: ["pipe", "ignore", "pipe"] });
   child.stdin.on("error", () => {});
   let stderr = "";
@@ -154,10 +157,7 @@ async function writeLeadIn(encoders, frames, sampleRate) {
   }
 }
 
-async function writeRbRealStems({ sourceOggPath, mixPath, stemMap, stageDir, leadInSilenceMs = 0 }) {
-  if (!sourceOggPath || !mixPath || !stemMap || !stageDir) {
-    throw new Error("The stored Rock Band stems are incomplete.");
-  }
+async function writeRbRealStemsInternal({ sourceOggPath, mixPath, stemMap, stageDir, leadInSilenceMs = 0 }, codec) {
   const shared = await import("../shared/rbMogg.js");
   const { channels, sampleRate } = await readOggInfo(sourceOggPath);
   const exportPlan = shared.rbStemMapMixPlan(stemMap);
@@ -169,17 +169,19 @@ async function writeRbRealStems({ sourceOggPath, mixPath, stemMap, stageDir, lea
   try {
     for (const plan of stemPlans) {
       const name = `${plan.id}.ogg`;
-      encoders.set(plan.id, startEncoder(path.join(stageDir, name), sampleRate));
+      encoders.set(plan.id, startEncoder(path.join(stageDir, name), sampleRate, codec));
       written.push(name);
     }
-    const songEncoder = startEncoder(path.join(stageDir, "song.ogg"), sampleRate);
+    const songEncoder = startEncoder(path.join(stageDir, "song.ogg"), sampleRate, codec);
     encoders.set("__song__", songEncoder);
     written.push("song.ogg");
     for (const encoder of encoders.values()) await encoder.writeHeader();
     const leadInFrames = Math.max(0, Math.round(((Number(leadInSilenceMs) || 0) / 1000) * sampleRate));
     await writeLeadIn([...encoders.values()], leadInFrames, sampleRate);
 
-    mixDecoder = startDecoder(["-i", mixPath, "-map", "0:a:0", "-vn", "-f", "f32le", "pipe:1"], "the song audio");
+    mixDecoder = startDecoder([
+      "-i", mixPath, "-map", "0:a:0", "-vn", "-ac", "2", "-ar", String(sampleRate), "-f", "f32le", "pipe:1",
+    ], "the song audio");
     const mixReader = frameReader(mixDecoder.child.stdout, 2);
     const sourceReader = stemPlans.length
       ? (() => {
@@ -233,6 +235,23 @@ async function writeRbRealStems({ sourceOggPath, mixPath, stemMap, stageDir, lea
   }
 }
 
+async function writeRbRealStems(args) {
+  if (!args?.sourceOggPath || !args?.mixPath || !args?.stemMap || !args?.stageDir) {
+    throw new Error("The stored Rock Band stems are incomplete.");
+  }
+  try {
+    return await writeRbRealStemsInternal(args, "libvorbis");
+  } catch (err) {
+    if (!/Unknown encoder 'libvorbis'|Encoder not found/i.test(String(err?.message || ""))) throw err;
+    const shared = await import("../shared/rbMogg.js");
+    const exportPlan = shared.rbStemMapMixPlan(args.stemMap);
+    for (const name of ["song.ogg", ...exportPlan.stemPlans.map((plan) => `${plan.id}.ogg`)]) {
+      await fs.rm(path.join(args.stageDir, name), { force: true });
+    }
+    return writeRbRealStemsInternal(args, "vorbis");
+  }
+}
+
 async function countDecodedFrames(audioPath, sampleRate = 48000) {
   const child = spawn(resolveFfmpegPath(), [
     "-hide_banner", "-loglevel", "error", "-i", audioPath,
@@ -256,22 +275,31 @@ async function countDecodedFrames(audioPath, sampleRate = 48000) {
 }
 
 async function writeSilentOgg({ dest, frames, sampleRate, leadInFrames = 0 }) {
-  const encoder = startEncoder(dest, sampleRate);
-  try {
-    await encoder.writeHeader();
-    const chunkFrames = 8192;
-    const zeros = new Float32Array(chunkFrames * 2);
-    let left = frames + Math.max(0, leadInFrames);
-    while (left > 0) {
-      const take = Math.min(chunkFrames, left);
-      await encoder.writeFloats(take === chunkFrames ? zeros : zeros.subarray(0, take * 2));
-      left -= take;
+  async function attempt(codec) {
+    const encoder = startEncoder(dest, sampleRate, codec);
+    try {
+      await encoder.writeHeader();
+      const chunkFrames = 8192;
+      const zeros = new Float32Array(chunkFrames * 2);
+      let left = frames + Math.max(0, leadInFrames);
+      while (left > 0) {
+        const take = Math.min(chunkFrames, left);
+        await encoder.writeFloats(take === chunkFrames ? zeros : zeros.subarray(0, take * 2));
+        left -= take;
+      }
+      await encoder.end();
+    } catch (err) {
+      encoder.kill();
+      await encoder.done.catch(() => {});
+      await fs.rm(dest, { force: true });
+      throw err;
     }
-    await encoder.end();
+  }
+  try {
+    await attempt("libvorbis");
   } catch (err) {
-    encoder.kill();
-    await encoder.done.catch(() => {});
-    throw err;
+    if (!/Unknown encoder 'libvorbis'|Encoder not found/i.test(String(err?.message || ""))) throw err;
+    await attempt("vorbis");
   }
 }
 
