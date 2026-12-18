@@ -239,6 +239,7 @@ function partsOf(dtaSong) {
 }
 
 async function inspectContainer(kind, container, fallbackTitle) {
+  const shared = await sharedModules();
   const songs = await readSongs(kind, container);
   const summaries = [];
   for (let index = 0; index < songs.length; index += 1) {
@@ -263,7 +264,7 @@ async function inspectContainer(kind, container, fallbackTitle) {
     summaries.push({
       index,
       shortName: song.shortName,
-      title: song.name || song.shortName,
+      title: shared.splitTwoXBassPedalTitle(song.name || song.shortName).title,
       artist: song.artist || "",
       album: song.album || "",
       year: song.year ?? null,

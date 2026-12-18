@@ -27,6 +27,7 @@ import {
   chooseExportFolder,
   exportChartToChosenFolder,
   exportRb3Pack,
+  rbFatxWarning,
   generateQueueChart,
   keepAwake,
   listGenerators,
@@ -1729,7 +1730,9 @@ async function runExportQueue(formatId = "folder", options = {}) {
         ? ` · ${tn(filledTotal, "Filled {count} difficulty by copying", "Filled {count} difficulties by copying", { count: filledTotal })}`
         : "";
       const failSuffix = failed ? ` · ${t("{count} skipped", { count: failed })}` : "";
-      state.note = `${base}${fillSuffix}${failSuffix}`;
+      const nameWarning = rbFatxWarning(result.path);
+      const nameSuffix = nameWarning ? ` · ${nameWarning}` : "";
+      state.note = `${base}${fillSuffix}${failSuffix}${nameSuffix}`;
       done = total;
     } else {
       for (const target of targets) {

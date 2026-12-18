@@ -14,7 +14,7 @@ import {
   rbStemMixPlans,
 } from "../../shared/rbMogg.js";
 import { decodeXboxTexToPng } from "../../shared/rbTex.js";
-import { dtaToSongIniText, resolveStfsSongAssets } from "../../shared/rbSong.js";
+import { dtaToSongIniText, resolveStfsSongAssets, splitTwoXBassPedalTitle } from "../../shared/rbSong.js";
 import { buildStemMap, createStemLevelMeter, keepRealStems } from "../../shared/realStems.js";
 import { t } from "../i18n/index.js";
 import { wavBlob } from "./stemMix.js";
@@ -284,7 +284,7 @@ async function inspectSourceContainer(kind, container, file) {
     summaries.push({
       index,
       shortName: song.shortName,
-      title: song.name || song.shortName,
+      title: splitTwoXBassPedalTitle(song.name || song.shortName).title,
       artist: song.artist || "",
       album: song.album || "",
       year: song.year ?? null,
@@ -358,9 +358,11 @@ export function rbSongSource(file, inspection, song, packTitle = "") {
 
 function dtaMediaInfo(song) {
   const lengthMs = Number(song?.songLengthMs);
+  const title = splitTwoXBassPedalTitle(song?.name || "");
   return {
     meta: {
-      title: song?.name || "",
+      title: title.title,
+      twoXBassPedal: title.twoXBassPedal,
       artist: song?.artist || "",
       album: song?.album || "",
       year: song?.year != null ? String(song.year) : "",
@@ -471,10 +473,12 @@ async function importWebRbSong(source, options) {
   if (multiPlan.passthrough && multiPlan.stemPlans.length === 0) {
     const oggChunks = await readAllStream(container, assets.mogg, header.oggOffset);
     const oggFile = makeFile(oggChunks, "song.ogg", "audio/ogg");
-    return importSongFolder(files, {
+    const imported = await importSongFolder(files, {
       ...options,
       audioOverride: audioOverrideFor(oggFile, song),
     });
+    if (splitTwoXBassPedalTitle(song.name).twoXBassPedal) imported.meta = { ...imported.meta, twoXBassPedal: true };
+    return imported;
   }
   if (!channels) throw new Error(t("This browser can't decode this song's multitrack audio. Open it in the desktop app instead."));
   const oggChunks = await readAllStream(container, assets.mogg, header.oggOffset);
@@ -512,11 +516,13 @@ async function importWebRbSong(source, options) {
       blobs: { source: sourceFile },
     };
   }
-  return importSongFolder(files, {
+  const imported = await importSongFolder(files, {
     ...options,
     audioOverride: audioOverrideFor(mixFile, song),
     stemsOverride,
   });
+  if (splitTwoXBassPedalTitle(song.name).twoXBassPedal) imported.meta = { ...imported.meta, twoXBassPedal: true };
+  return imported;
 }
 
 /**
@@ -588,6 +594,9 @@ async function importRbSong(rbSource, options) {
       });
       if (Array.isArray(extracted.warnings) && extracted.warnings.length) {
         imported.warnings = [...extracted.warnings, ...(imported.warnings || [])];
+      }
+      if (splitTwoXBassPedalTitle(extracted.dtaSong?.name).twoXBassPedal) {
+        imported.meta = { ...imported.meta, twoXBassPedal: true };
       }
       return imported;
     }

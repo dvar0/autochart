@@ -97,6 +97,41 @@ export function rbGenreLabel(genreKey) {
  * Produces the lowercase song.ini dictionary clone-hero import and
  * midiToChart consume from an RbDtaSong.
  */
+export function splitTwoXBassPedalTitle(title) {
+  const raw = String(title ?? "");
+  const match = raw.match(/^(.*?)\s*\(\s*2x\s*bass\s*pedal\s*\)\s*$/i);
+  if (!match) return { title: raw, twoXBassPedal: false };
+  return { title: match[1].trim() || raw, twoXBassPedal: true };
+}
+
+export const RB_FATX_NAME_MAX = 42;
+
+/** Sanitizes a suggested save file name for an Xbox 360 FATX drive. */
+export function sanitizeRbSaveName(name) {
+  let value = String(name ?? "").trim()
+    .replace(/[+,<>:"/\\|?*\u0000-\u001f]/g, "_")
+    .replace(/[. ]+$/g, "");
+  if (!value) value = "autochart_pack_rb3con";
+  if (value.length > RB_FATX_NAME_MAX) {
+    const suffix = /_rb3con$/i.test(value) ? value.slice(-7) : "";
+    value = suffix
+      ? `${value.slice(0, RB_FATX_NAME_MAX - suffix.length)}${suffix}`
+      : value.slice(0, RB_FATX_NAME_MAX);
+    value = value.replace(/[. ]+$/g, "");
+  }
+  return value;
+}
+
+/** Problems with a chosen Xbox 360 FATX file name ("too-long", "comma-or-plus", "bad-character"). */
+export function rbFatxNameProblems(name) {
+  const base = String(name ?? "");
+  const problems = [];
+  if (base.length > RB_FATX_NAME_MAX) problems.push("too-long");
+  if (/[+,]/.test(base)) problems.push("comma-or-plus");
+  if (/[<>:"/\\|?*\u0000-\u001f]/.test(base)) problems.push("bad-character");
+  return problems;
+}
+
 export function dtaToSongIni(dtaSong) {
   const song = dtaSong || {};
   const ini = {};
@@ -105,7 +140,7 @@ export function dtaToSongIni(dtaSong) {
     const text = String(value).replace(/\r?\n/g, " ").trim();
     if (text) ini[key] = text;
   };
-  put("name", song.name);
+  put("name", splitTwoXBassPedalTitle(song.name).title);
   put("artist", song.artist);
   put("album", song.album);
   put("track", song.trackNumber);

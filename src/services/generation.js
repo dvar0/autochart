@@ -15,6 +15,7 @@ import {
 import { noteExportForFeedback } from "./feedbackAsk.js";
 import { RB_MISSING_DIFFICULTIES_CODE, rbMissingForRecord } from "./rbExportCheck.js";
 import { RB_MISSING_DIFFICULTIES_MESSAGE } from "../../shared/rbMidi.js";
+import { rbFatxNameProblems } from "../../shared/rbSong.js";
 
 // A finished export counts toward the feedback ask; a canceled one doesn't.
 function countExport(result) {
@@ -359,6 +360,15 @@ async function invokeLibraryExport(action, payload, { forcePng = false } = {}) {
   return electronLibrary()[action](payload);
 }
 
+export function rbFatxWarning(filePath) {
+  const base = String(filePath || "").split(/[\\/]/).pop() || "";
+  const problems = rbFatxNameProblems(base);
+  if (!problems.length) return "";
+  if (problems.includes("too-long")) return t("Name is longer than 42 characters, so Xbox 360 may not read it.");
+  if (problems.includes("comma-or-plus")) return t("Xbox 360 drives don't allow + or , in file names.");
+  return t("Xbox 360 drives don't allow some characters in file names.");
+}
+
 function isRb3Format(format) {
   return format === "rb3-xbox360" || format === "rb3-con";
 }
@@ -442,7 +452,9 @@ export async function exportChart(songId, versionId = null, format = null, optio
       const filledMsg = filledCount
         ? ` · ${tn(filledCount, "Filled {count} difficulty by copying", "Filled {count} difficulties by copying", { count: filledCount })}`
         : "";
-      return result.path ? { ...result, message: `${t("Exported to {path}", { path: result.path })}${filledMsg}` } : result;
+      const nameWarning = rbFatxWarning(result.path);
+      const nameMsg = nameWarning ? ` · ${nameWarning}` : "";
+      return result.path ? { ...result, message: `${t("Exported to {path}", { path: result.path })}${filledMsg}${nameMsg}` } : result;
     }
     const result = await invokeLibraryExport("exportSong", { songId, versionId, format, labels: exportFolderLabels() });
     if (result.canceled) {

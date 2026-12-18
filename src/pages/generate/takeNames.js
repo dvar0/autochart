@@ -75,6 +75,7 @@ export function takeCardName(version, generators = []) {
 const IMPORTED_NAMES = {
   "Imported Clone Hero": () => t("Imported Clone Hero"),
   "Imported Rock Band": () => t("Imported Rock Band"),
+  "Imported Rock Band (2x Kick)": () => t("Imported Rock Band (2x Kick)"),
   "Edited outside Autochart": () => t("Edited outside Autochart"),
   // A vocals take made from lyrics with times (vocals/LyricsTake.jsx).
   "Timed lyrics": () => t("Timed lyrics"),

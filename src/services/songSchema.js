@@ -122,6 +122,7 @@ function importedSongDetails(meta) {
   if (Number.isFinite(Number(meta.previewStartMs)) && Number(meta.previewStartMs) > 0) out.previewStartMs = Math.round(Number(meta.previewStartMs));
   if (Number.isInteger(Number(meta.albumTrack)) && Number(meta.albumTrack) > 0) out.albumTrack = Number(meta.albumTrack);
   if (meta.fiveLaneDrums === true) out.fiveLaneDrums = true;
+  if (meta.twoXBassPedal === true) out.twoXBassPedal = true;
   if (meta.partTiers && typeof meta.partTiers === "object" && !Array.isArray(meta.partTiers)) {
     const tiers = Object.fromEntries(Object.entries(meta.partTiers)
       .filter(([key, tier]) => /^diff_[a-z_]+$/.test(key) && Number.isInteger(tier) && tier >= 0 && tier <= 6));
@@ -133,7 +134,8 @@ function importedSongDetails(meta) {
 // The name of the take a song's own chart becomes; saved in English
 // (generate/takeNames.js translates it).
 export function importedTakeName(meta) {
-  return meta?.importedFrom === "rock-band" ? "Imported Rock Band" : "Imported Clone Hero";
+  if (meta?.importedFrom === "rock-band") return meta?.twoXBassPedal ? "Imported Rock Band (2x Kick)" : "Imported Rock Band";
+  return "Imported Clone Hero";
 }
 
 function importedVersionFromRecord(record) {
@@ -154,6 +156,7 @@ function importedVersionFromRecord(record) {
       noteCount: meta.noteCount ?? 0,
       durationSec: meta.durationSec ?? 0,
       chartProvenance: meta.chartProvenance || null,
+      ...(meta.twoXBassPedal === true ? { twoXBassPedal: true } : {}),
     },
     chartText: record.chart?.text || record.chartText || "",
   });

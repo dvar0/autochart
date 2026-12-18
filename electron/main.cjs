@@ -1023,13 +1023,17 @@ function registerIpcHandlers() {
     const { sanitizeRbShortName } = await import("../shared/rbSong.js");
     return sanitizeRbShortName(song.meta?.title || song.id, song.meta?.artist || "", song.id || "");
   };
+  const rb3SaveName = async (name) => {
+    const { sanitizeRbSaveName } = await import("../shared/rbSong.js");
+    return sanitizeRbSaveName(name);
+  };
   const exportSongRb3WithDialog = async (event, payload = {}) => {
     const { songId, versionId, albumArt, fillMissing = false, labels } = normalizeExportPayload(payload);
     if (!songId) throw new Error("No project selected to export.");
     const win = BrowserWindow.fromWebContents(event.sender) ?? BrowserWindow.getFocusedWindow();
     const context = await libraryContext();
     const song = await libraryStore.getSong(context, songId);
-    const defaultName = `${await rb3ShortName(song)}_rb3con`;
+    const defaultName = await rb3SaveName(`${await rb3ShortName(song)}_rb3con`);
     const result = await dialog.showSaveDialog(win ?? undefined, {
       ...dialogLabels(labels, "Save Rock Band 3 package", "Save"),
       defaultPath: path.join(app.getPath("documents"), defaultName),
@@ -1055,7 +1059,7 @@ function registerIpcHandlers() {
     const context = await libraryContext();
     const result = await dialog.showSaveDialog(win ?? undefined, {
       ...dialogLabels(payload.labels, "Save Rock Band 3 pack", "Save"),
-      defaultPath: path.join(app.getPath("documents"), "autochart_pack_rb3con"),
+      defaultPath: path.join(app.getPath("documents"), await rb3SaveName("autochart_pack_rb3con")),
     });
     if (result.canceled || !result.filePath) return { canceled: true };
     const previous = activeRb3Packs.get(event.sender.id);
@@ -1155,8 +1159,8 @@ function registerIpcHandlers() {
     if (isRb3ExportFormat(format)) {
       const song = await libraryStore.getSong(context, songId);
       const shortName = await rb3ShortName(song);
-      let name = `${shortName}_rb3con`;
-      for (let n = 2; exportGrant.taken.has(name.toLowerCase()); n += 1) name = `${shortName}_${n}_rb3con`;
+      let name = await rb3SaveName(`${shortName}_rb3con`);
+      for (let n = 2; exportGrant.taken.has(name.toLowerCase()); n += 1) name = await rb3SaveName(`${shortName}_${n}_rb3con`);
       exportGrant.taken.add(name.toLowerCase());
       const dest = path.join(exportGrant.folder, name);
       const out = await rbExport.exportSongToRb3Con(context, songId, dest, { versionId, albumArt, fillMissing });

@@ -1067,6 +1067,7 @@ export default {
   // Services
   "Imported Clone Hero": "Importado do Clone Hero",
   "Imported Rock Band": "Importado do Rock Band",
+  "Imported Rock Band (2x Kick)": "Importado do Rock Band (pedal 2x)",
   "Edited outside Autochart": "Editado fora do Autochart",
   "The downloaded files didn't pass their check.": "Os arquivos baixados não passaram na verificação.",
   "This song has no part Autochart can open.": "Esta música não tem nenhuma parte que o Autochart consiga abrir.",
@@ -1869,6 +1870,9 @@ export default {
   "{difficulties} will be copies of {source}, so they'll play just as hard.": "{difficulties} serão cópias de {source}, então vão tocar tão difícil quanto.",
   "{difficulties} will be copies of {source}, so they'll play easier.": "{difficulties} serão cópias de {source}, então vão tocar mais fácil.",
   "Keys can't be generated; Export with copies fills them.": "As teclas não podem ser geradas; Exportar com cópias as preenche.",
+  "Name is longer than 42 characters, so Xbox 360 may not read it.": "O nome tem mais de 42 caracteres, então o Xbox 360 pode não lê-lo.",
+  "Xbox 360 drives don't allow + or , in file names.": "As unidades do Xbox 360 não permitem + nem , em nomes de arquivo.",
+  "Xbox 360 drives don't allow some characters in file names.": "As unidades do Xbox 360 não permitem alguns caracteres em nomes de arquivo.",
   "Rock Band 3 needs Easy, Medium, Hard, and Expert for each part.": "O Rock Band 3 precisa de Fácil, Médio, Difícil e Expert em cada parte.",
   "One folder per song": "Uma pasta por música",
   "Rock Band 3 · one pack": "Rock Band 3 · um pacote",
