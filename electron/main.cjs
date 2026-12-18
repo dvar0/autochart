@@ -1062,6 +1062,9 @@ function registerIpcHandlers() {
     if (previous) previous.controller.abort();
     const controller = new AbortController();
     const sender = event.sender;
+    const abortOnDestroy = () => controller.abort();
+    if (sender.isDestroyed()) controller.abort();
+    else sender.once("destroyed", abortOnDestroy);
     activeRb3Packs.set(sender.id, { controller });
     const onProgress = (progress) => {
       if (!sender.isDestroyed()) sender.send("library:rb3PackProgress", progress);
@@ -1082,6 +1085,7 @@ function registerIpcHandlers() {
         size: out.size,
       };
     } finally {
+      sender.removeListener("destroyed", abortOnDestroy);
       if (activeRb3Packs.get(sender.id)?.controller === controller) activeRb3Packs.delete(sender.id);
     }
   });

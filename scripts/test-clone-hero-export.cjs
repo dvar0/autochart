@@ -352,12 +352,16 @@ async function main() {
     assert.match(fiveIni, /^five_lane_drums = True$/m, "native five-lane writes five_lane_drums");
     assert.doesNotMatch(fiveIni, /^pro_drums/m, "native five-lane omits pro_drums");
     const fourBody = ["0 = N 0 0", "0 = N 2 0", "0 = N 4 0", "0 = N 68 0", "192 = N 1 0"].join("\n");
+    // The imported five-lane slots have no N 5 notes; the metadata alone
+    // marks them five-lane. Their N 2/N 4 pads must still get cymbal flags.
+    const noFiveBody = ["0 = N 0 0", "0 = N 2 0", "0 = N 4 0", "192 = N 1 0"].join("\n");
+    const noFiveSections = ["EasyDrums", "MediumDrums", "HardDrums", "ExpertDrums"].map((name) => `[${name}]\n{\n  ${noFiveBody}\n}`).join("\n");
     const mixedRecord = {
       schemaVersion: 2, id: "five_lane_mixed", createdAt: Date.now(), updatedAt: Date.now(),
       source: "imported-chart", status: "charted",
       meta: { title: "Five Lane Mixed", artist: "Test", durationSec: 30, fiveLaneDrums: true },
-      settings: { difficulty: "expert" }, chart: { text: `${drumHeader}${fiveSections}\n` },
-      versions: [{ id: "imported", name: "Imported Chart", source: "imported-chart", status: "charted", chart: { text: `${drumHeader}${fiveSections}\n` }, settings: { difficulty: "expert" } }],
+      settings: { difficulty: "expert" }, chart: { text: `${drumHeader}${noFiveSections}\n` },
+      versions: [{ id: "imported", name: "Imported Chart", source: "imported-chart", status: "charted", chart: { text: `${drumHeader}${noFiveSections}\n` }, settings: { difficulty: "expert" } }],
       arrangements: [],
       parts: { drums: {
         slots: { easy: "drums_imported_easy", medium: "drums_imported_medium", hard: "gen_hard", expert: "drums_imported_expert" },
@@ -371,6 +375,7 @@ async function main() {
     const mixedChart = await fs.readFile(path.join(mixedDest, "notes.chart"), "utf8");
     assert.doesNotMatch(mixedChart, / = N 5 0/, "mixed five-lane slots convert all tracks to four-lane Pro");
     assert.match(mixedChart, / = N 66 0/, "converted yellow cymbals carry their flags");
+    assert.match(mixedChart, / = N 68 0/, "four-lane green cymbal flag is preserved");
     const mixedIni = await fs.readFile(path.join(mixedDest, "song.ini"), "utf8");
     assert.match(mixedIni, /^pro_drums = True$/m, "mixed converted export is four-lane Pro");
     assert.doesNotMatch(mixedIni, /^five_lane_drums/m, "mixed converted export omits five_lane_drums");

@@ -476,8 +476,8 @@ export function writeDrumDoc(chartText, difficulty, doc, options = {}) {
  * doc written into the text, parsed, and built as an imported chart is.
  * `track.chartText` is the written text.
  */
-export function drumTrackFromDoc(chartText, difficulty, doc) {
-  const text = writeDrumDoc(chartText, difficulty, doc);
+export function drumTrackFromDoc(chartText, difficulty, doc, options = {}) {
+  const text = writeDrumDoc(chartText, difficulty, doc, options);
   const chart = parseChart(text);
   if (!chart.drumTracks[difficulty]) chart.drumTracks[difficulty] = { notes: [], starPower: [], fills: [], rolls: [], solos: [] };
   return buildPlayableDrumTrack(chart, difficulty);

@@ -109,8 +109,11 @@ export function rbFillPlan(missing = {}, parts = null) {
       Array.isArray(source[part]) && source[part].includes(difficulty));
     if (!requested.length) continue;
     const filled = parts?.[part]?.filled;
+    const known = filled && typeof filled === "object";
+    // Requested difficulties are the missing ones, so they can never be a
+    // copy source; without parts metadata the other difficulties can.
     const available = RB_MISSING_DIFFICULTIES.filter((difficulty) =>
-      filled && typeof filled === "object" ? Boolean(filled[difficulty]) : true);
+      !requested.includes(difficulty) && (!known || Boolean(filled[difficulty])));
     if (!available.length) continue;
     const buckets = new Map();
     for (const difficulty of requested) {

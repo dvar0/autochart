@@ -86,6 +86,9 @@ export const DYNAMICS = Object.freeze(["normal", "ghost", "accent"]);
 export default function useDrumEditor(project, parts, highwayRef, active) {
   const drums = parts.drums;
   const { take, difficulty } = pickPartTake(drums, parts.editDifficulty);
+  // A five-lane import with no N 5 notes has nothing in the chart itself to
+  // detect; its song metadata says so.
+  const fiveLaneHint = project.importedSong?.meta?.fiveLaneDrums === true || take?.meta?.fiveLaneDrums === true ? true : null;
   // "regen" (Inpaint: pick bars, make new takes of them) or "edit" (change
   // single hits). Manual edit tools answer only on "edit"; Inpaint commits
   // apply on both.
@@ -141,7 +144,7 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     const text = take.chart?.text || "";
     let doc = null;
     try {
-      doc = text ? readDrumDoc(text, difficulty) : null;
+      doc = text ? readDrumDoc(text, difficulty, { fiveLaneDrums: fiveLaneHint }) : null;
     } catch {
       doc = null;
     }
@@ -167,11 +170,11 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     jobRef.current?.cancel();
     jobRef.current = null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionKey]);
+  }, [sessionKey, fiveLaneHint]);
   useEffect(() => () => jobRef.current?.cancel(), []);
 
   const current = session.key === sessionKey ? session : null;
-  const fiveLaneDrums = Boolean(current?.text && isFiveLaneDrumChart(current.text));
+  const fiveLaneDrums = Boolean(current?.text && isFiveLaneDrumChart(current.text, { fiveLaneDrums: fiveLaneHint }));
   const doc = current?.doc || null;
   const resolution = doc?.resolution || 192;
   const hits = useMemo(() => (doc ? [...doc.hits].sort((a, b) => a.tick - b.tick) : []), [doc]);
@@ -263,7 +266,7 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
       const index = Number(rawIndex);
       const redo = redos.find((r) => r.id === redoId);
       const swapped = pickDrumRedoTake(doc, redoId, index);
-      const track = drumTrackFromDoc(current.text, difficulty, swapped);
+      const track = drumTrackFromDoc(current.text, difficulty, swapped, { fiveLaneDrums: fiveLaneHint });
       return {
         id: mark,
         updatedAt: rev,
@@ -272,7 +275,7 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
       };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [comparing, liveMarks, redos, doc, current?.text, difficulty]);
+  }, [comparing, liveMarks, redos, doc, current?.text, difficulty, fiveLaneHint]);
   const toggleCompareMark = useCallback((redo, index) => {
     const mark = `${redo.id}:${index}`;
     const next = liveMarks.includes(mark)
@@ -320,7 +323,7 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     if (!next || next === state.doc) return false;
     // Hand edits mark their ticks, so a regenerate asks before writing over them.
     if (!force) next = withDrumTouched(state.doc, next);
-    const text = writeDrumDoc(state.text, difficulty, next);
+    const text = writeDrumDoc(state.text, difficulty, next, { fiveLaneDrums: fiveLaneHint });
     const id = saveChart(source, text, difficulty, { editHistory: drumEditHistoryFromDoc(next) });
     const updated = pushHistory(state, next, `${id || source.id}:${difficulty}`);
     sessionRef.current = updated;
@@ -337,21 +340,21 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     const alive = new Set(next.hits.map((hit) => hit.id));
     setSelected((ids) => (ids.every((hitId) => alive.has(hitId)) ? ids : ids.filter((hitId) => alive.has(hitId))));
     return true;
-  }, [difficulty, editable, saveChart, drums.takes]);
+  }, [difficulty, editable, saveChart, drums.takes, fiveLaneHint]);
 
   // Makes a clean 4-lane Pro "Edit 1" take from the imported 5-lane take.
   const convertToPro = useCallback(() => {
     const state = sessionRef.current;
     const source = takeRef.current;
     if (!state.doc || !source || state.key !== `${source.id}:${difficulty}`) return false;
-    if (!isFiveLaneDrumChart(state.text)) return false;
-    const converted = convertFiveLaneToProDrums(state.text);
+    if (!isFiveLaneDrumChart(state.text, { fiveLaneDrums: fiveLaneHint })) return false;
+    const converted = convertFiveLaneToProDrums(state.text, { fiveLaneDrums: fiveLaneHint });
     const id = saveChart(source, converted, difficulty);
     const updated = { ...state, key: `${id || source.id}:${difficulty}`, text: converted, doc: state.doc, past: [], future: [] };
     sessionRef.current = updated;
     setSession(updated);
     return true;
-  }, [difficulty, saveChart]);
+  }, [difficulty, saveChart, fiveLaneHint]);
 
   const travel = useCallback((back) => {
     const state = sessionRef.current;
@@ -359,13 +362,13 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     const from = back ? state.past : state.future;
     if (!from.length || !source || state.key !== `${source.id}:${difficulty}`) return;
     const target = from[from.length - 1];
-    const id = saveChart(source, writeDrumDoc(state.text, difficulty, target), difficulty, { editHistory: drumEditHistoryFromDoc(target) });
+    const id = saveChart(source, writeDrumDoc(state.text, difficulty, target, { fiveLaneDrums: fiveLaneHint }), difficulty, { editHistory: drumEditHistoryFromDoc(target) });
     const updated = travelHistory(state, back, `${id || source.id}:${difficulty}`);
     sessionRef.current = updated;
     setSession(updated);
     const alive = new Set(target.hits.map((hit) => hit.id));
     setSelected((ids) => ids.filter((hitId) => alive.has(hitId)));
-  }, [difficulty, saveChart]);
+  }, [difficulty, saveChart, fiveLaneHint]);
 
   const snapStep = useCallback(() => snapTicks(resolution, snap), [resolution, snap]);
   // A tick pulled onto the grid ("Free" keeps it).
@@ -583,7 +586,7 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     setPending({ regions: targetRegions, hits: [], done: 0, total, try: 0, tries, download: null, separating: false });
     const job = project.startPartInpaint({
       generatorId: inpaintGeneratorId,
-      chartText: writeDrumDoc(state.text, difficulty, state.doc),
+      chartText: writeDrumDoc(state.text, difficulty, state.doc, { fiveLaneDrums: fiveLaneHint }),
       difficulty,
       source,
       regions: targetRegions,
@@ -650,7 +653,7 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
         setPending(null);
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pending, bars, sections, tries, inpaintGeneratorId, inpaintBlockedReason, project, difficulty, apply, seekTick]);
+  }, [pending, bars, sections, tries, inpaintGeneratorId, inpaintBlockedReason, project, difficulty, apply, seekTick, fiveLaneHint]);
 
   // Anything that would write over hits changed by hand asks first.
   const guardHandEdits = useCallback((targetRegions, kind, run) => {

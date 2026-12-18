@@ -619,7 +619,9 @@ export function versionsForSave(list, unplayable = []) {
 // A take with its chart read into a playable track. `songDifficulty`: the
 // song's own, for a take that names none. Throws on a chart that can't be read.
 export function playableVersion(version, songDifficulty) {
-  const chart = parseChart(version.chart.text);
+  const chart = parseChart(version.chart.text, {
+    fiveLaneDrums: version.meta?.fiveLaneDrums === true ? true : null,
+  });
   let chosen = version.settings?.difficulty || songDifficulty || "expert";
   if (!chart.tracks[chosen]?.notes.length) {
     const order = ["expert", "hard", "medium", "easy"];
@@ -654,7 +656,7 @@ export async function recordToImported(rec, { audioBuffer: providedAudioBuffer =
   let chosen = activeVersion?.difficulty || settings.difficulty || "expert";
   let track = activeVersion?.track;
   if (!track && chartText) {
-    const chart = parseChart(chartText);
+    const chart = parseChart(chartText, { fiveLaneDrums: m.fiveLaneDrums === true ? true : null });
     if (!chart.tracks[chosen]?.notes.length) {
       const order = ["expert", "hard", "medium", "easy"];
       chosen = order.find((d) => chart.tracks[d]?.notes.length) || order.find((d) => chart.tracks[d]) || chosen;

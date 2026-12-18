@@ -487,7 +487,8 @@ export async function importSongFolder(fileList, {
 
   // The song opens on its guitar chart, empty when it has none: a chart of
   // drums, bass or vocals alone is as playable as one with guitar.
-  const chart = chartText ? parseChart(chartText) : null;
+  const fiveLaneHint = /^(?:1|true|yes|on)$/i.test(String(ini.five_lane_drums ?? "").trim());
+  const chart = chartText ? parseChart(chartText, { fiveLaneDrums: fiveLaneHint ? true : null }) : null;
   const partCount = chart
     ? Object.keys(chart.tracks).length + Object.keys(chart.drumTracks).length + Object.keys(chart.bassTracks).length
     : 0;
@@ -689,7 +690,7 @@ export async function importSongFolder(fileList, {
     noteCount: track.notes.length,
     durationSec,
     ...importedIniDetails(ini),
-    fiveLaneDrums: /^(?:1|true|yes|on)$/i.test(String(ini.five_lane_drums ?? "").trim()) || isFiveLaneDrumChart(chartText),
+    fiveLaneDrums: fiveLaneHint || isFiveLaneDrumChart(chartText),
   };
 
   return {

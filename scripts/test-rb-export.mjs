@@ -561,6 +561,9 @@ function testMissingQueueHelpers() {
     ["guitar", "hard", "harder", ["easy", "medium"]],
     ["keys", "easy", "easier", ["medium", "hard"]],
   ], "fill plan groups targets by source difficulty");
+  eq(rbFillPlan({ guitar: ["easy", "medium", "hard"] }).map((group) => [group.part, group.source, group.comparison, group.targets]), [
+    ["guitar", "expert", "harder", ["easy", "medium", "hard"]],
+  ], "fill plan without parts never copies from another requested difficulty");
   const queuePlan = rbMissingQueuePlan([
     { songId: "a", missing: { guitar: ["hard"], keys: ["easy"] } },
     { songId: "b", missing: { keys: ["easy", "hard"] } },
@@ -1086,6 +1089,46 @@ async function testRbFillMissingExport(root, context) {
   same(pack.exported[1].filled.length, 0, "complete song reports no filled difficulties in pack");
 }
 
+async function testRbLipsyncOverrunExport(root, context) {
+  const chartText = fullChart({ parts: ["guitar"] });
+  const longVocals = {
+    resolution: 192,
+    lines: [{ id: "lead", notes: [[0, 3840, 60, "Hello"]], phrases: [[0, 3840]], star: [], percussion: [] }],
+  };
+  const record = makeRecord({
+    id: "rb_long_vocal",
+    title: "Long Vocal",
+    artist: "Export Artist",
+    chartText,
+    vocals: longVocals,
+    durationSec: 6,
+    extra: { otherTracks: null },
+  });
+  await libraryStore.saveSong(context, {
+    record,
+    assets: {
+      audio: { name: "song.wav", mime: "audio/wav", data: pcmWavStereo({ freq: 440, seconds: 6, amp: 0.2 }) },
+      albumArt: null,
+      background: null,
+    },
+  });
+  const dest = path.join(root, "long_vocal_rb3con");
+  const result = await rbExport.exportSongToRb3Con(context, record.id, dest);
+  ok(result.endMs > 6000, "vocal note extends past the audio");
+  const buffer = await fs.readFile(dest);
+  const stfs = await openStfs({
+    size: buffer.length,
+    async read(offset, length) { return new Uint8Array(buffer.buffer, buffer.byteOffset + offset, length); },
+  });
+  const dtaSong = extractRbSongs(await stfs.readFile("songs/songs.dta"))[0];
+  const miloEntry = stfs.files.find((file) => /\.milo_xbox$/i.test(file.path));
+  const milo = parseRbMilo(await stfs.readFile(miloEntry));
+  const songPart = milo.parts.find((part) => part.name === "song.lipsync");
+  ok(songPart && songPart.frameCount >= Math.ceil((result.endMs / 1000) * 30), "lipsync covers the vocal note past audio");
+  same(songPart.frameCount, Math.ceil((dtaSong.songLengthMs / 1000) * 30), "lipsync frame span matches songs.dta song_length");
+  ok(songPart.visemes.some((name) => name.endsWith("_hi")), "overrun lipsync still animates");
+}
+
 async function testRbPackExport(root, context) {
   const packRoot = path.join(root, "pack");
   await fs.mkdir(packRoot, { recursive: true });
@@ -1391,6 +1434,7 @@ async function main() {
     await testSyncOffsetExport(root, context);
     await testRbPackExport(root, context);
     await testRbFillMissingExport(root, context);
+    await testRbLipsyncOverrunExport(root, context);
     await testErrorsAndAtomicity(root, context);
     console.log(`rb export: ${checks} checks passed`);
   } finally {

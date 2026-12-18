@@ -1095,9 +1095,51 @@ async function testRbExportPieces() {
   eq(names("tia", "pt"), ["Church", "Eat", "Ox"], "Brazilian Portuguese t before i");
   eq(names("mal", "pt"), ["Bump", "Ox", "Wet"], "Brazilian Portuguese final l");
   eq(names("きっと", "ja"), ["Cage", "Eat", "Told", "Oat"], "Japanese hiragana with geminate collapse");
-  eq(names("キャット", "ja"), ["Cage", "Eat", "Told", "Oat"], "Japanese katakana");
+  eq(names("キャット", "ja"), ["Cage", "Ox", "Told", "Oat"], "Japanese katakana keeps the small kana vowel");
   eq(names("しゃしん", "ja"), ["Church", "Ox", "Church", "Eat", "New"], "Japanese Hepburn digraphs");
   eq(names("漢字", "ja"), ["Ox"], "Japanese kanji-only syllable falls back to Ox");
+  eq(names("漢字きっと", "ja"), ["Oat", "Cage", "Eat", "Told", "Oat"], "Japanese mixed kanji and kana keeps the kanji as an open vowel");
+  const graphemeWords = {
+    en: [
+      ["the", ["Though", "Earth"]],
+      ["nation", ["New", "Cage", "Church", "Earth", "New"]],
+      ["future", ["Fave", "Wet", "Church", "Earth", "Roar"]],
+      ["famous", ["Fave", "Cage", "Bump", "Earth", "Size"]],
+      ["vision", ["Fave", "If", "Church", "Earth", "New"]],
+      ["night", ["New", "Eat", "Told"]],
+      ["make", ["Bump", "Cage"]],
+      ["church", ["Church", "Earth", "Roar", "Church"]],
+    ],
+    es: [
+      ["chico", ["Church", "Eat", "Cage", "Oat"]],
+      ["perro", ["Bump", "Cage", "Roar", "Oat"]],
+      ["mañana", ["Bump", "Ox", "New", "Ox", "New", "Ox"]],
+      ["que", ["Cage"]],
+      ["casa", ["Cage", "Ox", "Size", "Ox"]],
+      ["hola", ["Oat", "New", "Ox"]],
+    ],
+    pt: [
+      ["coração", ["Cage", "Oat", "Roar", "Ox", "Size", "Ox", "Wet"]],
+      ["filho", ["Fave", "Eat", "New", "Oat"]],
+      ["tia", ["Church", "Eat", "Ox"]],
+      ["mal", ["Bump", "Ox", "Wet"]],
+      ["zero", ["Size", "Cage", "Roar", "Oat"]],
+      ["consciência", ["Cage", "Oat", "New", "Size", "Cage", "New", "Size", "Eat", "Ox"]],
+    ],
+    ja: [
+      ["きっと", ["Cage", "Eat", "Told", "Oat"]],
+      ["キャット", ["Cage", "Ox", "Told", "Oat"]],
+      ["しゃしん", ["Church", "Ox", "Church", "Eat", "New"]],
+      ["きょう", ["Cage", "Oat", "Wet"]],
+      ["しゅくだい", ["Church", "Wet", "Cage", "Wet", "Told", "Ox", "Eat"]],
+      ["ぎゅうにゅう", ["Cage", "Wet", "New", "Wet"]],
+      ["ちょう", ["Church", "Oat", "Wet"]],
+      ["ひゃく", ["Cage", "Ox", "Cage", "Wet"]],
+    ],
+  };
+  for (const [lang, words] of Object.entries(graphemeWords)) {
+    for (const [word, expected] of words) eq(names(word, lang), expected, `${lang} word-level grapheme ${word}`);
+  }
   same(detectLipsyncLang("Esperando y esperando el corazón"), "es", "lipsync detects Spanish");
   same(detectLipsyncLang("Não sei o que você quer"), "pt", "lipsync detects Portuguese");
   same(detectLipsyncLang("I will always love you"), "en", "lipsync detects English");
@@ -1156,6 +1198,22 @@ async function testRbExportPieces() {
     { startMs: 950, endMs: 1300, lyric: "Talk#", lipsyncText: "Talk#" },
   ]);
   eq(again.events, vocalLine.events, "lipsync frames are deterministic");
+  // A note ending past the audio or frame cap clamps to the available frames.
+  const overrun = buildLipsyncPart([
+    { startMs: 500, endMs: 9000, lyric: "Long", lipsyncText: "Long" },
+  ], { durationSec: 4, lang: "en", partIndex: 0 });
+  same(overrun.frameCount, 120, "overrun note keeps the audio frame count");
+  same(overrun.events.length, 120, "overrun note emits events within the frame count");
+  ok(overrun.frames[119].some(([name]) => name.endsWith("_hi")), "overrun note holds its mouth shape to the audio end");
+  const cappedOverrun = buildLipsyncPart([
+    { startMs: 500, endMs: 9999999, lyric: "Long", lipsyncText: "Long" },
+  ], { durationSec: 5000, lang: "en", partIndex: 0 });
+  same(cappedOverrun.frameCount, 36000, "long duration caps at 36,000 frames");
+  same(cappedOverrun.events.length, 36000, "capped overrun emits within the frame cap");
+  const lateNote = buildLipsyncPart([
+    { startMs: 9000, endMs: 10000, lyric: "Late", lipsyncText: "Late" },
+  ], { durationSec: 4, lang: "en", partIndex: 0 });
+  ok(lateNote.frames.every((frame) => !frame.some(([name]) => name.endsWith("_hi"))), "a note starting after the audio writes no mouth frames");
 
   // buildRbMilo round-trips 1, 2 and 3 parts with animated frames.
   const miloLines = {

@@ -1602,12 +1602,23 @@ function gridDiffList(difficulties) {
   return order.filter((difficulty) => difficulties.includes(difficulty));
 }
 
+let exportQueueLock = false;
+
 // Export all queued songs that aren't generating now and have a chart. RB3
 // formats pre-flight missing difficulties first; filling copies them in the
-// exported file only.
+// exported file only. One batch at a time, including the early returns.
 export async function exportQueue(formatId = "folder", options = {}) {
   getQueue();
-  if (state.saving) return { skipped: true };
+  if (state.saving || exportQueueLock) return { skipped: true };
+  exportQueueLock = true;
+  try {
+    return await runExportQueue(formatId, options);
+  } finally {
+    exportQueueLock = false;
+  }
+}
+
+async function runExportQueue(formatId = "folder", options = {}) {
   const format = rb3QueueFormat(formatId) ? formatId : "folder";
   const fillMissing = options.fillMissing === true;
   const targets = [];

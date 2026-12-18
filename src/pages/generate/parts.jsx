@@ -236,7 +236,9 @@ function usePartTakes(project, part, imported, importedLeadInMs = 0) {
     saveChart: (take, chartText, difficulty = getVersionDifficulty(take), extra = null) => {
       let noteCount = 0;
       try {
-        noteCount = buildPlayablePartTrack(parseChart(chartText), part, difficulty).notes.length;
+        noteCount = buildPlayablePartTrack(parseChart(chartText, {
+          fiveLaneDrums: take?.meta?.fiveLaneDrums === true ? true : null,
+        }), part, difficulty).notes.length;
       } catch {
         noteCount = 0;
       }
@@ -276,9 +278,16 @@ export default function useParts(project) {
   const importedDuration = importedSource?.meta?.durationSec || 0;
   // The other parts' imported takes are named as the song's own chart is.
   const importedName = importedSource?.name || undefined;
+  const importedFiveLaneDrums = importedSource?.meta?.fiveLaneDrums === true
+    || project.importedSong?.meta?.fiveLaneDrums === true;
   // Parsing a chart takes a moment, so it runs only when the chart changes.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const importedDrums = useMemo(() => importedPartTakes(importedChartText, "drums", importedDuration, importedName), [importedChartText, importedName]);
+  const importedDrums = useMemo(
+    () => importedPartTakes(importedChartText, "drums", importedDuration, importedName, {
+      fiveLaneDrums: importedFiveLaneDrums ? true : null,
+    }),
+    [importedChartText, importedName, importedFiveLaneDrums],
+  );
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const importedBass = useMemo(() => importedPartTakes(importedChartText, "bass", importedDuration, importedName), [importedChartText, importedName]);
   const savedVocals = project.songParts?.vocals?.imported || null;

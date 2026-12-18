@@ -741,6 +741,28 @@ function assert(condition, message) {
     assert(missingSheetSource.includes('className="btn-primary"') && (missingSheetSource.match(/btn-primary/g) || []).length === 1, "missing sheet must keep one orange action");
     assert(generationBatchSource.includes("fillMissing") && generationBatchSource.includes("Filled {count} difficulty by copying"), "single export lacks fill-missing path or message");
     assert(queueSource.includes("queueMissingDifficultiesBatch") && queueSource.includes("exportRb3Pack") && queueSource.includes("needsDifficulties"), "queue batch export/missing methods missing");
+    assert(
+      queueSource.includes("let exportQueueLock = false;")
+        && queueSource.includes("if (state.saving || exportQueueLock) return { skipped: true };")
+        && /try \{\s*return await runExportQueue\(formatId, options\);\s*\} finally \{\s*exportQueueLock = false;/.test(queueSource),
+      "exportQueue lacks an in-flight lock covering early returns"
+    );
+    const [drumHookSource, partsSource] = await Promise.all([
+      fs.readFile(path.join(ROOT, "src/pages/generate/drums/useDrumEditor.js"), "utf8"),
+      fs.readFile(path.join(ROOT, "src/pages/generate/parts.jsx"), "utf8"),
+    ]);
+    assert(
+      drumHookSource.includes("project.importedSong?.meta?.fiveLaneDrums === true")
+        && drumHookSource.includes("readDrumDoc(text, difficulty, { fiveLaneDrums: fiveLaneHint })")
+        && drumHookSource.includes("writeDrumDoc(state.text, difficulty, next, { fiveLaneDrums: fiveLaneHint })")
+        && drumHookSource.includes("isFiveLaneDrumChart(current.text, { fiveLaneDrums: fiveLaneHint })"),
+      "drum editor does not thread five_lane_drums metadata"
+    );
+    assert(
+      partsSource.includes("fiveLaneDrums: importedFiveLaneDrums ? true : null")
+        && partsSource.includes('importedPartTakes(importedChartText, "drums"'),
+      "imported drums preview does not thread five_lane_drums metadata"
+    );
     assert(runInputSource.includes("buildPartJobInput") && runInputSource.includes("withLyrics") && runInputSource.includes("buildTimedLyricsTake"), "shared runInput module is incomplete");
 
     const runInput = await bundle("src/services/runInput.js", temp);

@@ -71,18 +71,18 @@ function englishWord(word) {
   if (w.length > 3 && w.endsWith("ies")) w = `${w.slice(0, -3)}y`;
   else if (w.length > 2 && w.endsWith("es") && /(?:s|x|z|ch|sh)$/.test(w.slice(0, -2))) w = w.slice(0, -2);
   else if (w.length > 2 && w.endsWith("ed") && !/[td]$/.test(w.slice(0, -2))) w = w.slice(0, -2);
-  else if (w.length > 2 && w.endsWith("s") && !/ss$/.test(w)) w = w.slice(0, -1);
-  // Common suffixes first.
+  else if (w.length > 2 && w.endsWith("s") && !/ss$/.test(w) && !w.endsWith("ous")) w = w.slice(0, -1);
+  // Suffixes keep the stem's own sounds before the ending.
   if (w.length > 4 && (w.endsWith("tion") || w.endsWith("sion"))) {
-    out.push(obj("Church"), obj("Earth"), obj("New"));
+    out.push(...englishWord(w.slice(0, -4)), obj("Church"), obj("Earth"), obj("New"));
     return out;
   }
   if (w.length > 4 && w.endsWith("ture")) {
-    out.push(obj("Church"), obj("Earth"), obj("Roar"));
+    out.push(...englishWord(w.slice(0, -4)), obj("Church"), obj("Earth"), obj("Roar"));
     return out;
   }
   if (w.length > 3 && w.endsWith("ous")) {
-    out.push(obj("Earth"), obj("Size"));
+    out.push(...englishWord(w.slice(0, -3)), obj("Earth"), obj("Size"));
     return out;
   }
   let magicE = false;
@@ -225,10 +225,10 @@ function portugueseWord(word) {
     }
     if (c === "c") {
       if (rest[1] === "e" || rest[1] === "i" || rest[1] === "ç") { out.push(obj("Size")); i += rest[1] === "ç" ? 2 : 1; continue; }
-      if (rest.slice(0, 3) === "sci") { out.push(obj("Size")); i += 3; continue; }
       out.push(obj("Cage")); i += 1; continue;
     }
     if (c === "ç") { out.push(obj("Size")); i += 1; continue; }
+    if (c === "z") { out.push(obj("Size")); i += 1; continue; }
     if (c === "x") { out.push(obj("Church")); i += 1; continue; }
     if (c === "j") { out.push(obj("Church")); i += 1; continue; }
     if (c === "g") { out.push(obj(/[ei]/.test(rest[1] || "") ? "Church" : "Cage")); i += 1; continue; }
@@ -243,7 +243,10 @@ function portugueseWord(word) {
       else out.push(obj("New"));
       i += 1; continue;
     }
-    if (c === "s") { out.push(obj("Size")); i += 1; continue; }
+    if (c === "s") {
+      if (rest.slice(0, 3) === "sci") { out.push(obj("Size")); i += 3; continue; }
+      out.push(obj("Size")); i += 1; continue;
+    }
     if (c === "v" || c === "f") { out.push(obj("Fave")); i += 1; continue; }
     if (c === "b" || c === "p" || c === "m") { out.push(obj("Bump")); i += 1; continue; }
     if (c === "n") { out.push(obj("New")); i += 1; continue; }
@@ -268,6 +271,9 @@ function japaneseRomaji(text) {
   }
   if (/[\u3040-\u30ff]/.test(source)) {
     let spelled = toRomaji(source).toLowerCase();
+    // Kanji left in mixed kana text still gets a mouth shape instead of
+    // being dropped by the consonant scan.
+    spelled = spelled.replace(/[\u3400-\u9fff]/g, "o");
     // Wanakana renders a prolonged sound mark as '-'; repeat the previous vowel.
     spelled = spelled.replace(/-/g, (match, offset) => {
       const before = spelled.slice(0, offset).match(/[aeiou](?!.*[aeiou])/);
@@ -276,6 +282,10 @@ function japaneseRomaji(text) {
     return spelled;
   }
   return source;
+}
+
+function japaneseVowel(vowel) {
+  return obj(vowel === "a" ? "Ox" : vowel === "i" ? "Eat" : vowel === "u" ? "Wet" : vowel === "e" ? "Cage" : "Oat", true);
 }
 
 function japaneseWord(word) {
@@ -287,13 +297,13 @@ function japaneseWord(word) {
     const tri = rest.slice(0, 3);
     const pair = rest.slice(0, 2);
     const c = rest[0];
-    if (tri === "kya" || tri === "kyu" || tri === "kyo") { out.push(obj("Cage", false), obj("Eat", true)); i += 3; continue; }
-    if (tri === "gya" || tri === "gyu" || tri === "gyo") { out.push(obj("Cage", false), obj("Eat", true)); i += 3; continue; }
-    if (tri === "hya" || tri === "hyu" || tri === "hyo") { out.push(obj("Cage", false), obj("Eat", true)); i += 3; continue; }
-    if (tri === "sha" || tri === "shu" || tri === "sho") { out.push(obj("Church", false), obj("Ox", true)); i += 3; continue; }
-    if (tri === "chi") { out.push(obj("Church", false), obj("Eat", true)); i += 3; continue; }
-    if (tri === "tsu") { out.push(obj("Size", false), obj("Wet", true)); i += 3; continue; }
-    if (tri === "cha" || tri === "chu" || tri === "cho") { out.push(obj("Church", false), obj("Ox", true)); i += 3; continue; }
+    if (tri === "kya" || tri === "kyu" || tri === "kyo") { out.push(obj("Cage", false), japaneseVowel(tri[2])); i += 3; continue; }
+    if (tri === "gya" || tri === "gyu" || tri === "gyo") { out.push(obj("Cage", false), japaneseVowel(tri[2])); i += 3; continue; }
+    if (tri === "hya" || tri === "hyu" || tri === "hyo") { out.push(obj("Cage", false), japaneseVowel(tri[2])); i += 3; continue; }
+    if (tri === "sha" || tri === "shu" || tri === "sho") { out.push(obj("Church", false), japaneseVowel(tri[2])); i += 3; continue; }
+    if (tri === "chi") { out.push(obj("Church", false), japaneseVowel("i")); i += 3; continue; }
+    if (tri === "tsu") { out.push(obj("Size", false), japaneseVowel("u")); i += 3; continue; }
+    if (tri === "cha" || tri === "chu" || tri === "cho") { out.push(obj("Church", false), japaneseVowel(tri[2])); i += 3; continue; }
     if (pair === "ny" || pair === "ry" || pair === "my" || pair === "by" || pair === "py") {
       out.push(obj(pair[0] === "n" ? "New" : pair[0] === "r" ? "Roar" : "Bump", false));
       if (/[auo]/.test(rest[2] || "")) { out.push(obj(rest[2] === "a" ? "Ox" : rest[2] === "u" ? "Wet" : "Oat", true)); i += 3; }
@@ -449,9 +459,11 @@ function buildChains(notes, lang) {
   });
 }
 
-function scheduleChain(chain, frames, frameMap, allNames) {
-  const start = Math.max(0, Math.round((chain.startMs / 1000) * LIPSYNC_FPS));
-  const end = Math.max(start + 1, Math.round((chain.endMs / 1000) * LIPSYNC_FPS));
+function scheduleChain(chain, frameCount, frameMap, allNames) {
+  const rawStart = Math.max(0, Math.round((chain.startMs / 1000) * LIPSYNC_FPS));
+  const rawEnd = Math.max(rawStart + 1, Math.round((chain.endMs / 1000) * LIPSYNC_FPS));
+  const start = Math.min(frameCount, rawStart);
+  const end = Math.min(frameCount, rawEnd);
   const length = end - start;
   const onset = chain.onset;
   const coda = chain.coda;
@@ -533,7 +545,7 @@ export function buildLipsyncPart(lines, { durationSec = 0, partIndex = 0, lang =
   // Pre-open one frame at half weight when the mouth was closed.
   for (const item of scheduled) {
     const f = item.start;
-    if (f > 0 && !primaries[f - 1]) desired[f - 1][primaries[f] || item.lastViseme] = 68;
+    if (f > 0 && f < frameCount && !primaries[f - 1]) desired[f - 1][primaries[f] || item.lastViseme] = 68;
   }
   // Crossfade one frame at each adjacent viseme change.
   for (let f = 1; f < frameCount; f += 1) {
@@ -565,7 +577,9 @@ export function buildLipsyncPart(lines, { durationSec = 0, partIndex = 0, lang =
     const next = scheduled[i + 1];
     const gapMs = next ? chains[i + 1].startMs - chains[i].endMs : Infinity;
     if (gapMs > 100) {
-      for (let f = item.end + 2; f < (next ? next.start : frameCount); f += 1) {
+      const limit = Math.min(frameCount, next ? next.start : frameCount);
+      for (let f = Math.max(0, item.end + 2); f < limit; f += 1) {
+        if (!desired[f]) continue;
         for (const name of Object.keys(desired[f])) if (name !== "Blink") delete desired[f][name];
       }
     }

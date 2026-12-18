@@ -25,12 +25,11 @@ function sectionNameOf(line, current) {
 }
 
 /**
- * Whether a .chart's drums are five-lane. An explicit fiveLaneDrums flag
- * wins; otherwise any cymbal flag means four-lane Pro, and any N 5 means
- * five-lane.
+ * Whether a .chart's drums are five-lane. Four-lane cymbal flags always mean
+ * four-lane Pro; otherwise an explicit true means five-lane, false means
+ * four-lane, and any N 5 means five-lane.
  */
 export function isFiveLaneDrumChart(chartText, { fiveLaneDrums = null } = {}) {
-  if (fiveLaneDrums === true) return true;
   if (fiveLaneDrums === false) return false;
   const lines = String(chartText || "").split(/\r?\n/);
   let section = "";
@@ -44,6 +43,7 @@ export function isFiveLaneDrumChart(chartText, { fiveLaneDrums = null } = {}) {
     if (value >= 66 && value <= 68) return false;
     if (value === 5) sawFive = true;
   }
+  if (fiveLaneDrums === true) return true;
   return sawFive;
 }
 
@@ -115,29 +115,28 @@ export function convertFiveLaneToProDrums(chartText, { fiveLaneDrums = null } = 
   }
   if (!fiveSections.size) return source;
 
-  // Per tick: lanes present across all sections, plus per-section flags.
+  // Collision lanes come only from the five-lane sections; an already-4-lane
+  // section keeps its own pads and cymbal flags.
   const lanesByTick = new Map();
-  const flagsBySection = new Map();
+  const lanesBySectionTick = new Map();
   for (const [name, span] of bodies) {
-    const flags = new Map();
+    if (!fiveSections.has(name)) continue;
+    const sectionLanes = new Map();
+    lanesBySectionTick.set(name, sectionLanes);
     for (let i = span.start; i < span.end; i += 1) {
       const match = lines[i].match(N_LINE);
       if (!match) continue;
       const tick = Number(match[2]);
       const value = Number(match[4]);
-      if (value >= 1 && value <= 5) {
-        if (!lanesByTick.has(tick)) lanesByTick.set(tick, new Set());
-        lanesByTick.get(tick).add(value);
-      } else if (value >= 66 && value <= 68) {
-        const lane = value - 64;
-        if (!flags.has(tick)) flags.set(tick, new Set());
-        flags.get(tick).add(lane);
-      }
+      if (value < 1 || value > 5) continue;
+      if (!lanesByTick.has(tick)) lanesByTick.set(tick, new Set());
+      lanesByTick.get(tick).add(value);
+      if (!sectionLanes.has(tick)) sectionLanes.set(tick, new Set());
+      sectionLanes.get(tick).add(value);
     }
-    flagsBySection.set(name, flags);
   }
 
-  function planForTick(tick) {
+  function planForTick(tick, section = "") {
     const lanes = lanesByTick.get(tick) || new Set();
     const has = (lane) => lanes.has(lane);
     const plan = {};
@@ -162,6 +161,11 @@ export function convertFiveLaneToProDrums(chartText, { fiveLaneDrums = null } = 
         }
       }
     }
+    // The four-pad fold only drops N 4 in a section that also has N 5 here.
+    // A section with just N 4 folds it to its normal green cymbal.
+    if (plan[4].drop && !lanesBySectionTick.get(section)?.get(tick)?.has(5)) {
+      plan[4] = { out: 4, cymbal: null, drop: false };
+    }
     return plan;
   }
 
@@ -179,6 +183,10 @@ export function convertFiveLaneToProDrums(chartText, { fiveLaneDrums = null } = 
       output.push(line);
       continue;
     }
+    if (!fiveSections.has(section)) {
+      output.push(line);
+      continue;
+    }
     const match = line.match(N_LINE);
     if (!match) {
       output.push(line);
@@ -187,18 +195,12 @@ export function convertFiveLaneToProDrums(chartText, { fiveLaneDrums = null } = 
     const [, indent, tickText, eq, valueText, gap, sustain, tail] = match;
     const tick = Number(tickText);
     const value = Number(valueText);
-    const isFive = fiveSections.has(section);
-    const sectionFlags = flagsBySection.get(section)?.get(tick) || new Set();
     if (value >= 66 && value <= 68) continue; // regenerated below from the plan
     if (value >= 1 && value <= 5) {
-      const plan = planForTick(tick);
+      const plan = planForTick(tick, section);
       const mapped = plan[value];
       if (!mapped || mapped.drop) continue;
-      let cymbal = mapped.cymbal;
-      if (cymbal === null) {
-        if (isFive) cymbal = value === 2 || value === 4;
-        else cymbal = sectionFlags.has(value);
-      }
+      const cymbal = mapped.cymbal === null ? value === 2 || value === 4 : mapped.cymbal;
       const outValue = mapped.out;
       output.push(`${indent}${tickText}${eq}${outValue}${gap}${sustain}${tail}`);
       if (cymbal && outValue >= 2 && outValue <= 4) {
@@ -208,14 +210,14 @@ export function convertFiveLaneToProDrums(chartText, { fiveLaneDrums = null } = 
     }
     if (value >= 34 && value <= 38) {
       const lane = value - 33;
-      const mapped = planForTick(tick)[lane];
+      const mapped = planForTick(tick, section)[lane];
       if (!mapped || mapped.drop) continue;
       output.push(`${indent}${tickText}${eq}${33 + mapped.out}${gap}${sustain}${tail}`);
       continue;
     }
     if (value >= 40 && value <= 44) {
       const lane = value - 39;
-      const mapped = planForTick(tick)[lane];
+      const mapped = planForTick(tick, section)[lane];
       if (!mapped || mapped.drop) continue;
       output.push(`${indent}${tickText}${eq}${39 + mapped.out}${gap}${sustain}${tail}`);
       continue;

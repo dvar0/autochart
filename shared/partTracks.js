@@ -837,7 +837,7 @@ export function withPartTracks(chartText, record, leadInMs = 0) {
         const combined = tracks
           .map((track) => `[${partSectionName("drums", track.difficulty)}]\n{\n${track.moved.join("\n")}\n}`)
           .join("\n");
-        const converted = convertFiveLaneToProDrums(combined);
+        const converted = convertFiveLaneToProDrums(combined, { fiveLaneDrums: metaFiveLane ? true : null });
         for (const track of tracks) {
           const body = sectionBody(converted, partSectionName("drums", track.difficulty));
           if (body) track.moved = body;

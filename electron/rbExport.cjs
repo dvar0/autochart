@@ -903,8 +903,9 @@ async function prepareRbSongPayload({ context, songId, snapshot, workDir, option
     const thumbPng = await makeThumbnailPng(rgba256, shared);
     const texBytes = shared.encodeRgbaToXboxTex(256, 256, rgba256, { mipmaps: 4, swapXbox16: true });
     const outputDurationSec = audioDurationSec + midi.totalLeadInMs / 1000;
+    const lipsyncDurationSec = Math.max(outputDurationSec, Number.isFinite(midi.endMs) ? midi.endMs / 1000 : 0);
     const miloBytes = shared.buildRbMilo({
-      durationSec: outputDurationSec,
+      durationSec: lipsyncDurationSec,
       vocalParts: midi.vocalParts || 0,
       lines: midi.lipsyncLines,
       lang: song.parts?.vocals?.lyricsLang || "",

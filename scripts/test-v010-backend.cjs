@@ -1060,6 +1060,8 @@ async function main() {
       'sender.send("library:rb3PackProgress"',
       'exportSongsToRb3Pack(context, items',
       'countSongExport(context, song.songId, "rb3-pack")',
+      'sender.once("destroyed", abortOnDestroy)',
+      'sender.removeListener("destroyed", abortOnDestroy)',
     ]) assert.ok(mainSource.includes(needle), `main pack contract: ${needle}`);
     for (const needle of [
       'exportSongsRb3Pack: (payload) => invoke("library:exportSongsRb3Pack", payload)',
