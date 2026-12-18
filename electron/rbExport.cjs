@@ -788,7 +788,7 @@ async function prepareRbSongPayload({ context, songId, snapshot, workDir, option
   await fs.mkdir(workDir, { recursive: true });
   if (!song.assets?.audio) throw Object.assign(new Error(NO_AUDIO_MESSAGE), { code: "RB_NO_AUDIO" });
   const rawAudioAsset = await internals.canonicalProjectFile(internalDir, song.assets.audio, "audio asset");
-  const exportChart = await internals.chartForExport(song, options.versionId);
+  const exportChart = await internals.chartForExport(song, options.versionId, { fillMissing: options.fillMissing === true });
   const versions = Array.isArray(song.versions) ? song.versions : [];
   const exportVersion = versions.find((version) => version.id === exportChart.versionId) || null;
   const projectFile = shared;
@@ -952,6 +952,7 @@ async function prepareRbSongPayload({ context, songId, snapshot, workDir, option
       artist,
       dtaText,
       thumbPng,
+      filled: Array.isArray(exportChart.filled) ? exportChart.filled : [],
       warnings: midi.warnings,
       totalLeadInMs: midi.totalLeadInMs,
       endMs: midi.endMs,
@@ -1008,6 +1009,7 @@ async function exportSnapshotToRb3Con(context, songId, snapshot, destPath, optio
       shortName: payload.shortName,
       totalLeadInMs: payload.totalLeadInMs,
       endMs: payload.endMs,
+      filled: payload.filled,
       warnings: payload.warnings,
       size: stfsResult.totalSize,
     };
@@ -1069,7 +1071,7 @@ async function exportSongsToRb3Pack(context, items, destFilePath, options = {}) 
           songId: item.songId,
           snapshot,
           workDir: songWorkDir,
-          options: { ...item, shortName, songIdValue },
+          options: { ...item, fillMissing: options.fillMissing === true, shortName, songIdValue },
           shared,
         });
         prepared.push({ ...payload, projectSongId: item.songId });
@@ -1133,6 +1135,7 @@ async function exportSongsToRb3Pack(context, items, destFilePath, options = {}) 
         versionId: payload.versionId,
         title: payload.title,
         shortName: payload.shortName,
+        filled: payload.filled,
         warnings: payload.warnings,
       })),
       failed,

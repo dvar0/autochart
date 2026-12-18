@@ -108,18 +108,55 @@ export const EXPORT_FORMATS = [
   },
 ];
 
+
+// Batch formats for the Queue's Export all menu (one action over many songs).
+export const BATCH_FORMATS = [
+  {
+    id: "folder",
+    label: msg("Song folder"),
+    note: msg("One folder per song"),
+    ext: "",
+    group: "clone-hero",
+    ready: { desktop: true, web: true },
+    web: true,
+  },
+  {
+    id: "rb3-pack",
+    label: msg("Rock Band 3 · one pack"),
+    note: msg("All songs in one package"),
+    ext: "",
+    group: "rock-band",
+    ready: { desktop: true, web: false },
+    web: false,
+  },
+  {
+    id: "rb3-con-each",
+    label: msg("Rock Band 3 · one per song"),
+    note: msg("Separate packages in a folder"),
+    ext: "",
+    group: "rock-band",
+    ready: { desktop: true, web: false },
+    web: false,
+  },
+];
+
+export function batchFormatsFor(platform = "desktop") {
+  return BATCH_FORMATS.filter((format) => formatAvailable(format, platform, "batch"));
+}
+
 export const EXPORT_GROUPS = [
   { id: "clone-hero", label: msg("Clone Hero / YARG") },
   { id: "rock-band", label: msg("Rock Band") },
   { id: "guitar-hero", label: msg("Guitar Hero") },
 ];
 
-export function formatById(id) {
+export function formatById(id, kind = "export") {
+  if (kind === "batch") return BATCH_FORMATS.find((format) => format.id === id) || null;
   return EXPORT_FORMATS.find((format) => format.id === id) || null;
 }
 
 export function defaultFormatId(kind, platform) {
-  if (kind === "library") return "folder";
+  if (kind === "library" || kind === "batch") return "folder";
   return platform === "web" ? "sng" : "folder";
 }
 
@@ -137,7 +174,8 @@ export function hasFormatChoice(kind, platform, { defaults = false } = {}) {
 }
 
 export function formatsFor(kind, platform) {
-  return EXPORT_FORMATS.filter((format) => formatAvailable(format, platform, kind));
+  const list = kind === "batch" ? BATCH_FORMATS : EXPORT_FORMATS;
+  return list.filter((format) => formatAvailable(format, platform, kind));
 }
 
 export function isFormatReady(format, platform, kind = "export") {
@@ -147,16 +185,16 @@ export function isFormatReady(format, platform, kind = "export") {
 }
 
 export function normalizeFormatId(id, kind, platform) {
-  const format = formatById(id);
-  if (format && format.defaultable && formatAvailable(format, platform, kind)) return format.id;
+  const format = formatById(id, kind);
+  if (format && (kind === "batch" || format.defaultable) && formatAvailable(format, platform, kind)) return format.id;
   return defaultFormatId(kind, platform);
 }
 
 // The format a menu row names, even when it can't be a default (Video).
 export function resolveFormat(id, kind, platform) {
-  const format = formatById(id);
+  const format = formatById(id, kind);
   if (format && formatAvailable(format, platform, kind)) return format;
-  return formatById(normalizeFormatId(id, kind, platform));
+  return formatById(normalizeFormatId(id, kind, platform), kind);
 }
 
 export function formatTitle(format, kind = "export") {

@@ -61,3 +61,104 @@ export function resetRequestedRuns(runs, overrides, createRun) {
   }
   return reset;
 }
+
+/**
+ * Groups missing entries for the multi-song sheet:
+ * [{ songId, title, artist, missing, parts }] -> { groups, songCount,
+ * queueableCount, unqueueableCount }.
+ */
+export function rbMissingSongGroups(entries = []) {
+  const groups = [];
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (!entry) continue;
+    const rows = rbMissingRows(entry.missing).map((row) => ({
+      ...row,
+      label: row.part,
+    }));
+    if (!rows.length) continue;
+    groups.push({
+      songId: String(entry.songId || ""),
+      title: String(entry.title || entry.name || ""),
+      artist: String(entry.artist || ""),
+      rows,
+      parts: entry.parts || null,
+      queueable: rows.some((row) => row.generatable),
+      hasUnavailable: rows.some((row) => !row.generatable),
+    });
+  }
+  return {
+    groups,
+    songCount: groups.length,
+    queueableCount: groups.filter((group) => group.queueable).length,
+    unqueueableCount: groups.filter((group) => !group.queueable).length,
+  };
+}
+
+/**
+ * What copying missing difficulties would do for one song or a batch of
+ * entries: returns [{ part, source, comparison, targets }] groups. The source
+ * is the nearest filled difficulty, preferring the next harder one, else the
+ * next easier one. comparison is "harder" when the copy comes from a harder
+ * difficulty (so the target plays just as hard), else "easier".
+ */
+export function rbFillPlan(missing = {}, parts = null) {
+  const groups = [];
+  const source = missing && typeof missing === "object" ? missing : {};
+  for (const part of RB_MISSING_PART_ORDER) {
+    const requested = RB_MISSING_DIFFICULTIES.filter((difficulty) =>
+      Array.isArray(source[part]) && source[part].includes(difficulty));
+    if (!requested.length) continue;
+    const filled = parts?.[part]?.filled;
+    const available = RB_MISSING_DIFFICULTIES.filter((difficulty) =>
+      filled && typeof filled === "object" ? Boolean(filled[difficulty]) : true);
+    if (!available.length) continue;
+    const buckets = new Map();
+    for (const difficulty of requested) {
+      const index = RB_MISSING_DIFFICULTIES.indexOf(difficulty);
+      const from = RB_MISSING_DIFFICULTIES.slice(index + 1).find((item) => available.includes(item))
+        || RB_MISSING_DIFFICULTIES.slice(0, index).reverse().find((item) => available.includes(item));
+      if (!from) continue;
+      const comparison = RB_MISSING_DIFFICULTIES.indexOf(from) > index ? "harder" : "easier";
+      const key = `${part}|${from}|${comparison}`;
+      if (!buckets.has(key)) buckets.set(key, { part, source: from, comparison, targets: [] });
+      buckets.get(key).targets.push(difficulty);
+    }
+    groups.push(...buckets.values());
+  }
+  return groups;
+}
+
+/**
+ * Pure planning step for queueMissingDifficultiesBatch: normalizes requested
+ * difficulties per song against the parts that can be generated. Keys-only
+ * requests are skipped (no generator writes keys). `supportedByPart(part)`
+ * returns { available, difficulties } or false when no model is ready.
+ */
+export function rbMissingQueuePlan(entries = [], { queueParts = ["guitar", "drums", "bass", "vocals"], supportedByPart = () => ({ available: true, difficulties: RB_MISSING_DIFFICULTIES }) } = {}) {
+  const plans = [];
+  const skipped = [];
+  const unavailable = [];
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (!entry) continue;
+    const overrides = {};
+    for (const part of queueParts) {
+      if (part === "vocals") continue;
+      const requested = Array.isArray(entry.missing?.[part])
+        ? RB_MISSING_DIFFICULTIES.filter((difficulty) => entry.missing[part].includes(difficulty))
+        : [];
+      if (!requested.length) continue;
+      const info = supportedByPart(part, entry);
+      if (info && info.available === false) {
+        unavailable.push(part);
+        continue;
+      }
+      const supported = Array.isArray(info?.difficulties) ? info.difficulties : RB_MISSING_DIFFICULTIES;
+      const difficulties = requested.filter((difficulty) => supported.includes(difficulty));
+      if (!difficulties.length) unavailable.push(part);
+      else overrides[part] = { difficulties };
+    }
+    if (Object.keys(overrides).length) plans.push({ entry, overrides });
+    else skipped.push(entry);
+  }
+  return { plans, skipped, unavailable };
+}

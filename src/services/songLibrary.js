@@ -472,6 +472,7 @@ export async function recordToCard(r) {
     charter: m.charter || "Imported",
     // Guitar takes (an imported chart's difficulties too) and the parts' takes.
     takes: withImportedGuitarTakes(r.versions || []).filter(isGuitarTake).length + partTakeCount(r),
+    hasChart: Boolean(r.chart?.text || (r.versions || []).some((version) => version.chart?.text)),
     added: ADDED_DATE.format(new Date(r.createdAt)),
     status: r.status || "charted",
     fav: Boolean(r.meta?.favorite),

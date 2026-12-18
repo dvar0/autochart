@@ -851,7 +851,17 @@ export default function Library({
       await loadLibrary();
     } catch (err) {
       if (err?.code === "RB_MISSING_DIFFICULTIES") {
-        setRbMissingSheet({ songId, versionId: finalVersion?.id || null, missing: err.details?.missing || {}, parts: err.details?.parts || null });
+        setRbMissingSheet({
+          songId,
+          versionId: finalVersion?.id || null,
+          missing: err.details?.missing || {},
+          parts: err.details?.parts || null,
+          format: format.id,
+          onExported: async (result) => {
+            if (result?.message) setStatusMsg(result.message);
+            await loadLibrary();
+          },
+        });
       } else {
         setImportError(err.message || t("Final chart export failed"));
       }
@@ -1035,6 +1045,13 @@ export default function Library({
           onOpen={handleOpen}
           onAddAll={addAllShown}
           canAddAll={filtered.some((song) => !marks.has(song.id))}
+          onRbMissing={(payload) => setRbMissingSheet({
+            ...payload,
+            onExported: async (result) => {
+              if (result?.message) setStatusMsg(result.message);
+              await loadLibrary();
+            },
+          })}
           theme={theme}
         />
       ) : selected && (

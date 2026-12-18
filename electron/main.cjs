@@ -1024,7 +1024,7 @@ function registerIpcHandlers() {
     return sanitizeRbShortName(song.meta?.title || song.id, song.meta?.artist || "", song.id || "");
   };
   const exportSongRb3WithDialog = async (event, payload = {}) => {
-    const { songId, versionId, albumArt, labels } = normalizeExportPayload(payload);
+    const { songId, versionId, albumArt, fillMissing = false, labels } = normalizeExportPayload(payload);
     if (!songId) throw new Error("No project selected to export.");
     const win = BrowserWindow.fromWebContents(event.sender) ?? BrowserWindow.getFocusedWindow();
     const context = await libraryContext();
@@ -1035,12 +1035,13 @@ function registerIpcHandlers() {
       defaultPath: path.join(app.getPath("documents"), defaultName),
     });
     if (result.canceled || !result.filePath) return { canceled: true };
-    const out = await rbExport.exportSongToRb3Con(context, songId, result.filePath, { versionId, albumArt });
+    const out = await rbExport.exportSongToRb3Con(context, songId, result.filePath, { versionId, albumArt, fillMissing });
     countSongExport(context, songId, "rb3-con");
     return {
       canceled: false,
       path: out.path,
       format: out.format,
+      filled: out.filled || [],
       message: `Exported to ${out.path}`,
     };
   };
@@ -1067,6 +1068,7 @@ function registerIpcHandlers() {
     };
     try {
       const out = await rbExport.exportSongsToRb3Pack(context, items, result.filePath, {
+        fillMissing: payload.fillMissing === true,
         signal: controller.signal,
         onProgress,
       });
@@ -1140,7 +1142,7 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle("library:exportSongToChosenFolder", async (event, payload = {}) => {
-    const { songId, versionId, albumArt, grant, format } = normalizeExportPayload(payload);
+    const { songId, versionId, albumArt, fillMissing = false, grant, format } = normalizeExportPayload(payload);
     if (!songId) throw new Error("No project selected to export.");
     if (!exportGrant || exportGrant.id !== grant || exportGrant.sender !== event.sender) {
       throw new Error("Choose the export folder again.");
@@ -1153,9 +1155,9 @@ function registerIpcHandlers() {
       for (let n = 2; exportGrant.taken.has(name.toLowerCase()); n += 1) name = `${shortName}_${n}_rb3con`;
       exportGrant.taken.add(name.toLowerCase());
       const dest = path.join(exportGrant.folder, name);
-      const out = await rbExport.exportSongToRb3Con(context, songId, dest, { versionId, albumArt });
+      const out = await rbExport.exportSongToRb3Con(context, songId, dest, { versionId, albumArt, fillMissing });
       countSongExport(context, songId, "rb3-con");
-      return { path: out.path, format: out.format };
+      return { path: out.path, format: out.format, filled: out.filled || [] };
     }
     const settings = await readAppSettings();
     const out = await libraryStore.exportSongIntoFolder(context, songId, exportGrant.folder, exportGrant.taken, { versionId, albumArt, exportStems: settings.exportStems === true });

@@ -75,6 +75,11 @@ function assert(condition, message) {
     assert(typeof runtimeBridge.electronWindow()?.setFullscreen === "function", "Electron-shaped window bridge missing");
     if (browserWindow === undefined) delete global.window;
     else global.window = browserWindow;
+    const exportFormats = await bundle("src/data/exportFormats.js", temp);
+    assert(JSON.stringify(exportFormats.batchFormatsFor("desktop").map((format) => format.id)) === JSON.stringify(["folder", "rb3-pack", "rb3-con-each"]), "desktop batch formats missing");
+    assert(JSON.stringify(exportFormats.batchFormatsFor("web").map((format) => format.id)) === JSON.stringify(["folder"]), "Rock Band batch formats must stay hidden on web");
+    assert(exportFormats.defaultFormatId("batch", "desktop") === "folder", "desktop batch default");
+    assert(exportFormats.defaultFormatId("batch", "web") === "folder", "web batch default");
     const generationCatalog = await bundle("src/data/generationCatalog.js", temp);
     const shippedCatalog = require("../engine/catalog.json");
     const standardPack = shippedCatalog.packs.find((pack) => pack.id === shippedCatalog.defaults.packId);
@@ -721,6 +726,21 @@ function assert(condition, message) {
     assert(queueSource.includes("lyricSetPatch") && queueSource.includes("parts: { vocals:"), "queue does not save picked lyrics as a song lyric set");
     assert(/while\s*\(!stopRequested\)\s*\{\s*const nextRun = item\.runs\.find[\s\S]*?await runPartJob\(item, nextRun\);\s*\}\s*await autoSave\(item\);/.test(queueSource), "queue does not save a song after its last part ends");
     assert(queuePanelSource.includes("Pause after this song") && queuePanelSource.includes("What to make") && queuePanelSource.includes("Clear finished") && queuePanelSource.includes("Add all"), "the queue panel is missing required sections or controls");
+    // Rock Band 3 batch export menu, grouped missing sheet and copy-fill option.
+    const [missingSheetSource, exportFormatsSource, generationBatchSource] = await Promise.all([
+      fs.readFile(path.join(ROOT, "src/components/RbMissingSheet.jsx"), "utf8"),
+      fs.readFile(path.join(ROOT, "src/data/exportFormats.js"), "utf8"),
+      fs.readFile(path.join(ROOT, "src/services/generation.js"), "utf8"),
+    ]);
+    assert(queuePanelSource.includes('kind="batch"') && queuePanelSource.includes("ExportMenu") && queuePanelSource.includes("onRbMissing"), "queue panel has no batch export menu/missing sheet hook");
+    assert(queuePanelSource.includes("Packing…") && queuePanelSource.includes("Preparing {number} of {total}…"), "queue pack progress copy missing");
+    assert(exportFormatsSource.includes("BATCH_FORMATS") && exportFormatsSource.includes("Rock Band 3 · one pack") && exportFormatsSource.includes("Rock Band 3 · one per song") && exportFormatsSource.includes("One folder per song"), "batch format options missing");
+    assert(/batchFormatsFor\(platform\)/.test(exportFormatsSource) || /web: false/.test(exportFormatsSource), "RB3 batch formats must not show on web");
+    assert(missingSheetSource.includes("rbMissingSongGroups") && missingSheetSource.includes("rbFillPlan") && missingSheetSource.includes("Export with copies") && missingSheetSource.includes("queueMissingDifficultiesBatch"), "missing sheet misses grouped/copy/generate paths");
+    assert(missingSheetSource.includes("will be copies of") && missingSheetSource.includes("play just as hard"), "copy explanation missing");
+    assert(missingSheetSource.includes('className="btn-primary"') && (missingSheetSource.match(/btn-primary/g) || []).length === 1, "missing sheet must keep one orange action");
+    assert(generationBatchSource.includes("fillMissing") && generationBatchSource.includes("Filled {count} difficulty by copying"), "single export lacks fill-missing path or message");
+    assert(queueSource.includes("queueMissingDifficultiesBatch") && queueSource.includes("exportRb3Pack") && queueSource.includes("needsDifficulties"), "queue batch export/missing methods missing");
     assert(runInputSource.includes("buildPartJobInput") && runInputSource.includes("withLyrics") && runInputSource.includes("buildTimedLyricsTake"), "shared runInput module is incomplete");
 
     const runInput = await bundle("src/services/runInput.js", temp);

@@ -3030,7 +3030,17 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       setStatusMsg(result.message || t("Exported final chart to {path}", { path: result.path }));
     } catch (err) {
       if (err?.code === "RB_MISSING_DIFFICULTIES") {
-        setRbMissingSheet({ songId, versionId: finalVersion?.id || null, missing: err.details?.missing || {}, parts: err.details?.parts || null });
+        setRbMissingSheet({
+          songId,
+          versionId: finalVersion?.id || null,
+          missing: err.details?.missing || {},
+          parts: err.details?.parts || null,
+          format: format.id,
+          onExported: (result) => {
+            if (result?.message) setStatusMsg(result.message);
+            markProjectExported(songId);
+          },
+        });
       } else {
         setStatusMsg(err.message || t("Final chart export failed"));
       }

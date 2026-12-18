@@ -29,7 +29,7 @@ import { buildRbSongDta, resolveStfsSongAssets, tierToRbRank } from "../shared/r
 import { extractRbSongs, parseDta } from "../shared/rbDta.js";
 import { parseRbMilo } from "../shared/rbMilo.js";
 import { ALL_RB3_VISEMES } from "../shared/rbLipsync.js";
-import { rbMissingRows, mergeMissingOverrides, resetRequestedRuns } from "../shared/rbMissingQueue.js";
+import { rbMissingRows, mergeMissingOverrides, resetRequestedRuns, rbMissingSongGroups, rbFillPlan, rbMissingQueuePlan } from "../shared/rbMissingQueue.js";
 import { Track, bytesToBase64, fileBytes } from "../shared/chartMidi.js";
 import { midiToChart } from "../src/lib/chart/midiChart.js";
 import { readMidiVocals } from "../src/lib/chart/vocals.js";
@@ -544,6 +544,41 @@ function testMissingQueueHelpers() {
   same(runs[4].status, "done", "other part run untouched");
   same(runs[5].status, "failed", "other pair run untouched");
   same(runs[5].error, "other", "other pair keeps its error");
+
+  const grouped = rbMissingSongGroups([
+    { songId: "a", title: "Song A", artist: "Artist", missing: { guitar: ["hard"], keys: ["easy"] }, parts: { guitar: { filled: { easy: true } }, keys: { filled: { expert: true } } } },
+    { songId: "b", title: "Keys Only", artist: "", missing: { keys: ["easy"] }, parts: { keys: { filled: { expert: true } } } },
+    { songId: "c", title: "Nothing", artist: "", missing: {}, parts: {} },
+  ]);
+  same(grouped.songCount, 2, "grouped missing sheet drops complete songs");
+  eq(grouped.groups.map((group) => [group.songId, group.queueable, group.hasUnavailable]), [["a", true, true], ["b", false, true]], "grouped rows mark queueable and keys-only songs");
+  same(grouped.queueableCount, 1, "grouped queueable count");
+  same(grouped.unqueueableCount, 1, "grouped unqueueable count");
+  eq(rbFillPlan({ guitar: ["easy", "medium"], keys: ["medium", "hard"] }, {
+    guitar: { filled: { expert: true, hard: true } },
+    keys: { filled: { easy: true } },
+  }).map((group) => [group.part, group.source, group.comparison, group.targets]), [
+    ["guitar", "hard", "harder", ["easy", "medium"]],
+    ["keys", "easy", "easier", ["medium", "hard"]],
+  ], "fill plan groups targets by source difficulty");
+  const queuePlan = rbMissingQueuePlan([
+    { songId: "a", missing: { guitar: ["hard"], keys: ["easy"] } },
+    { songId: "b", missing: { keys: ["easy", "hard"] } },
+    { songId: "c", missing: { drums: ["medium", "expert"] } },
+  ], {
+    supportedByPart: (part) => part === "drums"
+      ? { available: true, difficulties: ["easy", "medium", "hard"] }
+      : { available: true, difficulties: ["easy", "medium", "hard", "expert"] },
+  });
+  eq(queuePlan.plans.map((plan) => [plan.entry.songId, plan.overrides]), [
+    ["a", { guitar: { difficulties: ["hard"] } }],
+    ["c", { drums: { difficulties: ["medium"] } }],
+  ], "queue plan skips keys-only songs and unsupported difficulties");
+  eq(queuePlan.skipped.map((entry) => entry.songId), ["b"], "keys-only entry is skipped, not unavailable");
+  eq(queuePlan.unavailable, [], "supported queue parts have no unavailable models");
+  eq(rbMissingQueuePlan([{ songId: "a", missing: { guitar: ["hard"] } }], {
+    supportedByPart: () => ({ available: false }),
+  }).unavailable, ["guitar"], "unavailable model reported for queueing");
 }
 
 async function saveProject(context, payload) {
@@ -1002,6 +1037,55 @@ async function testSyncOffsetExport(root, context) {
 }
 
 
+
+async function testRbFillMissingExport(root, context) {
+  const partialChart = [
+    "[Song]", "{", '  Name = "Partial Export"', '  Artist = "Artist"', "  Offset = 0", "  Resolution = 192", "}",
+    "[SyncTrack]", "{", "  0 = B 120000", "  0 = TS 4 2", "}",
+    "[Events]", "{", "}",
+    "[ExpertSingle]", "{", "  0 = N 2 0", "  192 = N 3 0", "}",
+    "[ExpertDrums]", "{", "  0 = N 0 0", "  192 = N 1 0", "}",
+    "[ExpertKeyboard]", "{", "  0 = N 0 0", "  192 = N 1 0", "}",
+  ].join("\n") + "\n";
+  const record = makeRecord({
+    id: "rb_partial_fill", title: "Partial Fill", artist: "Fill Artist", chartText: partialChart, durationSec: 6,
+    extraMeta: { album: "Fill Album", previewStartMs: 1000, albumTrack: 1, partTiers: {} },
+    extra: { otherTracks: null },
+  });
+  await libraryStore.saveSong(context, {
+    record,
+    assets: { audio: { name: "song.wav", mime: "audio/wav", data: pcmWavStereo({ freq: 440, seconds: 6, amp: 0.2 }) }, albumArt: null, background: null },
+  });
+  const dest = path.join(root, "partial_fill_rb3con");
+  await assert.rejects(
+    () => rbExport.exportSongToRb3Con(context, "rb_partial_fill", dest),
+    (err) => err.code === "RB_MISSING_DIFFICULTIES",
+    "incomplete chart refuses export without fill option"
+  );
+  const result = await rbExport.exportSongToRb3Con(context, "rb_partial_fill", dest, { fillMissing: true });
+  same(result.filled.length, 9, "fill exports all nine missing difficulties as copies");
+  eq(result.filled.map((item) => item.source), new Array(9).fill("expert"), "all filled difficulties copied from Expert");
+  const readDir = path.join(root, "partial_fill_inspect");
+  await fs.mkdir(readDir);
+  const re = await rbImport.extractRbSong(dest, 0, { tempDir: readDir });
+  const chart = midiToChart(re.midiBytes, { ini: { hopo_frequency: 170 } });
+  for (const section of ["EasySingle", "MediumSingle", "HardSingle", "EasyDrums", "MediumDrums", "HardDrums", "EasyKeyboard", "MediumKeyboard", "HardKeyboard"]) {
+    ok(chart.chartText.includes(`[${section}]`), `filled export contains ${section}`);
+  }
+  eq(re.dtaSong.tracks.keys, [8, 9], "filled keys export has keys channels");
+  const original = await libraryStore.getSong(context, "rb_partial_fill");
+  same(original.chart.text, partialChart, "fill copies live only in the exported file, never the project");
+  // Fill works through the multi-song pack exporter too.
+  const packDest = path.join(root, "partial_fill_pack_rb3con");
+  const pack = await rbExport.exportSongsToRb3Pack(context, [
+    { songId: "rb_partial_fill", versionId: "imported" },
+    { songId: "pack_dup_a", versionId: "imported" },
+  ], packDest, { fillMissing: true, displayName: "Fill Pack" });
+  same(pack.exported.length, 2, "fill pack exports both songs");
+  same(pack.exported[0].filled.length, 9, "fill pack reports filled difficulty count");
+  same(pack.exported[1].filled.length, 0, "complete song reports no filled difficulties in pack");
+}
+
 async function testRbPackExport(root, context) {
   const packRoot = path.join(root, "pack");
   await fs.mkdir(packRoot, { recursive: true });
@@ -1306,6 +1390,7 @@ async function main() {
     await testBackingOnlyExport(root, context);
     await testSyncOffsetExport(root, context);
     await testRbPackExport(root, context);
+    await testRbFillMissingExport(root, context);
     await testErrorsAndAtomicity(root, context);
     console.log(`rb export: ${checks} checks passed`);
   } finally {

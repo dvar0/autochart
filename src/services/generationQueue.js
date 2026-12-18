@@ -14,7 +14,7 @@ import {
 } from "../data/modelFamilies.js";
 import { isJapaneseText } from "../../shared/jaLyrics.js";
 import { separatedStemSets } from "../../shared/librarySummary.js";
-import { mergeMissingOverrides, resetRequestedRuns } from "../../shared/rbMissingQueue.js";
+import { mergeMissingOverrides, resetRequestedRuns, rbMissingQueuePlan } from "../../shared/rbMissingQueue.js";
 import { guessLanguage, parseLyrics } from "../lib/chart/lyrics.js";
 import { canRetryUsingCpu } from "../pages/generate/hardwareRecovery.js";
 import { engineFailureMessage } from "../lib/engineErrors.js";
@@ -25,14 +25,17 @@ import {
   cancelGeneration,
   chooseExportFolder,
   exportChartToChosenFolder,
+  exportRb3Pack,
   generateQueueChart,
   keepAwake,
   listGenerators,
   projectRunsActive,
   saveChartToCloneHeroLibrary,
   subscribeGenerationEvents,
+  subscribeRb3PackProgress,
   whenProjectsIdle,
 } from "./generation.js";
+import { rbMissingForRecord } from "./rbExportCheck.js";
 import { toRomajiLyrics } from "./jaReadings.js";
 import { findSongLyrics, lookupSong, searchLyrics } from "./lyricsLookup.js";
 import { generatorDifficultyIds, generatorStemSetId, readsStems } from "./projectRun.js";
@@ -1062,60 +1065,69 @@ export function toggleInQueue(record) {
   else addToQueue([record]);
 }
 
-// Queues exactly the missing Rock Band 3 difficulties for one song and
+// Queues the missing Rock Band 3 difficulties for one or more songs and
 // starts the queue. Loads the model list first when the queue panel has not
-// been opened yet.
-export async function queueMissingDifficulties(songId, missing = {}) {
+// been opened yet. Keys-only requests are skipped (no generator writes keys).
+export async function queueMissingDifficultiesBatch(entries = []) {
   getQueue();
   if (!state.manifestLoaded) {
     const manifest = await listGenerators();
     if (manifest?.generators) setQueueManifest(manifest);
   }
-  const record = await getSongRecord(songId);
-  if (!record) throw new Error(t("This project is gone from the library."));
-  const overrides = {};
-  const unavailable = [];
-  for (const part of QUEUE_PARTS) {
-    if (part === "vocals") continue;
-    const requested = Array.isArray(missing?.[part])
-      ? missing[part].filter((d) => FINAL_SLOT_ORDER.includes(d))
-      : [];
-    if (!requested.length) continue;
-    if (!queuePartAvailable(part, state)) {
-      unavailable.push(part);
-      continue;
-    }
-    const generator = state.generators[part];
-    const supported = generator ? generatorDifficultyIds(generator) : FINAL_SLOT_ORDER;
-    const difficulties = requested.filter((d) => supported.includes(d));
-    if (!difficulties.length) unavailable.push(part);
-    else overrides[part] = { difficulties };
+  const records = [];
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (!entry?.songId) continue;
+    const record = await getSongRecord(entry.songId);
+    if (!record) throw new Error(t("This project is gone from the library."));
+    records.push({ entry, record });
   }
+  const { plans, unavailable } = rbMissingQueuePlan(
+    records.map(({ entry }) => entry),
+    {
+      queueParts: QUEUE_PARTS,
+      supportedByPart: (part) => {
+        if (!queuePartAvailable(part, state)) return { available: false };
+        const generator = state.generators[part];
+        return {
+          available: true,
+          difficulties: generator ? generatorDifficultyIds(generator) : FINAL_SLOT_ORDER,
+        };
+      },
+    },
+  );
   if (unavailable.length) {
     throw new Error(t("A model for {part} isn't ready yet.", {
       part: t(PART_BY_ID[unavailable[0]]?.label || unavailable[0]),
     }));
   }
-  if (!Object.keys(overrides).length) return { queued: false };
-  let item = state.items.find((candidate) => candidate.songId === record.id);
-  if (!item) {
-    item = itemFromRecord(record);
-    item.partOverrides = overrides;
-    item.disabledParts = QUEUE_PARTS.filter((part) => !overrides[part]);
-    state.items = [...state.items, item];
-  } else {
-    item.partOverrides = mergeMissingOverrides(item.partOverrides, overrides);
-    item.disabledParts = item.disabledParts.filter((part) => !overrides[part]);
-    resetRequestedRuns(item.runs, overrides, newRun);
+  if (!plans.length) return { queued: false, queuedCount: 0 };
+  const recordFor = new Map(records.map(({ entry, record }) => [entry, record]));
+  for (const { entry, overrides } of plans) {
+    const record = recordFor.get(entry);
+    let item = state.items.find((candidate) => candidate.songId === record.id);
+    if (!item) {
+      item = itemFromRecord(record);
+      item.partOverrides = overrides;
+      item.disabledParts = QUEUE_PARTS.filter((part) => !overrides[part]);
+      state.items = [...state.items, item];
+    } else {
+      item.partOverrides = mergeMissingOverrides(item.partOverrides, overrides);
+      item.disabledParts = item.disabledParts.filter((part) => !overrides[part]);
+      resetRequestedRuns(item.runs, overrides, newRun);
+    }
+    item.saved = false;
+    item.saveError = "";
+    plan(item);
   }
-  item.saved = false;
-  item.saveError = "";
   state.open = true;
   state.note = "";
-  plan(item);
   changed();
   void startQueue();
-  return { queued: true };
+  return { queued: true, queuedCount: plans.length };
+}
+
+export async function queueMissingDifficulties(songId, missing = {}) {
+  return queueMissingDifficultiesBatch([{ songId, missing }]);
 }
 
 // Turns a part off or on for one waiting song only.
@@ -1580,36 +1592,166 @@ export async function saveQueueToGame() {
   }
 }
 
-export async function exportQueue() {
-  const targets = getQueue().items.filter((item) => item.runs.some((run) => run.status === "done"));
-  if (!targets.length || state.saving) return;
+function rb3QueueFormat(formatId) {
+  return formatId === "rb3-pack" || formatId === "rb3-con-each";
+}
+
+function gridDiffList(difficulties) {
+  const order = ["easy", "medium", "hard", "expert"];
+  return order.filter((difficulty) => difficulties.includes(difficulty));
+}
+
+// Export all queued songs that aren't generating now and have a chart. RB3
+// formats pre-flight missing difficulties first; filling copies them in the
+// exported file only.
+export async function exportQueue(formatId = "folder", options = {}) {
+  getQueue();
+  if (state.saving) return { skipped: true };
+  const format = rb3QueueFormat(formatId) ? formatId : "folder";
+  const fillMissing = options.fillMissing === true;
+  const targets = [];
+  for (const item of getQueue().items) {
+    if (item.runs.some((run) => run.status === "running")) continue;
+    let record = null;
+    try {
+      record = await getSongRecord(item.songId);
+    } catch {
+      record = null;
+    }
+    if (!record) continue;
+    const hasChart = Boolean(record.chart?.text || (record.versions || []).some((version) => version.chart?.text));
+    if (!hasChart) continue;
+    targets.push({ item, record, versionId: null, resolveError: null });
+  }
+  if (!targets.length) return { skipped: true, exported: 0, failed: 0 };
+  if (rb3QueueFormat(format)) {
+    for (const target of targets) {
+      try {
+        const finalVersion = await ensureFinalVersionSaved(target.record);
+        target.versionId = finalVersion?.id || null;
+        target.record = (await getSongRecord(target.item.songId)) || target.record;
+      } catch (error) {
+        target.resolveError = error;
+        target.versionId = null;
+      }
+    }
+    if (!fillMissing) {
+      const entries = [];
+      const readySongIds = [];
+      for (const target of targets) {
+        if (target.resolveError) {
+          readySongIds.push(target.item.songId);
+          continue;
+        }
+        const { missing, parts } = rbMissingForRecord(target.record, target.versionId);
+        if (Object.keys(missing).length) {
+          entries.push({
+            songId: target.item.songId,
+            versionId: target.versionId,
+            title: target.record.meta?.title || target.item.title || "",
+            artist: target.record.meta?.artist || target.item.artist || "",
+            missing,
+            parts,
+          });
+        } else {
+          readySongIds.push(target.item.songId);
+        }
+      }
+      if (entries.length) {
+        return { needsDifficulties: true, entries, readySongIds, readyCount: readySongIds.length, formatId: format };
+      }
+    }
+  }
+  let folder = null;
+  if (format !== "rb3-pack") {
+    folder = await chooseExportFolder();
+    if (folder?.canceled || !folder?.grant) return { canceled: true, exported: 0, failed: 0 };
+  }
   state.note = "";
   emit();
-  const folder = await chooseExportFolder();
-  if (folder?.canceled || !folder?.grant) return;
   let done = 0;
   let exported = 0;
-  state.saving = { kind: "export", done, total: targets.length };
+  let failed = 0;
+  let filledTotal = 0;
+  const total = targets.length;
+  state.saving = { kind: "export", mode: format === "rb3-pack" ? "pack" : "folder", done: 0, total };
   emit();
-  try {
-    for (const item of targets) {
-      try {
-        const record = await getSongRecord(item.songId);
-        if (!record) throw new Error(t("This project is gone from the library."));
-        const finalVersion = await ensureFinalVersionSaved(record);
-        await exportChartToChosenFolder(item.songId, finalVersion.id, folder.grant);
-        item.saveError = "";
-        exported += 1;
-      } catch (error) {
-        item.saveError = cleanError(error);
+  let unsubscribeProgress = () => {};
+  if (format === "rb3-pack") {
+    unsubscribeProgress = subscribeRb3PackProgress((event) => {
+      if (!state.saving) return;
+      if (event.phase === "preparing") {
+        state.saving = { ...state.saving, phase: "preparing", done: event.done, total: event.total };
+        emit();
+      } else if (event.phase === "packing") {
+        state.saving = { ...state.saving, phase: "packing", done: event.done, total: event.total };
+        emit();
       }
-      done += 1;
-      state.saving = { kind: "export", done, total: targets.length };
-      emit();
-    }
-    state.note = tn(exported, "Exported {count} song to {path}", "Exported {count} songs to {path}", { path: folder.path });
-  } finally {
-    state.saving = null;
-    emit();
+    });
   }
+  try {
+    if (format === "rb3-pack") {
+      const result = await exportRb3Pack(
+        targets.map((target) => ({ songId: target.item.songId, versionId: target.versionId })),
+        { fillMissing },
+      );
+      if (result?.canceled) {
+        return { canceled: true, exported: 0, failed: 0 };
+      }
+      const exportedIds = new Set((result.exported || []).map((song) => song.songId));
+      for (const target of targets) {
+        if (exportedIds.has(target.item.songId)) {
+          target.item.saveError = "";
+          exported += 1;
+        } else {
+          const failure = (result.failed || []).find((song) => song.songId === target.item.songId);
+          target.item.saveError = failure?.message || t("The export didn't finish.");
+          failed += 1;
+        }
+      }
+      for (const song of result.exported || []) filledTotal += Array.isArray(song.filled) ? song.filled.length : 0;
+      const base = tn(exported, "Packed {count} song to {path}", "Packed {count} songs to {path}", { count: exported, path: result.path });
+      const fillSuffix = filledTotal
+        ? ` · ${tn(filledTotal, "Filled {count} difficulty by copying", "Filled {count} difficulties by copying", { count: filledTotal })}`
+        : "";
+      const failSuffix = failed ? ` · ${t("{count} skipped", { count: failed })}` : "";
+      state.note = `${base}${fillSuffix}${failSuffix}`;
+      done = total;
+    } else {
+      for (const target of targets) {
+        try {
+          if (target.resolveError) throw target.resolveError;
+          if (!target.versionId) {
+            const finalVersion = await ensureFinalVersionSaved(target.record);
+            target.versionId = finalVersion?.id || null;
+          }
+          if (format === "rb3-con-each") {
+            const out = await exportChartToChosenFolder(target.item.songId, target.versionId, folder.grant, "rb3-con", { fillMissing });
+            filledTotal += Array.isArray(out?.filled) ? out.filled.length : 0;
+          } else {
+            await exportChartToChosenFolder(target.item.songId, target.versionId, folder.grant);
+          }
+          target.item.saveError = "";
+          exported += 1;
+        } catch (error) {
+          target.item.saveError = cleanError(error);
+          failed += 1;
+        }
+        done += 1;
+        state.saving = { ...state.saving, done, total };
+        emit();
+      }
+      const base = tn(exported, "Exported {count} song to {path}", "Exported {count} songs to {path}", { count: exported, path: folder.path });
+      const fillSuffix = filledTotal
+        ? ` · ${tn(filledTotal, "Filled {count} difficulty by copying", "Filled {count} difficulties by copying", { count: filledTotal })}`
+        : "";
+      const failSuffix = failed ? ` · ${t("{count} failed", { count: failed })}` : "";
+      state.note = `${base}${fillSuffix}${failSuffix}`;
+    }
+  } finally {
+    unsubscribeProgress();
+    state.saving = null;
+    changed();
+  }
+  return { exported, failed, filled: filledTotal, path: format === "rb3-pack" ? "" : folder?.path || "" };
 }

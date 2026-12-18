@@ -1138,6 +1138,65 @@ function addAutoPartTexts(track, firstTick, endTick) {
   track.text(Math.max(0, Math.round(endTick || 0)), "[idle_realtime]");
 }
 
+/**
+ * Fills missing difficulties in a chart by copying the nearest difficulty
+ * that part already has (prefer the next harder one, else the next easier).
+ * Returns { chartText, filled: [{ part, difficulty, source }] }. Copies live
+ * only in the returned text, never in a project or its takes.
+ */
+export function fillMissingDifficulties(chartText) {
+  const sourceText = String(chartText ?? "");
+  const eol = sourceText.includes("\r\n") ? "\r\n" : "\n";
+  let lines = sourceText.split(/\r?\n/);
+  const hadFinalEol = /\r?\n$/.test(sourceText);
+  if (hadFinalEol) lines.pop();
+  const info = rbPartDifficulties(sourceText);
+  const findRange = (name) => {
+    for (let i = 0; i < lines.length; i += 1) {
+      if (lines[i].trim() !== `[${name}]`) continue;
+      let open = i + 1;
+      while (open < lines.length && lines[open].trim() !== "{") open += 1;
+      if (open >= lines.length) return null;
+      let close = open + 1;
+      while (close < lines.length && lines[close].trim() !== "}") close += 1;
+      if (close >= lines.length) return null;
+      return { header: i, open, close };
+    }
+    return null;
+  };
+  const filled = [];
+  for (const part of PART_ORDER) {
+    if (!info[part].present || !info[part].missing.length) continue;
+    const available = DIFFICULTIES.filter((difficulty) => info[part].filled[difficulty]);
+    for (const difficulty of info[part].missing) {
+      const index = DIFFICULTIES.indexOf(difficulty);
+      const source = DIFFICULTIES.slice(index + 1).find((item) => available.includes(item))
+        || DIFFICULTIES.slice(0, index).reverse().find((item) => available.includes(item));
+      if (!source) continue;
+      const fromRange = findRange(sectionName(part, source));
+      if (!fromRange) continue;
+      const body = lines.slice(fromRange.open + 1, fromRange.close);
+      const targetName = sectionName(part, difficulty);
+      const targetRange = findRange(targetName);
+      if (targetRange) {
+        lines = [
+          ...lines.slice(0, targetRange.open + 1),
+          ...body,
+          ...lines.slice(targetRange.close),
+        ];
+      } else {
+        if (lines.length && lines[lines.length - 1].trim() !== "") lines.push("");
+        lines.push(`[${targetName}]`, "{", ...body, "}");
+      }
+      filled.push({ part, difficulty, source });
+    }
+  }
+  return {
+    chartText: lines.join(eol) + (hadFinalEol ? eol : ""),
+    filled,
+  };
+}
+
 function computeRanksHint(partInfo, timing) {
   const ranks = { drum: 0, guitar: 0, bass: 0, vocals: 0, keys: 0, band: 0 };
   const tiers = [];

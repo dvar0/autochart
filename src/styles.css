@@ -10621,3 +10621,12 @@ html.is-dragging-take * { cursor: grabbing !important; }
   color: var(--text-dim); font-size: var(--fs-xs); line-height: 1.35;
 }
 .drum-five-lane .field-link { flex: none; }
+
+.rb-missing-group { display: flex; flex-direction: column; gap: 6px; }
+.rb-missing-group + .rb-missing-group { margin-top: 8px; }
+.rb-missing-song { font-size: var(--fs-sm); color: var(--text-dim); padding: 2px 2px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rb-missing-song b { color: var(--text); font-weight: 600; }
+.rb-missing-foot { flex-wrap: wrap; align-items: flex-start; }
+.rb-missing-copy { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; max-width: 210px; margin-left: auto; }
+.rb-missing-copy-note { color: var(--text-dim); font-size: var(--fs-xs); line-height: 1.35; text-align: right; }
+.queue-export-caret { margin-left: 3px; font-size: 10px; opacity: .75; }

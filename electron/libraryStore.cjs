@@ -1858,7 +1858,7 @@ function folderPathValue(value) {
   return "";
 }
 
-async function chartForExport(song, versionId) {
+async function chartForExport(song, versionId, options = {}) {
   const versions = Array.isArray(song.versions) ? song.versions : [];
   const hasVersionCharts = versions.some((v) => v.chart?.text);
   const requested = versionId ? versions.find((v) => v.id === versionId) : null;
@@ -1878,8 +1878,16 @@ async function chartForExport(song, versionId) {
   const { versionLeadInMs } = await import("../shared/projectFile.js");
   // The drums and bass in their final slots join the chart.
   const merged = withPartTracks(chartText, song, versionLeadInMs(version));
+  let exportText = merged.chartText;
+  let filled = [];
+  if (options.fillMissing === true) {
+    const { fillMissingDifficulties } = await import("../shared/rbMidi.js");
+    const filledResult = fillMissingDifficulties(exportText);
+    exportText = filledResult.chartText;
+    filled = filledResult.filled;
+  }
   const metadata = exportChartMetadata(
-    version ? { ...version, chart: { ...version.chart, text: merged.chartText } } : { ...song, chart: { text: merged.chartText } },
+    version ? { ...version, chart: { ...version.chart, text: exportText } } : { ...song, chart: { text: exportText } },
     song.meta, versions, merged.parts
   );
   return {
@@ -1888,6 +1896,7 @@ async function chartForExport(song, versionId) {
     songMeta: metadata.meta,
     meta: version?.meta || {},
     versionId: version?.id || null,
+    filled,
   };
 }
 

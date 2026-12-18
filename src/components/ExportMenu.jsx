@@ -29,7 +29,7 @@ export default function ExportMenu({
   const currentDefault = defaultId || defaultFormatId(kind, platform);
   const all = formatsFor(kind, platform);
   // A star to pick the default only when there's more than one to pick from.
-  const canDefault = hasFormatChoice(kind, platform, { defaults: true });
+  const canDefault = kind !== "batch" && hasFormatChoice(kind, platform, { defaults: true });
   const groups = kind === "library"
     ? [{ id: "library", label: "", formats: all }]
     : EXPORT_GROUPS.map((group) => ({ ...group, formats: all.filter((format) => format.group === group.id) }))

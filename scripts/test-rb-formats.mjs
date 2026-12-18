@@ -80,7 +80,7 @@ import { buildMinimalRbMilo, buildRbMilo, parseRbMilo } from "../shared/rbMilo.j
 import {
   ALL_RB3_VISEMES, PEAK_MOUTH_WEIGHT, buildLipsyncPart, detectLipsyncLang, syllableToVisemes,
 } from "../shared/rbLipsync.js";
-import { rbPartDifficulties, missingRbDifficulties, buildRbMidi, RbExportError } from "../shared/rbMidi.js";
+import { rbPartDifficulties, missingRbDifficulties, buildRbMidi, fillMissingDifficulties, RbExportError } from "../shared/rbMidi.js";
 import { convertFiveLaneToProDrums, isFiveLaneDrumChart } from "../shared/fiveLaneDrums.js";
 import { Track } from "../shared/chartMidi.js";
 import { parseMidi } from "../src/lib/chart/midiFile.js";
@@ -1662,6 +1662,25 @@ async function testRbMidi() {
   eq(extremeTimes.length, 2, "clamped tempo fixture has two note times");
   for (let i = 0; i < 2; i += 1) close(extremeTimes[i], extremeExpected[i], 1, `clamped tempo note ${i} stays at original audio time`);
   ok(result.endMs >= 30000, "endMs covers the song audio");
+
+  // Fill missing difficulties by copying the nearest present difficulty.
+  const partialChart = [
+    "[Song]", "{", '  Name = "Partial"', "  Resolution = 192", "}",
+    "[SyncTrack]", "{", "  0 = B 120000", "  0 = TS 4 2", "}",
+    "[Events]", "{", "}",
+    "[ExpertSingle]", "{", "  0 = N 2 0", "  192 = N 3 0", "}",
+    "[HardSingle]", "{", "  0 = N 1 0", "}",
+    "[EasyKeyboard]", "{", "  0 = N 0 0", "}",
+  ].join("\n") + "\n";
+  const filledResult = fillMissingDifficulties(partialChart);
+  eq(filledResult.filled.filter((item) => item.part === "guitar").map((item) => [item.difficulty, item.source]), [["easy", "hard"], ["medium", "hard"]], "fill prefers the next harder difficulty");
+  eq(filledResult.filled.filter((item) => item.part === "keys").map((item) => [item.difficulty, item.source]), [["medium", "easy"], ["hard", "easy"], ["expert", "easy"]], "fill copies keys from the only present difficulty");
+  const filledInfo = rbPartDifficulties(filledResult.chartText);
+  ok(Object.values(filledInfo.guitar.filled).every(Boolean), "filled guitar has all four difficulties");
+  ok(Object.values(filledInfo.keys.filled).every(Boolean), "filled keys has all four difficulties");
+  ok(filledResult.chartText.includes("[EasySingle]") && filledResult.chartText.includes("[MediumSingle]"), "copied sections written");
+  ok(partialChart.includes("[EasySingle]") === false && filledResult.chartText.length > partialChart.length, "original chart is not mutated");
+  same(fillMissingDifficulties(partialChart).chartText.includes("[MediumSingle]"), true, "fill is deterministic");
 
   // Timed lipsync lines mirror the exported vocal notes and lyrics.
   ok(result.lipsyncLines.lead.length > 0 && result.lipsyncLines.harm2.length > 0, "buildRbMidi returns timed lipsync lines");
