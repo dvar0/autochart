@@ -19,6 +19,7 @@ const { migrateLegacyCache } = require("./cacheMigration.cjs");
 const { FileCapabilityRegistry } = require("./fileCapabilities.cjs");
 const { resolveLibrarySavePayload } = require("./libraryPayload.cjs");
 const { mixStemFiles, MAX_MIX_SOURCES } = require("./stemExport.cjs");
+const rbImport = require("./rbImport.cjs");
 const { prepareVideoPreview, getVideoPreviewSource, cancelPreviewsUnderPath } = require("./videoPreview.cjs");
 const {
   MEDIA_SCHEME,
@@ -877,6 +878,66 @@ function registerIpcHandlers() {
       ...source,
       purpose: `library:${role}`,
     });
+  });
+  ipcMain.handle("files:registerRbContainer", async (event, source = {}) => {
+    if (!source?.path) throw new Error("Rock Band file has no filesystem path.");
+    return fileCapabilities.register(event.sender, source.path, {
+      ...source,
+      purpose: "library:rb-container",
+    });
+  });
+  ipcMain.handle("library:inspectRbContainer", async (event, payload = {}) => {
+    const source = await fileCapabilities.consume(event.sender, payload.token, { purpose: "library:rb-container" });
+    return rbImport.inspectRbContainer(source.path);
+  });
+  ipcMain.handle("library:extractRbSong", async (event, payload = {}) => {
+    const source = await fileCapabilities.consume(event.sender, payload.token, { purpose: "library:rb-container" });
+    const folder = path.join(app.getPath("userData"), "stem-mix");
+    await fs.mkdir(folder, { recursive: true });
+    const folderStat = await fs.lstat(folder);
+    if (!folderStat.isDirectory() || folderStat.isSymbolicLink()) {
+      throw new Error("Autochart's stem-mix folder isn't a plain folder.");
+    }
+    for (const name of await fs.readdir(folder)) {
+      const file = path.join(folder, name);
+      const stat = await fs.lstat(file).catch(() => null);
+      if (stat && Date.now() - stat.mtimeMs > 60 * 60 * 1000) await fs.rm(file, { force: true, recursive: true });
+    }
+    const result = await rbImport.extractRbSong(source.path, payload.songIndex, { tempDir: folder });
+    try {
+      const audioCapability = await fileCapabilities.register(event.sender, result.audio.path, {
+        mime: result.audio.mime,
+        purpose: "library:audio",
+      });
+      let stemCapability = null;
+      if (result.stemSource) {
+        stemCapability = await fileCapabilities.register(event.sender, result.stemSource.path, {
+          mime: result.stemSource.mime,
+          purpose: "library:audio",
+        });
+      }
+      return {
+        ...result,
+        audio: {
+          token: audioCapability.token,
+          name: result.audio.name,
+          mime: result.audio.mime,
+          size: result.audio.size,
+        },
+        stemSource: stemCapability
+          ? {
+              token: stemCapability.token,
+              name: result.stemSource.name,
+              mime: result.stemSource.mime,
+              size: result.stemSource.size,
+            }
+          : null,
+      };
+    } catch (err) {
+      await fs.rm(result.audio.path, { force: true }).catch(() => {});
+      if (result.stemSource) await fs.rm(result.stemSource.path, { force: true }).catch(() => {});
+      throw err;
+    }
   });
   // A reopened export made with part stems: its song audio and stem files
   // (picked with the folder) summed back into the whole song, in a file the

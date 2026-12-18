@@ -7,6 +7,7 @@
 
 import { isSongMedia } from "./mediaMetadata.js";
 import { SongArchiveError, isSongArchive, songFoldersFromArchive } from "./songArchives.js";
+import { inspectRbFile, rbSongSource, sniffRbContainer } from "./rbImport.js";
 
 const SONG_FILES = new Set(["notes.chart", "notes.mid", "notes.midi", "song.ini"]);
 const MAX_DEPTH = 8;
@@ -53,18 +54,59 @@ function entryFile(entry) {
   return new Promise((resolve, reject) => entry.file(resolve, reject));
 }
 
-// The song folders packed in each archive. One that can't be opened is
-// skipped, its reason added to `skipped`; when nothing else came in, the
-// first reason is the error.
-async function archiveFolders(archives, folders, skipped) {
+// The song folders packed in each archive, and each Rock Band container's
+// songs (one becomes a lazy folder entry, several become a pack).
+async function archiveFolders(archives, folders, skipped, packs = []) {
   for (const archive of archives) {
     try {
-      folders.push(...await songFoldersFromArchive(archive));
+      if (isSongArchive(archive)) {
+        folders.push(...await songFoldersFromArchive(archive));
+        continue;
+      }
+      if (await sniffRbContainer(archive)) {
+        await collectContainer(archive, folders, [], packs, skipped);
+      }
     } catch (error) {
       if (!(error instanceof SongArchiveError)) throw error;
       skipped.push(error);
     }
   }
+}
+
+async function collectContainer(file, folders, songs, packs, skipped) {
+  let inspection;
+  try {
+    inspection = await inspectRbFile(file);
+  } catch (error) {
+    skipped.push(error);
+    return;
+  }
+  if (inspection.songs.length > 1) {
+    packs.push({
+      file,
+      kind: inspection.kind,
+      title: inspection.title,
+      songs: inspection.songs.map((song) => ({
+        ...song,
+        rbSource: rbSongSource(file, inspection, song),
+      })),
+    });
+    return;
+  }
+  const song = inspection.songs[0];
+  if (!song) {
+    skipped.push(new Error(`No songs found in ${file.name || "this file"}.`));
+    return;
+  }
+  const rbSource = rbSongSource(file, inspection, song);
+  const entry = { name: song.title || file.name, rbSource };
+  folders.push(entry);
+  songs.push(entry);
+}
+
+function withPacks(folders, packs) {
+  Object.defineProperty(folders, "packs", { value: packs, enumerable: false, configurable: true });
+  return folders;
 }
 
 function throwIfNothing(folders, skipped) {
@@ -78,8 +120,10 @@ async function collectSongFolders(entry, depth, folders, archives) {
     folders.push({ name: entry.name, files });
     return;
   }
-  // A folder of .sng or .zip songs, as a folder pick reads it.
-  archives.push(...files.filter(isSongArchive));
+  // A folder of .sng or .zip or Rock Band songs, as a folder pick reads it.
+  for (const file of files) {
+    if (isSongArchive(file) || await sniffRbContainer(file)) archives.push(file);
+  }
   if (depth >= MAX_DEPTH) return;
   const children = entries.filter((child) => child.isDirectory).sort((a, b) => a.name.localeCompare(b.name));
   for (const child of children) await collectSongFolders(child, depth + 1, folders, archives);
@@ -100,26 +144,47 @@ export function readDrop(dataTransfer) {
   const looseFiles = Array.from(dataTransfer?.files || []);
   return (async () => {
     const folders = [];
+    const songs = [];
     const inFolders = [];
     const skipped = [];
+    const packs = [];
     const directories = entries.filter((entry) => entry?.isDirectory);
     for (const entry of directories) await collectSongFolders(entry, 0, folders, inFolders);
     const fileEntries = entries.filter((entry) => entry?.isFile);
     const picked = fileEntries.length ? await Promise.all(fileEntries.map(entryFile)) : directories.length ? [] : looseFiles;
-    await archiveFolders([...picked.filter(isSongArchive), ...inFolders], folders, skipped);
-    const files = picked.filter((file) => !isSongArchive(file));
+    const remaining = [];
+    for (const file of picked) {
+      if (isSongArchive(file)) {
+        await archiveFolders([file], folders, skipped, packs);
+      } else if (await sniffRbContainer(file)) {
+        await collectContainer(file, folders, songs, packs, skipped);
+      } else {
+        remaining.push(file);
+      }
+    }
+    await archiveFolders(inFolders, folders, skipped, packs);
+    for (const folder of folders) {
+      if (!songs.includes(folder)) songs.push(folder);
+    }
+    const files = remaining;
     // A song's files dropped without their folder still make one song.
     const looseSong = isSongFolder(files);
-    if (looseSong) folders.push({ name: "", files });
+    if (looseSong) {
+      const entry = { name: "", files };
+      folders.push(entry);
+      songs.push(entry);
+    }
     const media = looseSong ? [] : files.filter(isSongMedia).map((file) => ({ name: file.name, file }));
-    if (!media.length && !files.length) throwIfNothing(folders, skipped);
+    songs.push(...media);
+    if (!media.length && !files.length && !packs.length) throwIfNothing(folders, skipped);
     return {
       folders,
-      songs: [...folders, ...media],
+      songs,
       directories: directories.length,
       archives: picked.length - files.length + inFolders.length,
-      file: folders.length ? null : files[0] || null,
+      file: folders.length || packs.length ? null : files[0] || null,
       skipped: skipped.map((error) => error.message),
+      packs,
     };
   })();
 }
@@ -127,15 +192,23 @@ export function readDrop(dataTransfer) {
 /**
  * The song folders in picked files: any .sng or .zip among them, and the rest
  * as one song (a song folder's files picked together), for the importer to
- * explain if it isn't one.
+ * explain if it isn't one. Multi-song Rock Band packs are on the returned
+ * array's non-enumerable `packs` property.
  */
 export async function songFoldersFromPickedFiles(fileList) {
   const picked = Array.from(fileList || []);
   const folders = [];
-  for (const archive of picked.filter(isSongArchive)) folders.push(...await songFoldersFromArchive(archive));
-  const files = picked.filter((file) => !isSongArchive(file));
-  if (files.length) folders.push({ name: "", files });
-  return folders;
+  const packs = [];
+  const skipped = [];
+  const remaining = [];
+  for (const file of picked) {
+    if (isSongArchive(file)) folders.push(...await songFoldersFromArchive(file));
+    else if (await sniffRbContainer(file)) await collectContainer(file, folders, [], packs, skipped);
+    else remaining.push(file);
+  }
+  if (remaining.length) folders.push({ name: "", files: remaining });
+  if (!folders.length && skipped.length) throw skipped[0];
+  return withPacks(folders, packs);
 }
 
 // Phones and tablets can't pick a folder: their browsers ignore
@@ -154,14 +227,21 @@ export const CAN_PICK_FOLDERS = typeof HTMLInputElement !== "undefined"
  */
 export async function songFoldersFromFolderPick(fileList, { onSkipped } = {}) {
   const files = Array.from(fileList || []);
-  const archives = files.filter(isSongArchive);
-  const folders = songFoldersFromFileList(files.filter((file) => !isSongArchive(file)));
-  const songFolders = folders.filter(({ files: folderFiles }) => isSongFolder(folderFiles));
+  const packs = [];
   const skipped = [];
-  await archiveFolders(archives, songFolders, skipped);
-  if (!folders.length) throwIfNothing(songFolders, skipped);
+  const archives = [];
+  const remaining = [];
+  for (const file of files) {
+    if (isSongArchive(file)) archives.push(file);
+    else if (await sniffRbContainer(file)) archives.push(file);
+    else remaining.push(file);
+  }
+  const folders = songFoldersFromFileList(remaining);
+  const songFolders = folders.filter(({ files: folderFiles }) => isSongFolder(folderFiles));
+  await archiveFolders(archives, songFolders, skipped, packs);
+  if (!folders.length && !songFolders.length) throwIfNothing(songFolders, skipped);
   if (skipped.length) onSkipped?.(skipped.map((error) => error.message));
-  return songFolders.length ? songFolders : folders;
+  return withPacks(songFolders.length ? songFolders : folders, packs);
 }
 
 /**

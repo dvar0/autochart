@@ -5,6 +5,7 @@
 
 import { SngHeadTooShort, readSngIndex, sngMetadataToIni, unmaskSngFile } from "../../shared/sng.js";
 import { mimeFromFile } from "./songLibrary.js";
+import { RB_EXTENSIONS, sniffRbContainer } from "./rbImport.js";
 import { t } from "../i18n/index.js";
 
 const SONG_FILES = new Set(["notes.chart", "notes.mid", "notes.midi", "song.ini"]);
@@ -27,6 +28,16 @@ function baseName(path) {
 /** Whether a file is a packed song this module opens. */
 export function isSongArchive(file) {
   return ["sng", "zip"].includes(extension(file?.name));
+}
+
+export function isRbExtension(file) {
+  return RB_EXTENSIONS.includes(extension(file?.name));
+}
+
+/** "sng" | "zip" | "stfs" | "rba" | null, by extension or magic bytes. */
+export async function classifyArchive(file) {
+  if (isSongArchive(file)) return extension(file.name);
+  return sniffRbContainer(file);
 }
 
 // Typed like a file picked from disk, so the song's audio exports as is.

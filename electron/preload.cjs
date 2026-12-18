@@ -7,6 +7,7 @@ function invoke(channel, ...args) {
   return ipcRenderer.invoke(channel, ...args).catch((error) => {
     const clean = new Error(String(error?.message || error || "").replace(IPC_ERROR_PREFIX, ""));
     if (error?.code !== undefined) clean.code = error.code;
+    else if (/audio is locked/i.test(clean.message)) clean.code = "RB_AUDIO_LOCKED";
     if (error?.logPath !== undefined) clean.logPath = error.logPath;
     throw clean;
   });
@@ -61,6 +62,12 @@ contextBridge.exposeInMainWorld("autochart", {
         ? invoke("files:registerLibraryAsset", source)
         : null;
     },
+    registerRbContainer: async (file) => {
+      const source = selectedFileMetadata(file);
+      return source
+        ? invoke("files:registerRbContainer", source)
+        : null;
+    },
   },
   window: {
     setFullscreen: (next) => invoke("window:setFullscreen", next),
@@ -88,6 +95,8 @@ contextBridge.exposeInMainWorld("autochart", {
     saveSong: (payload) => invoke("library:saveSong", payload),
     patchSong: (payload) => invoke("library:patchSong", payload),
     mixSongStems: (payload) => invoke("library:mixSongStems", payload),
+    inspectRbContainer: (payload) => invoke("library:inspectRbContainer", payload),
+    extractRbSong: (payload) => invoke("library:extractRbSong", payload),
     listSongs: () => invoke("library:listSongs"),
     getSong: (id) => invoke("library:getSong", id),
     getProjectDeletionDetails: (id) =>
