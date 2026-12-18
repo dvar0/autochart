@@ -67,6 +67,8 @@ class RbTrack extends Track {
 const DIFFICULTIES = ["easy", "medium", "hard", "expert"];
 const HARDEST_FIRST = ["expert", "hard", "medium", "easy"];
 const VELOCITY = 96;
+// Mood events and [music_start] go no earlier than two quarter notes in.
+const TWO_BEATS_TICKS = 960;
 const BASE = { easy: 60, medium: 72, hard: 84, expert: 96 };
 const PART_ORDER = ["guitar", "bass", "drums", "keys"];
 const FIVE_FRET_PARTS = {
@@ -937,8 +939,8 @@ function remapOpenNotes(chords) {
   return { chords: list, hadOpen: true };
 }
 
-function addPartMoods(track, intervals, timing, endTick, beat2Tick = 480) {
-  const BEAT_2_TICK = Math.max(1, Math.round(beat2Tick));
+function addPartMoods(track, intervals, timing, endTick) {
+  const BEAT_2_TICK = TWO_BEATS_TICKS;
   const sorted = (intervals || [])
     .filter((item) => Number.isFinite(item.tick))
     .map((item) => [Math.max(0, Math.round(item.tick)), Math.max(0, Math.round(item.endTick ?? item.tick))])
@@ -1681,8 +1683,7 @@ function buildEventsTrack(chart, { firstNoteTick, lastNoteEndTick, audioEndTick,
   }
   if (!hasCrowd) pushEvent(0, "[crowd_normal]");
   const rawMusicStart = existingMusicStart != null ? existingMusicStart : musicStartAuto;
-  const beat2Tick = tsList && tsList.length ? beatTicksForSignature(tsList[0]) : 480;
-  const musicStart = Math.max(beat2Tick, rawMusicStart);
+  const musicStart = Math.max(TWO_BEATS_TICKS, rawMusicStart);
   pushEvent(musicStart, "[music_start]");
   const musicEnd = existingMusicEnd != null ? existingMusicEnd : lastNoteTick + 480;
   if (existingMusicEnd == null) pushEvent(musicEnd, "[music_end]");
@@ -2057,9 +2058,8 @@ export function buildRbMidi(chartText, options = {}) {
   const endTick = eventsBuilt.endTick;
   const tempoData = buildTempoTrack(finalChart, warnings, endTick);
   const signatures = (tempoData.signatures || tsMap(finalChart, endTick)).filter((signature) => signature.tick < endTick);
-  const beat2Tick = beatTicksForSignature(tsMap(finalChart)[0] || { numerator: 4, exponent: 2 });
-  for (const built of partTracks) addPartMoods(built.track, built.intervals, finalTiming, endTick, beat2Tick);
-  if (vocalsBuilt) addPartMoods(vocalsBuilt.tracks[0], vocalsBuilt.intervals, finalTiming, endTick, beat2Tick);
+  for (const built of partTracks) addPartMoods(built.track, built.intervals, finalTiming, endTick);
+  if (vocalsBuilt) addPartMoods(vocalsBuilt.tracks[0], vocalsBuilt.intervals, finalTiming, endTick);
 
   const parts = {
     guitar: partInfo.guitar ? partInfo.guitar.parts : { present: false, difficulties: [] },

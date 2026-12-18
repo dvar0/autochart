@@ -557,7 +557,9 @@ export function retimeMidiTrack(body, at) {
   const out = [];
   let last = 0;
   for (const event of trackEvents(body)) {
-    const tick = Math.max(last, Math.max(0, Math.round(at(event.tick))));
+    // A track name at tick 0 stays at tick 0, or games can't find the track.
+    const isName = event.tick === 0 && event.bytes[0] === 0xff && event.bytes[1] === META.trackName;
+    const tick = isName ? last : Math.max(last, Math.max(0, Math.round(at(event.tick))));
     for (const byte of vlq(tick - last)) out.push(byte);
     for (const byte of event.bytes) out.push(byte);
     last = tick;

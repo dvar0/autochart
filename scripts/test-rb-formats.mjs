@@ -86,7 +86,7 @@ import {
 } from "../shared/rbLipsync.js";
 import { rbPartDifficulties, missingRbDifficulties, buildRbMidi, fillMissingDifficulties, RbExportError, rbLatin1Text } from "../shared/rbMidi.js";
 import { convertFiveLaneToProDrums, isFiveLaneDrumChart } from "../shared/fiveLaneDrums.js";
-import { Track } from "../shared/chartMidi.js";
+import { META, Track, retimeMidiTrack, trackEvents } from "../shared/chartMidi.js";
 import { parseMidi } from "../src/lib/chart/midiFile.js";
 import { midiToChart } from "../src/lib/chart/midiChart.js";
 import { readMidiVocals } from "../src/lib/chart/vocals.js";
@@ -2159,7 +2159,7 @@ async function testRbMidiEdgeCases() {
   const lateResult = buildRbMidi(lateChart, { audioDurationSec: 30 });
   const lateMidi = parseMidi(lateResult.midiBytes);
   const lateEnd = midiTextEvents(lateMidi, "EVENTS").find(([, text]) => text === "[end]")[0];
-  ok(midiTextEvents(lateMidi, "EVENTS").find(([, text]) => text === "[music_start]")[0] >= 480, "B8 music_start not before beat 2");
+  ok(midiTextEvents(lateMidi, "EVENTS").find(([, text]) => text === "[music_start]")[0] >= 960, "B8 music_start not before two quarter notes");
   ok(lateEnd >= Math.round(30000 / 500 * 480), "B8 end at least 30 s into the song");
   const lateTempo = parseTempoEvents(lateResult);
   ok(lateTempo.tempos.every((event) => event.tick < lateEnd), "B8 tempo events at/after end removed");
@@ -3499,6 +3499,7 @@ const main = async () => {
   await testRbExportPieces();
   await testRbMidi();
   await testRbMidiEdgeCases();
+  testRetimeKeepsTrackName();
   await testRba();
   await testDta();
   await testMogg();
@@ -3508,6 +3509,15 @@ const main = async () => {
   console.log(`rb formats: ${checks} checks passed`);
   if (process.env.RB_FORMATS_SAMPLE) await runSampleMode();
 };
+
+function testRetimeKeepsTrackName() {
+  const kept = new Track("PART REAL_KEYS_X");
+  kept.note(0, 120, 60, 96);
+  const retimed = trackEvents(retimeMidiTrack(Uint8Array.from(kept.encode()), (tick) => tick + 2880));
+  const name = retimed.find((event) => event.bytes[0] === 0xff && event.bytes[1] === META.trackName);
+  same(name?.tick, 0, "retimed kept track keeps its name at tick 0");
+  ok(retimed.some((event) => event.tick === 2880 && event.bytes[0] === 0x90), "retimed kept track moves its notes");
+}
 
 main().catch((error) => {
   console.error(error.stack || error.message || error);
