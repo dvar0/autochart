@@ -13,6 +13,7 @@ import {
   readChart,
   retimeMidiTrack,
   trackEvents,
+  vlq,
 } from "./chartMidi.js";
 import { delayChart } from "./chartDelay.js";
 import { chartTiming, msToTick, tickToMs } from "./partTracks.js";
@@ -54,6 +55,49 @@ export function rbLatin1Text(value) {
     bytes.push(code <= 0xff ? code : 0x3f);
   }
   return bytes;
+}
+
+const rbUtf8Decoder = new TextDecoder("utf-8", { fatal: true });
+
+function rbLatin1MetaBytes(bytes) {
+  if (!bytes || bytes.length < 3 || bytes[0] !== 0xff) return bytes;
+  if (bytes[1] !== META.text && bytes[1] !== META.trackName && bytes[1] !== META.lyric) return bytes;
+  let pos = 2;
+  let length = 0;
+  for (let i = 0; i < 4 && pos < bytes.length; i += 1) {
+    const byte = bytes[pos++];
+    length = (length << 7) | (byte & 0x7f);
+    if (!(byte & 0x80)) break;
+  }
+  if (pos + length > bytes.length) return bytes;
+  const payload = bytes.subarray(pos, pos + length);
+  if (!payload.some((byte) => byte >= 0x80)) return bytes;
+  let text;
+  try {
+    text = rbUtf8Decoder.decode(payload);
+  } catch {
+    return bytes;
+  }
+  const converted = rbLatin1Text(text);
+  return Uint8Array.of(0xff, bytes[1], ...vlq(converted.length), ...converted);
+}
+
+// Tracks kept from a notes.mid can carry UTF-8 text (newer charts) or
+// Latin-1 (Rock Band files); convert only valid UTF-8 with non-ASCII bytes.
+function transcodeKeptTrackText(body) {
+  const events = trackEvents(body);
+  let changed = false;
+  const rewritten = [];
+  let last = 0;
+  for (const event of events) {
+    const bytes = rbLatin1MetaBytes(event.bytes);
+    if (bytes !== event.bytes) changed = true;
+    rewritten.push(...vlq(event.tick - last), ...bytes);
+    last = event.tick;
+  }
+  if (!changed) return body;
+  rewritten.push(...vlq(0), 0xff, META.end, 0);
+  return Uint8Array.from(rewritten);
 }
 
 class RbTrack extends Track {
@@ -328,7 +372,6 @@ function fitTempoMeasures(text, warnings, minEndTick = 0) {
   let oldTick = 0;
   let newTick = 0;
   let adjusted = false;
-  let clampedFallback = false;
   let guard = 0;
   while (oldTick <= maxTick && guard < 100000) {
     guard += 1;
@@ -355,7 +398,7 @@ function fitTempoMeasures(text, warnings, minEndTick = 0) {
       }
     }
     const fallback = k === null;
-    if (fallback) { k = 0; clampedFallback = true; }
+    if (fallback) k = 0;
     const scale = 2 ** k;
     if (scale !== 1 || fallback) adjusted = true;
     const scaledValue = (value) => {
@@ -520,6 +563,28 @@ function noteEventsInBody(body) {
   return notes;
 }
 
+function sourceDrumAnimation(body) {
+  const events = trackEvents(body);
+  const active = new Map();
+  const out = [];
+  for (const event of events) {
+    if (!event.bytes || event.bytes.length < 3) continue;
+    const status = event.bytes[0] & 0xf0;
+    const key = event.bytes[1];
+    if (key < 24 || key > 51 || key === 32) continue;
+    if (status === 0x90 && event.bytes[2] > 0) {
+      if (!active.has(key)) active.set(key, event.tick);
+    } else if (status === 0x80 || (status === 0x90 && event.bytes[2] === 0)) {
+      if (!active.has(key)) continue;
+      const start = active.get(key);
+      active.delete(key);
+      out.push([start, key, Math.max(1, event.tick - start)]);
+    }
+  }
+  for (const [key, start] of active) out.push([start, key, 60]);
+  return out.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+}
+
 function normalizeKeptTracks(kept) {
   if (!kept) return [];
   const list = Array.isArray(kept) ? kept : Array.isArray(kept.tracks) ? kept.tracks : [];
@@ -533,17 +598,6 @@ function normalizeKeptTracks(kept) {
 
 const KEPT_ALLOWED = /^(?:VENUE|PART REAL_GUITAR(?:_22)?|PART REAL_BASS(?:_22)?|PART REAL_KEYS_[XHME]|PART KEYS_ANIM_(?:RH|LH))$/i;
 const KEPT_PRO = /^(?:PART REAL_GUITAR(?:_22)?|PART REAL_BASS(?:_22)?|PART REAL_KEYS_[XHME]|PART KEYS_ANIM_(?:RH|LH))$/i;
-
-function minMappedTime(notes, timing, mapTick) {
-  let min = Infinity;
-  for (const tick of notes) {
-    if (!Number.isFinite(tick)) continue;
-    const mapped = mapTick(tick);
-    const ms = tickToMs(timing, mapped);
-    if (ms < min) min = ms;
-  }
-  return min;
-}
 
 function mergeRanges(ranges, minGap = 15) {
   const sorted = (ranges || [])
@@ -739,7 +793,8 @@ function sanitizeVocalLine(line) {
     for (let i = 0; i < phrases.length; i += 1) {
       const [start, length] = phrases[i];
       const end = start + length;
-      const distance = note.tick < start ? start - note.tick : note.tick >= end ? note.tick - end : 0;
+      const noteEnd = note.tick + note.length;
+      const distance = noteEnd <= start ? start - noteEnd : note.tick >= end ? note.tick - end : 0;
       if (distance < bestDistance) { bestDistance = distance; best = i; }
     }
     if (best >= 0 && bestDistance <= 480) {
@@ -896,41 +951,51 @@ function remapOpenNotes(chords) {
     if (chord.frets.has(7) && chord.frets.size > 1) chord.frets.delete(7);
   }
   const singleFret = (chord) => (chord.frets.size === 1 ? [...chord.frets.keys()][0] : null);
-  // A full ascending run can't shift: swap its R and Y so it still ascends and descends.
-  for (let i = 0; i + 5 < list.length; i += 1) {
-    const frets = [];
-    for (let j = 0; j < 6; j += 1) {
-      const fret = singleFret(list[i + j]);
-      if (fret === null) break;
-      frets.push(fret);
-    }
-    if (frets.length === 6 && frets[0] === 7 && frets[1] === 0 && frets[2] === 1 && frets[3] === 2 && frets[4] === 3 && frets[5] === 4) {
-      const chordR = list[i + 2];
-      const chordY = list[i + 3];
-      chordR.frets = new Map([[2, chordR.frets.get(1)]]);
-      chordY.frets = new Map([[1, chordY.frets.get(2)]]);
-    }
-  }
   const shifted = new Set();
   for (let i = 0; i < list.length; i += 1) {
     if (!(list[i].frets.size === 1 && list[i].frets.has(7))) continue;
     list[i].frets = new Map([[0, list[i].frets.get(7)]]);
     shifted.add(i);
-    const shiftRun = (start, step) => {
+    const collectRun = (start, step) => {
+      const indices = [];
       let previous = -1;
-      for (let j = start; j >= 0 && j < list.length; j += step) {
+      let j = start;
+      for (; j >= 0 && j < list.length; j += step) {
         if (shifted.has(j)) break;
-        const chord = list[j];
-        const fret = singleFret(chord);
+        const fret = singleFret(list[j]);
         if (fret === null || fret === 7 || fret === 4) break;
         if (previous < 0) {
           if (fret !== 0) break;
         } else if (!(fret === previous || fret === previous + 1)) {
           break;
         }
-        chord.frets = new Map([[fret + 1, chord.frets.get(fret)]]);
-        shifted.add(j);
+        indices.push(j);
         previous = fret;
+      }
+      return { indices, nextIndex: j };
+    };
+    const shiftRun = (start, step) => {
+      let { indices, nextIndex } = collectRun(start, step);
+      if (!indices.length) return;
+      const lastFret = singleFret(list[indices[indices.length - 1]]);
+      const nextFret = nextIndex >= 0 && nextIndex < list.length && !shifted.has(nextIndex)
+        ? singleFret(list[nextIndex])
+        : null;
+      // A run reaching orange would shift fret 3 onto fret 4; swap R and Y
+      // inside the run so the neighbors stay distinct.
+      if (lastFret === 3 && nextFret === 4) {
+        for (const index of indices) {
+          const fret = singleFret(list[index]);
+          if (fret === 1) list[index].frets = new Map([[2, list[index].frets.get(1)]]);
+          else if (fret === 2) list[index].frets = new Map([[1, list[index].frets.get(2)]]);
+        }
+        indices = collectRun(start, step).indices;
+      }
+      for (const index of indices) {
+        const chord = list[index];
+        const fret = singleFret(chord);
+        chord.frets = new Map([[fret + 1, chord.frets.get(fret)]]);
+        shifted.add(index);
       }
     };
     shiftRun(i + 1, 1);
@@ -971,7 +1036,7 @@ function addPartMoods(track, intervals, timing, endTick) {
     const endMs = tickToMs(timing, end);
     if (lastEndMs === null || endMs > lastEndMs) lastEndMs = endMs;
   }
-  push(endTick, "[idle_realtime]");
+  push(Math.max(0, endTick - 1), "[idle_realtime]");
   const early = events.filter((event) => event.tick < BEAT_2_TICK);
   let kept = events.filter((event) => event.tick >= BEAT_2_TICK);
   if (early.length) {
@@ -1030,16 +1095,7 @@ function buildFiveFretPart(part, chart, timing, warnings) {
       const gems = [];
       if (part === "keys") {
         for (const [fret, rawLength] of frets) {
-          let length;
-          if (rawLength <= 0) {
-            length = nextTick != null ? Math.min(120, Math.max(1, nextTick - chord.tick - 1)) : 120;
-          } else {
-            length = Math.max(1, rawLength);
-            if (nextTick != null && chord.tick + length >= nextTick) {
-              length = Math.max(1, nextTick - chord.tick - 60);
-            }
-          }
-          gems.push([fret, length]);
+          gems.push([fret, Math.max(1, rawLength)]);
         }
       } else {
         const rawMax = Math.max(...frets.map(([, length]) => Number(length) || 0));
@@ -1072,9 +1128,9 @@ function buildFiveFretPart(part, chart, timing, warnings) {
       noteTicksByDifficulty[difficulty].push(chord.tick);
       if (spec.markers) {
         const outFrets = gems.map(([fret]) => fret).sort((a, b) => a - b);
-        const sameAsPrevious = Boolean(previousFrets) && (outFrets.length === 1
-          ? previousFrets.includes(outFrets[0])
-          : previousFrets.length === outFrets.length && previousFrets.every((fret, i) => fret === outFrets[i]));
+        const sameAsPrevious = Boolean(previousFrets) &&
+          previousFrets.length === outFrets.length &&
+          previousFrets.every((fret, i) => fret === outFrets[i]);
         let marker = 0;
         if (sameAsPrevious) {
           if (naturalRb[index]) marker = 6;
@@ -1225,7 +1281,7 @@ function addDrumAnimation(track, groups, timing, sourceAnim) {
   }
 }
 
-function buildDrumsPart(chart, timing, warnings) {
+function buildDrumsPart(chart, timing, warnings, sourceAnimation = []) {
   const perDifficulty = {};
   const noteTicksByDifficulty = {};
   const intervals = [];
@@ -1241,20 +1297,9 @@ function buildDrumsPart(chart, timing, warnings) {
   const fills = [];
   let fillMap = new Map();
   const mixEvents = [];
-  let sourceAnimDetected = false;
-  const sourceAnim = [];
   const expertGroupsForAnim = [];
   for (const difficulty of HARDEST_FIRST) {
     const events = chart.events(sectionName("drums", difficulty));
-    if (difficulty === "expert") {
-      for (const event of events) {
-        if (event.type !== "N") continue;
-        const [lane, length] = numbers(event.rest);
-        if (!Number.isInteger(lane) || lane < 24 || lane > 51 || lane === 32) continue;
-        sourceAnimDetected = true;
-        sourceAnim.push([event.tick, lane, length]);
-      }
-    }
     const groups = parseDrumEvents(events);
     if (!groups.length) continue;
     const ranges = parseSectionRanges(events);
@@ -1332,7 +1377,7 @@ function buildDrumsPart(chart, timing, warnings) {
     const length = nextTick != null ? Math.min(120, Math.max(1, gap - 1)) : Math.min(120, Math.max(1, gap));
     track.note(mark.tick, length, KEY.toms[mark.lane], VELOCITY);
   }
-  addDrumAnimation(track, expertGroupsForAnim, timing, sourceAnimDetected ? sourceAnim : []);
+  addDrumAnimation(track, expertGroupsForAnim, timing, sourceAnimation);
   // Fills are a 5-lane set 120..124 at each S 64 fill; a fill that starts
   // less than 2.5 s after the previous fill ends is dropped.
   const mergedFills = mergeRanges(fills, 0);
@@ -1547,6 +1592,7 @@ function buildBeatTrack(chart, tempoData, endTick) {
   let beatIndex = 0;
   let guard = 0;
   let lastKey = null;
+  let skipBeat = false;
   while (tick <= lastAllowed && guard < 1000000) {
     guard += 1;
     while (segment + 1 < signatures.length && signatures[segment + 1].tick <= tick) {
@@ -1580,10 +1626,21 @@ function buildBeatTrack(chart, tempoData, endTick) {
     const downbeat = beatIndex % signature.numerator === 0;
     let key = downbeat ? 12 : 13;
     if (key === 12 && lastKey === 12) key = 13;
-    beats.push({ tick, key });
-    lastKey = key;
+    if (!skipBeat) {
+      beats.push({ tick, key });
+      lastKey = key;
+    }
+    skipBeat = false;
     if (tick >= lastAllowed || next > lastAllowed) break;
-    if (next - tick < 240) break;
+    if (next - tick < 240) {
+      if (nextSegment === segment) break;
+      // Skip the too-close boundary beat and keep stepping in the new segment.
+      segment = nextSegment;
+      beatIndex = 0;
+      tick = next;
+      skipBeat = true;
+      continue;
+    }
     beatIndex += Math.max(1, Math.round(step / beatTicks));
     if (next <= tick) break;
     if (nextSegment !== segment) {
@@ -1658,7 +1715,7 @@ function buildEventsTrack(chart, { firstNoteTick, lastNoteEndTick, audioEndTick,
     let inner = text.slice(1, -1).trim();
     const sectionMatch = /^section\s+(.+)$/i.exec(inner);
     if (sectionMatch) {
-      const name = sectionMatch[1].trim();
+      const name = sectionMatch[1].replace(/<[^>]*>/g, "").trim();
       const token = practiceSectionToken(name);
       text = token || `[section ${name}]`;
       inner = text.slice(1, -1);
@@ -1712,16 +1769,15 @@ function buildEventsTrack(chart, { firstNoteTick, lastNoteEndTick, audioEndTick,
     sections.sort((a, b) => a.tick - b.tick);
   }
   for (const section of sections) maxEventTick = Math.max(maxEventTick, section.tick);
-  const min30 = Math.max(0, Math.round(minEndTick || 0));
-  const rawEnd = Math.max(0, musicEnd + 1920, (audioEndTick || 0) + 1, min30, maxEventTick + 1, existingEnd != null ? existingEnd : 0);
-  const endTick = Math.max(480, Math.ceil(rawEnd / 480) * 480);
-  if (existingEnd != null) {
-    const existing = allEvents.find((event) => event.text === "[end]" && event.tick === existingEnd);
-    if (existing) existing.tick = endTick;
-    else pushEvent(endTick, "[end]");
-  } else {
-    pushEvent(endTick, "[end]");
+  for (const event of chartEvents) {
+    if (event.type !== "N") continue;
+    const [, length] = numbers(event.rest);
+    maxEventTick = Math.max(maxEventTick, event.tick + Math.max(1, Math.round(Number(length) || 1)));
   }
+  const min30 = Math.max(0, Math.round(minEndTick || 0));
+  const rawEnd = Math.max(0, musicEnd + 1920, (audioEndTick || 0) + 1, min30, lastNoteTick + 1, maxEventTick + 1, existingEnd != null ? existingEnd : 0);
+  const endTick = Math.max(480, Math.ceil(rawEnd / 480) * 480);
+  pushEvent(endTick, "[end]");
   allEvents.sort((a, b) => a.tick - b.tick || a.order - b.order);
   for (const event of allEvents) track.text(event.tick, event.text);
   // Practice mode's assist sounds: EVENTS backing notes 24 kick, 25 snare,
@@ -1782,14 +1838,14 @@ function buildVenueTrack(chart, { parts, sections, endTick, tsList }) {
   track.text(0, "[coop_all_far]");
   const measure = 1920;
   let index = 1;
-  for (let tick = measure * 4; tick <= endTick; tick += measure * 4) {
+  for (let tick = measure * 4; tick < endTick; tick += measure * 4) {
     track.text(tick, cameras[index % cameras.length]);
     index += 1;
   }
   const lights = ["[lighting (verse)]", "[lighting (chorus)]", "[lighting (silhouettes_spot)]"];
   let lightIndex = 0;
   for (const section of sections) {
-    if (section.tick <= 0) continue;
+    if (section.tick <= 0 || section.tick >= endTick) continue;
     track.text(section.tick, lights[lightIndex % lights.length]);
     lightIndex += 1;
   }
@@ -1917,7 +1973,6 @@ export function buildRbMidi(chartText, options = {}) {
   const fitEndMs = hasDuration ? audioDurationSec * 1000 + 5000 : 60000;
   const fitEndTick = Math.round(msToTick(rescaledTiming, fitEndMs));
   let text = fitTempoMeasures(rescaledText, warnings, fitEndTick);
-  let delayTicks = 0;
   const offsetMs = Number(originalTiming.offsetMs) || 0;
   const extraNegMs = offsetMs < 0 ? Math.round(-offsetMs) : 0;
   const leadShiftMs = Math.max(0, offsetMs);
@@ -1957,7 +2012,6 @@ export function buildRbMidi(chartText, options = {}) {
   if (totalDelayMs > 0) {
     const delayed = delayChart(text, totalDelayMs);
     text = delayed.chartText;
-    delayTicks = delayed.ticks;
     // delayChart's lead-in meter is 1/4; RB3 wants 4/4 at tick 0.
     text = text.split(/\r?\n/).map((line) => line.replace(/^(\s*)0(\s*=\s*TS\s+)1(?:\s+2)?\s*$/, "$10$24 2")).join(text.includes("\r\n") ? "\r\n" : "\n");
   }
@@ -1984,6 +2038,10 @@ export function buildRbMidi(chartText, options = {}) {
   const drumChartText = fiveLaneDrums ? convertFiveLaneToProDrums(retimedChartText, { fiveLaneDrums: true }) : retimedChartText;
   if (fiveLaneDrums) warnings.push("Converted 5-lane drums to 4-lane Pro Drums for Rock Band 3.");
   const finalChart = readChart(drumChartText);
+  const keptDrumSource = keptList.find((track) => /^(?:PART DRUMS|PART DRUM|PART REAL_DRUMS_PS)$/i.test(track.name));
+  const drumSourceAnimation = keptDrumSource
+    ? sourceDrumAnimation(retimeMidiTrack(keptDrumSource.body, mapOriginalTick))
+    : [];
 
   const retimedVocals = retimeVocals(vocals, mapOriginalTick);
   const partInfo = { guitar: null, bass: null, drums: null, keys: null, vocals: null };
@@ -1994,7 +2052,7 @@ export function buildRbMidi(chartText, options = {}) {
     partInfo[part] = built;
     partTracks.push({ part, ...built });
   }
-  const drums = buildDrumsPart(finalChart, finalTiming, warnings);
+  const drums = buildDrumsPart(finalChart, finalTiming, warnings, drumSourceAnimation);
   if (drums) {
     partInfo.drums = drums;
     partTracks.push({ part: "drums", ...drums });
@@ -2005,13 +2063,16 @@ export function buildRbMidi(chartText, options = {}) {
 
   // Retimed kept MIDI tracks (Pro instruments and imported VENUE).
   const keptVenue = keptAllowed.find((track) => /^VENUE$/i.test(track.name)) || null;
+  const keptVenueBody = keptVenue
+    ? retimeMidiTrack(transcodeKeptTrackText(keptVenue.body), mapOriginalTick)
+    : null;
   const hasKeptKeysAnim = keptAllowed.some((track) => /^PART KEYS_ANIM_RH$/i.test(track.name));
   const keysAnimTrack = partInfo.keys && !hasKeptKeysAnim ? buildKeysAnimTrack(finalChart) : null;
   const keptParts = keptAllowed
     .filter((track) => !/^VENUE$/i.test(track.name))
     .map((track) => ({
       name: track.name,
-      body: retimeMidiTrack(track.body, mapOriginalTick),
+      body: retimeMidiTrack(transcodeKeptTrackText(track.body), mapOriginalTick),
     }));
   const keptPro = { real_guitar: false, real_bass: false, real_keys: false };
   for (const track of keptParts) {
@@ -2024,13 +2085,21 @@ export function buildRbMidi(chartText, options = {}) {
 
   let firstNoteTick = null;
   let lastNoteEndTick = 0;
+  const trackLastTick = (track) => {
+    let end = 0;
+    for (const event of track.events || []) end = Math.max(end, event.tick);
+    for (const note of track.notes || []) end = Math.max(end, note.tick + note.length);
+    return end;
+  };
   for (const built of partTracks) {
     if (built.first !== null && (firstNoteTick === null || built.first < firstNoteTick)) firstNoteTick = built.first;
     if (built.lastEnd > lastNoteEndTick) lastNoteEndTick = built.lastEnd;
+    lastNoteEndTick = Math.max(lastNoteEndTick, trackLastTick(built.track));
   }
   if (vocalsBuilt) {
     if (firstNoteTick === null || vocalsBuilt.first < firstNoteTick) firstNoteTick = vocalsBuilt.first;
     if (vocalsBuilt.lastEnd > lastNoteEndTick) lastNoteEndTick = vocalsBuilt.lastEnd;
+    for (const track of vocalsBuilt.tracks) lastNoteEndTick = Math.max(lastNoteEndTick, trackLastTick(track));
   }
   let keptEndTick = lastNoteEndTick;
   for (const track of keptParts) {
@@ -2039,6 +2108,11 @@ export function buildRbMidi(chartText, options = {}) {
       if (tick > lastNoteEndTick) lastNoteEndTick = tick;
     }
     const last = midiTrackEnd(track.body);
+    if (last > keptEndTick) keptEndTick = last;
+    if (last > lastNoteEndTick) lastNoteEndTick = last;
+  }
+  if (keptVenueBody) {
+    const last = midiTrackEnd(keptVenueBody);
     if (last > keptEndTick) keptEndTick = last;
     if (last > lastNoteEndTick) lastNoteEndTick = last;
   }
@@ -2068,8 +2142,8 @@ export function buildRbMidi(chartText, options = {}) {
     keys: partInfo.keys ? partInfo.keys.parts : { present: false, difficulties: [] },
     vocals: { present: Boolean(vocalsBuilt), parts: vocalsBuilt?.vocalParts || 0 },
   };
-  const venueTrack = keptVenue
-    ? { name: "VENUE", body: retimeMidiTrack(keptVenue.body, mapOriginalTick), encode() { return this.body; } }
+  const venueTrack = keptVenueBody
+    ? { name: "VENUE", body: keptVenueBody, encode() { return this.body; } }
     : buildVenueTrack(finalChart, {
         parts: {
           guitar: Boolean(partInfo.guitar),
