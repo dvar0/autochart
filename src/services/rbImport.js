@@ -7,10 +7,10 @@ import { isStfsMagic, openStfs } from "../../shared/rbStfs.js";
 import { isRbaMagic, openRba } from "../../shared/rbRba.js";
 import { extractRbSongs } from "../../shared/rbDta.js";
 import {
-  FFMPEG_VORBIS_CHANNEL_MAP,
   MOGG_UNENCRYPTED,
   mixMoggAudioBuffer,
   parseMoggHeader,
+  parseVorbisOggHeader,
   rbStemMixPlans,
 } from "../../shared/rbMogg.js";
 import { decodeXboxTexToPng } from "../../shared/rbTex.js";
@@ -23,11 +23,29 @@ import { importSongFolder } from "./songImport.js";
 
 export const RB_EXTENSIONS = ["rba", "con", "live", "pirs"];
 
+export class RbImportError extends Error {
+  constructor(message, code = "RB_IMPORT_ERROR") {
+    super(message);
+    this.name = "RbImportError";
+    this.code = code;
+  }
+}
+
+export function isRbImportError(error) {
+  return error instanceof RbImportError;
+}
+
 const SKIP_EXTENSIONS = new Set([
   "ogg", "oga", "ogx", "opus", "flac", "wav", "wave", "mp3", "m4a", "aac", "aiff", "aif",
   "mp4", "m4v", "mov", "webm", "ogv", "mkv", "zip", "sng", "chart", "mid", "midi", "ini",
   "png", "jpg", "jpeg", "gif", "webp",
 ]);
+
+const MAX_DTA_BYTES = 16 * 1024 * 1024;
+const MAX_MIDI_BYTES = 32 * 1024 * 1024;
+const MAX_ART_BYTES = 32 * 1024 * 1024;
+const OGG_PROBE_BYTES = 512;
+const OGG_PROBE_MAX_BYTES = 4096;
 
 function extensionOf(name) {
   const match = /\.([a-z0-9]+)$/i.exec(String(name || ""));
@@ -65,14 +83,44 @@ function fileByteSource(file) {
   };
 }
 
-function isLockedError(error) {
-  return error?.code === "RB_AUDIO_LOCKED" || /audio is locked/i.test(String(error?.message || ""));
+export function lockedAudioError() {
+  return new RbImportError(t("This song's audio is locked, so it can't be imported."), "RB_AUDIO_LOCKED");
 }
 
-export function lockedAudioError() {
-  const error = new Error(t("This song's audio is locked, so it can't be imported."));
-  error.code = "RB_AUDIO_LOCKED";
+export function damagedAudioError() {
+  return new RbImportError(t("This song's audio file is damaged, so it can't be imported."), "RB_AUDIO_DAMAGED");
+}
+
+function updatesOnlyError() {
+  return new RbImportError(t("This package only contains song updates."), "RB_UPDATES_ONLY");
+}
+
+function tooLargeError() {
+  return new RbImportError(t("This Rock Band file has a file that is too large to import."), "RB_FILE_TOO_LARGE");
+}
+
+function mapRemoteRbError(error) {
+  if (error instanceof RbImportError) return error;
+  const message = String(error?.message || "");
+  const code = String(error?.code || "");
+  if (code === "RB_AUDIO_LOCKED" || /audio is locked/i.test(message)) return lockedAudioError();
+  if (code === "RB_UPDATES_ONLY" || /only contains song updates/i.test(message)) return updatesOnlyError();
+  if (code === "RB_AUDIO_DAMAGED" || /audio file is damaged|damaged|truncated|unreadable/i.test(message)) return damagedAudioError();
+  if (code === "RB_FILE_TOO_LARGE" || /too large to import|is too large/i.test(message)) return tooLargeError();
+  if (code.startsWith("RB_")) return new RbImportError(message, code);
   return error;
+}
+
+function isOggS(bytes, offset = 0) {
+  return bytes.length >= offset + 4 &&
+    bytes[offset] === 0x4f && bytes[offset + 1] === 0x67 &&
+    bytes[offset + 2] === 0x67 && bytes[offset + 3] === 0x53;
+}
+
+function isPng(bytes) {
+  return bytes.length >= 8 &&
+    bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+    bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
 }
 
 /** Whether this dropped/picked file may be a Rock Band container. */
@@ -122,23 +170,78 @@ async function* streamAsset(container, asset, start) {
   else yield* container.streamSlot(asset.slot, { start, chunkSize: 256 * 1024 });
 }
 
+async function readVorbisProbe(container, asset, offset) {
+  const available = asset.size - offset;
+  let length = Math.min(available, OGG_PROBE_BYTES);
+  let page = await readAsset(container, asset, offset, length);
+  let sniffed = parseVorbisOggHeader(page);
+  if ((!sniffed.channels || !sniffed.sampleRate) && available > length) {
+    length = Math.min(available, OGG_PROBE_MAX_BYTES);
+    page = await readAsset(container, asset, offset, length);
+    sniffed = parseVorbisOggHeader(page);
+  }
+  return sniffed;
+}
+
+async function probeMoggHeader(container, asset) {
+  if (!asset || asset.size < 8) throw damagedAudioError();
+  const first = await readAsset(container, asset, 0, 8);
+  if (isOggS(first)) {
+    const sniffed = await readVorbisProbe(container, asset, 0);
+    if (!sniffed.channels || !sniffed.sampleRate) throw damagedAudioError();
+    return {
+      kind: "raw-ogg",
+      version: MOGG_UNENCRYPTED,
+      encrypted: false,
+      oggOffset: 0,
+      ...sniffed,
+    };
+  }
+  let header;
+  try {
+    header = parseMoggHeader(first);
+  } catch {
+    throw damagedAudioError();
+  }
+  if (header.encrypted || header.version !== MOGG_UNENCRYPTED) return header;
+  const oggOffset = header.oggOffset;
+  if (!Number.isInteger(oggOffset) || oggOffset < 8 || oggOffset >= asset.size) throw damagedAudioError();
+  if (!isOggS(await readAsset(container, asset, oggOffset, Math.min(asset.size - oggOffset, 4)))) throw damagedAudioError();
+  const sniffed = await readVorbisProbe(container, asset, oggOffset);
+  if (!sniffed.channels || !sniffed.sampleRate) throw damagedAudioError();
+  return {
+    kind: "mogg",
+    version: header.version,
+    encrypted: false,
+    oggOffset,
+    ...sniffed,
+  };
+}
+
+async function artToPng(artBytes, artPath) {
+  if (isPng(artBytes)) return artBytes;
+  return decodeXboxTexToPng(artBytes, {
+    swapXbox16: !String(artPath || "").toLowerCase().endsWith(".png_ps3"),
+  });
+}
+
 async function readContainerSongs(kind, container) {
   let bytes;
   if (kind === "stfs") {
     const entry = container.findFile("songs/songs.dta");
     if (!entry) {
-      if (container.findFile("songs_updates/songs_updates.dta")) {
-        throw new Error("This package only contains song updates.");
-      }
-      throw new Error("No songs.dta found in this Rock Band file.");
+      if (container.findFile("songs_updates/songs_updates.dta")) throw updatesOnlyError();
+      throw new RbImportError(t("No songs.dta found in this Rock Band file."), "RB_NO_DTA");
     }
+    if (entry.size > MAX_DTA_BYTES) throw tooLargeError();
     bytes = await container.readFile(entry);
   } else {
-    if (!container.has("songsDta")) throw new Error("No songs.dta found in this .rba file.");
+    if (!container.has("songsDta")) throw new RbImportError(t("No songs.dta found in this .rba file."), "RB_NO_DTA");
+    if (container.slots.songsDta.length > MAX_DTA_BYTES) throw tooLargeError();
     bytes = await container.readSlot("songsDta");
   }
   const songs = extractRbSongs(bytes);
-  if (!songs.length) throw new Error("No songs found in this Rock Band file.");
+  if (!songs.length) throw new RbImportError(t("No songs found in this Rock Band file."), "RB_NO_SONGS");
   return songs;
 }
 
@@ -161,11 +264,22 @@ async function inspectSourceContainer(kind, container, file) {
   const summaries = [];
   for (let index = 0; index < songs.length; index += 1) {
     const song = songs[index];
-    const assets = assetsForSong(kind, container, song);
-    let audioLocked = true;
-    if (assets.mogg) {
-      const head = await readAsset(container, assets.mogg, 0, Math.min(assets.mogg.size, 64));
-      audioLocked = Boolean(parseMoggHeader(head).encrypted);
+    let assets = null;
+    let audioLocked = false;
+    let audioUnusable = false;
+    let audioIssue = null;
+    try {
+      assets = assetsForSong(kind, container, song);
+      if (!assets.mogg) {
+        audioUnusable = true;
+        audioIssue = "damaged";
+      } else {
+        const header = await probeMoggHeader(container, assets.mogg);
+        audioLocked = Boolean(header.encrypted);
+      }
+    } catch {
+      audioUnusable = true;
+      audioIssue = "damaged";
     }
     summaries.push({
       index,
@@ -176,7 +290,9 @@ async function inspectSourceContainer(kind, container, file) {
       year: song.year ?? null,
       parts: partsOf(song),
       audioLocked,
-      hasArt: Boolean(assets.art),
+      audioUnusable,
+      audioIssue,
+      hasArt: Boolean(assets?.art && assets.art.size <= MAX_ART_BYTES),
     });
   }
   const fallbackTitle = String(file.name || "").replace(/\.[^.]+$/, "");
@@ -192,21 +308,33 @@ export async function inspectRbFile(file) {
   if (hasElectronLibrary() && electronFiles()?.registerRbContainer) {
     const registered = await electronFiles().registerRbContainer(file).catch(() => null);
     if (registered?.token) {
-      const inspected = await electronLibrary().inspectRbContainer({ token: registered.token });
-      return { ...inspected, file };
+      try {
+        const inspected = await electronLibrary().inspectRbContainer({ token: registered.token });
+        return { ...inspected, file };
+      } catch (error) {
+        throw mapRemoteRbError(error);
+      }
     }
   }
-  const source = fileByteSource(file);
-  const head = await source.read(0, 4);
-  if (isStfsMagic(head)) {
-    const stfs = await openStfs(source);
-    return inspectSourceContainer("stfs", stfs, file);
+  try {
+    const source = fileByteSource(file);
+    const head = await source.read(0, 4);
+    if (isStfsMagic(head)) {
+      const stfs = await openStfs(source);
+      return inspectSourceContainer("stfs", stfs, file);
+    }
+    if (isRbaMagic(head)) {
+      const rba = await openRba(source);
+      return inspectSourceContainer("rba", rba, file);
+    }
+  } catch (error) {
+    if (error instanceof RbImportError) throw error;
+    if (/file table|not an STFS|isn't a Magma|slot is out of bounds|version|damaged|cycle|too small|is too large|out of bounds/i.test(String(error?.message || ""))) {
+      throw new RbImportError(t("{name} isn't a Rock Band song file that can be opened.", { name: file?.name || "This file" }), "RB_BAD_CONTAINER");
+    }
+    throw error;
   }
-  if (isRbaMagic(head)) {
-    const rba = await openRba(source);
-    return inspectSourceContainer("rba", rba, file);
-  }
-  throw new Error(t("{name} isn't a Rock Band song file that can be opened.", { name: file?.name || "This file" }));
+  throw new RbImportError(t("{name} isn't a Rock Band song file that can be opened.", { name: file?.name || "This file" }), "RB_BAD_CONTAINER");
 }
 
 export function rbSongSource(file, inspection, song, packTitle = "") {
@@ -221,6 +349,8 @@ export function rbSongSource(file, inspection, song, packTitle = "") {
     year: song.year,
     parts: song.parts || [],
     audioLocked: Boolean(song.audioLocked),
+    audioUnusable: Boolean(song.audioUnusable),
+    audioIssue: song.audioIssue || null,
     hasArt: Boolean(song.hasArt),
     packTitle: packTitle || inspection.title || "",
   };
@@ -285,8 +415,10 @@ async function decodeWebMultichannel(chunks, channels, sampleRate) {
 }
 
 function meterDecodedBuffer(buffer, multiPlan, channels) {
+  // Chromium's decoder returns decoded channels in the same order as FFmpeg
+  // (checked by test-rb-import's headless Chromium check), so the meter
+  // applies the single Vorbis-to-bitstream reorder itself via ffmpegOrder.
   const meter = createStemLevelMeter(multiPlan, { ffmpegOrder: true });
-  const map = FFMPEG_VORBIS_CHANNEL_MAP[channels] || null;
   const channelData = Array.from({ length: channels }, (_, index) => buffer.getChannelData(index));
   const chunkFrames = 8192;
   const scratch = new Float32Array(chunkFrames * channels);
@@ -294,10 +426,7 @@ function meterDecodedBuffer(buffer, multiPlan, channels) {
     const frames = Math.min(chunkFrames, buffer.length - start);
     for (let frame = 0; frame < frames; frame += 1) {
       const base = frame * channels;
-      for (let i = 0; i < channels; i += 1) {
-        const vorbisCh = map && i < map.length ? map[i] : i;
-        scratch[base + i] = channelData[vorbisCh][start + frame];
-      }
+      for (let i = 0; i < channels; i += 1) scratch[base + i] = channelData[i][start + frame];
     }
     meter.add(scratch.subarray(0, frames * channels));
   }
@@ -321,25 +450,19 @@ async function importWebRbSong(source, options) {
   }
   const songs = await readContainerSongs(kind, container);
   const song = songs[Number(source.songIndex) || 0];
-  if (!song) throw new Error("Song not found in this Rock Band file.");
+  if (!song) throw new RbImportError(t("Song not found in this Rock Band file."), "RB_NO_SONG");
   const assets = assetsForSong(kind, container, song);
-  if (!assets.midi) throw new Error("This song has no MIDI file.");
-  if (!assets.mogg) throw lockedAudioError();
-  let probeLength = Math.min(assets.mogg.size, 65536);
-  let header = parseMoggHeader(await readAsset(container, assets.mogg, 0, probeLength));
-  if (header.kind === "mogg" && header.version === MOGG_UNENCRYPTED && !header.channels && header.oggOffset + 64 > probeLength) {
-    probeLength = Math.min(assets.mogg.size, header.oggOffset + 64);
-    header = parseMoggHeader(await readAsset(container, assets.mogg, 0, probeLength));
-  }
+  if (!assets.midi) throw new RbImportError(t("This song has no MIDI file."), "RB_NO_MIDI");
+  if (assets.midi.size > MAX_MIDI_BYTES) throw tooLargeError();
+  if (!assets.mogg) throw damagedAudioError();
+  const header = await probeMoggHeader(container, assets.mogg);
   if (header.encrypted || (header.kind === "mogg" && header.version !== MOGG_UNENCRYPTED)) throw lockedAudioError();
 
   const midiBytes = await readAssetAll(container, assets.midi);
   let artPngBytes = null;
-  if (assets.art) {
+  if (assets.art && assets.art.size <= MAX_ART_BYTES) {
     const artBytes = await readAssetAll(container, assets.art);
-    artPngBytes = await decodeXboxTexToPng(artBytes, {
-      swapXbox16: !assets.art.path.toLowerCase().endsWith(".png_ps3"),
-    });
+    artPngBytes = await artToPng(artBytes, assets.art.path);
   }
   const iniText = dtaToSongIniText(song);
   const files = syntheticFiles(midiBytes, iniText, artPngBytes);
@@ -402,6 +525,7 @@ async function importWebRbSong(source, options) {
  */
 export async function importRbSongEntry(rbSource, options = {}) {
   if (rbSource?.audioLocked) throw lockedAudioError();
+  if (rbSource?.audioUnusable) throw damagedAudioError();
   const file = rbSource?.file;
   if (!file) throw new Error("Rock Band source file is missing.");
   if (hasElectronLibrary() && electronFiles()?.registerRbContainer && electronLibrary()?.extractRbSong) {
@@ -414,10 +538,10 @@ export async function importRbSongEntry(rbSource, options = {}) {
           songIndex: Number(rbSource.songIndex) || 0,
         });
       } catch (error) {
-        if (isLockedError(error)) throw lockedAudioError();
-        throw error;
+        throw mapRemoteRbError(error);
       }
       if (extracted.audioLocked) throw lockedAudioError();
+      if (extracted.audioUnusable) throw damagedAudioError();
       const audioBlob = {
         selectedFileToken: extracted.audio.token,
         name: extracted.audio.name,

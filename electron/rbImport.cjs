@@ -14,6 +14,12 @@ const { pipeline } = require("stream/promises");
 const { resolveFfmpegPath } = require("./ffmpegPath.cjs");
 
 const LOCKED_ERROR_MESSAGE = "This song's audio is locked, so it can't be imported.";
+const DAMAGED_ERROR_MESSAGE = "This song's audio file is damaged, so it can't be imported.";
+const MAX_DTA_BYTES = 16 * 1024 * 1024;
+const MAX_MIDI_BYTES = 32 * 1024 * 1024;
+const MAX_ART_BYTES = 32 * 1024 * 1024;
+const OGG_PROBE_BYTES = 512;
+const OGG_PROBE_MAX_BYTES = 4096;
 
 let sharedModulesPromise = null;
 function sharedModules() {
@@ -33,10 +39,30 @@ function sharedModules() {
   return sharedModulesPromise;
 }
 
-function lockedError() {
-  const error = new Error(LOCKED_ERROR_MESSAGE);
-  error.code = "RB_AUDIO_LOCKED";
+function rbError(message, code) {
+  const error = new Error(message);
+  error.code = code;
   return error;
+}
+
+function lockedError() {
+  return rbError(LOCKED_ERROR_MESSAGE, "RB_AUDIO_LOCKED");
+}
+
+function damagedError(message = DAMAGED_ERROR_MESSAGE) {
+  return rbError(message, "RB_AUDIO_DAMAGED");
+}
+
+function isOggS(bytes, offset = 0) {
+  return bytes.length >= offset + 4 &&
+    bytes[offset] === 0x4f && bytes[offset + 1] === 0x67 &&
+    bytes[offset + 2] === 0x67 && bytes[offset + 3] === 0x53;
+}
+
+function isPng(bytes) {
+  return bytes.length >= 8 &&
+    bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+    bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
 }
 
 function sourceFromHandle(handle, size) {
@@ -88,17 +114,19 @@ async function readSongs(kind, container) {
     const entry = container.findFile("songs/songs.dta");
     if (!entry) {
       if (container.findFile("songs_updates/songs_updates.dta")) {
-        throw new Error("This package only contains song updates.");
+        throw rbError("This package only contains song updates.", "RB_UPDATES_ONLY");
       }
-      throw new Error("No songs.dta found in this Rock Band file.");
+      throw rbError("No songs.dta found in this Rock Band file.", "RB_NO_DTA");
     }
+    if (entry.size > MAX_DTA_BYTES) throw rbError("The songs.dta file is too large.", "RB_FILE_TOO_LARGE");
     bytes = await container.readFile(entry);
   } else {
-    if (!container.has("songsDta")) throw new Error("No songs.dta found in this .rba file.");
+    if (!container.has("songsDta")) throw rbError("No songs.dta found in this .rba file.", "RB_NO_DTA");
+    if (container.slots.songsDta.length > MAX_DTA_BYTES) throw rbError("The songs.dta file is too large.", "RB_FILE_TOO_LARGE");
     bytes = await container.readSlot("songsDta");
   }
   const songs = shared.extractRbSongs(bytes);
-  if (!songs.length) throw new Error("No songs found in this Rock Band file.");
+  if (!songs.length) throw rbError("No songs found in this Rock Band file.", "RB_NO_SONGS");
   return songs;
 }
 
@@ -140,6 +168,65 @@ async function* streamAsset(kind, container, asset, start = 0) {
   }
 }
 
+async function readVorbisProbe(kind, container, asset, offset) {
+  const available = asset.size - offset;
+  const shared = await sharedModules();
+  let length = Math.min(available, OGG_PROBE_BYTES);
+  let page = await readAsset(kind, container, asset, offset, length);
+  let sniffed = shared.parseVorbisOggHeader(page);
+  if ((!sniffed.channels || !sniffed.sampleRate) && available > length) {
+    length = Math.min(available, OGG_PROBE_MAX_BYTES);
+    page = await readAsset(kind, container, asset, offset, length);
+    sniffed = shared.parseVorbisOggHeader(page);
+  }
+  return sniffed;
+}
+
+async function probeMoggHeader(kind, container, asset) {
+  if (!asset || asset.size < 8) throw damagedError();
+  const shared = await sharedModules();
+  const first = await readAsset(kind, container, asset, 0, 8);
+  if (isOggS(first)) {
+    const sniffed = await readVorbisProbe(kind, container, asset, 0);
+    if (!sniffed.channels || !sniffed.sampleRate) throw damagedError();
+    return {
+      kind: "raw-ogg",
+      version: shared.MOGG_UNENCRYPTED,
+      encrypted: false,
+      oggOffset: 0,
+      ...sniffed,
+    };
+  }
+  let header;
+  try {
+    header = shared.parseMoggHeader(first);
+  } catch {
+    throw damagedError();
+  }
+  if (header.encrypted || header.version !== shared.MOGG_UNENCRYPTED) return header;
+  const oggOffset = header.oggOffset;
+  if (!Number.isInteger(oggOffset) || oggOffset < 8 || oggOffset >= asset.size) throw damagedError();
+  if (!isOggS(await readAsset(kind, container, asset, oggOffset, Math.min(asset.size - oggOffset, 4)))) {
+    throw damagedError();
+  }
+  const sniffed = await readVorbisProbe(kind, container, asset, oggOffset);
+  if (!sniffed.channels || !sniffed.sampleRate) throw damagedError();
+  return {
+    kind: "mogg",
+    version: header.version,
+    encrypted: false,
+    oggOffset,
+    ...sniffed,
+  };
+}
+
+async function artToPng(shared, artBytes, artPath) {
+  if (isPng(artBytes)) return artBytes;
+  return shared.decodeXboxTexToPng(artBytes, {
+    swapXbox16: !String(artPath || "").toLowerCase().endsWith(".png_ps3"),
+  });
+}
+
 function partsOf(dtaSong) {
   const tracks = dtaSong.tracks || {};
   const parts = [];
@@ -152,17 +239,26 @@ function partsOf(dtaSong) {
 }
 
 async function inspectContainer(kind, container, fallbackTitle) {
-  const shared = await sharedModules();
   const songs = await readSongs(kind, container);
   const summaries = [];
   for (let index = 0; index < songs.length; index += 1) {
     const song = songs[index];
-    const assets = await songAssets(kind, container, song);
-    let audioLocked = true;
-    if (assets.mogg) {
-      const head = await readAsset(kind, container, assets.mogg, 0, Math.min(assets.mogg.size, 64));
-      const header = shared.parseMoggHeader(head);
-      audioLocked = Boolean(header.encrypted);
+    let assets = null;
+    let audioLocked = false;
+    let audioUnusable = false;
+    let audioIssue = null;
+    try {
+      assets = await songAssets(kind, container, song);
+      if (!assets.mogg) {
+        audioUnusable = true;
+        audioIssue = "damaged";
+      } else {
+        const header = await probeMoggHeader(kind, container, assets.mogg);
+        audioLocked = Boolean(header.encrypted);
+      }
+    } catch {
+      audioUnusable = true;
+      audioIssue = "damaged";
     }
     summaries.push({
       index,
@@ -173,7 +269,9 @@ async function inspectContainer(kind, container, fallbackTitle) {
       year: song.year ?? null,
       parts: partsOf(song),
       audioLocked,
-      hasArt: Boolean(assets.art),
+      audioUnusable,
+      audioIssue,
+      hasArt: Boolean(assets?.art && assets.art.size <= MAX_ART_BYTES),
     });
   }
   return {
@@ -408,27 +506,24 @@ async function extractRbSong(filePath, songIndex, { tempDir } = {}) {
     if (!Number.isInteger(index) || index < 0 || index >= songs.length) throw new Error("Song not found in this Rock Band file.");
     const song = songs[index];
     const assets = await songAssets(kind, container, song);
-    if (!assets.midi) throw new Error("This song has no MIDI file.");
-    if (!assets.mogg) throw lockedError();
-    const probeLength = Math.min(assets.mogg.size, 65536);
-    let header = shared.parseMoggHeader(await readAsset(kind, container, assets.mogg, 0, probeLength));
-    if (header.kind === "mogg" && header.version === shared.MOGG_UNENCRYPTED && !header.channels && header.oggOffset + 64 > probeLength) {
-      const needed = Math.min(assets.mogg.size, header.oggOffset + 64);
-      header = shared.parseMoggHeader(await readAsset(kind, container, assets.mogg, 0, needed));
-    }
-    if (header.encrypted) throw lockedError();
-    if (header.kind === "mogg" && header.version !== shared.MOGG_UNENCRYPTED) throw lockedError();
+    if (!assets.midi) throw rbError("This song has no MIDI file.", "RB_NO_MIDI");
+    if (assets.midi.size > MAX_MIDI_BYTES) throw rbError("This song's MIDI file is too large.", "RB_FILE_TOO_LARGE");
+    if (!assets.mogg) throw damagedError();
+    const header = await probeMoggHeader(kind, container, assets.mogg);
+    if (header.encrypted || (header.kind === "mogg" && header.version !== shared.MOGG_UNENCRYPTED)) throw lockedError();
 
     const midiBytes = await readAssetAll(kind, container, assets.midi);
     const warnings = [];
     let artPngBytes = null;
     if (assets.art) {
-      const artBytes = await readAssetAll(kind, container, assets.art);
-      const png = await shared.decodeXboxTexToPng(artBytes, {
-        swapXbox16: !assets.art.path.toLowerCase().endsWith(".png_ps3"),
-      });
-      if (png) artPngBytes = png;
-      else warnings.push("Album art couldn't be read.");
+      if (assets.art.size > MAX_ART_BYTES) {
+        warnings.push("Album art is too large to read.");
+      } else {
+        const artBytes = await readAssetAll(kind, container, assets.art);
+        const png = await artToPng(shared, artBytes, assets.art.path);
+        if (png) artPngBytes = png;
+        else warnings.push("Album art couldn't be read.");
+      }
     }
     const iniText = shared.dtaToSongIniText(song);
     const multiPlan = shared.rbStemMixPlans(song, header.channels || 0);
