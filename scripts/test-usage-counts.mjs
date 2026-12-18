@@ -257,6 +257,10 @@ const generatedTake = (id, difficulty, generatorId, text) => ({
   }
   assert.equal(counts.takes.length, 2);
   assert.ok(counts.takes.some((take) => take.part === "vocals"), "vocals are covered too");
+  // Rock Band 3 packs count as the "rb3-pack" format.
+  const packCounts = fields.exportCounts(record, { format: "rb3-pack" });
+  assert.deepEqual(packCounts.exported, { format: "rb3-pack", parts: "guitar+vocals" });
+  assert.match("rb3-pack", events.FIELD_VALUE, "rb3-pack passes usage field validation");
 }
 
 // ----- edit_saved sessions (src/services/usageCounts.js) -----

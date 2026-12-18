@@ -118,6 +118,13 @@ contextBridge.exposeInMainWorld("autochart", {
       invoke("library:getAssetSource", { songId, fileName }),
     exportSong: (payload) => invoke("library:exportSong", payload),
     exportSongRb3: (payload) => invoke("library:exportSongRb3", payload),
+    exportSongsRb3Pack: (payload) => invoke("library:exportSongsRb3Pack", payload),
+    cancelRb3Pack: () => invoke("library:cancelRb3Pack"),
+    onRb3PackProgress: (callback) => {
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on("library:rb3PackProgress", listener);
+      return () => ipcRenderer.removeListener("library:rb3PackProgress", listener);
+    },
     chooseExportFolder: (labels) => invoke("library:chooseExportFolder", labels),
     exportSongToChosenFolder: (payload) => invoke("library:exportSongToChosenFolder", payload),
     saveSongToCloneHeroLibrary: (payload) =>

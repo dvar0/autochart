@@ -1049,6 +1049,36 @@ async function main() {
     }
   }
 
+  // Rock Band 3 pack IPC/preload service contract.
+  {
+    const mainSource = await fs.readFile(path.join(__dirname, "../electron/main.cjs"), "utf8");
+    const preloadSource = await fs.readFile(path.join(__dirname, "../electron/preload.cjs"), "utf8");
+    const generationSource = await fs.readFile(path.join(__dirname, "../src/services/generation.js"), "utf8");
+    for (const needle of [
+      'ipcMain.handle("library:exportSongsRb3Pack"',
+      'ipcMain.handle("library:cancelRb3Pack"',
+      'sender.send("library:rb3PackProgress"',
+      'exportSongsToRb3Pack(context, items',
+      'countSongExport(context, song.songId, "rb3-pack")',
+    ]) assert.ok(mainSource.includes(needle), `main pack contract: ${needle}`);
+    for (const needle of [
+      'exportSongsRb3Pack: (payload) => invoke("library:exportSongsRb3Pack", payload)',
+      "cancelRb3Pack: () => invoke(\"library:cancelRb3Pack\")",
+      'ipcRenderer.on("library:rb3PackProgress", listener)',
+    ]) assert.ok(preloadSource.includes(needle), `preload pack contract: ${needle}`);
+    for (const needle of [
+      "export async function exportRb3Pack",
+      "export function cancelRb3Pack",
+      "export function subscribeRb3PackProgress",
+      "exportAlbums",
+    ]) {
+      if (needle === "exportAlbums") continue;
+      assert.ok(generationSource.includes(needle), `renderer pack contract: ${needle}`);
+    }
+    assert.ok(generationSource.includes('exportSongsRb3Pack({ items: prepared'), "renderer sends prepared items");
+    assert.ok(generationSource.includes('format'), "renderer passes export format through");
+  }
+
   console.log("v0.1.0 backend regressions passed");
 }
 

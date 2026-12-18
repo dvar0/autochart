@@ -48,6 +48,7 @@ const releaseSmokePaths = resolveReleaseSmokePaths();
 const releaseSmokeSenderIds = new Set();
 let lyricsLookup = null;
 let videoExport = null;
+const activeRb3Packs = new Map();
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -1045,6 +1046,50 @@ function registerIpcHandlers() {
   };
 
   ipcMain.handle("library:exportSongRb3", async (event, payload = {}) => exportSongRb3WithDialog(event, payload));
+
+  ipcMain.handle("library:exportSongsRb3Pack", async (event, payload = {}) => {
+    const items = Array.isArray(payload.items) ? payload.items : [];
+    if (!items.length) throw new Error("No songs selected to pack.");
+    const win = BrowserWindow.fromWebContents(event.sender) ?? BrowserWindow.getFocusedWindow();
+    const context = await libraryContext();
+    const result = await dialog.showSaveDialog(win ?? undefined, {
+      ...dialogLabels(payload.labels, "Save Rock Band 3 pack", "Save"),
+      defaultPath: path.join(app.getPath("documents"), "autochart_pack_rb3con"),
+    });
+    if (result.canceled || !result.filePath) return { canceled: true };
+    const previous = activeRb3Packs.get(event.sender.id);
+    if (previous) previous.controller.abort();
+    const controller = new AbortController();
+    const sender = event.sender;
+    activeRb3Packs.set(sender.id, { controller });
+    const onProgress = (progress) => {
+      if (!sender.isDestroyed()) sender.send("library:rb3PackProgress", progress);
+    };
+    try {
+      const out = await rbExport.exportSongsToRb3Pack(context, items, result.filePath, {
+        signal: controller.signal,
+        onProgress,
+      });
+      for (const song of out.exported) countSongExport(context, song.songId, "rb3-pack");
+      return {
+        canceled: false,
+        path: out.path,
+        format: out.format,
+        exported: out.exported,
+        failed: out.failed,
+        size: out.size,
+      };
+    } finally {
+      if (activeRb3Packs.get(sender.id)?.controller === controller) activeRb3Packs.delete(sender.id);
+    }
+  });
+
+  ipcMain.handle("library:cancelRb3Pack", async (event) => {
+    const active = activeRb3Packs.get(event.sender.id);
+    if (!active) return { ok: true, canceled: false };
+    active.controller.abort();
+    return { ok: true, canceled: true };
+  });
 
   ipcMain.handle("library:exportSong", async (event, payload) => {
     const normalized = normalizeExportPayload(payload);

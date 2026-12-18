@@ -367,6 +367,41 @@ function exportRb3Labels() {
   return { title: t("Save Rock Band 3 package"), buttonLabel: t("Save") };
 }
 
+function exportRb3PackLabels() {
+  return { title: t("Save Rock Band 3 pack"), buttonLabel: t("Save") };
+}
+
+export function subscribeRb3PackProgress(callback) {
+  const library = electronLibrary();
+  if (!library?.onRb3PackProgress) return () => {};
+  return library.onRb3PackProgress(callback);
+}
+
+export function cancelRb3Pack() {
+  return electronLibrary()?.cancelRb3Pack?.().catch(() => ({ ok: false })) || Promise.resolve({ ok: false });
+}
+
+// Multi-song Rock Band 3 pack export: each song's prepared cover rides along.
+export async function exportRb3Pack(items = []) {
+  if (!hasElectronLibrary() || !electronLibrary()?.exportSongsRb3Pack) {
+    throw new Error(t("Rock Band 3 export is available in the desktop app."));
+  }
+  const prepared = [];
+  for (const item of items) {
+    if (!item?.songId) continue;
+    const albumArt = item.albumArt !== undefined ? item.albumArt : await exportAlbumArt(item.songId, { forcePng: true });
+    prepared.push({
+      songId: item.songId,
+      versionId: item.versionId ?? null,
+      ...(albumArt ? { albumArt } : {}),
+    });
+  }
+  if (!prepared.length) throw new Error(t("No songs selected to pack."));
+  const result = await electronLibrary().exportSongsRb3Pack({ items: prepared, labels: exportRb3PackLabels() });
+  if (result?.canceled) return { canceled: true, message: t("Export canceled.") };
+  return countExport(result);
+}
+
 /**
  * Export a saved song to a Clone Hero folder in Electron, or download an
  * existing notes.chart file in browser preview mode.

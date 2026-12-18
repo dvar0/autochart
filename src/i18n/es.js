@@ -1864,4 +1864,6 @@ export default {
   "Nothing could be queued.": "No se pudo poner nada en la cola.",
   "5-lane drums · shown as 4-lane Pro": "Batería de 5 carriles · se muestra como Pro de 4 carriles",
   "Convert to 4-lane Pro": "Convertir a Pro de 4 carriles",
+  "Save Rock Band 3 pack": "Guardar paquete de Rock Band 3",
+  "No songs selected to pack.": "No hay canciones seleccionadas para empaquetar.",
 };
