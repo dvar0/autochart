@@ -10,9 +10,13 @@ const run = (args) => execFileSync(build.executable, ["-hide_banner", "-loglevel
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "autochart-ffmpeg-audio-"));
 try {
   const license = run(["-L"]).toString();
-  assert.match(license, /GNU Lesser General Public\s+License/);
+  assert.match(license, /GNU General Public License/);
+  assert.match(license, /version 2 of the License, or\n\(at your option\) any later version/);
   const configuration = run(["-buildconf"]).toString();
-  assert.doesNotMatch(configuration, /--enable-(?:gpl|nonfree|version3)/);
+  assert.match(configuration, /--enable-gpl/);
+  assert.doesNotMatch(configuration, /--enable-(?:nonfree|version3)/);
+  const encoders = run(["-encoders"]).toString();
+  for (const name of ["libx264", "libsvtav1", "aac"]) assert.match(encoders, new RegExp(`\\b${name}\\b`));
   const input = path.join(__dirname, "..", "fixtures", "demo", "autochart-demo-30s.wav");
   const ogg = path.join(root, "song.ogg");
   run(["-i", input, "-map", "0:a:0", "-vn", "-c:a", "libvorbis", "-q:a", "5", ogg]);
@@ -28,5 +32,5 @@ try {
   for (const name of ["aac", "alac", "flac", "mp3", "opus", "vorbis", "pcm_s16le", "pcm_s24be"]) assert.match(decoders, new RegExp(`\\b${name}\\b`));
   const demuxers = run(["-demuxers"]).toString();
   for (const name of ["aac", "aiff", "flac", "matroska", "mov", "mp3", "ogg", "wav"]) assert.match(demuxers, new RegExp(`\\b${name}\\b`));
-  console.log("Bundled LGPL FFmpeg audio decode, Ogg export and lead-in FLAC checks passed.");
+  console.log("Bundled GPL FFmpeg audio decode, Ogg export and lead-in FLAC checks passed.");
 } finally { fs.rmSync(root, { recursive: true, force: true }); }

@@ -75,7 +75,10 @@ async function download(source, destination) {
   let url = source.url;
   for (let redirects = 0; redirects <= 5; redirects++) {
     if (new URL(url).protocol !== "https:") throw new Error("FFmpeg sources require HTTPS.");
-    const response = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(120000) });
+    // Node's fetch sends `Sec-Fetch-Mode: cors` by default, which VideoLAN's
+    // GitLab rejects with 406 for archive downloads. Requesting same-origin
+    // mode omits that browser-only header in Node while still checking HTTPS.
+    const response = await fetch(url, { redirect: "manual", mode: "same-origin", signal: AbortSignal.timeout(120000) });
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       await response.body?.cancel();
       url = new URL(response.headers.get("location"), url).href;
@@ -119,11 +122,11 @@ async function prepareFfmpeg({ projectDir = root, platform = process.platform, a
   const sourceRecipeHash = hash(Buffer.concat(recipeFiles.map((name) => fs.readFileSync(path.join(sourceDir, name)))));
   fs.writeFileSync(path.join(sourceDir, "README.txt"),
     `Autochart FFmpeg ${inputs.version} corresponding source\n\n` +
-    "Contains unmodified upstream FFmpeg, libogg, libvorbis, libvpx and dav1d source archives, including licenses, and the exact build recipe.\n" +
+    "Contains unmodified upstream FFmpeg, x264, libogg, libvorbis, libvpx, dav1d and SVT-AV1 source archives, including licenses, and the exact build recipe.\n" +
     "Rebuild offline: bash ffmpeg-build.sh . /absolute/path/to/an/empty/build-directory\n" +
-    "Prerequisites: C compiler, make, pkg-config, tar, xz, Meson, Ninja and NASM (x86). Linux: build-essential pkg-config xz-utils meson ninja-build nasm (Ubuntu 24.04).\n" +
-    "macOS: Xcode command-line tools, pkgconf, meson and ninja. Windows: MSYS2 UCRT64 gcc, make, pkgconf, meson, ninja, nasm, tar and xz; run in UCRT64 shell.\n" +
-    "No external codec downloads are needed. FFmpeg uses LGPL-2.1-or-later; libogg, libvorbis, libvpx and dav1d use BSD licenses.\n" +
+    "Prerequisites: C compiler, make, pkg-config, tar, xz, bzip2, CMake, Meson, Ninja and NASM (x86). Linux: build-essential pkg-config xz-utils bzip2 cmake meson ninja-build nasm (Ubuntu 24.04).\n" +
+    "macOS: Xcode command-line tools, pkgconf, cmake, meson and ninja. Windows: MSYS2 UCRT64 gcc, make, pkgconf, cmake, meson, ninja, nasm, tar, xz and bzip2; run in UCRT64 shell.\n" +
+    "No external codec downloads are needed. FFmpeg is built GPL-2.0-or-later with x264 (GPL-2.0-or-later); libogg, libvorbis, libvpx and dav1d use BSD licenses; SVT-AV1 uses the BSD 3-Clause Clear license and the Alliance for Open Media Patent License 1.0.\n" +
     "The app executes FFmpeg separately; replace resources/ffmpeg/ffmpeg (ffmpeg.exe on Windows) with your rebuilt executable.\n" +
     "Compiler and OS versions can change binary bytes; this recipe does not promise byte-for-byte reproducibility.\n");
   console.log(`[ffmpeg] Building ${inputs.version} for ${platform}-${arch}; sources are SHA-256 pinned.`);

@@ -112,11 +112,11 @@ jobs:
 
       - name: Install Linux FFmpeg build tools
         if: ${{ matrix.platform == 'linux' }}
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends build-essential pkg-config xz-utils meson ninja-build nasm
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends build-essential pkg-config xz-utils bzip2 cmake meson ninja-build nasm
 
       - name: Install macOS FFmpeg build tools
         if: ${{ matrix.platform == 'darwin' }}
-        run: brew install pkgconf meson ninja
+        run: brew install pkgconf cmake meson ninja
 
       - name: Install Windows FFmpeg build tools
         id: msys2
@@ -124,7 +124,7 @@ jobs:
         uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
-          install: make tar xz perl mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-meson mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-nasm
+          install: make tar xz bzip2 perl mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-meson mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-nasm
 
       - name: Install Linux virtual display
         if: ${{ matrix.platform == 'linux' }}

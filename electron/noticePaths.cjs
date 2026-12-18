@@ -6,7 +6,7 @@ const NOTICE_FILES = Object.freeze({
   thirdParty: "docs/third-party-notices.md",
   privacy: "docs/privacy.md",
   releaseNotes: "docs/release-notes.md",
-  ffmpegLicense: "docs/lgpl-2.1.txt",
+  ffmpegLicense: "docs/gpl-2.0.txt",
 });
 
 function resolveNoticePath(appRoot, key) {

@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-Last updated: 2026-11-30
+Last updated: 2026-12-17
 
 Autochart includes the software and model artifacts listed below. Autochart's
 own license does not replace the licenses of these components.
@@ -92,7 +92,7 @@ The applicable license text is reproduced by the MIT License section below.
 - License: LGPL-3.0; full text in `docs/lgpl-3.0.txt`, which supplements the
   GNU GPL 3.0 in `docs/gpl-3.0.txt`.
 - Use: play mode judges hits with a JavaScript translation of YARG.Core's
-  five-fret guitar and drums gameplay engines and its chart loading
+  five-fret guitar and bass and drums gameplay engines and its chart loading
   (`src/lib/play/yarg/`). Those files stay under the LGPL-3.0, and each one names
   the YARG.Core source file it comes from.
 
@@ -101,23 +101,33 @@ YARG.Core's chart parser is based on the Moonscraper Chart Editor parser
 Alexander Ong, BSD-3-Clause; license text in `docs/moonscraper-bsd.txt`. The
 translated parser files are in `src/lib/play/yarg/moonscraperChartParser/`.
 
-## FFmpeg, libogg, libvorbis, libvpx and dav1d
+## FFmpeg, x264, libogg, libvorbis, libvpx, dav1d and SVT-AV1
 
 - FFmpeg 9.0.1: https://ffmpeg.org/, copyright 2000-2026 the FFmpeg developers.
-  License: LGPL-2.1-or-later; full text in `docs/lgpl-2.1.txt`.
+  FFmpeg's source is LGPL-2.1-or-later; the bundled executable is GPL-2.0-or-later
+  because it is built with `--enable-gpl` and x264. Full GPL-2.0 text in
+  `docs/gpl-2.0.txt`; LGPL-2.1 text in `docs/lgpl-2.1.txt`.
+- x264 (commit b35605ace3ddf7c1a5d67a2eb553f034aef41d55, 2025-06-08):
+  https://www.videolan.org/developers/x264.html, copyright 2003-2025 the x264
+  project authors. License: GPL-2.0-or-later; full text in `docs/gpl-2.0.txt`.
 - libogg 1.3.6 and libvorbis 1.3.7: https://xiph.org/, copyright the Xiph.Org
   Foundation and contributors. BSD license texts in `docs/xiph-bsd.txt`.
 - libvpx 1.16.0: https://github.com/webmproject/libvpx, copyright 2010 the
   WebM Project authors. BSD license text in `docs/libvpx-bsd.txt`.
 - dav1d 1.5.4: https://www.videolan.org/projects/dav1d.html, copyright 2018-2025
   VideoLAN and dav1d authors. BSD-2-Clause license text in `docs/dav1d-bsd.txt`.
+- SVT-AV1 4.3.0: https://gitlab.com/AOMediaCodec/SVT-AV1, copyright the Alliance
+  for Open Media and SVT-AV1 contributors. BSD 3-Clause Clear license text in
+  `docs/svt-av1-clear-bsd.txt`; Alliance for Open Media Patent License 1.0 in
+  `docs/aom-patent-1.0.txt`.
 - Use: a separately executed audio/video conversion tool at
   `resources/ffmpeg/ffmpeg` (`ffmpeg.exe` on Windows).
 
 All supported platforms build the same pinned sources using
-`scripts/ffmpeg-build.sh`. GPL, version-3-only and nonfree components are disabled.
-The Xiph, WebM and dav1d libraries are linked statically; ordinary operating-system libraries
-remain system dependencies. Autochart's own license remains AGPL-3.0-or-later.
+`scripts/ffmpeg-build.sh`. GPL is enabled for x264; version-3-only and nonfree
+components are disabled. The x264, Xiph, WebM, dav1d and SVT-AV1 libraries are
+linked statically; ordinary operating-system libraries remain system dependencies.
+Autochart's own license remains AGPL-3.0-or-later.
 
 Each release automatically creates
 `Autochart-${version}-${os}-${arch}-ffmpeg-corresponding-source.tar.gz` and its
@@ -322,6 +332,16 @@ The MIT license text is reproduced by the MIT License section below.
   from ICOT Free Software
 - License: The IPADIC notice, in `docs/ipadic.txt`
 - Use: The readings kuromoji uses for kanji. About 17 MB of dictionary files.
+
+## Mediabunny
+
+- Upstream: https://github.com/Vanilagy/mediabunny
+- Copyright: Vanilagy and contributors
+- License: Mozilla Public License 2.0 (MPL-2.0)
+- Use: The `mediabunny` npm package is bundled into the app's video export
+  code for background-video demuxing and the browser build's MP4 muxing.
+
+The complete Mozilla Public License 2.0 text ships as `docs/mpl-2.0.txt`.
 
 ## MIT License
 

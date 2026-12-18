@@ -18,9 +18,9 @@ export CFLAGS="-O2"
 export LDFLAGS=""
 platform_flags=()
 case "$(uname -s)" in
-  MINGW*|MSYS*|UCRT*) export CC=gcc; export LDFLAGS="-static-libgcc -static"; platform_flags=(--target-os=mingw32 --arch=x86_64 --disable-pthreads --enable-w32threads); vpx_target=x86_64-win64-gcc ;;
-  Darwin) export CC=clang; export MACOSX_DEPLOYMENT_TARGET=12.0; vpx_target=arm64-darwin20-gcc ;;
-  Linux) export CC=cc; vpx_target=x86_64-linux-gcc ;;
+  MINGW*|MSYS*|UCRT*) export CC=gcc; export CXX=g++; export LDFLAGS="-static-libgcc -static"; platform_flags=(--target-os=mingw32 --arch=x86_64 --disable-pthreads --enable-w32threads); vpx_target=x86_64-win64-gcc ;;
+  Darwin) export CC=clang; export CXX=clang++; export MACOSX_DEPLOYMENT_TARGET=12.0; vpx_target=arm64-darwin20-gcc ;;
+  Linux) export CC=cc; export CXX=c++; vpx_target=x86_64-linux-gcc ;;
   *) echo 'Unsupported build host' >&2; exit 1 ;;
 esac
 # libvpx reads its assembly includes with perl. On Windows it has to be MSYS2's
@@ -34,12 +34,38 @@ tar -xf "$sources/libvorbis-1.3.7.tar.xz"
 tar -xf "$sources/ffmpeg-9.0.1.tar.xz"
 tar -xf "$sources/libvpx-1.16.0.tar.gz"
 tar -xf "$sources/dav1d-1.5.4.tar.xz"
+tar -xf "$sources/SVT-AV1-v4.3.0.tar.gz"
+tar -xf "$sources/x264-b35605ace3ddf7c1a5d67a2eb553f034aef41d55.tar.bz2"
 meson setup "$work/dav1d-build" "$work/dav1d-1.5.4" \
   --prefix="$prefix" --libdir=lib --buildtype=release --default-library=static \
   --wrap-mode=nodownload -Db_staticpic=true -Denable_tools=false \
   -Denable_tests=false -Denable_examples=false -Denable_docs=false
 meson compile -C "$work/dav1d-build" -j "$jobs"
 meson install -C "$work/dav1d-build"
+# SVT-AV1 is an encoder-only static library. Its x64 assembly is selected at
+# runtime; NATIVE stays off so the binary runs on any CPU of the target arch.
+# Apple Silicon uses the NEON implementation with the 12.0 deployment target.
+svt_cmake=(
+  -S "$work/SVT-AV1-v4.3.0" -B "$work/svtav1-build" -G Ninja
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix"
+  -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=OFF -DBUILD_APPS=OFF
+  -DBUILD_TESTING=OFF -DNATIVE=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+  -DSVT_AV1_LTO=OFF
+)
+if [[ "$(uname -s)" == Darwin ]]; then
+  svt_cmake+=(-DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 -DCMAKE_OSX_ARCHITECTURES=arm64)
+fi
+cmake "${svt_cmake[@]}"
+cmake --build "$work/svtav1-build" --parallel "$jobs"
+cmake --install "$work/svtav1-build"
+# x264 is a static 8-bit library (no CLI); its assembly is selected at runtime
+# on x64 and ARM, so the binary stays portable across CPUs of the target arch.
+cd "$work/x264-b35605ace3ddf7c1a5d67a2eb553f034aef41d55"
+# x264 probes its assembler at configure time for the ARM NEON/dotprod/i8mm
+# extensions and x64 AVX-512 code; keep runtime CPU dispatch and no -march=native.
+./configure --prefix="$prefix" --enable-static --disable-shared --disable-cli --enable-pic --bit-depth=8
+make -j"$jobs"
+make install
 cd "$work/libogg-1.3.6"
 ./configure --prefix="$prefix" --disable-shared --enable-static --with-pic
 make -j"$jobs"
@@ -82,23 +108,41 @@ PATH="$vpx_path" ./configure --prefix="$prefix" --target="$vpx_target" ${vpx_as[
 make -j"$jobs"
 make install
 cd "$work/ffmpeg-9.0.1"
-./configure --prefix="$prefix" --disable-autodetect --disable-gpl --disable-nonfree \
+# GPL is enabled only for x264 (H.264 export); nonfree and version-3-only
+# components stay off.
+./configure --prefix="$prefix" --disable-autodetect --enable-gpl --disable-nonfree \
   --disable-version3 --disable-shared --enable-static \
   --disable-doc --disable-debug --disable-network --disable-avdevice \
   --disable-ffplay --disable-ffprobe --disable-everything --enable-ffmpeg \
-  --enable-libvorbis --enable-libvpx --enable-libdav1d --pkg-config-flags=--static \
+  --enable-libvorbis --enable-libvpx --enable-libdav1d --enable-libsvtav1 --enable-libx264 --pkg-config-flags=--static \
   --enable-protocol=file,pipe \
-  --enable-demuxer=aac,aiff,flac,matroska,mov,mp3,ogg,wav,image2,webp_pipe,gif \
+  --enable-demuxer=aac,aiff,flac,matroska,mov,mp3,ogg,wav,h264,image2,webp_pipe,gif \
   --enable-decoder='aac,aac_fixed,ac3,eac3,alac,flac,mp1,mp1float,mp2,mp2float,mp3,mp3float,opus,vorbis,pcm_*,adpcm_*,h264,hevc,vp8,vp9,libdav1d,theora,mpeg4,mpeg2video,mjpeg,webp,gif' \
   --enable-parser=aac,aac_latm,ac3,flac,mpegaudio,opus,vorbis,h264,hevc,vp8,vp9,av1,mpeg4video,mpegvideo,mjpeg \
-  --enable-encoder=libvorbis,flac,pcm_f32le,pcm_s16le,libvpx_vp8,mjpeg \
-  --enable-muxer=ogg,flac,pcm_f32le,wav,webm,image2 \
+  --enable-encoder=libvorbis,flac,pcm_f32le,pcm_s16le,libvpx_vp8,mjpeg,aac,libsvtav1,libx264 \
+  --enable-muxer=ogg,flac,pcm_f32le,wav,webm,image2,mp4,null \
   --enable-filter=abuffer,abuffersink,aformat,anull,anullsrc,aresample,asetpts,atrim,concat,buffer,buffersink,null,scale,format,transpose,hflip,vflip,setsar \
   --extra-ldflags="$LDFLAGS" ${platform_flags[@]+"${platform_flags[@]}"}
 # Configure can succeed after silently disabling a requested external encoder.
 # Video previews and game exports require this codec on every supported target.
 if ! grep -q '^#define CONFIG_LIBVPX_VP8_ENCODER 1$' config_components.h; then
   echo 'Required libvpx VP8 encoder was disabled; inspect ffbuild/config.log.' >&2
+  exit 1
+fi
+# Video export muxes WebCodecs H.264 with AAC in an MP4 container. The AAC
+# encoder is FFmpeg's built-in implementation; MP4 keeps the file playable inline.
+if ! grep -q '^#define CONFIG_AAC_ENCODER 1$' config_components.h || ! grep -q '^#define CONFIG_MP4_MUXER 1$' config_components.h; then
+  echo 'Required AAC encoder or MP4 muxer was disabled; inspect ffbuild/config.log.' >&2
+  exit 1
+fi
+# The Discord video preset encodes AV1 with SVT-AV1.
+if ! grep -q '^#define CONFIG_LIBSVTAV1_ENCODER 1$' config_components.h; then
+  echo 'Required SVT-AV1 encoder was disabled; inspect ffbuild/config.log.' >&2
+  exit 1
+fi
+# H.264 video exports encode with x264.
+if ! grep -q '^#define CONFIG_LIBX264_ENCODER 1$' config_components.h; then
+  echo 'Required x264 encoder was disabled; inspect ffbuild/config.log.' >&2
   exit 1
 fi
 make -j"$jobs"
