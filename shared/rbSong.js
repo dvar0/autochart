@@ -93,10 +93,6 @@ export function rbGenreLabel(genreKey) {
     .join(" ") || key;
 }
 
-/**
- * Produces the lowercase song.ini dictionary clone-hero import and
- * midiToChart consume from an RbDtaSong.
- */
 export function splitTwoXBassPedalTitle(title) {
   const raw = String(title ?? "");
   const match = raw.match(/^(.*?)\s*\(\s*2x\s*bass\s*pedal\s*\)\s*$/i);
@@ -132,6 +128,10 @@ export function rbFatxNameProblems(name) {
   return problems;
 }
 
+/**
+ * Produces the lowercase song.ini dictionary clone-hero import and
+ * midiToChart consume from an RbDtaSong.
+ */
 export function dtaToSongIni(dtaSong) {
   const song = dtaSong || {};
   const ini = {};
