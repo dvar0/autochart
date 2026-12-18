@@ -75,6 +75,7 @@
     "test:star-power-rules": "node scripts/test-star-power-rules.mjs",
     "test:rb-formats": "node scripts/test-rb-formats.mjs",
     "test:rb-import": "node scripts/test-rb-import.mjs",
+    "test:rb-export": "node scripts/test-rb-export.mjs",
     "test:web-audio": "node scripts/test-web-audio.cjs",
     "test:web-model-download": "node scripts/test-web-model-download.mjs",
     "test:source-chart-timing": "node engine/test/source-chart-timing.cjs",

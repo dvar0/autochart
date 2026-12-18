@@ -1,0 +1,930 @@
+// Rock Band 3 CON export checks: synthetic projects through the desktop
+// exporter (rb-mogg real stems, folder-import stems, separated mel-table
+// stems, backing-only full mix, lead-in/Offset sync, and destination/error
+// safety), re-imported through electron/rbImport.cjs. Every fixture is
+// generated in code; no copyrighted audio, art or chart files live here.
+//
+//   node scripts/test-rb-export.mjs
+
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { spawnSync } from "node:child_process";
+import { openStfs, buildStfs } from "../shared/rbStfs.js";
+import {
+  buildMoggHeader,
+  buildOggMap,
+  parseMoggHeader,
+  planRbExportAudio,
+  scanOggPages,
+} from "../shared/rbMogg.js";
+import {
+  decodePngRgba,
+  encodeRgbaToPng,
+  encodeRgbaToXboxTex,
+} from "../shared/rbTex.js";
+import { buildRbSongDta, resolveStfsSongAssets } from "../shared/rbSong.js";
+import { extractRbSongs } from "../shared/rbDta.js";
+import { Track, bytesToBase64, fileBytes } from "../shared/chartMidi.js";
+import { midiToChart } from "../src/lib/chart/midiChart.js";
+import { readMidiVocals } from "../src/lib/chart/vocals.js";
+import { parseMidi } from "../src/lib/chart/midiFile.js";
+import { encodeMelTables, roundMelTables, MEL_TABLES_FILE } from "../engine/lib/onnx/melTables.mjs";
+import { melFrequencies } from "../engine/lib/onnx/stemRender.mjs";
+
+const require = createRequire(import.meta.url);
+const libraryStore = require("../electron/libraryStore.cjs");
+const rbExport = require("../electron/rbExport.cjs");
+const rbImport = require("../electron/rbImport.cjs");
+const { resolveFfmpegPath } = require("../electron/ffmpegPath.cjs");
+
+let checks = 0;
+const eq = (actual, expected, label) => {
+  checks += 1;
+  assert.deepEqual(actual, expected, label);
+};
+const ok = (value, label) => {
+  checks += 1;
+  assert.ok(value, label);
+};
+const same = (actual, expected, label) => {
+  checks += 1;
+  assert.strictEqual(actual, expected, label);
+};
+const close = (actual, expected, epsilon, label) => {
+  checks += 1;
+  assert.ok(Math.abs(actual - expected) <= epsilon, `${label}: expected ${expected}, got ${actual}`);
+};
+
+const RATE = 44100;
+
+function bytes(text) {
+  return new TextEncoder().encode(text);
+}
+
+function concat(chunks) {
+  const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, at);
+    at += chunk.length;
+  }
+  return out;
+}
+
+function wavFloatHeader(sampleRate, channels) {
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(0xffffffff, 4);
+  header.write("WAVE", 8);
+  header.write("fmt ", 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(3, 20);
+  header.writeUInt16LE(channels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * channels * 4, 28);
+  header.writeUInt16LE(channels * 4, 32);
+  header.writeUInt16LE(32, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(0xffffffff, 40);
+  return header;
+}
+
+function encodeRawChannels({ channels, freqs, seconds, amplitudes = null, rate = RATE }) {
+  const frames = Math.round(seconds * rate);
+  const pcm = Buffer.alloc(frames * channels * 4);
+  for (let frame = 0; frame < frames; frame += 1) {
+    for (let ch = 0; ch < channels; ch += 1) {
+      const freq = freqs[ch] || freqs[0];
+      const amp = amplitudes ? amplitudes[ch] : 0.22;
+      pcm.writeFloatLE(amp * Math.sin((2 * Math.PI * freq * frame) / rate), (frame * channels + ch) * 4);
+    }
+  }
+  return pcm;
+}
+
+async function encodeOggFromPcm({ channels, freqs, seconds, amplitudes = null, outPath, rampAtMs = null }) {
+  const frames = Math.round(seconds * RATE);
+  const pcm = Buffer.alloc(frames * channels * 4);
+  const rampFrames = Math.round(0.005 * RATE);
+  const startFrame = rampAtMs === null ? 0 : Math.round((rampAtMs / 1000) * RATE);
+  for (let frame = 0; frame < frames; frame += 1) {
+    for (let ch = 0; ch < channels; ch += 1) {
+      if (frame < startFrame) continue;
+      const freq = freqs[ch] || freqs[0];
+      const amp = amplitudes ? amplitudes[ch] : 0.22;
+      let env = 1;
+      if (rampAtMs !== null) env = Math.min(1, (frame - startFrame + 1) / rampFrames);
+      pcm.writeFloatLE(amp * env * Math.sin((2 * Math.PI * freq * frame) / RATE), (frame * channels + ch) * 4);
+    }
+  }
+  const result = spawnSync(resolveFfmpegPath(), [
+    "-hide_banner", "-loglevel", "error", "-y",
+    "-ignore_length", "1", "-f", "wav", "-i", "pipe:0",
+    "-c:a", "libvorbis", "-q:a", "5", outPath,
+  ], { input: Buffer.concat([wavFloatHeader(RATE, channels), pcm]), maxBuffer: 16 * 1024 * 1024 });
+  if (result.status !== 0) throw new Error(`ffmpeg Ogg encode failed: ${result.stderr}`);
+  return new Uint8Array(await fs.readFile(outPath));
+}
+
+function pcmWavStereo({ freq, seconds, amp = 0.25, phase = 0, startMs = 0 }) {
+  const frames = Math.round(seconds * RATE);
+  const out = Buffer.alloc(44 + frames * 4);
+  out.write("RIFF", 0);
+  out.writeUInt32LE(36 + frames * 4, 4);
+  out.write("WAVE", 8);
+  out.write("fmt ", 12);
+  out.writeUInt32LE(16, 16);
+  out.writeUInt16LE(1, 20);
+  out.writeUInt16LE(2, 22);
+  out.writeUInt32LE(RATE, 24);
+  out.writeUInt32LE(RATE * 4, 28);
+  out.writeUInt16LE(4, 32);
+  out.writeUInt16LE(16, 34);
+  out.write("data", 36);
+  out.writeUInt32LE(frames * 4, 40);
+  const startFrame = Math.round((startMs / 1000) * RATE);
+  for (let frame = 0; frame < frames; frame += 1) {
+    const value = frame < startFrame ? 0 : amp * Math.sin((2 * Math.PI * freq * frame) / RATE + phase);
+    out.writeInt16LE(Math.round(value * 32767), 44 + frame * 4);
+    out.writeInt16LE(Math.round(value * 32767), 44 + frame * 4 + 2);
+  }
+  return new Uint8Array(out);
+}
+
+function decodePcmChannels(filePath, channels) {
+  const result = spawnSync(resolveFfmpegPath(), [
+    "-hide_banner", "-loglevel", "error", "-i", filePath,
+    "-map", "0:a:0", "-vn", "-f", "f32le", "pipe:1",
+  ], { maxBuffer: 256 * 1024 * 1024 });
+  if (result.status !== 0) throw new Error(`ffmpeg decode failed: ${result.stderr}`);
+  const samples = new Float32Array(result.stdout.buffer, result.stdout.byteOffset, Math.floor(result.stdout.length / 4));
+  return { samples, frames: Math.floor(samples.length / channels), channels };
+}
+
+function magnitudeAt(samples, channels, channelIndex, startFrame, frameCount, freq, rate = RATE) {
+  let re = 0;
+  let im = 0;
+  for (let n = 0; n < frameCount; n += 1) {
+    const value = samples[(startFrame + n) * channels + channelIndex];
+    const angle = (2 * Math.PI * freq * n) / rate;
+    re += value * Math.cos(angle);
+    im -= value * Math.sin(angle);
+  }
+  return Math.hypot(re, im) / frameCount * 2;
+}
+
+function dominantAt(samples, channels, channelIndex, startFrame, frameCount, freqs) {
+  let best = freqs[0];
+  let bestMag = -1;
+  for (const freq of freqs) {
+    const mag = magnitudeAt(samples, channels, channelIndex, startFrame, frameCount, freq);
+    if (mag > bestMag) {
+      bestMag = mag;
+      best = freq;
+    }
+  }
+  return { freq: best, magnitude: bestMag };
+}
+
+function rmsAt(samples, channels, channelIndex, startFrame, frameCount) {
+  let sum = 0;
+  for (let n = 0; n < frameCount; n += 1) {
+    const value = samples[(startFrame + n) * channels + channelIndex];
+    sum += value * value;
+  }
+  return Math.sqrt(sum / Math.max(1, frameCount));
+}
+
+function firstAudibleMs(samples, channels, channelIndex, threshold = 0.02) {
+  for (let frame = 0; frame < samples.length / channels; frame += 1) {
+    if (Math.abs(samples[frame * channels + channelIndex]) > threshold) return (frame / RATE) * 1000;
+  }
+  return Infinity;
+}
+
+function sectionChart({
+  parts = ["guitar", "bass", "drums", "keys"],
+  offset = 0,
+  resolution = 192,
+  firstTick = 0,
+  includeVocalsInChart = false,
+} = {}) {
+  const lines = [
+    "[Song]", "{", '  Name = "RB Export Test"', '  Artist = "Test Artist"', '  Charter = "Tester"', `  Offset = ${offset}`, `  Resolution = ${resolution}`, "}",
+    "[SyncTrack]", "{", "  0 = B 120000", "  0 = TS 4 2", "}",
+    "[Events]", "{", '  0 = E "section Intro"', `  ${resolution} = E "section Verse 1"`, "}",
+  ];
+  const add = (section, noteLines) => {
+    if (!noteLines.length) return;
+    lines.push(`[${section}]`, "{", ...noteLines.map((line) => `  ${line}`), "}");
+  };
+  const tick2 = firstTick + resolution;
+  if (parts.includes("guitar")) {
+    add("EasySingle", [`${firstTick} = N 0 0`, `${tick2} = N 1 0`]);
+    add("MediumSingle", [`${firstTick} = N 1 0`, `${tick2} = N 2 0`]);
+    add("HardSingle", [`${firstTick} = N 7 0`, `${tick2} = N 2 0`, `${firstTick} = S 2 ${resolution}`]);
+    add("ExpertSingle", [`${firstTick} = N 2 0`, `${tick2} = N 3 0`, `${firstTick} = E "solo"`, `${tick2} = E "soloend"`]);
+  }
+  if (parts.includes("bass")) {
+    for (const diff of ["Easy", "Medium", "Hard", "Expert"]) {
+      add(`${diff}DoubleBass`, [`${firstTick} = N 0 0`, `${tick2} = N 1 0`]);
+    }
+  }
+  if (parts.includes("keys")) {
+    for (const diff of ["Easy", "Medium", "Hard", "Expert"]) {
+      add(`${diff}Keyboard`, [`${firstTick} = N 0 0`, `${tick2} = N 1 0`]);
+    }
+  }
+  if (parts.includes("drums")) {
+    for (const diff of ["Easy", "Medium", "Hard", "Expert"]) {
+      add(`${diff}Drums`, [`${firstTick} = N 0 0`, `${tick2} = N 1 0`]);
+    }
+    add("ExpertDrumsExtra", []);
+  }
+  return lines.join("\n") + "\n";
+}
+
+function fullChart({ offset = 0, parts = ["guitar", "bass", "drums", "keys"], resolution = 192, firstTick = 0 } = {}) {
+  const lines = [
+    "[Song]", "{", '  Name = "RB Export Test"', '  Artist = "Test Artist"', '  Charter = "Tester"', `  Offset = ${offset}`, `  Resolution = ${resolution}`, "}",
+    "[SyncTrack]", "{", "  0 = B 120000", "  0 = TS 4 2", "}",
+    "[Events]", "{", '  0 = E "section Intro"', `  ${resolution} = E "section Verse 1"`, "}",
+  ];
+  const add = (section, noteLines) => {
+    lines.push(`[${section}]`, "{", ...noteLines.map((line) => `  ${line}`), "}");
+  };
+  const tick2 = firstTick + resolution;
+  if (parts.includes("guitar")) {
+    add("EasySingle", [`${firstTick} = N 0 0`, `${tick2} = N 1 0`]);
+    add("MediumSingle", [`${firstTick} = N 1 0`, `${tick2} = N 2 0`]);
+    add("HardSingle", [`${firstTick} = N 7 0`, `${tick2} = N 2 0`, `${firstTick} = S 2 ${resolution}`]);
+    add("ExpertSingle", [`${firstTick} = N 2 96`, `${tick2} = N 3 0`, `${tick2} = N 6 0`, `${firstTick} = E "solo"`, `${tick2} = E "soloend"`]);
+  }
+  if (parts.includes("bass")) {
+    for (const diff of ["Easy", "Medium", "Hard", "Expert"]) {
+      add(`${diff}DoubleBass`, [`${firstTick} = N 0 0`, `${tick2} = N 1 0`]);
+    }
+  }
+  if (parts.includes("keys")) {
+    for (const diff of ["Easy", "Medium", "Hard", "Expert"]) {
+      add(`${diff}Keyboard`, [`${firstTick} = N 0 0`, `${tick2} = N 1 0`]);
+    }
+  }
+  if (parts.includes("drums")) {
+    add("EasyDrums", [`${firstTick} = N 0 0`, `${tick2} = N 1 0`]);
+    add("MediumDrums", [`${firstTick} = N 0 0`, `${tick2} = N 1 0`]);
+    add("HardDrums", [`${firstTick} = N 0 0`, `${tick2} = N 1 0`]);
+    add("ExpertDrums", [
+      `${firstTick} = N 0 0`, `${firstTick} = N 2 0`,
+      `${tick2} = N 1 0`, `${tick2} = N 3 0`, `${tick2} = N 67 0`,
+      `${tick2 + resolution} = N 32 0`,
+      `${tick2} = S 64 ${resolution}`,
+      `${firstTick} = S 2 ${resolution}`,
+    ]);
+  }
+  return lines.join("\n") + "\n";
+}
+
+function vocalsFixture({ harmonies = ["harm2"] } = {}) {
+  const lines = [
+    {
+      id: "lead",
+      notes: [[0, 192, 60, "Hello"], [192, 96, 90, "World"], [384, 96, null, "Talk"]],
+      phrases: [[0, 288], [384, 96]],
+      star: [[100, 200]],
+      percussion: [900],
+    },
+  ];
+  if (harmonies.includes("harm2")) {
+    lines.push({ id: "harm2", notes: [[0, 192, 55, "Ooh"], [192, 96, 62, "Yeah"]], phrases: [[0, 288]], star: [], percussion: [] });
+  }
+  if (harmonies.includes("harm3")) {
+    lines.push({ id: "harm3", notes: [[0, 192, 52, "Ah"], [192, 96, 59, "Oh"]], phrases: [[0, 288]], star: [], percussion: [] });
+  }
+  return { resolution: 192, lines };
+}
+
+function proGuitarTrack() {
+  const track = new Track("PART REAL_GUITAR");
+  track.note(0, 96, 96, 96);
+  track.note(192, 96, 98, 96);
+  return { name: "PART REAL_GUITAR", data: bytesToBase64(Uint8Array.from(track.encode())) };
+}
+
+function makeRecord({
+  id,
+  title = "RB Export Song",
+  artist = "Export Artist",
+  chartText,
+  vocals = null,
+  durationSec = 6,
+  extraMeta = {},
+  extra = {},
+}) {
+  return {
+    schemaVersion: 2,
+    id,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    source: "imported-chart",
+    status: "charted",
+    meta: {
+      title,
+      artist,
+      album: "Test Album",
+      year: "2007",
+      genre: "Classic Rock",
+      charter: "Tester",
+      durationSec,
+      previewStartMs: 1000,
+      albumTrack: 5,
+      partTiers: { diff_guitar: 3, diff_bass: 2, diff_drums: 2, diff_keys: 4, diff_vocals: 1, diff_band: 3 },
+      ...extraMeta,
+    },
+    settings: { difficulty: "expert", activeVersionId: "imported" },
+    chart: { text: chartText },
+    versions: [{ id: "imported", name: "Imported Rock Band", source: "imported-chart", chart: { text: chartText }, settings: { difficulty: "expert" } }],
+    arrangements: [],
+    ...(vocals ? { parts: { vocals: { imported: vocals } } } : {}),
+    otherTracks: {
+      resolution: 192,
+      tempos: [{ tick: 0, value: 120000 }],
+      offsetMs: 0,
+      leadInMs: 0,
+      beat: false,
+      tracks: [proGuitarTrack()],
+    },
+    ...extra,
+  };
+}
+
+function makeArtPng() {
+  const rgba = new Uint8Array(256 * 256 * 4);
+  for (let i = 0; i < 256 * 256; i += 1) {
+    rgba[i * 4] = 190;
+    rgba[i * 4 + 1] = 70;
+    rgba[i * 4 + 2] = 35;
+    rgba[i * 4 + 3] = 255;
+  }
+  return { rgba, bytes: null };
+}
+
+async function encodeOggFile({ channels, freqs, seconds, outputPath, rampAtMs = null }) {
+  const ogg = await encodeOggFromPcm({ channels, freqs, seconds, outPath: outputPath, rampAtMs });
+  return ogg;
+}
+
+async function readConAudioAndMetadata(conPath, workDir) {
+  const buffer = await fs.readFile(conPath);
+  const source = {
+    size: buffer.length,
+    async read(offset, length) {
+      return new Uint8Array(buffer.buffer, buffer.byteOffset + offset, length);
+    },
+  };
+  const stfs = await openStfs(source);
+  const dtaBytes = await stfs.readFile("songs/songs.dta");
+  const songs = extractRbSongs(dtaBytes);
+  const song = songs[0];
+  const assets = resolveStfsSongAssets(stfs, song);
+  const moggBytes = await stfs.readFile(assets.moggEntry);
+  const header = parseMoggHeader(moggBytes);
+  const oggPath = path.join(workDir, `extract-${Date.now()}-${Math.random().toString(36).slice(2)}.ogg`);
+  await fs.writeFile(oggPath, moggBytes.subarray(header.oggOffset));
+  const artBytes = await stfs.readFile(assets.artEntry);
+  const artPng = await (await import("../shared/rbTex.js")).decodeXboxTexToPng(artBytes, { swapXbox16: true });
+  return { stfs, song, assets, header, moggBytes, oggPath, artPng };
+}
+
+async function saveProject(context, payload) {
+  return libraryStore.saveSong(context, payload);
+}
+
+async function testRbMoggExport(root, context) {
+  const sourceDir = path.join(root, "mogg-source");
+  await fs.mkdir(sourceDir, { recursive: true });
+  const freqs = [200, 210, 1200, 1210, 900, 910, 2500, 2510, 3500, 3510, 5500, 5510];
+  const oggPath = path.join(sourceDir, "source.ogg");
+  const ogg = await encodeOggFromPcm({ channels: 12, freqs, seconds: 6, outPath: oggPath });
+  const pages = scanOggPages(ogg);
+  const mogg = concat([buildMoggHeader(buildOggMap(pages)), ogg]);
+  const layout = planRbExportAudio({ chartedParts: ["guitar", "bass", "drums", "vocals", "keys"], hasKeys: true });
+  const dtaText = buildRbSongDta({
+    shortName: "synth_src",
+    title: "Synth Source",
+    artist: "Source Artist",
+    album: "Source Album",
+    trackNumber: 4,
+    year: "2020",
+    genre: "Rock",
+    charter: "Tester",
+    songId: 1700000001,
+    songLengthMs: 6000,
+    previewStartMs: 1000,
+    vocalParts: 2,
+    chartedParts: ["guitar", "bass", "drums", "vocals", "keys"],
+    hasKeys: true,
+    layout,
+    ranks: { guitar: 240, bass: 200, drum: 165, vocals: 195, keys: 295, band: 228 },
+  });
+  const artRgba = makeArtPng().rgba;
+  const sourceTex = encodeRgbaToXboxTex(256, 256, artRgba, { mipmaps: 4, swapXbox16: true });
+  const midiBytes = fileBytes([new Track("")], 480);
+  const sourceCon = await buildStfs({
+    files: [
+      { path: "songs/songs.dta", data: bytes(dtaText) },
+      { path: "songs/synth_src/synth_src.mid", data: midiBytes },
+      { path: "songs/synth_src/synth_src.mogg", data: mogg },
+      { path: "songs/synth_src/gen/synth_src_keep.png_xbox", data: sourceTex },
+    ],
+    metadata: { displayName: "Source Artist - Synth Source" },
+  });
+  const sourceConPath = path.join(sourceDir, "synth_src_rb3con");
+  await fs.writeFile(sourceConPath, sourceCon);
+  const sourceExtractDir = path.join(sourceDir, "extract");
+  await fs.mkdir(sourceExtractDir);
+  const extracted = await rbImport.extractRbSong(sourceConPath, 0, { tempDir: sourceExtractDir });
+  ok(extracted.stemMap, "source CON extracts a real stem map");
+  eq(Object.keys(extracted.stemMap.stems).sort(), ["backing", "bass", "drums", "guitar", "keys", "vocals"], "source CON keeps full-band stems");
+  same(extracted.stemMap.channelCount, 12, "source CON keeps 12 channels");
+
+  const chartText = fullChart({ offset: 0, parts: ["guitar", "bass", "drums", "keys"] });
+  const vocals = vocalsFixture({ harmonies: ["harm2", "harm3"] });
+  const record = makeRecord({
+    id: "rb_mogg_project",
+    title: "Synth Export",
+    artist: "Export Artist",
+    chartText,
+    vocals,
+    durationSec: 6,
+    extraMeta: { albumTrack: 5 },
+  });
+  record.assets = { stems: { origin: "rb-mogg", source: "source.ogg", map: extracted.stemMap } };
+  const saved = await saveProject(context, {
+    record,
+    assets: {
+      audio: { name: "song.flac", mime: "audio/flac", data: new Uint8Array(await fs.readFile(extracted.audio.path)) },
+      albumArt: { name: "album.png", mime: "image/png", data: extracted.artPngBytes },
+      background: null,
+      stemSources: [{
+        key: "source", index: 0, name: "source.ogg",
+        asset: { name: "source.ogg", mime: "audio/ogg", data: new Uint8Array(await fs.readFile(extracted.stemSource.path)) },
+      }],
+    },
+  });
+  ok(saved.assets.stems, "rb-mogg project saved stems");
+  const dest = path.join(root, "rb_mogg_export_rb3con");
+  const result = await rbExport.exportSongToRb3Con(context, record.id, dest, { versionId: "imported" });
+  same(result.format, "rb3-con", "export result format");
+  ok(result.path === dest, "export result path");
+  ok(result.size > 100000, "exported CON has content");
+  ok(result.totalLeadInMs >= 2500, "exported MIDI/audio lead-in at least 2.45s");
+  ok((await fs.stat(dest)).isFile(), "extensionless CON written");
+
+  const work = path.join(root, "mogg-inspect");
+  await fs.mkdir(work);
+  const con = await readConAudioAndMetadata(dest, work);
+  same(con.header.version, 0x0a, "exported MOGG is 0x0A");
+  same(con.header.encrypted, false, "exported MOGG is unencrypted");
+  same(con.header.channels, 12, "exported MOGG has 12 channels");
+  same(con.header.sampleRate, 44100, "exported MOGG is 44.1 kHz");
+  ok(con.artPng && con.artPng[0] === 0x89, "exported art is PNG");
+  const decodedArt = await decodePngRgba(con.artPng);
+  same(decodedArt.width, 256, "exported art width 256");
+  same(decodedArt.height, 256, "exported art height 256");
+  let artAvg = [0, 0, 0];
+  for (let i = 0; i < 256 * 256; i += 1) {
+    artAvg[0] += decodedArt.rgba[i * 4];
+    artAvg[1] += decodedArt.rgba[i * 4 + 1];
+    artAvg[2] += decodedArt.rgba[i * 4 + 2];
+  }
+  artAvg = artAvg.map((value) => value / (256 * 256));
+  ok(Math.abs(artAvg[0] - 190) < 12 && Math.abs(artAvg[1] - 70) < 12 && Math.abs(artAvg[2] - 35) < 12, "exported art keeps source color");
+
+  const decoded = decodePcmChannels(con.oggPath, 12);
+  const skipFrames = Math.round((result.totalLeadInMs / 1000) * RATE) + 2000;
+  const windowFrames = Math.min(8192, decoded.frames - skipFrames);
+  const candidates = freqs;
+  for (let ch = 0; ch < 12; ch += 1) {
+    const dominant = dominantAt(decoded.samples, 12, ch, skipFrames, windowFrames, candidates);
+    same(dominant.freq, freqs[ch], `rb-mogg export channel ${ch} keeps its frequency`);
+    ok(dominant.magnitude > 0.12, `rb-mogg export channel ${ch} keeps its level (${dominant.magnitude.toFixed(3)})`);
+  }
+  ok(magnitudeAt(decoded.samples, 12, 5, skipFrames, windowFrames, 910) > 0.12, "channel 5 (old LFE position) is not filtered");
+
+  // Re-import through rbImport and verify metadata, stems, chart and vocals.
+  const reextract = path.join(root, "mogg-reextract");
+  await fs.mkdir(reextract);
+  const reimported = await rbImport.extractRbSong(dest, 0, { tempDir: reextract });
+  same(reimported.dtaSong.name, "Synth Export", "reimported songs.dta title");
+  same(reimported.dtaSong.artist, "Export Artist", "reimported songs.dta artist");
+  same(reimported.dtaSong.album, "Test Album", "reimported songs.dta album");
+  same(reimported.dtaSong.trackNumber, 5, "reimported album track from meta.albumTrack");
+  same(reimported.dtaSong.previewStartMs, 1000, "reimported preview start from meta.previewStartMs");
+  same(reimported.dtaSong.vocalParts, 3, "reimported vocal_parts 3");
+  same(reimported.dtaSong.genre, "classicrock", "reimported genre token");
+  same(reimported.dtaSong.ranks.guitar, 240, "reimported rank from meta.partTiers");
+  same(reimported.dtaSong.ranks.keys, 355, "reimported keys rank from meta.partTiers");
+  eq(reimported.dtaSong.tracks.vocals, [6, 7], "reimported tracks vocals pair");
+  eq(reimported.dtaSong.tracks.keys, [8, 9], "reimported tracks keys pair");
+  eq(reimported.dtaSong.pans, new Array(12).fill(0).flatMap((_, i) => [i % 2 === 0 ? -1 : 1]), "reimported pans");
+  eq(reimported.dtaSong.vols, new Array(12).fill(0), "reimported vols");
+  eq(reimported.dtaSong.cores, new Array(12).fill(-1), "reimported cores");
+  ok(reimported.stemMap, "exported CON reimports with a stem map");
+  same(reimported.stemMap.channelCount, 12, "reimported stemMap channel count");
+  ok(Number(reimported.stemMap.gain) > 0 && Number(reimported.stemMap.gain) <= 1, "reimported stemMap gain is valid");
+  eq(reimported.stemMap.stems.drums.channels, [0, 1], "reimported drums channels");
+  eq(reimported.stemMap.stems.guitar.channels, [4, 5], "reimported guitar channels");
+  eq(reimported.stemMap.stems.keys.channels, [8, 9], "reimported keys channels");
+  eq(reimported.stemMap.stems.backing.channels, [10, 11], "reimported backing channels");
+  const reMidi = parseMidi(reimported.midiBytes);
+  same(reMidi.division, 480, "reimported MIDI division 480");
+  const reNames = reMidi.tracks.map((track) => track.name.trim().toUpperCase());
+  ok(reNames.includes("PART REAL_GUITAR"), "reimported MIDI keeps kept Pro guitar");
+  ok(reNames.includes("PART VOCALS") && reNames.includes("HARM1") && reNames.includes("HARM2") && reNames.includes("HARM3"), "reimported MIDI keeps vocals and harmonies");
+  const converted = midiToChart(reimported.midiBytes, { ini: { hopo_frequency: 170 } });
+  for (const section of ["EasySingle", "MediumSingle", "HardSingle", "ExpertSingle", "EasyDoubleBass", "ExpertDoubleBass", "EasyKeyboard", "ExpertKeyboard", "EasyDrums", "ExpertDrums"]) {
+    ok(converted.chartText.includes(`[${section}]`), `reimported MIDI chart has ${section}`);
+  }
+  const readVocals = readMidiVocals(reimported.midiBytes);
+  ok(readVocals && readVocals.lines.length === 3, "reimported MIDI reads three vocal lines");
+  same(readVocals.lines[0].id, "lead", "reimported lead vocals");
+  ok(readVocals.lines[0].notes.some((note) => /Talk#/.test(String(note[3]))), "reimported talky vocal");
+  ok(result.shortName.length <= 26, "export short name <=26");
+}
+
+async function testFolderStemsExport(root, context) {
+  const freqs = { drums: [100, 150], bass: [1200], guitar: [900], vocals: [2500], backing: [5500] };
+  const makeStem = (freq) => pcmWavStereo({ freq, seconds: 6, amp: 0.2 });
+  const drum1 = makeStem(100);
+  const drum2 = makeStem(150);
+  const bass = makeStem(1200);
+  const guitar = makeStem(900);
+  const vocals = makeStem(2500);
+  const backing = makeStem(5500);
+  const chartText = fullChart({ offset: 0, parts: ["guitar", "bass", "drums"] });
+  const vocalData = vocalsFixture({ harmonies: ["harm2"] });
+  const record = makeRecord({
+    id: "rb_folder_project",
+    title: "Folder Export",
+    artist: "Folder Artist",
+    chartText,
+    vocals: vocalData,
+    durationSec: 6,
+  });
+  record.assets = {
+    stems: {
+      origin: "folder-import",
+      stems: {
+        drums: [{ name: "drums_1.wav" }, { name: "drums_2.wav" }],
+        bass: [{ name: "bass.wav" }],
+        guitar: [{ name: "guitar.wav" }],
+        vocals: [{ name: "vocals.wav" }],
+        backing: [{ name: "backing.wav" }],
+      },
+    },
+  };
+  const saved = await saveProject(context, {
+    record,
+    assets: {
+      audio: { name: "backing.wav", mime: "audio/wav", data: backing },
+      albumArt: null,
+      background: null,
+      stemSources: [
+        { key: "drums", index: 0, name: "drums_1.wav", asset: { name: "drums_1.wav", mime: "audio/wav", data: drum1 } },
+        { key: "drums", index: 1, name: "drums_2.wav", asset: { name: "drums_2.wav", mime: "audio/wav", data: drum2 } },
+        { key: "bass", index: 0, name: "bass.wav", asset: { name: "bass.wav", mime: "audio/wav", data: bass } },
+        { key: "guitar", index: 0, name: "guitar.wav", asset: { name: "guitar.wav", mime: "audio/wav", data: guitar } },
+        { key: "vocals", index: 0, name: "vocals.wav", asset: { name: "vocals.wav", mime: "audio/wav", data: vocals } },
+        { key: "backing", index: 0, name: "backing.wav", asset: { name: "backing.wav", mime: "audio/wav", data: backing } },
+      ],
+    },
+  });
+  ok(saved.assets.stems, "folder-import project saved stems");
+  const dest = path.join(root, "rb_folder_export_rb3con");
+  const folderPng = await (await import("../shared/rbTex.js")).encodeRgbaToPng(256, 256, makeArtPng().rgba);
+  const result = await rbExport.exportSongToRb3Con(context, record.id, dest, { versionId: "imported", albumArt: { name: "album.png", data: folderPng } });
+  const work = path.join(root, "folder-inspect");
+  await fs.mkdir(work);
+  const con = await readConAudioAndMetadata(dest, work);
+  same(con.header.channels, 10, "folder-import export has 10 channels (no keys)");
+  same(con.header.version, 0x0a, "folder-import MOGG 0x0A");
+  const decoded = decodePcmChannels(con.oggPath, 10);
+  const skip = Math.round((result.totalLeadInMs / 1000) * RATE) + 2000;
+  const frames = Math.min(8192, decoded.frames - skip);
+  const allCandidates = [100, 150, 900, 1200, 2500, 5500];
+  for (const ch of [2, 3]) same(dominantAt(decoded.samples, 10, ch, skip, frames, allCandidates).freq, 1200, `folder bass channel ${ch}`);
+  for (const ch of [4, 5]) same(dominantAt(decoded.samples, 10, ch, skip, frames, allCandidates).freq, 900, `folder guitar channel ${ch}`);
+  for (const ch of [6, 7]) same(dominantAt(decoded.samples, 10, ch, skip, frames, allCandidates).freq, 2500, `folder vocals channel ${ch}`);
+  for (const ch of [8, 9]) same(dominantAt(decoded.samples, 10, ch, skip, frames, allCandidates).freq, 5500, `folder backing channel ${ch}`);
+  for (const ch of [0, 1]) {
+    const low1 = magnitudeAt(decoded.samples, 10, ch, skip, frames, 100);
+    const low2 = magnitudeAt(decoded.samples, 10, ch, skip, frames, 150);
+    ok(low1 > 0.08 && low2 > 0.08, `folder drums split stems sum on channel ${ch}`);
+  }
+  const reextract = path.join(root, "folder-reextract");
+  await fs.mkdir(reextract);
+  const reimported = await rbImport.extractRbSong(dest, 0, { tempDir: reextract });
+  same(reimported.dtaSong.name, "Folder Export", "folder reimport title");
+  eq(reimported.dtaSong.tracks.drum, [0, 1], "folder reimport drum tracks");
+  eq(reimported.dtaSong.tracks.bass, [2, 3], "folder reimport bass tracks");
+  eq(reimported.dtaSong.tracks.guitar, [4, 5], "folder reimport guitar tracks");
+  eq(reimported.dtaSong.tracks.vocals, [6, 7], "folder reimport vocals tracks");
+  eq(reimported.dtaSong.tracks.keys, [], "folder reimport no keys");
+  ok(reimported.stemMap, "folder export reimports stems");
+  eq(reimported.stemMap.stems.drums.channels, [0, 1], "folder reimport drums map");
+  eq(reimported.stemMap.stems.bass.channels, [2, 3], "folder reimport bass map");
+  eq(reimported.stemMap.stems.guitar.channels, [4, 5], "folder reimport guitar map");
+  eq(reimported.stemMap.stems.vocals.channels, [6, 7], "folder reimport vocals map");
+  eq(reimported.stemMap.stems.backing.channels, [8, 9], "folder reimport backing map");
+}
+
+async function testSeparatedStemsExport(root, context) {
+  const chartText = fullChart({ offset: 0, parts: ["guitar", "drums"] });
+  const audioPath = path.join(root, "sep-mix.wav");
+  const frames = 6 * RATE;
+  const wav = Buffer.alloc(44 + frames * 4);
+  wav.write("RIFF", 0);
+  wav.writeUInt32LE(36 + frames * 4, 4);
+  wav.write("WAVE", 8);
+  wav.write("fmt ", 12);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(2, 22);
+  wav.writeUInt32LE(RATE, 24);
+  wav.writeUInt32LE(RATE * 4, 28);
+  wav.writeUInt16LE(4, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36);
+  wav.writeUInt32LE(frames * 4, 40);
+  for (let frame = 0; frame < frames; frame += 1) {
+    const low = 0.32 * Math.sin((2 * Math.PI * 100 * frame) / RATE);
+    const high = 0.32 * Math.sin((2 * Math.PI * 8000 * frame) / RATE);
+    const value = low + high;
+    wav.writeInt16LE(Math.round(value * 32767), 44 + frame * 4);
+    wav.writeInt16LE(Math.round(value * 32767), 44 + frame * 4 + 2);
+  }
+  await fs.writeFile(audioPath, wav);
+  const nMels = 80;
+  const nFrames = 300;
+  const freqsMel = melFrequencies(nMels, RATE / 2);
+  const makeMel = (kind) => {
+    const mel = new Float32Array(nMels * nFrames);
+    for (let m = 0; m < nMels; m += 1) {
+      const isLow = freqsMel[m] < 1500;
+      for (let t = 0; t < nFrames; t += 1) {
+        if (kind === "drums") mel[m * nFrames + t] = isLow ? 0 : -60;
+        else if (kind === "guitar") mel[m * nFrames + t] = !isLow ? 0 : -60;
+        else mel[m * nFrames + t] = -3;
+      }
+    }
+    return { mel, nMels, nFrames };
+  };
+  const tables = roundMelTables(
+    { drums: makeMel("drums"), guitar: makeMel("guitar"), backing: makeMel("backing") },
+    { recipe: "transcriber-mel-80", channels: ["drums", "guitar", "backing"], samples: frames / 2 }
+  );
+  const tablesDir = path.join(context.cacheFolder, "engine", "features", "test", "stems", "audio_sep");
+  await fs.mkdir(tablesDir, { recursive: true });
+  const tablesPath = path.join(tablesDir, MEL_TABLES_FILE);
+  await fs.writeFile(tablesPath, await encodeMelTables(tables));
+  const record = makeRecord({
+    id: "rb_sep_project",
+    title: "Separated Export",
+    artist: "Sep Artist",
+    chartText,
+    durationSec: 6,
+  });
+  record.sourceArtifacts = {
+    demucs: {
+      activeId: "demucs_default",
+      activeBySourceVariant: { "lead-in:0": "demucs_default" },
+      items: [{
+        id: "demucs_default",
+        engineId: "demucs_default",
+        name: "Test separation",
+        status: "ready",
+        sourceVariantKey: "lead-in:0",
+        sourceTransform: { key: "lead-in:0", leadInSilenceMs: 0 },
+        stems: {},
+        stemSets: { htdemucs: { melTables: { path: tablesPath } } },
+        cache: { workspace: path.dirname(tablesDir) },
+      }],
+    },
+  };
+  const saved = await saveProject(context, {
+    record,
+    assets: {
+      audio: { name: "sep-mix.wav", mime: "audio/wav", data: new Uint8Array(await fs.readFile(audioPath)) },
+      albumArt: null,
+      background: null,
+    },
+  });
+  ok(saved.assets.audio, "separated project saved audio");
+  const dest = path.join(root, "rb_sep_export_rb3con");
+  const png = (await import("../shared/rbTex.js")).encodeRgbaToPng(256, 256, makeArtPng().rgba);
+  const result = await rbExport.exportSongToRb3Con(context, record.id, dest, { versionId: "imported", albumArt: { name: "album.png", data: await png } });
+  const work = path.join(root, "sep-inspect");
+  await fs.mkdir(work);
+  const con = await readConAudioAndMetadata(dest, work);
+  same(con.header.channels, 10, "separated export has 10 channels");
+  same(con.header.version, 0x0a, "separated MOGG 0x0A");
+  const decoded = decodePcmChannels(con.oggPath, 10);
+  const skip = Math.round((result.totalLeadInMs / 1000) * RATE) + 4000;
+  const windowFrames = Math.min(8192, decoded.frames - skip);
+  const drumsMag = magnitudeAt(decoded.samples, 10, 0, skip, windowFrames, 100);
+  const guitarMag = magnitudeAt(decoded.samples, 10, 4, skip, windowFrames, 8000);
+  const drumsHigh = magnitudeAt(decoded.samples, 10, 0, skip, windowFrames, 8000);
+  const guitarLow = magnitudeAt(decoded.samples, 10, 4, skip, windowFrames, 100);
+  ok(drumsMag > 0.1, `separated drums stem lands in drums channels (${drumsMag.toFixed(3)})`);
+  ok(guitarMag > 0.1, `separated guitar stem lands in guitar channels (${guitarMag.toFixed(3)})`);
+  ok(drumsMag > drumsHigh * 2, "drums stem keeps low band over high");
+  ok(guitarMag > guitarLow * 2, "guitar stem keeps high band over low");
+  const backingLow = magnitudeAt(decoded.samples, 10, 8, skip, windowFrames, 100);
+  const backingHigh = magnitudeAt(decoded.samples, 10, 8, skip, windowFrames, 8000);
+  ok(backingLow > 0.01 || backingHigh > 0.01, "separated backing holds the remainder");
+  ok(magnitudeAt(decoded.samples, 10, 2, skip, windowFrames, 100) < 0.01 && magnitudeAt(decoded.samples, 10, 2, skip, windowFrames, 8000) < 0.01, "bass channels stay silent for uncharted bass");
+  const reextract = path.join(root, "sep-reextract");
+  await fs.mkdir(reextract);
+  const reimported = await rbImport.extractRbSong(dest, 0, { tempDir: reextract });
+  same(reimported.dtaSong.name, "Separated Export", "separated reimport title");
+  ok(reimported.stemMap, "separated export reimports stems");
+  eq(reimported.stemMap.stems.drums.channels, [0, 1], "separated reimport drums channels");
+  eq(reimported.stemMap.stems.guitar.channels, [4, 5], "separated reimport guitar channels");
+}
+
+async function testBackingOnlyExport(root, context) {
+  const chartText = fullChart({ offset: 0, parts: ["guitar", "bass", "drums"] });
+  const mix = pcmWavStereo({ freq: 440, seconds: 6, amp: 0.3 });
+  const record = makeRecord({ id: "rb_backing_project", title: "Backing Export", artist: "Backing Artist", chartText, durationSec: 6 });
+  const saved = await saveProject(context, {
+    record,
+    assets: { audio: { name: "song.wav", mime: "audio/wav", data: mix }, albumArt: null, background: null },
+  });
+  ok(saved.assets.audio, "backing project saved audio");
+  const dest = path.join(root, "rb_backing_export_rb3con");
+  const png = await (await import("../shared/rbTex.js")).encodeRgbaToPng(256, 256, makeArtPng().rgba);
+  const result = await rbExport.exportSongToRb3Con(context, record.id, dest, { versionId: "imported", albumArt: { name: "album.png", data: png } });
+  const work = path.join(root, "backing-inspect");
+  await fs.mkdir(work);
+  const con = await readConAudioAndMetadata(dest, work);
+  same(con.header.channels, 10, "backing-only export has 10 channels");
+  const decoded = decodePcmChannels(con.oggPath, 10);
+  const skip = Math.round((result.totalLeadInMs / 1000) * RATE) + 2000;
+  const frames = Math.min(8192, decoded.frames - skip);
+  for (let ch = 0; ch < 8; ch += 1) {
+    same(rmsAt(decoded.samples, 10, ch, skip, frames) < 0.002, true, `backing-only silent instrument channel ${ch}`);
+  }
+  const backing = dominantAt(decoded.samples, 10, 8, skip, frames, [440]);
+  same(backing.freq, 440, "backing-only full mix lands in backing channel");
+  ok(backing.magnitude > 0.12, "backing-only full mix keeps level");
+  same(dominantAt(decoded.samples, 10, 9, skip, frames, [440]).freq, 440, "backing right channel");
+  eq(con.song.tracks, { drum: [0, 1], bass: [2, 3], guitar: [4, 5], vocals: [], keys: [] }, "backing-only songs.dta maps charted tracks");
+  const reextract = path.join(root, "backing-reextract");
+  await fs.mkdir(reextract);
+  const reimported = await rbImport.extractRbSong(dest, 0, { tempDir: reextract });
+  same(reimported.dtaSong.name, "Backing Export", "backing reimport title");
+  ok(!reimported.stemMap, "silent stems are dropped on reimport");
+  const reDecoded = decodePcmChannels(reimported.audio.path, 2);
+  ok(reDecoded.frames > 0, "backing reimport full mix decodes");
+  same(dominantAt(reDecoded.samples, 2, 0, Math.round((result.totalLeadInMs / 1000) * RATE) + 2000, 8192, [440]).freq, 440, "reimport full mix has the backing tone");
+}
+
+async function testSyncOffsetExport(root, context) {
+  const chartText = fullChart({ offset: 0.5, parts: ["guitar"], resolution: 480, firstTick: 96 });
+  const mix = pcmWavStereo({ freq: 440, seconds: 6, amp: 0.3, startMs: 600 });
+  const record = makeRecord({ id: "rb_sync_project", title: "Sync Export", artist: "Sync Artist", chartText, durationSec: 6 });
+  const saved = await saveProject(context, {
+    record,
+    assets: { audio: { name: "sync.wav", mime: "audio/wav", data: mix }, albumArt: null, background: null },
+  });
+  const dest = path.join(root, "rb_sync_export_rb3con");
+  const png = await (await import("../shared/rbTex.js")).encodeRgbaToPng(256, 256, makeArtPng().rgba);
+  const result = await rbExport.exportSongToRb3Con(context, record.id, dest, { versionId: "imported", albumArt: { name: "album.png", data: png } });
+  const work = path.join(root, "sync-inspect");
+  await fs.mkdir(work);
+  const con = await readConAudioAndMetadata(dest, work);
+  const decoded = decodePcmChannels(con.oggPath, 10);
+  const audioOnsetMs = firstAudibleMs(decoded.samples, 10, 8, 0.03);
+  const reextract = path.join(root, "sync-reextract");
+  await fs.mkdir(reextract);
+  const reimported = await rbImport.extractRbSong(dest, 0, { tempDir: reextract });
+  const midi = parseMidi(reimported.midiBytes);
+  const converted = midiToChart(reimported.midiBytes, { ini: { hopo_frequency: 170 } });
+  const timing = (await import("../shared/partTracks.js")).chartTiming(converted.chartText);
+  const guitar = midi.tracks.find((track) => track.name.trim().toUpperCase() === "PART GUITAR");
+  const firstOn = guitar.events.find((event) => event.kind === "on" && event.key >= 60 && event.key <= 100);
+  const noteMs = (await import("../shared/partTracks.js")).tickToMs(timing, firstOn.tick) + timing.offsetMs;
+  ok(noteMs >= 2450, `Export sync MIDI first note >= 2450ms (${noteMs.toFixed(1)})`);
+  ok(Math.abs(noteMs - audioOnsetMs) <= 15, `WAV/mix note onset aligns with MIDI note (${audioOnsetMs.toFixed(1)} vs ${noteMs.toFixed(1)})`);
+  ok(result.totalLeadInMs >= 2000, "sync export total lead-in includes padding");
+  eq(con.song.tracks.guitar, [4, 5], "sync songs.dta guitar mapping");
+}
+
+async function testErrorsAndAtomicity(root, context) {
+  // Missing audio.
+  const chartText = fullChart({ offset: 0, parts: ["guitar", "bass", "drums", "keys"] });
+  const noAudioRecord = makeRecord({ id: "rb_no_audio", title: "No Audio", artist: "A", chartText, durationSec: 6 });
+  await libraryStore.saveSong(context, {
+    record: noAudioRecord,
+    assets: { albumArt: null, background: null },
+  });
+  const dest = path.join(root, "errors_rb3con");
+  await assert.rejects(
+    () => rbExport.exportSongToRb3Con(context, "rb_no_audio", dest),
+    (err) => err.code === "RB_NO_AUDIO" && /Add song audio before exporting to Rock Band 3/.test(err.message),
+    "missing audio refused cleanly"
+  );
+
+  // Empty chart.
+  const emptyRecord = makeRecord({ id: "rb_empty_chart", title: "Empty", artist: "A", chartText: "[Song]\n{\n  Resolution = 192\n}\n", durationSec: 6 });
+  await libraryStore.saveSong(context, {
+    record: emptyRecord,
+    assets: { audio: { name: "song.wav", mime: "audio/wav", data: pcmWavStereo({ freq: 440, seconds: 6, amp: 0.2 }) }, albumArt: null, background: null },
+  });
+  await assert.rejects(
+    () => rbExport.exportSongToRb3Con(context, "rb_empty_chart", dest),
+    /notes\.chart|at least one guitar|part/i,
+    "empty chart refused cleanly"
+  );
+
+  // Symlink destination refused.
+  const goodChart = fullChart({ offset: 0, parts: ["guitar"] });
+  const goodRecord = makeRecord({ id: "rb_good", title: "Good Song", artist: "Good Artist", chartText: goodChart, durationSec: 6 });
+  await libraryStore.saveSong(context, {
+    record: goodRecord,
+    assets: { audio: { name: "song.wav", mime: "audio/wav", data: pcmWavStereo({ freq: 440, seconds: 6, amp: 0.2 }) }, albumArt: null, background: null },
+  });
+  const target = path.join(root, "symlink-target");
+  await fs.writeFile(target, "target bytes");
+  const linkDest = path.join(root, "symlink_rb3con");
+  await fs.symlink(target, linkDest);
+  const png = await (await import("../shared/rbTex.js")).encodeRgbaToPng(256, 256, makeArtPng().rgba);
+  await assert.rejects(
+    () => rbExport.exportSongToRb3Con(context, "rb_good", linkDest, { albumArt: { name: "album.png", data: png } }),
+    /regular file/,
+    "symlink destination refused"
+  );
+  same(await fs.readFile(target, "utf8"), "target bytes", "symlink target untouched");
+  const dirDest = path.join(root, "directory-dest");
+  await fs.mkdir(dirDest);
+  await assert.rejects(
+    () => rbExport.exportSongToRb3Con(context, "rb_good", dirDest, { albumArt: { name: "album.png", data: png } }),
+    /regular file/,
+    "directory destination refused"
+  );
+
+  // Failed export never clobbers an existing file and leaves no temp files.
+  const existing = path.join(root, "existing_rb3con");
+  await fs.writeFile(existing, "keep these bytes");
+  const badRecord = makeRecord({ id: "rb_bad_audio", title: "Bad Audio", artist: "A", chartText: goodChart, durationSec: 6 });
+  await libraryStore.saveSong(context, {
+    record: badRecord,
+    assets: { audio: { name: "song.wav", mime: "audio/wav", data: bytes("not really audio bytes") }, albumArt: null, background: null },
+  });
+  await assert.rejects(
+    () => rbExport.exportSongToRb3Con(context, "rb_bad_audio", existing, { albumArt: { name: "album.png", data: png } }),
+    /Could not|decode|audio/i,
+    "bad audio export fails"
+  );
+  same(await fs.readFile(existing, "utf8"), "keep these bytes", "failed export leaves existing destination untouched");
+  const leftovers = (await fs.readdir(root)).filter((name) => name.includes(".tmp-") || name.startsWith(".rb-export-"));
+  eq(leftovers, [], "failed export leaves no temp files");
+
+  // Successful export replaces an existing regular file atomically.
+  const okDest = path.join(root, "replace_rb3con");
+  await fs.writeFile(okDest, "old");
+  const result = await rbExport.exportSongToRb3Con(context, "rb_good", okDest, { albumArt: { name: "album.png", data: png } });
+  ok(result.size > 1000, "successful export replaces destination");
+  ok((await fs.readFile(okDest)).length > 1000, "existing regular file replaced");
+  eq((await fs.readdir(root)).filter((name) => name.includes(".tmp-")), [], "success leaves no temp package");
+}
+
+async function main() {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "autochart-rb-export-"));
+  try {
+    const context = {
+      userDataPath: path.join(root, "user-data"),
+      projectsFolder: path.join(root, "projects"),
+      cacheFolder: path.join(root, "cache"),
+    };
+    await testRbMoggExport(root, context);
+    await testFolderStemsExport(root, context);
+    await testSeparatedStemsExport(root, context);
+    await testBackingOnlyExport(root, context);
+    await testSyncOffsetExport(root, context);
+    await testErrorsAndAtomicity(root, context);
+    console.log(`rb export: ${checks} checks passed`);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}
+
+main().catch((error) => {
+  console.error(error.stack || error.message || error);
+  process.exitCode = 1;
+});

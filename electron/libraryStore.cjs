@@ -2402,5 +2402,15 @@ module.exports = {
   exportSongToFolder,
   saveSongToCloneHeroLibrary,
   exportSongIntoFolder,
+  _exportInternals: {
+    snapshotProjectForExport,
+    chartForExport,
+    exportTables,
+    canonicalCacheFile,
+    canonicalProjectFile,
+    preparedAlbumArt,
+    syncFile,
+    getUserDataPath,
+  },
   __test: { atomicCopySelected, assertSelectedSource },
 };

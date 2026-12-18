@@ -159,26 +159,33 @@ function splitInWorker({ interleaved, padFrames, frames, tables, stems }) {
  * @param {string} args.stageDir the export's staging folder
  * @returns {{ stems: string[] } | null} what was written, or null to write song.ogg alone
  */
-async function writeStemAudio({ audioSourcePath, padAudioMs, tables, stems, stageDir }) {
+// Splits a song's separation tables into the charted part stems plus the
+// rest. Returns null when the tables and audio can't line up. Shared by the
+// Clone Hero folder export and the Rock Band 3 CON export.
+async function splitStemAudio({ audioSourcePath, padAudioMs, tables, stems }) {
   if (!stems.length || !tables.length) return null;
-  let split;
   try {
     const interleaved = await decodeF32le(audioSourcePath);
     const frames = Math.floor(interleaved.length / 8);
     if (!frames) return null;
     const bytes = await Promise.all(tables.map((table) => fs.readFile(table.path)));
-    split = await splitInWorker({
+    const split = await splitInWorker({
       interleaved,
       padFrames: Math.max(0, Math.round(((Number(padAudioMs) || 0) / 1000) * RATE)),
       frames,
       tables: bytes.map((data, index) => [tables[index].stemSet, data]),
       stems,
     });
-    if (!split) return null;
+    return split || null;
   } catch (err) {
     console.warn(`[export] Exporting without part stems: ${err?.message || err}`);
     return null;
   }
+}
+
+async function writeStemAudio({ audioSourcePath, padAudioMs, tables, stems, stageDir }) {
+  const split = await splitStemAudio({ audioSourcePath, padAudioMs, tables, stems });
+  if (!split) return null;
   // The split is in: from here a failed encode fails the export (the staging
   // folder is discarded whole), rather than leaving one part doubled.
   await encodeVorbis(floatWav(split.rest.left, split.rest.right), path.join(stageDir, "song.ogg"));
@@ -317,4 +324,4 @@ async function mixStemFiles(sources, dest) {
   }
 }
 
-module.exports = { writeStemAudio, mixStemFiles, MAX_MIX_SOURCES };
+module.exports = { writeStemAudio, splitStemAudio, mixStemFiles, MAX_MIX_SOURCES };
