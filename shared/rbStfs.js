@@ -1,8 +1,4 @@
 // Xbox 360 STFS package reader ("CON ", "LIVE", "PIRS").
-// Sources:
-//   https://free60.org/System-Software/Formats/STFS/
-//   https://github.com/xenia-project/xenia/blob/master/src/xenia/vfs/devices/stfs_container_device.cc
-//   (Xenia is BSD-licensed.)
 // Works over a random-access ByteSource { size, read(offset, length) }.
 // Pure JavaScript, no Node APIs and no dependencies.
 
@@ -37,9 +33,6 @@ function u24le(bytes, offset) {
 
 // 0 = one hash block per table (read-only / "female"), 1 = two hash blocks
 // per table (read-write / "male").
-// verify against real files: LIVE/PIRS packages are always read-only; CON
-// read-only is bit 0 of blockSeparation (some notes also require headerSize
-// in the 0xB000 page).
 export function stfsBlockShift(magic, headerSize, blockSeparation) {
   const readOnly = magic === "LIVE" || magic === "PIRS" || (blockSeparation & 1) === 1;
   return readOnly ? 0 : 1;
@@ -47,12 +40,13 @@ export function stfsBlockShift(magic, headerSize, blockSeparation) {
 
 // Offset where backing block 0 starts.
 export function stfsDataBaseOffset(headerSize) {
-  return (headerSize + 0x0fff) & ~0x0fff;
+  const value = Number(headerSize);
+  if (!Number.isFinite(value) || value < 0) throw new RangeError("STFS header size must be a non-negative number.");
+  return Math.floor((value + 0x0fff) / 0x1000) * 0x1000;
 }
 
 // Logical data block number to backing block number (the L0/L1/L2 hash
 // tables sit between the data blocks).
-// verify against real files: the L1/L2 hash-table jumps on large packages.
 export function dataBlockToBackingBlock(blockNum, blockShift) {
   if (!Number.isInteger(blockNum) || blockNum < 0) throw new RangeError("STFS block number must be a non-negative integer.");
   const mult = 1 << blockShift;
@@ -68,8 +62,7 @@ export function backingBlockToOffset(backingBlock, dataBaseOffset) {
   return dataBaseOffset + backingBlock * STFS_BLOCK_SIZE;
 }
 
-// verify against real files: some read-write packages store two copies of
-// each hash table and mark which copy is active in the parent table.
+// Read-write packages' active secondary hash-table copy isn't supported.
 function activeTableCopyOffset() {
   return 0;
 }
@@ -96,7 +89,6 @@ function parseVolumeDescriptor(bytes) {
   if (bytes[0x379] !== 0x24) {
     throw new Error(`Unsupported STFS volume descriptor size ${bytes[0x379]} at 0x379.`);
   }
-  // verify against real files: file table block count/number are little-endian.
   const fileTableBlockCount = bytes[0x37c] | (bytes[0x37d] << 8);
   const fileTableBlockNumber = u24le(bytes, 0x37e);
   return {
@@ -124,14 +116,14 @@ function decodeDisplayName(bytes) {
 }
 
 function parseFileTableEntry(bytes, view, base) {
-  if (bytes[base] === 0) return null;
+  const flagsAndLength = bytes[base + 0x28];
+  const nameLength = flagsAndLength & 0x3f;
+  if (nameLength === 0 || bytes[base] === 0) return null;
   const rawName = bytes.subarray(base, base + 40);
   let nameEnd = rawName.indexOf(0);
   if (nameEnd === -1) nameEnd = rawName.length;
-  const flagsAndLength = bytes[base + 0x28];
-  const nameLength = flagsAndLength & 0x3f;
-  if (nameLength > 0 && nameLength < nameEnd) nameEnd = nameLength;
-  const name = new TextDecoder().decode(rawName.subarray(0, nameEnd));
+  if (nameLength < nameEnd) nameEnd = nameLength;
+  const name = new TextDecoder().decode(rawName.subarray(0, Math.min(nameEnd, 40)));
   if (!name) return null;
   return {
     name,
@@ -155,11 +147,12 @@ function buildPaths(entries) {
   const visiting = new Set();
   const pathOf = (index) => {
     if (cache.has(index)) return cache.get(index);
-    if (visiting.has(index)) return entries[index].name;
-    visiting.add(index);
     const entry = entries[index];
+    if (!entry) return "";
+    if (visiting.has(index)) return entry.name;
+    visiting.add(index);
     const parent = entry.pathIndicator;
-    const path = parent >= 0 && parent < entries.length && parent !== index
+    const path = parent >= 0 && parent < entries.length && parent !== index && entries[parent]
       ? `${pathOf(parent)}/${entry.name}`
       : entry.name;
     visiting.delete(index);
@@ -167,7 +160,7 @@ function buildPaths(entries) {
     return path;
   };
   for (let i = 0; i < entries.length; i += 1) {
-    entries[i].path = pathOf(i).replace(/^\/+/, "").replace(/\/+/g, "/").toLowerCase();
+    if (entries[i]) entries[i].path = pathOf(i).replace(/^\/+/, "").replace(/\/+/g, "/").toLowerCase();
   }
 }
 
@@ -219,9 +212,15 @@ export async function openStfs(source) {
 
   // Reads the file table blocks (which are chained through the hash table,
   // not necessarily consecutive in the file).
+  if (volume.fileTableBlockCount * STFS_BLOCK_SIZE > source.size) {
+    throw new Error("STFS file table block count is larger than the package.");
+  }
   const fileTableBlocks = [];
+  const seenTableBlocks = new Set();
   let tableBlock = volume.fileTableBlockNumber;
   for (let i = 0; i < volume.fileTableBlockCount; i += 1) {
+    if (seenTableBlocks.has(tableBlock)) throw new Error("STFS file table block chain has a cycle.");
+    seenTableBlocks.add(tableBlock);
     fileTableBlocks.push(tableBlock);
     if (i + 1 < volume.fileTableBlockCount) {
       const next = await hashNextBlock(tableBlock);
@@ -229,22 +228,22 @@ export async function openStfs(source) {
       tableBlock = next;
     }
   }
-  const entries = [];
-  let done = false;
+  const rawEntries = [];
   for (const blockNum of fileTableBlocks) {
-    if (done) break;
     const block = await readLogicalBlock(blockNum);
     const view = new DataView(block.buffer, block.byteOffset, block.byteLength);
     for (let base = 0; base + FILE_TABLE_ENTRY_SIZE <= block.length; base += FILE_TABLE_ENTRY_SIZE) {
       const entry = parseFileTableEntry(block, view, base);
-      if (!entry) {
-        done = true;
-        break;
+      if (entry) {
+        if (!Number.isFinite(entry.size) || entry.size > source.size) {
+          throw new Error("STFS file table entry size is larger than the package.");
+        }
       }
-      entries.push(entry);
+      rawEntries.push(entry || null);
     }
   }
-  buildPaths(entries);
+  buildPaths(rawEntries);
+  const entries = rawEntries.filter(Boolean);
   const byPath = new Map();
   for (const entry of entries) {
     const key = entry.path;
@@ -270,7 +269,10 @@ export async function openStfs(source) {
       return blocks;
     }
     let block = entry.startingBlock;
+    const seen = new Set();
     for (let i = 0; i <= lastIndex; i += 1) {
+      if (seen.has(block)) throw new Error(`STFS block chain for ${entry.path} has a cycle.`);
+      seen.add(block);
       if (i >= firstIndex) blocks.push(block);
       if (i < lastIndex) {
         const next = await hashNextBlock(block);

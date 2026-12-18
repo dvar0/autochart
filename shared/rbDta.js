@@ -1,8 +1,5 @@
 // Harmonix DataArray (songs.dta) parser, serializer and Rock Band song
 // extractor.
-// Sources:
-//   https://milo.ipg.pw/index.php/Songs.dta
-//   https://rock-band-customs.gitlab.io/authoring-dtas.html
 // Pure JavaScript, no Node APIs and no dependencies.
 
 const DTA_DEFINED_SYMBOLS = new Set(["HX_XBOX", "HX_X360", "kDataUnhandled"]);

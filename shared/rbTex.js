@@ -1,20 +1,15 @@
 // Harmonix .png_xbox / .png_ps3 texture decoder (DXT1/DXT5) and PNG writer.
-// Sources:
-//   https://milo.ipg.pw/index.php/Texture_File_Format
-//   https://github.com/maxton/LibForge
 // Pure JavaScript, no Node APIs and no dependencies.
 
 const TEX_HEADER_SIZE = 0x20;
 const DXT1_ENCODING = 8;
 const DXT5_ENCODING = 24;
-// verify against real files: Xbox 360 stores each 16-bit DXT word
-// byte-swapped relative to PC DDS/DXT order; .png_ps3 does not.
+// Xbox 360 stores each 16-bit DXT word byte-swapped relative to PC DDS/DXT
+// order; .png_ps3 does not.
 const XBOX_SWAP16_DEFAULT = true;
 
-// verify against real files: the 32-byte Harmonix bitmap header field
-// offsets (and mip 0 coming first, not GPU-tiled/swizzled).
 /**
- * Parses the 32-byte Harmonix bitmap header.
+ * Parses the 32-byte Harmonix bitmap header (mip 0 comes first, not GPU-tiled).
  * Returns { version, bpp, encoding, mipmaps, width, height, bpl, dataOffset }
  * or null when the bytes are too short or have no dimensions.
  */

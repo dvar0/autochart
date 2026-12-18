@@ -1,17 +1,11 @@
 // Magma .rba ("RBSF") song container reader.
-// Sources:
-//   http://docs.c3universe.com/rbndocs/index.php?title=Magma
-//   https://rock-band-customs.gitlab.io/authoring-dtas.html
 // Works over a random-access ByteSource { size, read(offset, length) }.
 // Pure JavaScript, no Node APIs and no dependencies.
 
 export const RBA_MAGIC = "RBSF";
-// verify against real files: slot order of Magma v1/v2 .rba payloads.
 export const RBA_SLOTS = ["songsDta", "midi", "mogg", "milo", "albumArt", "weights", "backend"];
 const RBA_HEADER_SIZE = 0x40;
 
-// verify against real files: header version range and little-endian u32
-// offsets/lengths.
 const RBA_VERSION_MIN = 1;
 const RBA_VERSION_MAX = 10;
 

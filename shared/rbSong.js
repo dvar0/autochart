@@ -1,12 +1,7 @@
 // Rock Band song metadata mapping: rank tiers, genre labels, songs.dta to
 // song.ini fields, and locating a song's files inside an STFS package.
-// Sources:
-//   https://milo.ipg.pw/index.php/Songs.dta
-//   https://github.com/TheNathannator/GuitarGame_ChartFormats
-//   https://rock-band-customs.gitlab.io/authoring-dtas.html
 // Pure JavaScript, no Node APIs and no dependencies.
 
-// verify against real files: per-instrument rank cutoffs for tiers 1..6.
 const RB_RANK_TIERS = {
   guitar: [139, 176, 221, 267, 333, 409],
   bass: [135, 181, 228, 293, 364, 436],

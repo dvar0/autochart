@@ -51,6 +51,7 @@ import {
   resolveStfsSongAssets,
 } from "../shared/rbSong.js";
 import {
+  REAL_STEM_INSTRUMENT_KEYS,
   REAL_STEM_KEYS,
   STEM_SILENCE_PEAK,
   buildStemMap,
@@ -62,6 +63,7 @@ import {
   rbGroupToStemKey,
   validateStemMap,
 } from "../shared/realStems.js";
+import { songStemFiles } from "../shared/projectFile.js";
 
 let checks = 0;
 const eq = (actual, expected, label) => {
@@ -134,6 +136,47 @@ function writeUtf16be(bytes, offset, text) {
 // Builds a tiny STFS package: header, volume descriptor, directory tree,
 // file table (one entry per dir/file), hash tables with nextBlock chains and
 // the data blocks. `files` entries are { path, bytes, consecutive, stride }.
+function readU24le(bytes, offset) {
+  return bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16);
+}
+
+function writeStfsHashNext(bytes, headerSizeBase, blockShift, logicalBlock, next) {
+  const tableIndex = Math.floor(logicalBlock / 0xaa);
+  const baseBacking = tableIndex === 0
+    ? 0
+    : dataBlockToBackingBlock(tableIndex * 0xaa, blockShift) - (1 << blockShift);
+  const offset = headerSizeBase + baseBacking * 4096 + (logicalBlock % 0xaa) * 24 + 21;
+  bytes[offset] = (next >>> 16) & 0xff;
+  bytes[offset + 1] = (next >>> 8) & 0xff;
+  bytes[offset + 2] = next & 0xff;
+}
+
+function stfsFileTableBlockOffset(bytes, headerSizeBase, blockShift) {
+  const count = bytes[0x37c] | (bytes[0x37d] << 8);
+  if (count !== 1) throw new Error("helper expects one file table block");
+  const block = readU24le(bytes, 0x37e);
+  const backing = dataBlockToBackingBlock(block, blockShift);
+  return headerSizeBase + backing * 4096;
+}
+
+function insertZeroFileTableSlot(bytes, headerSizeBase, blockShift, insertIndex, rawEntryCount) {
+  const base = stfsFileTableBlockOffset(bytes, headerSizeBase, blockShift);
+  const slots = [];
+  for (let i = 0; i < rawEntryCount; i += 1) {
+    slots.push(Uint8Array.from(bytes.subarray(base + i * 64, base + (i + 1) * 64)));
+  }
+  slots.splice(insertIndex, 0, new Uint8Array(64));
+  for (let i = insertIndex + 1; i < slots.length; i += 1) {
+    const parent = ((slots[i][0x32] << 8) | slots[i][0x33]) << 16 >> 16;
+    if (parent >= insertIndex) {
+      const next = parent + 1;
+      slots[i][0x32] = (next >> 8) & 0xff;
+      slots[i][0x33] = next & 0xff;
+    }
+  }
+  slots.forEach((slot, index) => bytes.set(slot, base + index * 64));
+}
+
 function buildStfs({
   magic = "CON ",
   headerSize = 0x971a,
@@ -317,8 +360,8 @@ function testStfs() {
   ok(!isStfsMagic(new TextEncoder().encode("OggS")), "OggS isn't STFS");
   ok(!isStfsMagic(new Uint8Array(2)), "short bytes aren't STFS");
 
-  // Xenia-style block math at each table boundary for one and two hash
-  // blocks per table.
+  // STFS block math at each table boundary for one and two hash blocks per
+  // table.
   const shift0 = [1, 170, 173, 29070, 29074];
   for (const [block, expected] of [[0, shift0[0]], [0xa9, shift0[1]], [0xaa, shift0[2]], [0x70e3, shift0[3]], [0x70e4, shift0[4]]]) {
     same(dataBlockToBackingBlock(block, 0), expected, `shift 0 block ${block}`);
@@ -444,6 +487,66 @@ function testStfs() {
     eq(midStream, bigChained.slice(0xaa * 4096 - 10), "streamFile chained start across boundary");
     await assert.rejects(() => openStfs({ size: 10, read: async () => new Uint8Array(10) }), /too small|isn't/, "rejects tiny source");
     await assert.rejects(() => openStfs({ size: 0x491, read: async (o, l) => new Uint8Array(l) }), /isn't an STFS/, "rejects bad magic");
+
+    // Unsigned header size math and hostile package fields.
+    throws(() => stfsDataBaseOffset(-1), RangeError, "rejects negative STFS header size");
+    throws(() => stfsDataBaseOffset("nope"), RangeError, "rejects non-numeric STFS header size");
+    same(stfsDataBaseOffset(0xffffffff), 0x100000000, "large STFS header size stays unsigned");
+
+    const hugeTableCount = small.bytes.slice();
+    hugeTableCount[0x37c] = 0xff;
+    hugeTableCount[0x37d] = 0xff;
+    await assert.rejects(() => openStfs(spySource(hugeTableCount)), /file table block count is larger/i, "rejects oversized file table block count");
+
+    const forgedEntry = small.bytes.slice();
+    const forgedTable = stfsFileTableBlockOffset(forgedEntry, small.headerSizeBase, small.blockShift);
+    new DataView(forgedEntry.buffer).setUint32(forgedTable + 0x34, forgedEntry.length + 1, false);
+    await assert.rejects(() => openStfs(spySource(forgedEntry)), /file table entry size is larger/i, "rejects forged file table entry size");
+
+    // A multi-block file table whose hash chain loops back on itself.
+    const tableDummyFiles = Array.from({ length: 65 }, (_, i) => ({ path: `songs/dummies/f${String(i).padStart(2, "0")}.txt`, bytes: patternBytes(1, i + 1) }));
+    const twoTable = buildStfs({ files: [{ path: "songs/songs.dta", bytes: dta }, ...tableDummyFiles] });
+    same(twoTable.bytes[0x37c] | (twoTable.bytes[0x37d] << 8), 2, "fixture has two file table blocks");
+    const cyclicTable = twoTable.bytes.slice();
+    const firstTableBlock = readU24le(cyclicTable, 0x37e);
+    writeStfsHashNext(cyclicTable, twoTable.headerSizeBase, twoTable.blockShift, firstTableBlock, firstTableBlock);
+    await assert.rejects(() => openStfs(spySource(cyclicTable)), /file table block chain has a cycle/i, "rejects cyclic file table chain");
+
+    // A chained file whose block hash links loop back on itself.
+    const chainBytes = patternBytes(2 * 4096 + 100, 17);
+    const chainFixture = buildStfs({
+      files: [
+        { path: "songs/songs.dta", bytes: dta },
+        { path: "songs/chain.bin", bytes: chainBytes, consecutive: false },
+      ],
+    });
+    const chainProbe = await openStfs(spySource(chainFixture.bytes));
+    const chainEntry = chainProbe.findFile("songs/chain.bin");
+    ok(chainEntry && !chainEntry.consecutive, "chain fixture entry is non-consecutive");
+    const cyclicFile = chainFixture.bytes.slice();
+    writeStfsHashNext(cyclicFile, chainFixture.headerSizeBase, chainFixture.blockShift, chainEntry.startingBlock, chainEntry.startingBlock);
+    const cyclicPkg = await openStfs(spySource(cyclicFile));
+    await assert.rejects(() => cyclicPkg.readFile("songs/chain.bin"), /block chain for songs\/chain\.bin has a cycle/i, "rejects cyclic file block chain");
+
+    // Zero-name file table slots are skipped without losing later entries or
+    // the raw index parent paths point at.
+    const nestedMid = patternBytes(700, 19);
+    const nestedFixture = buildStfs({
+      files: [
+        { path: "songs/songs.dta", bytes: dta },
+        { path: "songs/sub/song1.mid", bytes: nestedMid },
+        { path: "songs/other.bin", bytes: patternBytes(33, 23) },
+      ],
+    });
+    const nestedProbe = await openStfs(spySource(nestedFixture.bytes));
+    const rawEntryCount = nestedProbe.files.length;
+    ok(rawEntryCount >= 5, "nested fixture has directory and file entries");
+    const zeroSlotted = nestedFixture.bytes.slice();
+    insertZeroFileTableSlot(zeroSlotted, nestedFixture.headerSizeBase, nestedFixture.blockShift, 2, rawEntryCount);
+    const zeroPkg = await openStfs(spySource(zeroSlotted));
+    eq(await zeroPkg.readFile("songs/sub/song1.mid"), nestedMid, "zero-name slot keeps raw parent index path");
+    eq(await zeroPkg.readFile("songs/other.bin"), patternBytes(33, 23), "zero-name slot keeps later files");
+    same(zeroPkg.findFile("songs/songs.dta")?.size, dta.length, "zero-name slot keeps earlier files");
     return checks;
   })();
 }
@@ -1446,6 +1549,10 @@ function testMultiStemAndRealStems() {
   same(byId.guitar.frames, meterFrames, "meter counted all frames");
   eq(keepRealStems(levels), ["guitar", "vocals", "backing"], "silent stems dropped, backing kept with instruments");
   eq(keepRealStems([{ id: "guitar", peak: 0 }, { id: "backing", peak: 0.4 }]), [], "backing alone keeps no stems");
+  ok(REAL_STEM_INSTRUMENT_KEYS.includes("rhythm"), "rhythm counts as an instrument stem key");
+  eq(keepRealStems([{ id: "rhythm", peak: 0.3 }]), ["rhythm"], "rhythm alone keeps stems");
+  eq(keepRealStems([{ id: "rhythm", peak: 0.3 }, { id: "backing", peak: 0.2 }]), ["rhythm", "backing"], "rhythm with backing keeps both");
+  eq(keepRealStems([{ id: "rhythm", peak: 0 }, { id: "backing", peak: 0.2 }]), [], "silent rhythm keeps no stems");
   eq(
     keepRealStems([
       { id: "bass", peak: STEM_SILENCE_PEAK },
@@ -1459,6 +1566,14 @@ function testMultiStemAndRealStems() {
     keepRealStems({ guitar: { peak: 0.2 }, keys: { peak: 0 }, backing: { peak: 0.1 } }),
     ["guitar", "backing"],
     "keepRealStems accepts a level map",
+  );
+
+  // Reopened exports find numbered/split and non-Ogg part stems.
+  const withStems = { songStems: ["drums", "guitar", "rhythm", "bass"] };
+  eq(
+    songStemFiles(withStems, ["song.ogg", "drums_10.mp3", "drums_2.ogg", "drums_1.wav", "Guitar.OPUS", "bass.flac"]),
+    { stems: ["drums_1.wav", "drums_2.ogg", "drums_10.mp3", "Guitar.OPUS"], missing: ["rhythm", "bass"] },
+    "songStemFiles collects split and non-Ogg stems in numeric order",
   );
   const silentMeter = createStemLevelMeter(meterPlan);
   silentMeter.add(new Float32Array(6 * 2));

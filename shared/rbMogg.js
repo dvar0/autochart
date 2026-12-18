@@ -1,10 +1,5 @@
 // Harmonix MOGG container header, Rock Band channel mix planner and stereo
 // mixer.
-// Sources:
-//   https://milo.ipg.pw/index.php/MOGG_File_Format
-//   https://rock-band-customs.gitlab.io/authoring-moggs.html
-//   https://xiph.org/vorbis/doc/Vorbis_I_spec.html#x1-810004.3.9
-//   https://ffmpeg.org/ (libavcodec/vorbisdec.c, libavcodec/vorbis_data.c)
 // Pure JavaScript, no Node APIs and no dependencies. Encrypted MOGGs are
 // detected and never decrypted.
 
@@ -72,6 +67,14 @@ export function parseMoggHeader(bytes) {
   };
 }
 
+/**
+ * Reads channels and sample rate from the Vorbis identification packet at
+ * the start of an Ogg page (bytes beginning with "OggS").
+ */
+export function parseVorbisOggHeader(bytes) {
+  return sniffVorbisId(bytes, 0);
+}
+
 // FFmpeg's vorbis decoder reorders output channels for 3, 5, 6, 7 and 8
 // channels using ff_vorbis_channel_layout_offsets. The entry at output
 // channel i is the Vorbis bitstream channel index held there. Verified
@@ -95,8 +98,6 @@ function bitstreamChannel(channelCount, outputChannel) {
 }
 
 // Equal-power stereo pan law, centre at -3 dB.
-// verify against real files: compare a centred mono stem against in-game
-// playback to confirm -3 dB equal-power vs -6 dB linear pan.
 function panGains(pan) {
   if (pan <= -1) return [1, 0];
   if (pan >= 1) return [0, 1];

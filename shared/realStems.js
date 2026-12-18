@@ -10,7 +10,7 @@ import {
 } from "./rbMogg.js";
 
 export const REAL_STEM_KEYS = ["guitar", "bass", "drums", "vocals", "keys", "rhythm", "backing", "other"];
-export const REAL_STEM_INSTRUMENT_KEYS = ["guitar", "bass", "drums", "vocals", "keys"];
+export const REAL_STEM_INSTRUMENT_KEYS = ["guitar", "bass", "drums", "vocals", "keys", "rhythm"];
 export const REAL_STEM_ORIGINS = ["rb-mogg", "folder-import", "user"];
 // A stem is treated as silent when its mixed stereo peak is below this
 // linear amplitude (-80 dBFS). Silent stems are dropped on import/export.
@@ -216,7 +216,7 @@ export function createStemLevelMeter(plans, { channelCount = null, ffmpegOrder =
 /**
  * Picks which stems to keep from level meter results. A stem is silent when
  * its peak is below STEM_SILENCE_PEAK (1e-4 / -80 dBFS). If no instrument
- * stem (guitar, bass, drums, vocals, keys) remains, no stems are kept at all;
+ * stem (guitar, bass, drums, vocals, keys, rhythm) remains, no stems are kept at all;
  * backing is only kept alongside at least one kept instrument stem.
  * Returns the kept stem ids in their input order.
  */
