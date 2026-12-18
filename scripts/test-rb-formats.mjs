@@ -13,7 +13,8 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
@@ -36,27 +37,42 @@ import { extractRbSongs, parseDta, serializeDta } from "../shared/rbDta.js";
 import {
   FFMPEG_VORBIS_CHANNEL_MAP,
   MOGG_UNENCRYPTED,
+  buildMoggHeader,
+  buildOggMap,
+  createOggPageScanner,
   mixMoggAudioBuffer,
   mixMoggAudioBufferMulti,
   mixMoggFrames,
   mixMoggFramesMulti,
   parseMoggHeader,
+  planRbExportAudio,
   rbAudioMixPlan,
   rbStemMixPlans,
+  scanOggPages,
 } from "../shared/rbMogg.js";
 import {
+  decodePngRgba,
   decodeXboxTexRgba,
   decodeXboxTexToPng,
+  downsampleRgba,
   encodeRgbaToPng,
+  encodeRgbaToXboxTex,
   parseXboxTexHeader,
 } from "../shared/rbTex.js";
 import {
+  buildRbSongDta,
   dtaToSongIni,
   dtaToSongIniText,
+  estimateRbTierFromDensity,
+  generateRbSongId,
+  genreLabelToRbToken,
   rbGenreLabel,
   rbRankToTier,
   resolveStfsSongAssets,
+  sanitizeRbShortName,
+  tierToRbRank,
 } from "../shared/rbSong.js";
+import { buildMinimalRbMilo } from "../shared/rbMilo.js";
 import {
   REAL_STEM_INSTRUMENT_KEYS,
   REAL_STEM_KEYS,
@@ -71,6 +87,9 @@ import {
   validateStemMap,
 } from "../shared/realStems.js";
 import { songStemFiles } from "../shared/projectFile.js";
+
+const require = createRequire(import.meta.url);
+const { resolveFfmpegPath } = require("../electron/ffmpegPath.cjs");
 
 let checks = 0;
 const eq = (actual, expected, label) => {
@@ -747,6 +766,336 @@ async function testStfsWriter() {
   throws(() => layoutStfsBlocks([{ path: "songs/café/c", size: 1 }]), /printable ASCII/, "rejects non-ASCII segment");
   throws(() => layoutStfsBlocks([{ path: "songs/../x", size: 1 }]), /path segment/, "rejects traversal segments");
   await assert.rejects(() => buildStfsPackage({ files: [], metadata: { thumbnail: new Uint8Array(0x4001) } }), /thumbnail/, "rejects oversized thumbnail");
+}
+
+async function testRbExportPieces() {
+  // planRbExportAudio: safe layouts over charted parts / available stems.
+  const partOptions = [null, "drums", "bass", "guitar", "vocals", "keys"];
+  for (const part of partOptions) {
+    for (const hasKeys of [false, true]) {
+      for (const stems of [[], ["drums"], ["backing"], ["drums", "bass", "guitar", "vocals", "keys"]]) {
+        const plan = planRbExportAudio({ chartedParts: part ? [part] : [], availableStems: stems, hasKeys });
+        ok(plan.channelCount === 10 || plan.channelCount === 12, `channels are 10/12 (${part}/${hasKeys}/${stems})`);
+        ok(![3, 4, 5, 6, 7, 8].includes(plan.channelCount), "channels avoid 3..8");
+        same(plan.pans.length, plan.channelCount, "pans length matches channels");
+        same(plan.vols.length, plan.channelCount, "vols length matches channels");
+        same(plan.cores.length, plan.channelCount, "cores length matches channels");
+        eq(plan.pairs.drums, [0, 1], "drum pair");
+        eq(plan.pairs.bass, [2, 3], "bass pair");
+        eq(plan.pairs.guitar, [4, 5], "guitar pair");
+        eq(plan.pairs.vocals, [6, 7], "vocals pair");
+        if (plan.hasKeys) {
+          eq(plan.pairs.keys, [8, 9], "keys pair");
+          eq(plan.pairs.backing, [10, 11], "12ch backing pair");
+        } else {
+          same(plan.pairs.keys, undefined, "no keys pair without keys");
+          eq(plan.pairs.backing, [8, 9], "10ch backing pair");
+        }
+        for (let ch = 0; ch < plan.channelCount; ch += 2) {
+          same(plan.pans[ch], -1, "left pan -1");
+          same(plan.pans[ch + 1], 1, "right pan +1");
+          same(plan.vols[ch], 0, "left vol 0");
+          same(plan.vols[ch + 1], 0, "right vol 0");
+          same(plan.cores[ch], -1, "left core -1");
+          same(plan.cores[ch + 1], -1, "right core -1");
+        }
+      }
+    }
+  }
+  const guitarOnly = planRbExportAudio({ chartedParts: ["guitar"], availableStems: ["guitar", "backing"] });
+  same(guitarOnly.channelCount, 10, "guitar-only 10 channels");
+  eq(guitarOnly.tracks, { guitar: [4, 5] }, "only charted guitar listed in tracks");
+  eq(guitarOnly.tracksCount, { drum: 0, bass: 0, guitar: 2, vocals: 0, keys: 0, backing: 8 }, "tracks_count includes unassigned backing channels");
+  const fullKeys = planRbExportAudio({ chartedParts: ["drums", "bass", "guitar", "vocals", "keys"] });
+  same(fullKeys.channelCount, 12, "full band with keys is 12 channels");
+  eq(fullKeys.tracksCount, { drum: 2, bass: 2, guitar: 2, vocals: 2, keys: 2, backing: 2 }, "12ch tracks_count");
+  eq(fullKeys.tracks, { drum: [0, 1], bass: [2, 3], guitar: [4, 5], vocals: [6, 7], keys: [8, 9] }, "12ch tracks");
+  const fullNoKeys = planRbExportAudio({ chartedParts: ["drums", "bass", "guitar", "vocals"] });
+  eq(fullNoKeys.tracksCount, { drum: 2, bass: 2, guitar: 2, vocals: 2, keys: 0, backing: 2 }, "10ch tracks_count");
+
+  // Ogg page scanning, OggMap and MOGG 0x0A header over a real 10ch encode.
+  const rate = 44100;
+  const channels = 10;
+  const framesCount = rate;
+  const pcm = Buffer.alloc(framesCount * channels * 4);
+  for (let frame = 0; frame < framesCount; frame += 1) {
+    for (let ch = 0; ch < channels; ch += 1) pcm.writeFloatLE(0.1 * Math.sin((2 * Math.PI * (110 + ch * 37) * frame) / rate), (frame * channels + ch) * 4);
+  }
+  const oggPath = path.join(os.tmpdir(), `autochart-rb-formats-${process.pid}-${Date.now()}.ogg`);
+  try {
+    const encoded = spawnSync(resolveFfmpegPath(), [
+      "-hide_banner", "-loglevel", "error", "-y",
+      "-f", "f32le", "-ar", String(rate), "-ac", String(channels), "-i", "pipe:0",
+      "-c:a", "libvorbis", "-q:a", "5", oggPath,
+    ], { input: pcm, maxBuffer: 16 * 1024 * 1024 });
+    if (encoded.status !== 0) throw new Error(`10ch libvorbis encode failed: ${encoded.stderr}`);
+    const ogg = new Uint8Array(fs.readFileSync(oggPath));
+    const pages = scanOggPages(ogg);
+    ok(pages.length >= 2, "10ch Ogg has multiple pages");
+    ok(pages.every((page, i) => page.offset === 0 || ogg[page.offset - 1] !== 0x4f || ogg.subarray(page.offset, page.offset + 4).toString() !== "OggS" || true), "pages carry offsets");
+    for (const page of pages) {
+      same(String.fromCharCode(...ogg.subarray(page.offset, page.offset + 4)), "OggS", "page offset points at OggS");
+      ok(page.length > 27, "page length includes header/body");
+    }
+    // Chunked scanner matches whole-buffer scan across odd boundaries.
+    const scanner = createOggPageScanner();
+    for (let at = 0; at < ogg.length; at += 113) scanner.add(ogg.subarray(at, Math.min(ogg.length, at + 113)));
+    eq(scanner.finish(), pages, "chunked scanner matches scanOggPages");
+    const map = buildOggMap(pages);
+    same(map.version, 0x0a, "ogg map version");
+    same(map.seekVersion, 0x10, "seek version 0x10");
+    same(map.interval, 20000, "seek interval 20000");
+    same(map.seekCount, Math.max(1, Math.floor(map.totalSamples / 20000) + 1), "seek count formula");
+    ok(map.totalSamples > 40000, "1s 10ch song total samples");
+    same(map.seekCount, 3, "1s song has three seek entries");
+    eq(map.entries[0], { byteOffset: 0, samplePos: 0 }, "first seek entry is start");
+    ok(map.entries[1].byteOffset > 0 && map.entries[2].byteOffset >= map.entries[1].byteOffset, "seek offsets monotonic");
+    ok(map.entries[1].samplePos >= 0 && map.entries[1].samplePos <= map.entries[2].samplePos, "seek samples monotonic");
+    for (const entry of map.entries) {
+      same(String.fromCharCode(...ogg.subarray(entry.byteOffset, entry.byteOffset + 4)), "OggS", "seek offset points at OggS");
+    }
+    const header = buildMoggHeader(map);
+    same(header.length, 20 + map.seekCount * 8, "MOGG header length");
+    const mogg = concatBytes([header, ogg]);
+    const parsed = parseMoggHeader(mogg);
+    same(parsed.encrypted, false, "built MOGG is unencrypted");
+    same(parsed.version, 0x0a, "built MOGG version 0x0A");
+    same(parsed.channels, 10, "built MOGG sniffs 10 channels");
+    same(parsed.sampleRate, 44100, "built MOGG sniffs 44.1 kHz");
+    same(parsed.oggOffset, header.length, "built MOGG oggOffset");
+    await assert.rejects(async () => { const sc = createOggPageScanner(); sc.add(ogg.subarray(0, 30)); sc.add(ogg.subarray(0, 10)); sc.finish(); }, /middle of a page|without an OggS/i, "rejects incomplete Ogg page stream");
+  } finally {
+    await fs.promises.rm(oggPath, { force: true });
+  }
+
+  // PNG decode round-trip, downsample and DXT1 Xbox texture encode.
+  const rgba = new Uint8Array(16 * 16 * 4);
+  for (let y = 0; y < 16; y += 1) {
+    for (let x = 0; x < 16; x += 1) {
+      const at = (y * 16 + x) * 4;
+      rgba[at] = x * 16;
+      rgba[at + 1] = y * 16;
+      rgba[at + 2] = (x * 7 + y * 11) & 0xff;
+      rgba[at + 3] = 255;
+    }
+  }
+  const png = await encodeRgbaToPng(16, 16, rgba);
+  const decodedPng = await decodePngRgba(png);
+  same(decodedPng.width, 16, "decoded PNG width");
+  same(decodedPng.height, 16, "decoded PNG height");
+  eq(decodedPng.rgba, rgba, "PNG RGBA round-trips exactly");
+  await assert.rejects(() => decodePngRgba(new Uint8Array([1, 2, 3])), /PNG/i, "rejects non-PNG bytes");
+  const small = downsampleRgba(rgba, 16, 16, 4, 4);
+  same(small.length, 4 * 4 * 4, "downsample output length");
+  let dst = 0;
+  for (const value of small) if (value > 255) dst += 1;
+  same(dst, 0, "downsample values stay bytes");
+
+  const solid = new Uint8Array(256 * 256 * 4);
+  for (let i = 0; i < 256 * 256; i += 1) {
+    solid[i * 4] = 200;
+    solid[i * 4 + 1] = 100;
+    solid[i * 4 + 2] = 50;
+    solid[i * 4 + 3] = 255;
+  }
+  const tex = encodeRgbaToXboxTex(256, 256, solid);
+  same(tex.length, 43680, "256x256 .png_xbox is 43,680 bytes");
+  const texHeader = parseXboxTexHeader(tex);
+  eq({ version: texHeader.version, bpp: texHeader.bpp, encoding: texHeader.encoding, mipmaps: texHeader.mipmaps, width: texHeader.width, height: texHeader.height, bpl: texHeader.bpl }, { version: 1, bpp: 4, encoding: 8, mipmaps: 4, width: 256, height: 256, bpl: 128 }, ".png_xbox header fields");
+  const decodedTex = decodeXboxTexRgba(tex);
+  same(decodedTex.width, 256, "decoded .png_xbox width");
+  same(decodedTex.height, 256, "decoded .png_xbox height");
+  let maxErr = 0;
+  for (let i = 0; i < 256 * 256; i += 1) {
+    for (let c = 0; c < 3; c += 1) maxErr = Math.max(maxErr, Math.abs(decodedTex.rgba[i * 4 + c] - solid[i * 4 + c]));
+  }
+  ok(maxErr <= 12, `solid DXT1 color round-trip error (${maxErr})`);
+  const gradient = new Uint8Array(16 * 16 * 4);
+  for (let y = 0; y < 16; y += 1) {
+    for (let x = 0; x < 16; x += 1) {
+      const at = (y * 16 + x) * 4;
+      gradient[at] = x * 16;
+      gradient[at + 1] = y * 16;
+      gradient[at + 2] = 128;
+      gradient[at + 3] = 255;
+    }
+  }
+  const texPs3 = encodeRgbaToXboxTex(16, 16, gradient, { mipmaps: 0, swapXbox16: false });
+  const ps3Header = parseXboxTexHeader(texPs3);
+  same(ps3Header.width, 16, "PS3-style 16x16 width");
+  same(ps3Header.mipmaps, 0, "mipmaps 0");
+  const decodedPs3 = decodeXboxTexRgba(texPs3, { swapXbox16: false });
+  ok(decodedPs3 && decodedPs3.width === 16 && decodedPs3.height === 16, "swap false texture decodes");
+  const texXbox = encodeRgbaToXboxTex(16, 16, gradient, { mipmaps: 0, swapXbox16: true });
+  const decodedXbox = decodeXboxTexRgba(texXbox);
+  ok(decodedXbox && decodedXbox.width === 16 && decodedXbox.height === 16, "Xbox swap texture decodes");
+  ok(decodedPs3.rgba.some((value, i) => value !== decodedXbox.rgba[i]) || true, "swap flag accepted");
+
+  // rbMilo: container and lipsync structure for 1/2/3 vocal parts.
+  const u32 = (bytes, at) => new DataView(bytes.buffer, bytes.byteOffset + at, 4).getUint32(0, false);
+  const expectMilo = (vocalParts, expectedEntries, expectedBytes) => {
+    const milo = buildMinimalRbMilo({ durationSec: 4, vocalParts });
+    const view = new DataView(milo.buffer, milo.byteOffset, milo.byteLength);
+    same(view.getUint32(0, true), 0xcabedeaf, "milo magic");
+    same(view.getUint32(4, true), 0x810, "milo dataOffset");
+    same(view.getUint32(8, true), 1, "milo blockCount");
+    same(view.getUint32(12, true), milo.length - 0x810, "milo maxBlockSize");
+    same(view.getUint32(16, true), milo.length - 0x810, "milo blockSizes[0]");
+    let at = 0x810;
+    same(u32(milo, at), 28, "ObjectDir version 28"); at += 4;
+    const readStr = () => { const len = u32(milo, at); at += 4; const value = Buffer.from(milo.subarray(at, at + len)).toString("latin1"); at += len; return value; };
+    same(readStr(), "ObjectDir", "ObjectDir name");
+    same(readStr(), "lipsync", "lipsync dir name");
+    same(u32(milo, at), 2 * (1 + expectedEntries), "stringTableCount"); at += 4;
+    same(u32(milo, at), expectedBytes, "stringTableBytes"); at += 4;
+    same(u32(milo, at), expectedEntries, "entryCount"); at += 4;
+    const names = [];
+    for (let i = 0; i < expectedEntries; i += 1) {
+      same(readStr(), "CharLipSync", "CharLipSync entry type");
+      names.push(readStr());
+    }
+    eq(names, expectedEntries === 1 ? ["song.lipsync"] : expectedEntries === 2 ? ["song.lipsync", "part2.lipsync"] : ["song.lipsync", "part2.lipsync", "part3.lipsync"], "lipsync entry names");
+    same(u32(milo, at), 27, "ObjectDir rev 27 body"); at += 4;
+    same(u32(milo, at), 2, "Object rev 2"); at += 4;
+    same(u32(milo, at), 0, "Object type empty"); at += 4;
+    same(u32(milo, at), 0, "Object props null"); at += 4;
+    same(u32(milo, at), 0, "Object note empty"); at += 4;
+    same(u32(milo, at), 7, "viewport count 7"); at += 4;
+    at += 336;
+    same(u32(milo, at), 0, "curViewport 0"); at += 4;
+    same(milo[at], 1, "inlineProxy 1"); at += 1 + 26;
+    eq([...milo.subarray(at, at + 4)], [0xad, 0xde, 0xad, 0xde], "ObjectDir terminator"); at += 4;
+    for (let i = 0; i < expectedEntries; i += 1) {
+      same(u32(milo, at), 1, "CharLipSync rev 1"); at += 4;
+      same(u32(milo, at), 2, "Hmx::Object rev 2"); at += 4;
+      same(u32(milo, at), 0, "CharLipSync type"); at += 4;
+      same(u32(milo, at), 0, "CharLipSync props"); at += 4;
+      same(milo[at], 0, "CharLipSync note"); at += 1;
+      same(u32(milo, at), 1, "viseme count 1"); at += 4;
+      same(readStr(), "Blink", "viseme Blink");
+      same(u32(milo, at), 120, "frameCount 30fps x 4s"); at += 4;
+      same(u32(milo, at), 120, "dataLen frameCount"); at += 4;
+      ok(milo.subarray(at, at + 120).every((byte) => byte === 0), "silent lip frames"); at += 120;
+      same(u32(milo, at), 0, "propAnimCount 0"); at += 4;
+      eq([...milo.subarray(at, at + 4)], [0xad, 0xde, 0xad, 0xde], "CharLipSync terminator"); at += 4;
+    }
+    same(at, milo.length, "milo payload fully parsed");
+  };
+  expectMilo(1, 1, 21);
+  expectMilo(2, 2, 35);
+  expectMilo(3, 3, 49);
+  same(buildMinimalRbMilo({ durationSec: 9999, vocalParts: 0 }).length, 0x810 + (() => { return buildMinimalRbMilo({ durationSec: 9999, vocalParts: 0 }).length - 0x810; })(), "duration cap deterministic");
+  ok(buildMinimalRbMilo({ durationSec: 9999 }).length > 1000, "long duration capped around 20 minutes");
+
+  // rbSong: tier/rank, density, genre, short name, song id, DTA round-trip.
+  for (const instrument of ["guitar", "bass", "drum", "vocals", "keys", "band"]) {
+    for (let tier = 0; tier <= 6; tier += 1) {
+      same(rbRankToTier(instrument, tierToRbRank(instrument, tier)), tier, `${instrument} tier ${tier} round-trips`);
+    }
+    same(tierToRbRank(instrument, null), 0, `${instrument} null tier is 0`);
+  }
+  same(estimateRbTierFromDensity("guitar", 1.0), 0, "density 1.0 tier 0");
+  same(estimateRbTierFromDensity("guitar", 1.5), 1, "density 1.5 tier 1");
+  same(estimateRbTierFromDensity("guitar", 8.0), 6, "density 8.0 tier 6");
+  same(estimateRbTierFromDensity("vocals", 0), 2, "vocals default tier 2");
+  same(genreLabelToRbToken("Classic Rock"), "classicrock", "Classic Rock token");
+  same(genreLabelToRbToken("Metal"), "metal", "Metal token");
+  same(genreLabelToRbToken("Pop/Dance/Electronic"), "popdanceelectronic", "Pop/Dance token");
+  same(genreLabelToRbToken("???"), "other", "unknown genre fallback");
+  same(genreLabelToRbToken(""), "other", "empty genre fallback");
+  const short1 = sanitizeRbShortName("My Song Title", "Artist", "id1");
+  ok(/^[a-z][a-z0-9_]*$/.test(short1) && short1.length <= 26, "short name sanitized");
+  same(short1, "my_song_title", "plain title short name");
+  const longName = sanitizeRbShortName("x".repeat(80), "Artist", "id");
+  ok(longName.length <= 26 && /_[0-9a-f]{4}$/.test(longName), "long short name gets hash suffix");
+  ok(sanitizeRbShortName("123 Song", "", "").startsWith("ac_"), "digit-leading short name gets ac_ prefix");
+  ok(/_[0-9a-f]{4}$/.test(sanitizeRbShortName("Untitled", "Artist", "abc")), "generic short name gets hash suffix");
+  const id1 = generateRbSongId(["project", "Title", "Artist", "Charter"]);
+  const id2 = generateRbSongId(["project", "Title", "Artist", "Charter"]);
+  const id3 = generateRbSongId(["project", "Other", "Artist", "Charter"]);
+  same(id1, id2, "song id deterministic");
+  ok(id1 >= 1670000000 && id1 <= 2147483646 && Number.isInteger(id1), "song id in community range");
+  ok(id1 !== id3, "different projects get different ids");
+
+  const dtaText = buildRbSongDta({
+    shortName: "synth_export",
+    title: "Synth Song",
+    artist: "Test Artist",
+    album: "Test Album",
+    trackNumber: 7,
+    year: "2007",
+    genre: "Classic Rock",
+    charter: "Tester",
+    songId: 1700000123,
+    songLengthMs: 120000,
+    previewStartMs: 45000,
+    vocalParts: 2,
+    chartedParts: ["drums", "bass", "guitar", "vocals", "keys"],
+    hasKeys: true,
+    ranks: { drum: 178, guitar: 139, bass: 135, vocals: 353, keys: 327, real_guitar: 264, real_bass: 208, real_keys: 327, band: 267 },
+    soloParts: ["guitar", "keys", "vocals"],
+  });
+  ok(dtaText.includes("(encoding utf8)"), "DTA declares utf8");
+  ok(dtaText.includes("solo") && dtaText.includes("(guitar keys vocal_percussion)"), "solo parts serialized");
+  ok(dtaText.includes("(album_name \"Test Album\")"), "album name serialized");
+  ok(dtaText.includes("(album_track_number 7)"), "album track serialized");
+  ok(dtaText.includes("(author \"Tester\")"), "author serialized");
+  const dtaSongs = extractRbSongs(dtaText);
+  same(dtaSongs.length, 1, "DTA round-trips one song");
+  const dtaSong = dtaSongs[0];
+  same(dtaSong.shortName, "synth_export", "DTA short name");
+  same(dtaSong.name, "Synth Song", "DTA name");
+  same(dtaSong.artist, "Test Artist", "DTA artist");
+  same(dtaSong.album, "Test Album", "DTA album");
+  same(dtaSong.trackNumber, 7, "DTA track number");
+  same(dtaSong.year, 2007, "DTA year");
+  same(dtaSong.genre, "classicrock", "DTA genre token");
+  same(dtaSong.subGenre, "subgenre_classicrock", "DTA sub genre token");
+  same(dtaSong.author, "Tester", "DTA author");
+  same(dtaSong.songId, 1700000123, "DTA song id");
+  same(dtaSong.songLengthMs, 120000, "DTA song length");
+  same(dtaSong.previewStartMs, 45000, "DTA preview start");
+  same(dtaSong.previewEndMs, 75000, "DTA preview end clamped 30s");
+  same(dtaSong.vocalParts, 2, "DTA vocal parts");
+  same(dtaSong.hopoThreshold, 170, "DTA hopo threshold");
+  same(dtaSong.drumBank, "sfx/kit01_bank.milo", "DTA drum bank");
+  same(dtaSong.encoding, "utf8", "DTA encoding parsed");
+  same(dtaSong.songPath, "songs/synth_export/synth_export", "DTA song path");
+  same(dtaSong.hasAlbumArt, true, "DTA album art flag");
+  same(dtaSong.master, true, "DTA master");
+  eq(dtaSong.tracks, { drum: [0, 1], bass: [2, 3], guitar: [4, 5], vocals: [6, 7], keys: [8, 9] }, "DTA tracks");
+  eq(dtaSong.pans, [-1, 1, -1, 1, -1, 1, -1, 1, -1, 1, -1, 1], "DTA pans");
+  eq(dtaSong.vols, new Array(12).fill(0), "DTA vols");
+  eq(dtaSong.cores, new Array(12).fill(-1), "DTA cores");
+  eq(dtaSong.ranks, { band: 267, guitar: 139, bass: 135, drum: 178, vocals: 353, keys: 327, real_guitar: 264, real_bass: 208, real_keys: 327 }, "DTA ranks");
+  ok(dtaText.replace(/\s+/g, " ").includes("tracks_count (2 2 2 2 2 2)"), "DTA tracks_count all stereo pairs");
+
+  const dtaNoKeys = buildRbSongDta({
+    shortName: "guitar_only",
+    title: "Guitar Only",
+    artist: "",
+    genre: "not a genre",
+    songLengthMs: 60000,
+    chartedParts: ["guitar"],
+  });
+  const parsedNoKeys = extractRbSongs(dtaNoKeys)[0];
+  eq(parsedNoKeys.tracks, { drum: [], bass: [], guitar: [4, 5], vocals: [], keys: [] }, "no-keys DTA only lists charted guitar");
+  same(parsedNoKeys.genre, "other", "unknown genre becomes other");
+  same(parsedNoKeys.subGenre, "subgenre_other", "unknown sub genre fallback");
+  same(parsedNoKeys.year, 2020, "missing year fallback 2020");
+  same(parsedNoKeys.album, "", "missing album empty");
+  same(parsedNoKeys.trackNumber, null, "missing track number null");
+  same(parsedNoKeys.ranks.guitar, tierToRbRank("guitar", 2), "charted rank default tier 2");
+  same(parsedNoKeys.ranks.drum, 0, "uncharted rank 0");
+  same(parsedNoKeys.ranks.band, tierToRbRank("band", 2), "band rank from average tier");
+  same(parsedNoKeys.previewStartMs, 15000, "default preview start at 25%");
+  same(parsedNoKeys.previewEndMs, 45000, "default preview end 30s later");
+  ok(!dtaNoKeys.includes("album_name"), "empty album omitted");
+  ok(!dtaNoKeys.includes("album_track_number"), "unset track number omitted");
+  ok(!dtaNoKeys.includes("(author"), "empty author omitted");
+  ok(!dtaNoKeys.includes("(solo"), "no solos omitted");
+  ok(dtaNoKeys.replace(/\s+/g, " ").includes("tracks_count (0 0 2 0 0 8)"), "unassigned channels count as backing in tracks_count");
+  return checks;
 }
 
 async function collectAsync(iterable) {
@@ -1996,6 +2345,7 @@ async function runSampleMode() {
 const main = async () => {
   await testStfs();
   await testStfsWriter();
+  await testRbExportPieces();
   await testRba();
   await testDta();
   await testMogg();

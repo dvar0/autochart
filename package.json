@@ -175,6 +175,7 @@
       "shared/rbRba.js",
       "shared/rbDta.js",
       "shared/rbMogg.js",
+      "shared/rbMilo.js",
       "shared/rbTex.js",
       "shared/rbSong.js",
       "shared/realStems.js",

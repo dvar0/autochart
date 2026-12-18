@@ -377,6 +377,7 @@
     "shared/projectFile.js",
     "shared/rbDta.js",
     "shared/rbMogg.js",
+    "shared/rbMilo.js",
     "shared/rbRba.js",
     "shared/rbSong.js",
     "shared/rbStfs.js",

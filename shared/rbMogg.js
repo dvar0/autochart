@@ -4,6 +4,8 @@
 // detected and never decrypted.
 
 export const MOGG_UNENCRYPTED = 0x0a;
+export const MOGG_SEEK_VERSION = 0x10;
+export const MOGG_SEEK_INTERVAL = 20000;
 
 function u32le(bytes, offset) {
   return (bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) >>> 0;
@@ -522,4 +524,267 @@ export function rbStemMapMixPlan(stemMap, { gain = null, exclude = ["backing", "
   };
 }
 
-// Room for future .con export: buildMoggHeader(oggLength) belongs here.
+
+
+// ---------- Rock Band 3 export: channel layout, Ogg page scan, MOGG 0x0A ----------
+
+function canonicalPartName(value) {
+  const key = String(value ?? "").trim().toLowerCase();
+  if (key === "drum" || key === "drums") return "drums";
+  if (["bass", "guitar", "vocals", "keys"].includes(key)) return key;
+  return null;
+}
+
+function canonicalSet(value) {
+  const out = new Set();
+  if (typeof value === "string") {
+    for (const part of value.split(/[\s,]+/)) {
+      const name = canonicalPartName(part);
+      if (name) out.add(name);
+    }
+    return out;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const name = canonicalPartName(item);
+      if (name) out.add(name);
+    }
+    return out;
+  }
+  if (value && typeof value === "object") {
+    for (const [key, enabled] of Object.entries(value)) {
+      if (!enabled) continue;
+      const name = canonicalPartName(key);
+      if (name) out.add(name);
+    }
+  }
+  return out;
+}
+
+/**
+ * Picks the fixed stereo-pair channel layout for a Rock Band 3 export.
+ * Total channels are always 10 (or 12 with keys), avoiding libvorbis/FFmpeg
+ * surround layouts (3..8 channels). `chartedParts` names the parts that have
+ * a chart track; `availableStems` says which stems the project can supply;
+ * `hasKeys` forces the PART KEYS pair.
+ */
+export function planRbExportAudio({ chartedParts = [], availableStems = [], hasKeys = null } = {}) {
+  const chartedSet = canonicalSet(chartedParts);
+  const available = [...canonicalSet(availableStems)];
+  const keysPresent = Boolean(hasKeys) || chartedSet.has("keys");
+  const pairs = {
+    drums: [0, 1],
+    bass: [2, 3],
+    guitar: [4, 5],
+    vocals: [6, 7],
+    ...(keysPresent ? { keys: [8, 9] } : {}),
+    backing: keysPresent ? [10, 11] : [8, 9],
+  };
+  const channelCount = keysPresent ? 12 : 10;
+  const tracks = {};
+  const trackOrder = [["drum", "drums"], ["bass", "bass"], ["guitar", "guitar"], ["vocals", "vocals"]];
+  for (const [trackName, stemName] of trackOrder) {
+    if (chartedSet.has(stemName)) tracks[trackName] = pairs[stemName].slice();
+  }
+  if (keysPresent && (chartedSet.has("keys") || Boolean(hasKeys) || chartedSet.size === 0)) {
+    tracks.keys = pairs.keys.slice();
+  }
+  const tracksCount = { drum: 0, bass: 0, guitar: 0, vocals: 0, keys: 0, backing: 0 };
+  let assigned = 0;
+  for (const [trackName, channels] of Object.entries(tracks)) {
+    tracksCount[trackName] = channels.length;
+    assigned += channels.length;
+  }
+  tracksCount.backing = channelCount - assigned;
+  const stems = {};
+  const pans = [];
+  const vols = [];
+  const cores = [];
+  for (let ch = 0; ch < channelCount; ch += 2) {
+    pans.push(-1, 1);
+    vols.push(0, 0);
+    cores.push(-1, -1);
+  }
+  for (const [id, channels] of Object.entries(pairs)) {
+    stems[id] = { channels: channels.slice(), pans: [-1, 1], vols: [0, 0] };
+  }
+  return {
+    channelCount,
+    hasKeys: keysPresent,
+    charted: {
+      drums: chartedSet.has("drums"),
+      bass: chartedSet.has("bass"),
+      guitar: chartedSet.has("guitar"),
+      vocals: chartedSet.has("vocals"),
+      keys: keysPresent && (chartedSet.has("keys") || Boolean(hasKeys)),
+    },
+    availableStems: available,
+    pairs,
+    tracks,
+    tracksCount,
+    stems,
+    backing: pairs.backing.slice(),
+    pans,
+    vols,
+    cores,
+  };
+}
+
+/**
+ * Streaming Ogg page scanner. `add(chunk)` accepts sequential bytes;
+ * `finish()` returns [{ offset, granulePos, headerType, segments, bodyLength, length }].
+ */
+export function createOggPageScanner() {
+  const header = new Uint8Array(27 + 255);
+  let headerFilled = 0;
+  let pageHeaderLength = 0;
+  let skip = 0;
+  let streamPos = 0;
+  let finished = false;
+  const pages = [];
+
+  function readU64le(bytes, offset) {
+    const low = u32le(bytes, offset);
+    const high = u32le(bytes, offset + 4);
+    return high * 0x100000000 + low;
+  }
+
+  function add(chunk) {
+    if (finished) throw new Error("Ogg page scanner is already finished.");
+    const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+    let at = 0;
+    while (at < bytes.length) {
+      if (skip > 0) {
+        const take = Math.min(skip, bytes.length - at);
+        skip -= take;
+        at += take;
+        continue;
+      }
+      if (headerFilled < 27) {
+        const take = Math.min(27 - headerFilled, bytes.length - at);
+        header.set(bytes.subarray(at, at + take), headerFilled);
+        headerFilled += take;
+        at += take;
+        if (headerFilled < 27) break;
+        if (header[0] !== 0x4f || header[1] !== 0x67 || header[2] !== 0x67 || header[3] !== 0x53) {
+          throw new Error("Ogg stream has a page without an OggS header.");
+        }
+        if (header[4] !== 0) throw new Error("Unsupported Ogg page version.");
+        pageHeaderLength = 27 + header[26];
+      }
+      if (headerFilled < pageHeaderLength) {
+        const take = Math.min(pageHeaderLength - headerFilled, bytes.length - at);
+        header.set(bytes.subarray(at, at + take), headerFilled);
+        headerFilled += take;
+        at += take;
+        if (headerFilled < pageHeaderLength) break;
+      }
+      const pageOffset = streamPos + at - headerFilled;
+      let bodyLength = 0;
+      for (let i = 0; i < header[26]; i += 1) bodyLength += header[27 + i];
+      pages.push({
+        offset: pageOffset,
+        granulePos: readU64le(header, 6),
+        headerType: header[5],
+        segments: header[26],
+        bodyLength,
+        length: pageHeaderLength + bodyLength,
+      });
+      skip = bodyLength;
+      headerFilled = 0;
+      pageHeaderLength = 0;
+    }
+    streamPos += bytes.length;
+  }
+
+  function finish() {
+    if (finished) return pages.slice();
+    finished = true;
+    if (skip > 0 || headerFilled > 0) throw new Error("Ogg stream ended in the middle of a page.");
+    return pages.slice();
+  }
+
+  return { add, finish };
+}
+
+/** Scans complete Ogg bytes into page records. */
+export function scanOggPages(oggBytes) {
+  const scanner = createOggPageScanner();
+  scanner.add(oggBytes);
+  return scanner.finish();
+}
+
+/**
+ * Builds the MOGG seek table for a page list: one entry per interval starting
+ * from sample 0, pointing at the last Ogg page starting at or before it.
+ */
+export function buildOggMap(pages, { interval = MOGG_SEEK_INTERVAL, totalSamples = null } = {}) {
+  const step = Math.max(1, Math.round(Number(interval) || MOGG_SEEK_INTERVAL));
+  const list = (Array.isArray(pages) ? pages : [])
+    .filter((page) => page && Number.isFinite(Number(page.offset)) && Number.isFinite(Number(page.granulePos)))
+    .map((page) => ({ offset: Number(page.offset), granulePos: Number(page.granulePos) }))
+    .sort((a, b) => a.offset - b.offset);
+  const audio = list.filter((page) => page.granulePos > 0);
+  const lastSample = list.length ? list[list.length - 1].granulePos : 0;
+  const total = totalSamples !== null && totalSamples !== undefined &&
+    Number.isFinite(Number(totalSamples)) && Number(totalSamples) >= 0
+    ? Number(totalSamples)
+    : Math.max(0, lastSample);
+  const seekCount = Math.max(1, Math.floor(total / step) + 1);
+  const entries = [];
+  for (let k = 0; k < seekCount; k += 1) {
+    if (k === 0) {
+      entries.push({ byteOffset: 0, samplePos: 0 });
+      continue;
+    }
+    const target = k * step;
+    let chosen = null;
+    let chosenStart = 0;
+    let prevGranule = 0;
+    for (const page of audio) {
+      if (prevGranule <= target) {
+        chosen = page;
+        chosenStart = prevGranule;
+      } else {
+        break;
+      }
+      prevGranule = page.granulePos;
+    }
+    entries.push({
+      byteOffset: chosen ? chosen.offset : 0,
+      samplePos: chosen ? chosenStart : 0,
+    });
+  }
+  return {
+    version: MOGG_UNENCRYPTED,
+    seekVersion: MOGG_SEEK_VERSION,
+    interval: step,
+    totalSamples: total,
+    seekCount,
+    entries,
+  };
+}
+
+/**
+ * Serializes a MOGG 0x0A header (20 bytes + 8 bytes per seek entry). The Ogg
+ * stream bytes follow immediately at `oggOffset`.
+ */
+export function buildMoggHeader(oggMap) {
+  const map = oggMap && typeof oggMap === "object" && !Array.isArray(oggMap)
+    ? oggMap
+    : { entries: Array.isArray(oggMap) ? oggMap : [] };
+  const entries = Array.isArray(map.entries) ? map.entries : [];
+  const seekCount = entries.length;
+  const header = new Uint8Array(20 + seekCount * 8);
+  const view = new DataView(header.buffer);
+  view.setUint32(0, MOGG_UNENCRYPTED, true);
+  view.setUint32(4, 20 + seekCount * 8, true);
+  view.setUint32(8, MOGG_SEEK_VERSION, true);
+  view.setUint32(12, Number.isFinite(Number(map.interval)) ? Number(map.interval) : MOGG_SEEK_INTERVAL, true);
+  view.setUint32(16, seekCount, true);
+  entries.forEach((entry, index) => {
+    view.setUint32(20 + index * 8, Number(entry.byteOffset) || 0, true);
+    view.setUint32(24 + index * 8, Number(entry.samplePos) || 0, true);
+  });
+  return header;
+}
