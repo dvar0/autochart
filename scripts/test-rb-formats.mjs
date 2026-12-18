@@ -73,6 +73,12 @@ import {
   tierToRbRank,
 } from "../shared/rbSong.js";
 import { buildMinimalRbMilo } from "../shared/rbMilo.js";
+import { rbPartDifficulties, missingRbDifficulties, buildRbMidi, RbExportError } from "../shared/rbMidi.js";
+import { Track } from "../shared/chartMidi.js";
+import { parseMidi } from "../src/lib/chart/midiFile.js";
+import { midiToChart } from "../src/lib/chart/midiChart.js";
+import { readMidiVocals } from "../src/lib/chart/vocals.js";
+import { chartTiming, tickToMs } from "../shared/partTracks.js";
 import {
   REAL_STEM_INSTRUMENT_KEYS,
   REAL_STEM_KEYS,
@@ -1095,6 +1101,269 @@ async function testRbExportPieces() {
   ok(!dtaNoKeys.includes("(author"), "empty author omitted");
   ok(!dtaNoKeys.includes("(solo"), "no solos omitted");
   ok(dtaNoKeys.replace(/\s+/g, " ").includes("tracks_count (0 0 2 0 0 8)"), "unassigned channels count as backing in tracks_count");
+  return checks;
+}
+
+function rbChartFixture({ bassMissingHard = false } = {}) {
+  const lines = [
+    "[Song]", "{", '  Name = "RB Test"', '  Artist = "Artist"', '  Charter = "Tester"', "  Offset = 0.5", "  Resolution = 192", "}",
+    "[SyncTrack]", "{", "  0 = B 120000", "  0 = TS 4 2", "}",
+    "[Events]", "{", '  0 = E "section Intro"', '  192 = E "section Verse 1"', '  192 = E "[mix 0 drums0d]"', "}",
+    "[EasySingle]", "{", "  0 = N 0 0", "  192 = N 1 0", "}",
+    "[MediumSingle]", "{", "  0 = N 1 0", "  192 = N 2 0", "}",
+    "[HardSingle]", "{", "  0 = N 7 0", "  192 = N 2 0", "  0 = S 2 192", "}",
+    "[ExpertSingle]", "{", "  0 = N 2 96", "  192 = N 3 0", "  192 = N 6 0", '  0 = E "solo"', '  192 = E "soloend"', "}",
+    "[EasyDoubleBass]", "{", "  0 = N 0 0", "  192 = N 1 0", "}",
+    "[MediumDoubleBass]", "{", "  0 = N 1 0", "  192 = N 2 0", "}",
+    "[HardDoubleBass]", "{", "  0 = N 0 0", "  192 = N 1 0", "}",
+    "[ExpertDoubleBass]", "{", "  0 = N 2 0", "  192 = N 3 0", "}",
+    "[EasyKeyboard]", "{", "  0 = N 0 0", "  192 = N 1 0", "}",
+    "[MediumKeyboard]", "{", "  0 = N 1 0", "  192 = N 2 0", "}",
+    "[HardKeyboard]", "{", "  0 = N 0 0", "  192 = N 1 0", "}",
+    "[ExpertKeyboard]", "{", "  0 = N 2 0", "  192 = N 3 0", "}",
+    "[EasyDrums]", "{", "  0 = N 0 0", "  192 = N 1 0", "}",
+    "[MediumDrums]", "{", "  0 = N 0 0", "  192 = N 1 0", "}",
+    "[HardDrums]", "{", "  0 = N 0 0", "  192 = N 1 0", "}",
+    "[ExpertDrums]", "{", "  0 = N 0 0", "  0 = N 2 0", "  192 = N 1 0", "  192 = N 3 0", "  192 = N 67 0", "  384 = N 32 0", "  192 = S 64 192", "  384 = S 65 96", "  0 = S 2 192", "}",
+  ];
+  if (bassMissingHard) {
+    const idx = lines.indexOf("[HardDoubleBass]");
+    // replace its notes with an empty section
+    lines[idx + 2] = "  // empty";
+    lines[idx + 3] = "  // empty";
+  }
+  return lines.join("\n") + "\n";
+}
+
+function rbVocalsFixture() {
+  return {
+    resolution: 192,
+    lines: [
+      {
+        id: "lead",
+        notes: [[0, 192, 60, "Hello"], [192, 96, 90, "World"], [384, 96, null, "Talk"], [480, 96, 40, "+"]],
+        phrases: [[0, 192], [192, 192]],
+        star: [[100, 200]],
+        percussion: [50, 900],
+      },
+      {
+        id: "harm2",
+        notes: [[0, 192, 55, "Ooh"], [192, 96, 62, "Yeah"]],
+        phrases: [[0, 288]],
+        star: [],
+        percussion: [],
+      },
+    ],
+  };
+}
+
+function midiTrackEvents(midi, name) {
+  return midi.tracks.find((track) => track.name.trim().toUpperCase() === name.toUpperCase())?.events || [];
+}
+
+function midiTextEvents(midi, name) {
+  return midiTrackEvents(midi, name).filter((event) => event.kind === "text" && event.type === 1).map((event) => [event.tick, event.text]);
+}
+
+async function testRbMidi() {
+  // Missing-difficulty detection and refusal (owner decision: never fill).
+  const missingChart = rbChartFixture({ bassMissingHard: true });
+  const missingInfo = missingRbDifficulties(missingChart, { vocals: rbVocalsFixture() });
+  eq(missingInfo, { bass: ["hard"] }, "missing difficulty detected for present part");
+  eq(rbPartDifficulties(missingChart).drums.present, true, "drums present detected");
+  eq(rbPartDifficulties(missingChart).drums.missing, [], "drums has all four difficulties");
+  let missingError = null;
+  try {
+    buildRbMidi(missingChart, { vocals: rbVocalsFixture(), audioDurationSec: 30 });
+  } catch (err) {
+    missingError = err;
+  }
+  ok(missingError instanceof RbExportError && missingError.code === "RB_MISSING_DIFFICULTIES", "missing difficulties refuse export");
+  eq(missingError.details.missing, { bass: ["hard"] }, "refusal carries missing difficulties");
+  await assert.rejects(async () => buildRbMidi("[Song]\n{\n  Resolution = 192\n}\n", { audioDurationSec: 30 }), (err) => err instanceof RbExportError && err.code === "RB_NO_PARTS", "empty chart refused");
+  await assert.rejects(async () => buildRbMidi(rbChartFixture(), { vocals: rbVocalsFixture(), audioDurationSec: 4 }), (err) => err instanceof RbExportError && err.code === "RB_BAD_DURATION", "short duration refused");
+  await assert.rejects(async () => buildRbMidi(rbChartFixture(), { vocals: rbVocalsFixture(), audioDurationSec: 20 * 60 + 1 }), (err) => err instanceof RbExportError && err.code === "RB_BAD_DURATION", "over-20-minute duration refused");
+
+  // Kept tracks: Pro guitar survives, unsupported CH/GHL tracks are dropped.
+  const keptPro = new Track("PART REAL_GUITAR");
+  keptPro.note(0, 96, 96, 96);
+  const keptGhl = new Track("PART GUITAR GHL");
+  keptGhl.note(0, 96, 96, 96);
+  const keptRhythm = new Track("PART RHYTHM");
+  keptRhythm.note(0, 96, 96, 96);
+  const keptTracks = [
+    { name: "PART REAL_GUITAR", body: Uint8Array.from(keptPro.encode()) },
+    { name: "PART GUITAR GHL", body: Uint8Array.from(keptGhl.encode()) },
+    { name: "PART RHYTHM", body: Uint8Array.from(keptRhythm.encode()) },
+  ];
+  const result = buildRbMidi(rbChartFixture(), {
+    vocals: rbVocalsFixture(),
+    keptTracks,
+    audioDurationSec: 30,
+  });
+  same(result.totalLeadInMs, 2000, "offset 0.5 + first note pad yields 2000ms audio lead-in");
+  same(result.vocalParts, 2, "two vocal parts for harm2");
+  eq(result.parts.guitar, { present: true, difficulties: ["easy", "medium", "hard", "expert"] }, "guitar difficulties reported");
+  eq(result.parts.drums.difficulties, ["easy", "medium", "hard", "expert"], "drum difficulties reported");
+  ok(result.ranksHint.guitar > 0 && result.ranksHint.drum > 0 && result.ranksHint.band > 0, "ranksHint ranks present");
+  ok(result.soloParts.includes("guitar"), "guitar solo reported");
+  ok(result.soloParts.includes("vocal_percussion"), "vocal percussion reported");
+  ok(result.warnings.some((warning) => /Open notes/.test(warning)), "open note warning");
+  ok(result.warnings.some((warning) => /Tap notes/.test(warning)), "tap note warning");
+  ok(result.warnings.some((warning) => /orange drum/.test(warning)) === false, "no orange note warning expected");
+
+  const midi = parseMidi(result.midiBytes);
+  same(midi.division, 480, "RB3 MIDI division 480");
+  const names = midi.tracks.map((track) => track.name.trim().toUpperCase());
+  ok(names.includes("TEMPO") && names.includes("EVENTS") && names.includes("PART GUITAR"), "core tracks present");
+  ok(names.includes("PART BASS") && names.includes("PART KEYS") && names.includes("PART DRUMS"), "all instrument tracks present");
+  ok(names.includes("PART VOCALS") && names.includes("HARM1") && names.includes("HARM2"), "vocal tracks present");
+  ok(names.includes("PART REAL_GUITAR"), "kept Pro guitar track included");
+  ok(!names.includes("PART GUITAR GHL") && !names.includes("PART RHYTHM"), "unsupported kept tracks excluded");
+  ok(names.includes("VENUE") && names.includes("BEAT"), "VENUE and BEAT tracks present");
+
+  // Track 0 tempo/time signature starts 4/4 at tick 0 and is 480 PPQ.
+  const tempoEvents = midiTrackEvents(midi, "TEMPO");
+  ok(tempoEvents.some((event) => event.kind === "timeSignature" && event.tick === 0 && event.numerator === 4 && event.denominator === 4), "tempo track TS 4/4 at tick 0");
+  ok(tempoEvents.some((event) => event.kind === "tempo" && event.tick === 0 && event.usPerQuarter === 500000), "tempo track 120 BPM at tick 0");
+
+  // EVENTS: required events and nondecreasing order.
+  const eventTrack = midiTextEvents(midi, "EVENTS");
+  const eventTexts = eventTrack.map(([, text]) => text);
+  for (const required of ["[crowd_normal]", "[music_start]", "[prc_intro]", "[prc_verse_1]", "[music_end]", "[end]"]) {
+    ok(eventTexts.includes(required), `EVENTS has ${required}`);
+  }
+  ok(eventTrack.every((event, i) => i === 0 || event[0] >= eventTrack[i - 1][0]), "EVENTS ticks nondecreasing");
+  ok(!eventTexts.some((text) => /lyric|phrase_/i.test(text)), "EVENTS strips lyric/phrase events");
+
+  // First playable note >= 2450ms, Offset eliminated, division 480.
+  const converted = midiToChart(result.midiBytes, { ini: { hopo_frequency: 170 } });
+  const convertedTiming = chartTiming(converted.chartText);
+  same(convertedTiming.resolution, 480, "converted MIDI chart resolution 480");
+  same(convertedTiming.offsetMs, 0, "converted MIDI chart Offset 0");
+  const guitarOn = midiTrackEvents(midi, "PART GUITAR").filter((event) => event.kind === "on");
+  const firstGuitarMs = Math.min(...guitarOn.map((event) => tickToMs(convertedTiming, event.tick) + convertedTiming.offsetMs));
+  ok(firstGuitarMs >= 2450, `first guitar note >= 2450ms (${firstGuitarMs.toFixed(1)})`);
+  const keptRealOn = midiTrackEvents(midi, "PART REAL_GUITAR").filter((event) => event.kind === "on");
+  ok(keptRealOn.length > 0, "kept Pro guitar has notes");
+  ok(keptRealOn[0].tick > 0, "kept Pro guitar retimed to 480 PPQ with delay");
+
+  // BEAT track: keys 12/13, velocity 96, length 120, starts 0, reaches end, spacing in range.
+  const beatTrack = midiTrackEvents(midi, "BEAT");
+  const beatOns = beatTrack.filter((event) => event.kind === "on");
+  const beatOffs = new Map(beatTrack.filter((event) => event.kind === "off").map((event) => [event.key, event.tick]));
+  ok(beatOns.length > 0 && beatOns[0].tick === 0, "BEAT starts at tick 0");
+  ok(beatOns.every((event) => (event.key === 12 || event.key === 13) && event.velocity === 96), "BEAT keys/velocity");
+  const endTick = eventTrack.find(([, text]) => text === "[end]")[0];
+  ok(beatOns[beatOns.length - 1].tick >= endTick, "BEAT spans through the end event");
+  const beatSpacing = beatOns.slice(1).map((event, i) => (event.tick - beatOns[i].tick) / 480 * 500);
+  ok(beatSpacing.every((ms) => ms >= 200 && ms <= 1500), "BEAT spacing within 200..1500ms");
+
+  // PART GUITAR sanitization: open -> green, tap -> forced HOPO, no 104/59/ENHANCED/SysEx, markers minimal-ish.
+  const guitarEvents = midiTrackEvents(midi, "PART GUITAR");
+  const guitarOns = guitarEvents.filter((event) => event.kind === "on");
+  const guitarKeys = new Set(guitarOns.map((event) => event.key));
+  ok(guitarKeys.has(84), "open note converted to green on Hard");
+  ok(!guitarKeys.has(59), "no enhanced open key base-1");
+  ok(!guitarKeys.has(104), "no tap key 104");
+  ok(guitarKeys.has(103), "solo key 103 present");
+  ok(guitarKeys.has(116), "overdrive key 116 present");
+  ok(guitarOns.some((event) => event.key === 98) && guitarOns.some((event) => event.key === 60) && guitarOns.some((event) => event.key === 73), "all four guitar difficulties present");
+  ok(!guitarEvents.some((event) => event.kind === "sysex"), "no Phase Shift SysEx in guitar track");
+  ok(!midiTextEvents(midi, "PART GUITAR").some(([, text]) => /ENHANCED_OPENS/i.test(text)), "no ENHANCED_OPENS text");
+  ok(guitarOns.some((event) => event.key === 101), "tap converted to forced HOPO marker base+5");
+  ok(guitarOns.every((event) => event.velocity === 96), "guitar velocity 96");
+  // PART KEYS has no force HOPO/strum markers.
+  const keysOns = midiTrackEvents(midi, "PART KEYS").filter((event) => event.kind === "on");
+  ok(keysOns.every((event) => [60, 61, 62, 63, 64, 72, 73, 74, 75, 76, 84, 85, 86, 87, 88, 96, 97, 98, 99, 100, 116, 103].includes(event.key)), "keys track has no force markers");
+
+  // PART DRUMS: mix events, fills, toms, 2x kick 95, no dynamics, velocity 96.
+  const drumEvents = midiTrackEvents(midi, "PART DRUMS");
+  const drumOns = drumEvents.filter((event) => event.kind === "on");
+  const drumKeys = new Set(drumOns.map((event) => event.key));
+  for (const text of ["[mix 0 drums0]", "[mix 1 drums0]", "[mix 2 drums0]", "[mix 3 drums0]", "[mix 0 drums0d]"]) {
+    ok(midiTextEvents(midi, "PART DRUMS").some(([, value]) => value === text), `drums has ${text}`);
+  }
+  ok(!midiTextEvents(midi, "PART DRUMS").some(([, text]) => /ENABLE_CHART_DYNAMICS/i.test(text)), "no ENABLE_CHART_DYNAMICS");
+  ok(drumOns.every((event) => event.velocity === 96), "drum velocity 96 only");
+  for (let key = 120; key <= 124; key += 1) ok(drumKeys.has(key), `drum fill lane ${key} present`);
+  ok(drumKeys.has(110), "non-cymbal pad 2 gets tom marker 110");
+  ok(!drumKeys.has(111), "cymbal pad 3 has no tom marker 111");
+  ok(drumKeys.has(95), "Expert 2x kick stays note 95");
+  const doubleKick = drumOns.find((event) => event.key === 95);
+  ok(doubleKick && !drumOns.some((event) => event.key === 96 && event.tick === doubleKick.tick), "2x kick not folded into kick 96");
+
+  // PART VOCALS / harmonies: phrase coverage, separation, pitch range, talkies, overdrive snap.
+  const vocalEvents = midiTrackEvents(midi, "PART VOCALS");
+  const vocalOns = vocalEvents.filter((event) => event.kind === "on");
+  const phraseNotes = vocalOns.filter((event) => event.key === 105).sort((a, b) => a.tick - b.tick);
+  const pitchedNotes = vocalOns.filter((event) => event.key >= 36 && event.key <= 84);
+  ok(phraseNotes.length >= 1 && pitchedNotes.length >= 1, "vocals have phrases and pitched notes");
+  // Use note-off lengths to verify phrase coverage.
+  const phraseRanges = phraseNotes.map((note) => {
+    const matchingOff = vocalEvents.find((event) => event.kind === "off" && event.key === 105 && event.tick > note.tick);
+    const length = matchingOff ? matchingOff.tick - note.tick : 1;
+    return [note.tick, note.tick + length];
+  });
+  ok(pitchedNotes.every((note) => phraseRanges.some(([start, end]) => note.tick >= start && note.tick < end)), "every vocal note inside a phrase");
+  for (let i = 1; i < phraseRanges.length; i += 1) {
+    ok(phraseRanges[i][0] - phraseRanges[i - 1][1] >= 15, "phrases separated by at least 15 ticks");
+  }
+  const overdriveNotes = vocalOns.filter((event) => event.key === 116).sort((a, b) => a.tick - b.tick);
+  ok(overdriveNotes.length >= 1, "vocal overdrive present");
+  for (const star of overdriveNotes) {
+    const off = vocalEvents.find((event) => event.kind === "off" && event.key === 116 && event.tick > star.tick);
+    const end = off ? off.tick : star.tick;
+    ok(phraseRanges.some(([start, phraseEnd]) => start === star.tick && phraseEnd === end), "overdrive snaps to exact phrase boundaries");
+  }
+  const lyricEvents = vocalEvents.filter((event) => event.kind === "text" && event.type === 5);
+  ok(lyricEvents.every((event) => event.text.trim().length > 0), "no empty lyric meta events");
+  ok(lyricEvents.some((event) => /Talk#/.test(event.text)), "talky note gets # suffix");
+  const readVocals = readMidiVocals(result.midiBytes);
+  ok(readVocals && readVocals.lines.length === 2, "readMidiVocals reads lead and harm2");
+  same(readVocals.lines[0].id, "lead", "lead vocal line");
+  same(readVocals.lines[1].id, "harm2", "harm2 vocal line");
+  ok(readVocals.lines[0].notes.length >= 4, "all vocal notes round-trip");
+  ok(readVocals.lines[0].notes.some((note) => /Talk#/.test(String(note[3]))), "talky lyric round-trips with #");
+  ok(readVocals.lines[0].notes.some((note) => Number(note[2]) === 78), "pitch 90 folded into range");
+  ok(readVocals.lines[0].notes.every((note) => note[2] >= 36 && note[2] <= 84), "vocal pitches in 36..84");
+
+  // Generated VENUE: base events, filtered cameras, cuts every 4 measures, lighting at sections.
+  const venueTexts = midiTextEvents(midi, "VENUE").map(([, text]) => text);
+  ok(venueTexts.includes("[ProFilm_a.pp]") && venueTexts.includes("[lighting (intro)]") && venueTexts.includes("[coop_all_far]"), "VENUE base events");
+  ok(venueTexts.includes("[coop_g_near]") && venueTexts.includes("[coop_d_near]"), "VENUE includes charted instrument cameras");
+  ok(venueTexts.includes("[lighting (verse)]") || venueTexts.includes("[lighting (chorus)]"), "VENUE has section lighting");
+  ok(midiTextEvents(midi, "VENUE").some(([tick, text]) => tick > 0 && tick % 7680 === 0 && text.startsWith("[coop_")), "VENUE cycles cameras every 4 measures");
+
+  // Preserved VENUE when imported in otherTracks/keptTracks.
+  const keptVenue = new Track("VENUE");
+  keptVenue.text(0, "[KEEP_VENUE]");
+  keptVenue.note(192, 1, 37, 100);
+  const withVenue = buildRbMidi(rbChartFixture(), {
+    vocals: rbVocalsFixture(),
+    keptTracks: [{ name: "VENUE", body: Uint8Array.from(keptVenue.encode()) }],
+    audioDurationSec: 30,
+  });
+  const venueKeptMidi = parseMidi(withVenue.midiBytes);
+  const keptVenueTexts = midiTextEvents(venueKeptMidi, "VENUE").map(([, text]) => text);
+  ok(keptVenueTexts.includes("[KEEP_VENUE]"), "kept VENUE track preserved verbatim");
+  ok(!keptVenueTexts.includes("[ProFilm_a.pp]"), "auto VENUE skipped when kept VENUE exists");
+
+  // Beat spacing and tempo clamping: fast/slow tempos clamp into 40..300.
+  const extremeChart = rbChartFixture().replace("0 = B 120000", "0 = B 600000");
+  const extreme = buildRbMidi(extremeChart, { audioDurationSec: 30 });
+  ok(extreme.warnings.some((warning) => /Tempo/.test(warning)), "out-of-range tempo warns");
+  const extremeMidi = parseMidi(extreme.midiBytes);
+  const extremeTempo = midiTrackEvents(extremeMidi, "TEMPO").filter((event) => event.kind === "tempo");
+  ok(extremeTempo.every((event) => event.usPerQuarter >= 200000 && event.usPerQuarter <= 1500000), "tempo clamped into 40..300 BPM");
+  const extremeBeats = midiTrackEvents(extremeMidi, "BEAT").filter((event) => event.kind === "on");
+  const extremeSpacing = extremeBeats.slice(1).map((event, i) => {
+    const delta = event.tick - extremeBeats[i].tick;
+    const tempo = extremeTempo.filter((tempoEvent) => tempoEvent.tick <= extremeBeats[i].tick).pop();
+    return (delta / 480) * (tempo.usPerQuarter / 1000);
+  });
+  ok(extremeSpacing.every((ms) => ms >= 200 && ms <= 1500), "BEAT spacing stays within 200..1500ms");
+  ok(result.endMs >= 30000, "endMs covers the song audio");
   return checks;
 }
 
@@ -2346,6 +2615,7 @@ const main = async () => {
   await testStfs();
   await testStfsWriter();
   await testRbExportPieces();
+  await testRbMidi();
   await testRba();
   await testDta();
   await testMogg();

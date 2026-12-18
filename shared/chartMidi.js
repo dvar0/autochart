@@ -48,14 +48,14 @@ const SIX_FRET = {
   hopo: 7,
   strum: 8,
 };
-const KEY = {
+export const KEY = {
   doubleKick: 95, solo: 103, tap: 104, vocalPhrase: 105, toms: { 2: 110, 3: 111, 4: 112 },
   starPower: 116, fill: 120, roll: 126, doubleRoll: 127, percussion: 96,
 };
-const VELOCITY = { normal: 100, accent: 127, ghost: 1, hardLane: 45 };
+export const VELOCITY = { normal: 100, accent: 127, ghost: 1, hardLane: 45 };
 const PITCH_MIN = 36;
 const PITCH_MAX = 84;
-const META = { text: 0x01, trackName: 0x03, lyric: 0x05, tempo: 0x51, timeSignature: 0x58, end: 0x2f };
+export const META = { text: 0x01, trackName: 0x03, lyric: 0x05, tempo: 0x51, timeSignature: 0x58, end: 0x2f };
 // Phase Shift's per-difficulty tap mark.
 const SYSEX_TAP = 0x04;
 // Sustains shorter than this many ticks are cut; one-tick notes aren't sustains.
@@ -65,7 +65,7 @@ const utf8 = new TextEncoder();
 
 // ---------- reading the .chart ----------
 
-function readChart(text) {
+export function readChart(text) {
   const sections = new Map();
   let body = null;
   for (const raw of String(text ?? "").replace(/^﻿/, "").split(/\r?\n/)) {
@@ -99,14 +99,14 @@ const eventText = (rest) => rest.replace(/^"(.*)"$/, "$1").trim();
 
 // ---------- writing the MIDI ----------
 
-function vlq(value) {
+export function vlq(value) {
   let n = Math.max(0, Math.round(value));
   const bytes = [n & 0x7f];
   while ((n >>= 7)) bytes.unshift((n & 0x7f) | 0x80);
   return bytes;
 }
 
-class Track {
+export class Track {
   constructor(name) {
     this.events = [];
     this.notes = [];
@@ -169,7 +169,7 @@ class Track {
   }
 }
 
-function fileBytes(tracks, resolution) {
+export function fileBytes(tracks, resolution) {
   const chunks = [];
   const u32 = (n) => [(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff];
   chunks.push([0x4d, 0x54, 0x68, 0x64, ...u32(6), 0, 1, (tracks.length >> 8) & 0xff, tracks.length & 0xff, (resolution >> 8) & 0xff, resolution & 0xff]);
@@ -498,7 +498,7 @@ function beatTrack(chart, resolution, endTick) {
 
 // A track's events as written, each with its status byte (running status
 // spelled out): [{ tick, bytes }], the end-of-track left out.
-function trackEvents(body) {
+export function trackEvents(body) {
   const events = [];
   let pos = 0;
   let tick = 0;
