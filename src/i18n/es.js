@@ -1773,4 +1773,5 @@ export default {
   "No songs in there. Each song needs a notes.chart or notes.mid and its audio, or a Rock Band file.": "No hay canciones ahí. Cada canción necesita un notes.chart o notes.mid y su audio, o un archivo de Rock Band.",
   "{name} isn't a Rock Band song file that can be opened.": "{name} no es un archivo de Rock Band que se pueda abrir.",
   "This browser can't decode this song's multitrack audio. Open it in the desktop app instead.": "Este navegador no puede decodificar el audio multipista de esta canción. Ábrela en la app de escritorio.",
+  "{name} isn't a song or media file that can be opened.": "{name} no es una canción ni un archivo multimedia que se pueda abrir.",
 };

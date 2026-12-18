@@ -645,6 +645,19 @@ async function testRbImportExport() {
     same(sniffed, "rba", "renderer sniffs RBA magic");
     const webInspect = await inspectRbFile(new File([fixture.rba], "synth.rba"));
     same(webInspect.title, "Synth Song", "renderer inspects RBA over a File");
+    const extensionlessCon = new File([fixture.con], "rb3con_extensionless");
+    same(await sniffRbContainer(extensionlessCon), "stfs", "renderer sniffs an extensionless CON by its magic");
+    const extensionlessInspect = await inspectRbFile(extensionlessCon);
+    same(extensionlessInspect.kind, "stfs", "extensionless CON inspects as STFS");
+    same(extensionlessInspect.songs[0].title, "Synth Song", "extensionless CON lists its song");
+    const { songFoldersFromFolderPick, songFoldersFromPickedFiles } = await import("../src/services/droppedItems.js");
+    const extensionlessFolders = await songFoldersFromPickedFiles([extensionlessCon]);
+    same(extensionlessFolders.length, 1, "picked extensionless CON becomes one song entry");
+    same(extensionlessFolders[0].rbSource?.file, extensionlessCon, "picked extensionless CON carries its file");
+    same(extensionlessFolders[0].rbSource?.songIndex, 0, "picked extensionless CON points at song 0");
+    const extensionlessFolderPick = await songFoldersFromFolderPick([extensionlessCon]);
+    same(extensionlessFolderPick.length, 1, "folder pick of an extensionless CON opens one song entry");
+    same(extensionlessFolderPick[0].rbSource?.file, extensionlessCon, "folder pick keeps the extensionless CON file");
     const twoChWav = pcmWav({ channels: 2, frameCount: 4410, generator: (frame, ch) => tone(ch ? 440 : 330, 0.4)(frame) });
     const twoChOgg = await encodeOgg(twoChWav, 2, "stereo");
     const twoChDta = bytes(`(encoding utf8)

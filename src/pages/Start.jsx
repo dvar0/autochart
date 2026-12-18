@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { I } from "../icons.jsx";
 import { DeviceReadout, UNCHECKED_DEVICE, deviceFact, deviceFromProbe } from "../components/DeviceFacts.jsx";
 import { FRET_COLORS } from "../data/notePalette.js";
-import { MEDIA_ACCEPT } from "../services/mediaMetadata.js";
+import { isSongMedia } from "../services/mediaMetadata.js";
 
 import {
   CAN_PICK_FOLDERS, dragHasFiles, dragLooksLikeFolders, readDrop, songFoldersFromFolderPick, songFoldersFromPickedFiles,
@@ -11,11 +11,8 @@ import { SongArchiveError, isSongArchive } from "../services/songArchives.js";
 import { sniffRbContainer } from "../services/rbImport.js";
 import RbPackSheet from "../components/RbPackSheet.jsx";
 
-// Open a Clone Hero song picks the song's folder. Where folders can't be
-// picked (phones), it picks the folder's files together or a .sng/.zip.
-// Choose a song also takes a .sng/.zip/.rba/.con. Android gets no list (see MEDIA_ACCEPT).
-const SONG_ACCEPT = MEDIA_ACCEPT && [".sng", ".zip", ".rba", ".con", ".chart", ".ini", ".png", ".jpg", ".jpeg", MEDIA_ACCEPT].join(",");
-const CHOOSE_ACCEPT = MEDIA_ACCEPT && [MEDIA_ACCEPT, ".sng", ".zip", ".rba", ".con"].join(",");
+// Song pickers accept any file and sniff its contents: Rock Band CON/LIVE
+// files usually have no extension. Android's picker already takes any file.
 import { importSongFolder, saveImportedSong } from "../services/songImport.js";
 import { importRbSongEntry } from "../services/rbImport.js";
 import { getSongRecord, recordToImported } from "../services/songLibrary.js";
@@ -490,18 +487,25 @@ export default function Start({ onSong, onOpenChart, onOpenSettings, confirmClos
     void confirmCloseSong().then((ok) => { if (ok) openFolder(folders[0]); });
   };
 
-  // A song file the browser can't decode is turned away here, before its project opens.
-  const openSong = (file) => unsupportedSongMessage(file).then((message) => {
-    if (message) {
-      setOpenError(message);
-      return undefined;
+  // A picked/dropped file that isn't media or a song is turned away plainly
+  // before its project opens; a browser it can't decode is turned away too.
+  const openSong = (file) => {
+    if (!isSongMedia(file)) {
+      setOpenError(t("{name} isn't a song or media file that can be opened.", { name: file?.name || "?" }));
+      return Promise.resolve();
     }
-    return confirmCloseSong().then((ok) => {
-      if (!ok) return;
-      setOpenError("");
-      onSong(file);
+    return unsupportedSongMessage(file).then((message) => {
+      if (message) {
+        setOpenError(message);
+        return undefined;
+      }
+      return confirmCloseSong().then((ok) => {
+        if (!ok) return;
+        setOpenError("");
+        onSong(file);
+      });
     });
-  });
+  };
 
   const handleDrop = (event) => {
     event.preventDefault();
@@ -576,13 +580,12 @@ export default function Start({ onSong, onOpenChart, onOpenSettings, confirmClos
         <input
           ref={songRef}
           type="file"
-          accept={CHOOSE_ACCEPT}
           hidden
           onChange={pickChosenFile}
         />
         {CAN_PICK_FOLDERS
           ? <input ref={folderRef} type="file" webkitdirectory="" multiple hidden onChange={handleSongPick} />
-          : <input ref={folderRef} type="file" accept={SONG_ACCEPT} multiple hidden onChange={handleSongPick} />}
+          : <input ref={folderRef} type="file" multiple hidden onChange={handleSongPick} />}
       </div>
       <p className={"start-hint" + (openError ? " is-error" : "")}>
         {openError || <><I.shield /> {t("Or drop a song or song folder anywhere. It never leaves this device.")}</>}

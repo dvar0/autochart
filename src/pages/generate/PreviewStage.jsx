@@ -4,7 +4,7 @@ import useSpaceToPlay from "../../hooks/useSpaceToPlay.js";
 import JoinedHighwayCompare from "../../highway/JoinedHighwayCompare.jsx";
 import DensityStrip from "../../highway/DensityStrip.jsx";
 import { activeLyricPhrase, resolveLyricPhrases } from "../../highway/noteFlags.js";
-import { MEDIA_ACCEPT } from "../../services/mediaMetadata.js";
+import { isSongMedia } from "../../services/mediaMetadata.js";
 import { dragHasFiles, readDrop, songFoldersFromFolderPick, songFoldersFromFileList, songFoldersFromPickedFiles } from "../../services/droppedItems.js";
 import { SongArchiveError } from "../../services/songArchives.js";
 import { sniffRbContainer } from "../../services/rbImport.js";
@@ -1057,7 +1057,10 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
     setDropHot(false);
     if (!canOpenFolders) {
       const f = e.dataTransfer?.files?.[0];
-      if (f) handleMediaFile(f);
+      if (f) {
+        if (isSongMedia(f)) handleMediaFile(f);
+        else setFolderError(t("{name} isn't a song or media file that can be opened.", { name: f.name || "?" }));
+      }
       return;
     }
     if (folderBusy) return;
@@ -1066,8 +1069,12 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
       else if (folders.length || songs.length > 1) openSongFolders(songs);
       else if (directories || archives) setFolderError(t("No Clone Hero song in there. It needs a notes.chart or notes.mid and the song's audio."));
       else if (file) {
-        setFolderError("");
-        handleMediaFile(file);
+        if (isSongMedia(file)) {
+          setFolderError("");
+          handleMediaFile(file);
+        } else {
+          setFolderError(t("{name} isn't a song or media file that can be opened.", { name: file.name || "?" }));
+        }
       }
     }).catch((err) => setFolderError(err instanceof SongArchiveError ? err.message : t("That drop couldn't be read.")));
   };
@@ -1322,22 +1329,30 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
         >
           <input
             type="file"
-            accept={MEDIA_ACCEPT ? [MEDIA_ACCEPT, ".rba", ".con"].join(",") : undefined}
             multiple={canOpenFolders}
             onChange={async (e) => {
               const picked = Array.from(e.target.files || []);
               e.target.value = "";
               if (picked.length === 1) {
-                const kind = await sniffRbContainer(picked[0]).catch(() => null);
+                const file = picked[0];
+                const kind = await sniffRbContainer(file).catch(() => null);
                 if (kind) {
                   const folders = await songFoldersFromPickedFiles(picked);
                   if (folders.packs?.length) setRbPacks(folders.packs);
                   else if (folders.length) openSongFolders(folders);
                   return;
                 }
+                if (isSongMedia(file)) {
+                  setFolderError("");
+                  handleMediaFile(file);
+                } else {
+                  setFolderError(t("{name} isn't a song or media file that can be opened.", { name: file.name || "?" }));
+                }
+                return;
               }
-              if (picked.length > 1) openSongFolders(picked.map((file) => ({ name: file.name, file })));
-              else if (picked[0]) handleMediaFile(picked[0]);
+              if (picked.length > 1) {
+                openSongFolders(picked.map((file) => ({ name: file.name, file })));
+              }
             }}
             hidden
           />
