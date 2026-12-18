@@ -17,6 +17,27 @@ import {
 } from "../shared/rbStfs.js";
 import { RBA_MAGIC, RBA_SLOTS, isRbaMagic, openRba } from "../shared/rbRba.js";
 import { extractRbSongs, parseDta, serializeDta } from "../shared/rbDta.js";
+import {
+  FFMPEG_VORBIS_CHANNEL_MAP,
+  MOGG_UNENCRYPTED,
+  mixMoggAudioBuffer,
+  mixMoggFrames,
+  parseMoggHeader,
+  rbAudioMixPlan,
+} from "../shared/rbMogg.js";
+import {
+  decodeXboxTexRgba,
+  decodeXboxTexToPng,
+  encodeRgbaToPng,
+  parseXboxTexHeader,
+} from "../shared/rbTex.js";
+import {
+  dtaToSongIni,
+  dtaToSongIniText,
+  rbGenreLabel,
+  rbRankToTier,
+  resolveStfsSongAssets,
+} from "../shared/rbSong.js";
 
 let checks = 0;
 const eq = (actual, expected, label) => {
@@ -34,6 +55,10 @@ const same = (actual, expected, label) => {
 const throws = (fn, pattern, label) => {
   checks += 1;
   assert.throws(fn, pattern, label);
+};
+const close = (actual, expected, epsilon, label) => {
+  checks += 1;
+  assert.ok(Math.abs(actual - expected) <= epsilon, `${label}: expected ${expected}, got ${actual}`);
 };
 
 function patternBytes(length, seed = 1) {
@@ -642,10 +667,544 @@ async function testDta() {
   return checks;
 }
 
+function buildVorbisIdPage(channels, sampleRate) {
+  const packet = new Uint8Array(30);
+  packet[0] = 0x01;
+  const signature = "vorbis";
+  for (let i = 0; i < 6; i += 1) packet[1 + i] = signature.charCodeAt(i);
+  const view = new DataView(packet.buffer);
+  view.setUint32(7, 0, true);
+  packet[11] = channels;
+  view.setUint32(12, sampleRate, true);
+  const page = new Uint8Array(28 + packet.length);
+  page.set([0x4f, 0x67, 0x67, 0x53], 0);
+  page[4] = 0;
+  page[5] = 2;
+  page[26] = 1;
+  page[27] = packet.length;
+  page.set(packet, 28);
+  return page;
+}
+
+function buildMogg({ version = MOGG_UNENCRYPTED, channels = 6, sampleRate = 48000, rawOgg = false } = {}) {
+  const ogg = buildVorbisIdPage(channels, sampleRate);
+  if (rawOgg) return ogg;
+  const seekTable = new Uint8Array(32);
+  const oggOffset = 8 + seekTable.length;
+  const bytes = new Uint8Array(oggOffset + ogg.length);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(0, version, true);
+  view.setUint32(4, oggOffset, true);
+  bytes.set(ogg, oggOffset);
+  return bytes;
+}
+
+async function testMogg() {
+  same(MOGG_UNENCRYPTED, 0x0a, "unencrypted MOGG version");
+  const header = parseMoggHeader(buildMogg({ channels: 10, sampleRate: 44100 }));
+  eq(header, {
+    kind: "mogg",
+    version: 0x0a,
+    encrypted: false,
+    oggOffset: 40,
+    channels: 10,
+    sampleRate: 44100,
+  }, "0x0A MOGG header sniffs Vorbis channels and sample rate");
+  const raw = parseMoggHeader(buildVorbisIdPage(2, 48000));
+  eq(raw, {
+    kind: "raw-ogg",
+    version: 0x0a,
+    encrypted: false,
+    oggOffset: 0,
+    channels: 2,
+    sampleRate: 48000,
+  }, "raw Ogg Vorbis fallback");
+  for (const version of [0x0b, 0x0c, 0x0f, 0x10]) {
+    const parsed = parseMoggHeader(buildMogg({ version }));
+    same(parsed.encrypted, true, `version 0x${version.toString(16)} is encrypted`);
+    same(parsed.version, version, "encrypted version reported");
+    same(parsed.sampleRate, null, "encrypted sample rate is null");
+    same(parsed.channels, null, "encrypted channels is null");
+  }
+  throws(() => parseMoggHeader(new Uint8Array(2)), /too short/, "rejects a short MOGG header");
+  const shortPlainBytes = new Uint8Array(32);
+  const shortPlainView = new DataView(shortPlainBytes.buffer);
+  shortPlainView.setUint32(0, 0x0a, true);
+  shortPlainView.setUint32(4, 4096, true);
+  const shortPlain = parseMoggHeader(shortPlainBytes);
+  same(shortPlain.encrypted, false, "short unencrypted header still parses");
+  same(shortPlain.channels, null, "short unencrypted header has no channels");
+
+  eq(FFMPEG_VORBIS_CHANNEL_MAP[1], [0], "FFmpeg map 1ch");
+  eq(FFMPEG_VORBIS_CHANNEL_MAP[2], [0, 1], "FFmpeg map 2ch");
+  eq(FFMPEG_VORBIS_CHANNEL_MAP[3], [0, 2, 1], "FFmpeg map 3ch");
+  eq(FFMPEG_VORBIS_CHANNEL_MAP[4], [0, 1, 2, 3], "FFmpeg map 4ch");
+  eq(FFMPEG_VORBIS_CHANNEL_MAP[5], [0, 2, 1, 3, 4], "FFmpeg map 5ch");
+  eq(FFMPEG_VORBIS_CHANNEL_MAP[6], [0, 2, 1, 5, 3, 4], "FFmpeg map 6ch");
+  eq(FFMPEG_VORBIS_CHANNEL_MAP[7], [0, 2, 1, 6, 5, 3, 4], "FFmpeg map 7ch");
+  eq(FFMPEG_VORBIS_CHANNEL_MAP[8], [0, 2, 1, 7, 5, 6, 3, 4], "FFmpeg map 8ch");
+
+  const neutral = rbAudioMixPlan(null, 2);
+  same(neutral.channelCount, 2, "neutral channel count");
+  same(neutral.passthrough, true, "2ch neutral is passthrough");
+  eq(neutral.stems.backing, [0, 1], "2ch unassigned channels are backing");
+  eq(neutral.crowdChannels, [], "2ch no crowd");
+  eq(Array.from(neutral.gainsL), [1, 0], "neutral channel 0 is hard left");
+  eq(Array.from(neutral.gainsR), [0, 1], "neutral channel 1 is hard right");
+
+  const neutralExplicit = rbAudioMixPlan({
+    tracks: { drum: [0, 1] },
+    pans: [-1, 1],
+    vols: [0, 0],
+    crowdChannels: [],
+  }, 2);
+  same(neutralExplicit.passthrough, true, "explicit neutral pans/vols still passthrough");
+  eq(neutralExplicit.stems.drums, [0, 1], "drum stem channels");
+  eq(neutralExplicit.stems.backing, [], "assigned channels aren't backing");
+
+  const panned = rbAudioMixPlan({ pans: [-0.5, 0.5], vols: [0, -6] }, 2);
+  same(panned.passthrough, false, "panned 2ch is not passthrough");
+  close(panned.gainsL[0], Math.cos(Math.PI / 8), 1e-6, "pan -0.5 left gain");
+  close(panned.gainsR[0], Math.sin(Math.PI / 8), 1e-6, "pan -0.5 right gain");
+  close(panned.gainsL[1], 10 ** (-6 / 20) * Math.cos(3 * Math.PI / 8), 1e-6, "pan 0.5 -6dB left gain");
+  close(panned.gainsR[1], 10 ** (-6 / 20) * Math.sin(3 * Math.PI / 8), 1e-6, "pan 0.5 -6dB right gain");
+
+  const twelve = rbAudioMixPlan({
+    tracks: { drum: [0, 1], bass: [2, 3], guitar: [4, 5], vocals: [6, 7], keys: [8, 9] },
+    pans: Array.from({ length: 12 }, () => 0),
+    vols: [0, 0, -6, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    crowdChannels: [10, 11],
+  }, 12);
+  same(twelve.channelCount, 12, "12 channel count");
+  same(twelve.passthrough, false, "multichannel is not passthrough");
+  eq(twelve.stems, {
+    drums: [0, 1],
+    bass: [2, 3],
+    guitar: [4, 5],
+    vocals: [6, 7],
+    keys: [8, 9],
+    backing: [],
+    crowd: [10, 11],
+  }, "12ch stem groups");
+  eq(twelve.crowdChannels, [10, 11], "crowd channels listed");
+  same(twelve.gainsL[10], 0, "crowd channel 10 left gain 0");
+  same(twelve.gainsR[11], 0, "crowd channel 11 right gain 0");
+  close(twelve.gainsL[0], Math.SQRT1_2, 1e-6, "centre pan equal power L");
+  close(twelve.gainsR[0], Math.SQRT1_2, 1e-6, "centre pan equal power R");
+  close(twelve.gainsL[2], 10 ** (-6 / 20) * Math.SQRT1_2, 1e-6, "-6 dB centre gain");
+
+  const withBacking = rbAudioMixPlan({ tracks: { guitar: [0, 1] }, pans: [0, 0, -1, 1], vols: [0, 0, 0, 0], crowdChannels: [4] }, 5);
+  eq(withBacking.stems.backing, [2, 3], "unassigned non-crowd channels are backing");
+  eq(withBacking.stems.crowd, [4], "crowd stem");
+  same(rbAudioMixPlan({ pans: [-1, 1], crowdChannels: [0] }, 2).passthrough, false, "crowd prevents passthrough");
+  same(rbAudioMixPlan({ pans: [-1, 1], vols: [3, 0] }, 2).passthrough, false, "volume change prevents passthrough");
+  same(rbAudioMixPlan(null, 1).passthrough, false, "mono is not passthrough");
+
+  // ffmpegOrder un-reorders input channels back to Vorbis channel indices.
+  for (const channelCount of [3, 5, 6, 7, 8]) {
+    const map = FFMPEG_VORBIS_CHANNEL_MAP[channelCount];
+    const bitstreamValues = Array.from({ length: channelCount }, (_, i) => i + 1);
+    const ffmpegOrdered = map.map((bitstreamCh) => bitstreamValues[bitstreamCh]);
+    const gainsL = new Float32Array(channelCount);
+    const gainsR = new Float32Array(channelCount);
+    bitstreamValues.forEach((value, index) => {
+      gainsL[index] = value; // weight each channel by its bitstream value
+      gainsR[index] = 0;
+    });
+    const plan = { gainsL, gainsR };
+    const expected = bitstreamValues.reduce((sum, value) => sum + value * value, 0);
+    const directOut = new Float32Array(2);
+    same(mixMoggFrames(Float32Array.from(bitstreamValues), channelCount, plan, directOut), 1, `${channelCount}ch direct frame count`);
+    close(directOut[0], expected, 1e-4, `${channelCount}ch bitstream order mix`);
+    const ffOut = new Float32Array(2);
+    same(mixMoggFrames(Float32Array.from(ffmpegOrdered), channelCount, plan, ffOut, { ffmpegOrder: true }), 1, `${channelCount}ch ffmpeg frame count`);
+    close(ffOut[0], expected, 1e-4, `${channelCount}ch ffmpeg order is un-reordered`);
+    same(ffOut[1], 0, `${channelCount}ch right mix is zero`);
+  }
+
+  // Multi-frame allocation and output buffer bound.
+  const stereoPlan = { gainsL: new Float32Array([1, 0]), gainsR: new Float32Array([0, 1]) };
+  const out = new Float32Array(4);
+  const input = Float32Array.from([0.5, -0.25, 1, 0.5, 9, 9]);
+  same(mixMoggFrames(input, 2, stereoPlan, out), 2, "mix writes two frames");
+  eq(Array.from(out), [0.5, -0.25, 1, 0.5], "mix frame values");
+  const smallOut = new Float32Array(2);
+  same(mixMoggFrames(input, 2, stereoPlan, smallOut), 1, "mix clamps to output buffer");
+
+  // Planar AudioBuffer version.
+  const planarChannels = [Float32Array.from([0.25, 0.5]), Float32Array.from([0.5, -0.25]), Float32Array.from([1, 1])];
+  const buffer = {
+    numberOfChannels: 3,
+    length: 2,
+    sampleRate: 44100,
+    getChannelData: (index) => planarChannels[index],
+  };
+  const planarGainsL = new Float32Array([1, 2, 4]);
+  const planarGainsR = new Float32Array([0, 0, 0]);
+  const planarPlan = { gainsL: planarGainsL, gainsR: planarGainsR };
+  const mixed = mixMoggAudioBuffer(buffer, planarPlan, { ffmpegOrder: true });
+  same(mixed.sampleRate, 44100, "planar sample rate");
+  // ffmpeg output order [0,2,1] means input ch0=vorbis0, ch1=vorbis2, ch2=vorbis1.
+  close(mixed.left[0], 0.25 * 1 + 0.5 * 4 + 1 * 2, 1e-6, "planar ffmpeg order frame 0");
+  close(mixed.left[1], 0.5 * 1 + (-0.25) * 4 + 1 * 2, 1e-6, "planar ffmpeg order frame 1");
+  same(mixed.right[0], 0, "planar right zero");
+  return checks;
+}
+
+function swapPairs(bytes) {
+  const swapped = new Uint8Array(bytes);
+  for (let i = 0; i + 1 < swapped.length; i += 2) {
+    const tmp = swapped[i];
+    swapped[i] = swapped[i + 1];
+    swapped[i + 1] = tmp;
+  }
+  return swapped;
+}
+
+function texHeader({ width, height, encoding, bpp }) {
+  const header = new Uint8Array(32);
+  header[0] = 1;
+  header[1] = bpp;
+  const view = new DataView(header.buffer);
+  view.setUint32(2, encoding, true);
+  header[6] = 1;
+  view.setUint16(7, width, true);
+  view.setUint16(9, height, true);
+  view.setUint16(11, Math.floor(width * bpp / 8), true);
+  return header;
+}
+
+function rgb565(r, g, b) {
+  return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
+}
+
+function buildDxt1Block({ color0, color1, indices }) {
+  const block = new Uint8Array(8);
+  const view = new DataView(block.buffer);
+  view.setUint16(0, color0, true);
+  view.setUint16(2, color1, true);
+  view.setUint32(4, indices >>> 0, true);
+  return block;
+}
+
+function patternIndices(modulus) {
+  let bits = 0n;
+  for (let p = 0; p < 16; p += 1) {
+    bits |= BigInt(p % modulus) << BigInt(p * 2);
+  }
+  return Number(bits & 0xffffffffn);
+}
+
+function buildDxt5Block({ alpha0, alpha1, alphaIndexForPixel, color0, color1, colorIndices }) {
+  const block = new Uint8Array(16);
+  block[0] = alpha0;
+  block[1] = alpha1;
+  for (let p = 0; p < 16; p += 1) {
+    const value = alphaIndexForPixel(p);
+    const bit = p * 3;
+    const byte = 2 + (bit >> 3);
+    const shift = bit & 7;
+    const combined = value << shift;
+    block[byte] |= combined & 0xff;
+    if (byte + 1 < 8) block[byte + 1] |= (combined >> 8) & 0xff;
+  }
+  const view = new DataView(block.buffer);
+  view.setUint16(8, color0, true);
+  view.setUint16(10, color1, true);
+  view.setUint32(12, colorIndices >>> 0, true);
+  return block;
+}
+
+function fullTexture({ width, height, encoding, bpp, blocks, swap = true }) {
+  const header = texHeader({ width, height, encoding, bpp });
+  const blockSize = encoding === 8 ? 8 : 16;
+  const data = new Uint8Array(blocks.length * blockSize);
+  blocks.forEach((block, index) => {
+    data.set(swap ? swapPairs(block) : block, index * blockSize);
+  });
+  return concatBytes([header, data]);
+}
+
+const TEST_CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function testCrc32(bytes) {
+  let crc = 0xffffffff;
+  for (const byte of bytes) crc = TEST_CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+async function inflate(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"));
+  const reader = stream.getReader();
+  const parts = [];
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+  }
+  return concatBytes(parts);
+}
+
+async function testTex() {
+  const red = rgb565(255, 0, 0);
+  const green = rgb565(0, 255, 0);
+
+  // DXT1 4-colour mode and the 3-colour + transparent mode.
+  const dxt1Block = buildDxt1Block({ color0: red, color1: green, indices: patternIndices(4) });
+  const dxt1 = fullTexture({ width: 4, height: 4, encoding: 8, bpp: 4, blocks: [dxt1Block], swap: true });
+  const dxt1Header = parseXboxTexHeader(dxt1);
+  eq(dxt1Header, { version: 1, bpp: 4, encoding: 8, mipmaps: 1, width: 4, height: 4, bpl: 2, dataOffset: 32 }, "png_xbox DXT1 header");
+  same(parseXboxTexHeader(new Uint8Array(10)), null, "short texture header is null");
+  const decoded = decodeXboxTexRgba(dxt1);
+  ok(decoded, "DXT1 decodes");
+  same(decoded.width, 4, "DXT1 width");
+  same(decoded.height, 4, "DXT1 height");
+  const expectColors = [[255, 0, 0, 255], [0, 255, 0, 255], [170, 85, 0, 255], [85, 170, 0, 255]];
+  for (let p = 0; p < 16; p += 1) {
+    const at = p * 4;
+    eq(Array.from(decoded.rgba.slice(at, at + 4)), expectColors[p % 4], `DXT1 pixel ${p}`);
+  }
+  const ps3Decoded = decodeXboxTexRgba(fullTexture({
+    width: 4, height: 4, encoding: 8, bpp: 4, blocks: [dxt1Block], swap: false,
+  }), { swapXbox16: false });
+  eq(ps3Decoded.rgba, decoded.rgba, "no-swap png_ps3 DXT1 decodes the same");
+  const threeColorBlock = buildDxt1Block({ color0: green, color1: red, indices: 0xffffffff });
+  const threeColor = decodeXboxTexRgba(fullTexture({
+    width: 4, height: 4, encoding: 8, bpp: 4, blocks: [threeColorBlock], swap: true,
+  }));
+  for (let p = 0; p < 16; p += 1) {
+    eq(Array.from(threeColor.rgba.slice(p * 4, p * 4 + 4)), [0, 0, 0, 0], `DXT1 transparent pixel ${p}`);
+  }
+
+  // DXT5 with explicit alpha palette and colour block (always 4-colour).
+  const alphaExpected = [200, 100, 185, 171, 157, 142, 128, 114];
+  const dxt5Block = buildDxt5Block({
+    alpha0: 200,
+    alpha1: 100,
+    alphaIndexForPixel: (p) => p % 8,
+    color0: green,
+    color1: red,
+    colorIndices: patternIndices(4),
+  });
+  const dxt5 = fullTexture({ width: 4, height: 4, encoding: 24, bpp: 8, blocks: [dxt5Block], swap: true });
+  const dxt5Decoded = decodeXboxTexRgba(dxt5);
+  ok(dxt5Decoded, "DXT5 decodes");
+  const dxt5Colors = [[0, 255, 0], [255, 0, 0], [85, 170, 0], [170, 85, 0]];
+  for (let p = 0; p < 16; p += 1) {
+    const color = dxt5Colors[p % 4];
+    eq(
+      Array.from(dxt5Decoded.rgba.slice(p * 4, p * 4 + 4)),
+      [color[0], color[1], color[2], alphaExpected[p % 8]],
+      `DXT5 pixel ${p}`,
+    );
+  }
+  const dxt5Six = buildDxt5Block({
+    alpha0: 50,
+    alpha1: 220,
+    alphaIndexForPixel: (p) => p % 8,
+    color0: red,
+    color1: green,
+    colorIndices: 0,
+  });
+  const dxt5SixDecoded = decodeXboxTexRgba(fullTexture({
+    width: 4, height: 4, encoding: 24, bpp: 8, blocks: [dxt5Six], swap: true,
+  }));
+  const sixAlpha = [50, 220, 84, 118, 152, 186, 0, 255];
+  for (let p = 0; p < 16; p += 1) {
+    same(dxt5SixDecoded.rgba[p * 4 + 3], sixAlpha[p % 8], `DXT5 6-alpha pixel ${p} alpha`);
+  }
+
+  // Unsupported encoding and short payload return null.
+  const unsupported = fullTexture({ width: 4, height: 4, encoding: 32, bpp: 4, blocks: [dxt1Block], swap: true });
+  same(decodeXboxTexRgba(unsupported), null, "unknown encoding returns null");
+  same(decodeXboxTexRgba(dxt1.slice(0, 36)), null, "truncated texture data returns null");
+
+  // PNG writer structure, CRC and pixels.
+  const png = await encodeRgbaToPng(2, 2, Uint8Array.from([
+    255, 0, 0, 255, 0, 255, 0, 255,
+    0, 0, 255, 128, 255, 255, 255, 0,
+  ]));
+  eq(Array.from(png.slice(0, 8)), [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], "PNG signature");
+  const pngView = new DataView(png.buffer, png.byteOffset, png.byteLength);
+  let at = 8;
+  const chunks = [];
+  while (at < png.length) {
+    const length = pngView.getUint32(at, false);
+    const type = new TextDecoder().decode(png.slice(at + 4, at + 8));
+    const data = png.slice(at + 8, at + 8 + length);
+    const storedCrc = pngView.getUint32(at + 8 + length, false);
+    same(storedCrc, testCrc32(png.slice(at + 4, at + 8 + length)), `PNG ${type} chunk CRC`);
+    chunks.push({ type, data });
+    at += 12 + length;
+  }
+  same(at, png.length, "PNG chunks fill the file");
+  eq(chunks.map((chunk) => chunk.type), ["IHDR", "IDAT", "IEND"], "PNG chunk order");
+  const pngIhdr = new DataView(chunks[0].data.buffer, chunks[0].data.byteOffset, chunks[0].data.byteLength);
+  same(pngIhdr.getUint32(0, false), 2, "PNG width");
+  same(pngIhdr.getUint32(4, false), 2, "PNG height");
+  same(chunks[0].data[8], 8, "PNG bit depth");
+  same(chunks[0].data[9], 6, "PNG colour type RGBA");
+  const inflated = await inflate(chunks[1].data);
+  eq(Array.from(inflated), [
+    0, 255, 0, 0, 255, 0, 255, 0, 255,
+    0, 0, 0, 255, 128, 255, 255, 255, 0,
+  ], "PNG scanlines inflate to filter byte + RGBA rows");
+
+  const wrapped = await decodeXboxTexToPng(dxt1);
+  eq(Array.from(wrapped.slice(0, 8)), [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], "decodeXboxTexToPng returns a PNG");
+  same(await decodeXboxTexToPng(unsupported), null, "decodeXboxTexToPng returns null for unsupported");
+  return checks;
+}
+
+async function testSong() {
+  same(rbRankToTier("guitar", 138), 0, "guitar warmup tier");
+  same(rbRankToTier("guitar", 139), 1, "guitar tier 1");
+  same(rbRankToTier("guitar", 176), 2, "guitar tier 2");
+  same(rbRankToTier("guitar", 409), 6, "guitar tier 6");
+  same(rbRankToTier("guitar", 999), 6, "guitar above tier 6");
+  same(rbRankToTier("guitar", 0), null, "guitar rank 0 is unset");
+  same(rbRankToTier("bass", 135), 1, "bass tier 1");
+  same(rbRankToTier("bass", 436), 6, "bass tier 6");
+  same(rbRankToTier("drum", 124), 1, "drum tier 1");
+  same(rbRankToTier("drum", 448), 6, "drum tier 6");
+  same(rbRankToTier("drums", 448), 6, "drums alias");
+  same(rbRankToTier("vocals", 132), 1, "vocals tier 1");
+  same(rbRankToTier("vocals", 427), 6, "vocals tier 6");
+  same(rbRankToTier("keys", 153), 1, "keys tier 1");
+  same(rbRankToTier("keys", 443), 6, "keys tier 6");
+  same(rbRankToTier("band", 165), 1, "band tier 1");
+  same(rbRankToTier("band", 345), 6, "band tier 6");
+  same(rbRankToTier("unknown", 100), null, "unknown instrument has no tier");
+
+  same(rbGenreLabel("classic_rock"), "Classic Rock", "classic rock label");
+  same(rbGenreLabel("numetal"), "Nu-Metal", "nu metal label");
+  same(rbGenreLabel("indierock"), "Indie Rock", "indie rock label");
+  same(rbGenreLabel("poprock"), "Pop Rock", "pop rock label");
+  same(rbGenreLabel("prog"), "Prog Rock", "prog label");
+  same(rbGenreLabel("rbsoul"), "R&B/Soul", "r&b/soul label");
+  same(rbGenreLabel("southernrock"), "Southern Rock", "southern rock label");
+  same(rbGenreLabel("emo"), "Emo", "emo label");
+  same(rbGenreLabel("grunge"), "Grunge", "grunge label");
+  same(rbGenreLabel("metal"), "Metal", "metal label");
+  same(rbGenreLabel("punk"), "Punk", "punk label");
+  same(rbGenreLabel("rock"), "Rock", "rock label");
+  same(rbGenreLabel("alternative"), "Alternative", "alternative label");
+  same(rbGenreLabel("blues"), "Blues", "blues label");
+  same(rbGenreLabel("country"), "Country", "country label");
+  same(rbGenreLabel("hiphoprap"), "Hip-Hop/Rap", "hip hop/rap label");
+  same(rbGenreLabel("jazz"), "Jazz", "jazz label");
+  same(rbGenreLabel("new_wave"), "New Wave", "new wave label");
+  same(rbGenreLabel("reggaeska"), "Reggae/Ska", "reggae/ska label");
+  same(rbGenreLabel("urban"), "Urban", "urban label");
+  same(rbGenreLabel("other"), "Other", "other label");
+  same(rbGenreLabel(""), "", "empty genre label");
+  same(rbGenreLabel("synth_pop"), "Synth Pop", "unknown genre token is humanized");
+
+  const dtaSong = {
+    name: "Test Song",
+    artist: "Test Artist",
+    album: "Test Album",
+    trackNumber: 7,
+    year: 2007,
+    genre: "classic_rock",
+    author: "Charter",
+    songLengthMs: 210000,
+    previewStartMs: 12000,
+    previewEndMs: 25000,
+    hopoThreshold: 170,
+    ranks: { band: 200, guitar: 300, bass: 150, drum: 100, vocals: 250, keys: 0 },
+  };
+  const ini = dtaToSongIni(dtaSong);
+  same(ini.name, "Test Song", "ini name");
+  same(ini.artist, "Test Artist", "ini artist");
+  same(ini.album, "Test Album", "ini album");
+  same(ini.track, "7", "ini track");
+  same(ini.year, "2007", "ini year");
+  same(ini.genre, "Classic Rock", "ini genre label");
+  same(ini.charter, "Charter", "ini charter");
+  same(ini.song_length, "210000", "ini song length");
+  same(ini.preview_start_time, "12000", "ini preview start");
+  same(ini.hopo_frequency, "170", "ini hopo frequency");
+  same(ini.pro_drums, "True", "ini pro drums");
+  same(ini.diff_band, "1", "ini band tier");
+  same(ini.diff_guitar, "4", "ini guitar tier");
+  same(ini.diff_bass, "1", "ini bass tier");
+  same(ini.diff_drums, "0", "ini warmup drum tier");
+  same(ini.diff_vocals, "3", "ini vocals tier");
+  same(ini.diff_keys, undefined, "unset keys tier is omitted");
+  const iniText = dtaToSongIniText(dtaSong);
+  ok(iniText.startsWith("[song]\n"), "ini text starts with [song]");
+  ok(iniText.includes("name = Test Song\n"), "ini text has name");
+  ok(iniText.includes("diff_guitar = 4\n"), "ini text has diff_guitar");
+  ok(!iniText.includes("diff_keys"), "ini text omits unset tiers");
+
+  const midiEntry = { path: "songs/mysong/mysong.mid", isDir: false };
+  const moggEntry = { path: "songs/mysong/mysong.mogg", isDir: false };
+  const artEntry = { path: "songs/mysong/gen/mysong_keep.png_xbox", isDir: false };
+  const miloEntry = { path: "songs/mysong/gen/mysong.milo_xbox", isDir: false };
+  const files = [midiEntry, moggEntry, artEntry, miloEntry, { path: "songs/other/other.png_xbox", isDir: false }];
+  const fakeStfs = {
+    files,
+    findFile(path) {
+      const key = String(path).toLowerCase();
+      return files.find((entry) => entry.path.toLowerCase() === key) || null;
+    },
+  };
+  eq(
+    resolveStfsSongAssets(fakeStfs, { songPath: "songs/mysong/mysong" }),
+    { midiEntry, moggEntry, artEntry, miloEntry },
+    "resolves song assets",
+  );
+  const fallbackFiles = [
+    midiEntry,
+    moggEntry,
+    { path: "songs/mysong/mysong.png_xbox", isDir: false },
+    { path: "songs/other/other.png_xbox", isDir: false },
+  ];
+  const fallbackStfs = {
+    files: fallbackFiles,
+    findFile(path) {
+      const key = String(path).toLowerCase();
+      return fallbackFiles.find((entry) => entry.path.toLowerCase() === key) || null;
+    },
+  };
+  const fallback = resolveStfsSongAssets(fallbackStfs, { songPath: "songs/mysong/mysong" });
+  same(fallback.artEntry.path, "songs/mysong/mysong.png_xbox", "art falls back to songPath.png_xbox");
+  same(fallback.miloEntry, null, "missing milo is null");
+  const anyPngFiles = [
+    midiEntry,
+    { path: "songs/mysong/art/cover.png", isDir: false },
+    { path: "songs/other/other.png", isDir: false },
+  ];
+  const anyPngStfs = {
+    files: anyPngFiles,
+    findFile(path) {
+      const key = String(path).toLowerCase();
+      return anyPngFiles.find((entry) => entry.path.toLowerCase() === key) || null;
+    },
+  };
+  const anyPng = resolveStfsSongAssets(anyPngStfs, { songPath: "songs/mysong/mysong" });
+  same(anyPng.artEntry.path, "songs/mysong/art/cover.png", "art falls back to any png in the song dir");
+  const empty = resolveStfsSongAssets({ findFile: () => null, files: [] }, { songPath: "" });
+  eq(empty, { midiEntry: null, moggEntry: null, artEntry: null, miloEntry: null }, "empty song path resolves nulls");
+  return checks;
+}
+
 const main = async () => {
   await testStfs();
   await testRba();
   await testDta();
+  await testMogg();
+  await testTex();
+  await testSong();
   console.log(`rb formats: ${checks} checks passed`);
 };
 

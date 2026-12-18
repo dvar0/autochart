@@ -192,7 +192,6 @@ export async function openStfs(source) {
   const volume = parseVolumeDescriptor(header);
   const blockShift = stfsBlockShift(magic, headerSize, volume.blockSeparation);
   const dataBaseOffset = stfsDataBaseOffset(headerSize);
-  const ctx = { source, blockShift, dataBaseOffset };
   const hashCache = new Map();
 
   async function readLogicalBlock(blockNum) {
