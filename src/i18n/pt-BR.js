@@ -1066,6 +1066,7 @@ export default {
   "This browser has no usable WebGPU, so models run on the CPU.": "Este navegador não tem WebGPU utilizável, então os modelos rodam na CPU.",
   "This run's audio is no longer loaded.": "O áudio desta execução não está mais carregado.",
   "This take has no chart data.": "Este take não tem dados de chart.",
+  "Imported Rock Band": "Importado do Rock Band",
   "This video codec can't play here. Open it in the desktop app to make a preview that plays.": "Este codec de vídeo não toca aqui. Abra no app para desktop para fazer uma prévia que toque.",
   "{timing} (old smoothing)": "{timing} (suavização antiga)",
   "{timing} (raw grid)": "{timing} (grade sem suavização)",

@@ -19,7 +19,7 @@ function partTakeName(chart, part, difficulty) {
   return String(chart.song?.raw?.[key] || "").trim();
 }
 
-export function importedPartTakes(text, part, durationSec) {
+export function importedPartTakes(text, part, durationSec, importedName = "Imported Clone Hero") {
   if (!text.includes(`${PART_INFO[part].suffix}]`)) return [];
   let chart;
   try {
@@ -40,7 +40,7 @@ export function importedPartTakes(text, part, durationSec) {
         badge: String.fromCharCode(65 + charted.length - 1 - index),
         // A chart can name each part in [Song] (e.g. ExpertDrumsName = "..."),
         // so two charts packed in one file read apart in the deck.
-        name: partTakeName(chart, part, difficulty) || "Imported Clone Hero",
+        name: partTakeName(chart, part, difficulty) || importedName,
         source: "imported-chart",
         status: "charted",
         difficulty,
@@ -59,7 +59,7 @@ export function importedPartTakes(text, part, durationSec) {
 // The song's vocals as a take: the ones its notes.mid brought (saved with the
 // song at import), else the lyrics in its notes.chart. One vocals chart
 // serves every difficulty, so it fills all four slots.
-export function importedVocalTakes(saved, chartText) {
+export function importedVocalTakes(saved, chartText, importedName = "Imported Clone Hero") {
   const source = saved?.format === VOCALS_FORMAT ? saved : readChartVocals(chartText);
   if (!source) return [];
   let track = null;
@@ -74,7 +74,7 @@ export function importedVocalTakes(saved, chartText) {
     id: "vocals_imported",
     part: "vocals",
     badge: "A",
-    name: "Imported Clone Hero",
+    name: importedName,
     source: "imported-chart",
     status: "charted",
     difficulty: "expert",

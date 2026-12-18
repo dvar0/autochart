@@ -2,6 +2,8 @@
 // (CommonJS dynamic import) and the browser export, so both write the same
 // bytes for the same chart.
 
+import { chartDifficulties } from "./chartProvenance.js";
+
 // Lite charts say so in the loading phrase, so they aren't taken for
 // Fretformer 2's.
 const LITE_GENERATOR_ID = "autochart.fretformer.v2-lite-onnx";
@@ -24,6 +26,41 @@ function aiLoadingPhrase(meta) {
   return `Contains AI-generated ${parts.join(", ")}. ${generatedWith(meta)}`;
 }
 
+// Difficulty tiers (song.ini key -> part) the games show per part.
+const TIER_PART = {
+  diff_guitar: "guitar",
+  diff_drums: "drums",
+  diff_drums_real: "drums",
+  diff_drums_real_ps: "drums",
+  diff_bass: "bass",
+  diff_vocals: "vocals",
+  diff_vocals_harm: "vocals",
+};
+
+// An imported song's own tiers (meta.partTiers), for the parts the export
+// still carries as their charter made them. A generated part, or one the
+// export leaves out, gets none: there is no honest tier for it, and the games
+// read a tier as the part being there. Tracks the app keeps as they came
+// (keys, pro guitar...) keep theirs; the band tier only when nothing is
+// generated. `parts`: withPartTracks' parts; the guitar's come from the
+// exported chart and the export's own guitar list.
+function importedTiers(meta, { parts = {}, chartText = "" } = {}) {
+  const tiers = meta.partTiers && typeof meta.partTiers === "object" ? meta.partTiers : {};
+  const guitar = {
+    difficulties: chartDifficulties(chartText),
+    generatedDifficulties: String(meta.autochart_generated_difficulties || "").split(",").filter(Boolean),
+  };
+  const all = { ...parts, guitar };
+  return Object.entries(tiers).filter(([key, tier]) => {
+    if (!/^diff_[a-z_]+$/.test(key) || !Number.isInteger(tier) || tier < 0 || tier > 6) return false;
+    if (key === "diff_band") return meta.autochart_ai_generated !== "true";
+    const part = TIER_PART[key];
+    if (!part) return true;
+    const info = all[part];
+    return Boolean(info?.difficulties?.length) && !info.generatedDifficulties?.length;
+  });
+}
+
 export function buildSongIni(meta, resources = {}) {
   const lines = ["[song]"];
   const iniValue = (value) => String(value ?? "").replace(/\r\n?|[\n\u2028\u2029]/g, " ").trim();
@@ -33,6 +70,7 @@ export function buildSongIni(meta, resources = {}) {
     ["album", meta.album],
     ["year", meta.year],
     ["genre", meta.genre],
+    ["album_track", meta.albumTrack],
     ["charter", meta.charter],
     ["autochart_provenance_version", meta.autochart_provenance_version],
     ["autochart_ai_generated", meta.autochart_ai_generated],
@@ -47,9 +85,12 @@ export function buildSongIni(meta, resources = {}) {
     // Drums are 4-lane pro: the games read the cymbal marks only with this.
     ["pro_drums", resources.proDrums ? "True" : ""],
     ["song_length", meta.durationSec ? Math.round(meta.durationSec * 1000) : ""],
-    // No diff_guitar/diff_band tier: YARG and Clone Hero parse those as integer
-    // star tiers (0-6) and we have no honest tier for a generated chart, so the
-    // games fall back to their "unset" display instead of garbage values.
+    // An imported song's preview, moved by the lead-in silence the audio got.
+    ["preview_start_time", meta.previewStartMs > 0 ? Math.round(meta.previewStartMs + (resources.leadInMs || 0)) : ""],
+    // YARG and Clone Hero parse diff_* as integer star tiers (0-6). A generated
+    // chart has no honest tier, so only an imported song's own go out, and the
+    // games fall back to their "unset" display for the rest.
+    ...importedTiers(meta, resources),
     // A notes.mid is read as its notes.chart was: the chart's Offset, and no
     // sustain cut but the one-tick notes (shared/chartMidi.js).
     ["delay", resources.delay || ""],

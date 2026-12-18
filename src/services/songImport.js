@@ -329,6 +329,25 @@ function otherMidiTracks(converted, vocalsRead) {
   };
 }
 
+// The song.ini details an export writes back unchanged: the preview start,
+// the album track and the charters' difficulty tiers (song.ini key -> tier).
+// The tiers go out only for parts the app didn't generate (shared/songIni.js).
+export function importedIniDetails(ini) {
+  const details = {};
+  const preview = Number(ini.preview_start_time);
+  if (Number.isFinite(preview) && preview > 0) details.previewStartMs = Math.round(preview);
+  const albumTrack = Number(ini.album_track ?? ini.track);
+  if (Number.isInteger(albumTrack) && albumTrack > 0) details.albumTrack = albumTrack;
+  const tiers = {};
+  for (const [key, value] of Object.entries(ini)) {
+    if (!/^diff_[a-z_]+$/.test(key)) continue;
+    const tier = Number(value);
+    if (Number.isInteger(tier) && tier >= 0 && tier <= 6) tiers[key] = tier;
+  }
+  if (Object.keys(tiers).length) details.partTiers = tiers;
+  return details;
+}
+
 // Minimal song.ini parser — just the [song] section key/values we care about.
 export function parseSongIni(text) {
   const meta = {};
@@ -625,10 +644,11 @@ export async function importSongFolder(fileList, {
     }
   }
 
-  // A song that opens on another part still gets a length: whatever part
-  // charts the most of it, then the vocals' last note, then the audio's own
-  // length (read with the file's tags above). A vocals-only notes.mid has
-  // neither guitar nor drums, and a zero here becomes song.ini song_length.
+  // The song's length is its audio's (read with the file's tags above), as
+  // for a generated song, then its song.ini song_length. Without either, the
+  // chart's end: the guitar's last note, else whatever part charts the most
+  // of it, then the vocals' last note (a vocals-only notes.mid has neither
+  // guitar nor drums). A zero here becomes no song.ini song_length.
   const lastPartTick = (chart) => {
     let end = 0;
     for (const tracks of [chart.drumTracks, chart.bassTracks]) {
@@ -648,10 +668,12 @@ export async function importSongFolder(fileList, {
     }
     return end;
   };
-  const durationSec = track.notes.length
-    ? track.notes[track.notes.length - 1].endTime
-    : track.tempoMap.tickToSeconds(Math.max(lastPartTick(chart), lastVocalTick(vocals)))
-      || (Number(mediaInfo.durationSec) > 0 ? Number(mediaInfo.durationSec) : 0);
+  const iniLengthSec = Number(ini.song_length) > 0 ? Number(ini.song_length) / 1000 : 0;
+  const durationSec = (Number(mediaInfo.durationSec) > 0 ? Number(mediaInfo.durationSec) : 0)
+    || iniLengthSec
+    || (track.notes.length
+      ? track.notes[track.notes.length - 1].endTime
+      : track.tempoMap.tickToSeconds(Math.max(lastPartTick(chart), lastVocalTick(vocals))));
 
   const meta = {
     title: ini.name || chart.song.name || mediaInfo.meta.title || "Unknown",
@@ -665,6 +687,7 @@ export async function importSongFolder(fileList, {
     availableDifficulties: available,
     noteCount: track.notes.length,
     durationSec,
+    ...importedIniDetails(ini),
   };
 
   return {

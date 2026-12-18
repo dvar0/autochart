@@ -344,7 +344,14 @@ export async function cloneHeroFiles(songId, versionId = null) {
     const ext = extOf(record.assets?.albumArt || album.name, album.type);
     files.push({ name: /^(jpe?g|webp|gif)$/.test(ext) ? "album.jpg" : "album.png", data: album });
   }
-  const resources = { proDrums: merged.parts.drums.difficulties.length > 0 && !merged.parts.drums.orange, ...notesFile.ini };
+  const resources = {
+    proDrums: merged.parts.drums.difficulties.length > 0 && !merged.parts.drums.orange,
+    // An imported song's preview start and tiers (shared/songIni.js).
+    leadInMs,
+    parts: merged.parts,
+    chartText: exported.chartText,
+    ...notesFile.ini,
+  };
   const bg = record._blobs?.background;
   const bgBlob = bg?.blob || bg;
   if (bgBlob instanceof Blob) {

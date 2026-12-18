@@ -1,4 +1,5 @@
 import { FINAL_SLOT_ORDER } from "./finalChart.js";
+import { importedTakeName } from "./songSchema.js";
 
 // What a chart run needs to know about its generator and project, shared by a
 // project's Generate and the queue.
@@ -46,6 +47,6 @@ export function sourceChartPayloadFromVersions(versions = [], importedSong = nul
   return {
     text: chartText,
     versionId: sourceVersion?.id || "imported",
-    name: sourceVersion?.name || "Imported Clone Hero",
+    name: sourceVersion?.name || importedTakeName(importedSong?.meta),
   };
 }

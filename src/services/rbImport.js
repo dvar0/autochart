@@ -524,6 +524,13 @@ async function importWebRbSong(source, options) {
  * importSongFolder result (not yet saved).
  */
 export async function importRbSongEntry(rbSource, options = {}) {
+  const imported = await importRbSong(rbSource, options);
+  // Its takes read "Imported Rock Band" (songSchema.js importedTakeName).
+  imported.meta = { ...imported.meta, importedFrom: "rock-band" };
+  return imported;
+}
+
+async function importRbSong(rbSource, options) {
   if (rbSource?.audioLocked) throw lockedAudioError();
   if (rbSource?.audioUnusable) throw damagedAudioError();
   const file = rbSource?.file;

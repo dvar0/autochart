@@ -110,7 +110,7 @@ import {
   saveSongRecord,
   updateSongRecord,
 } from "../../services/songLibrary.js";
-import { DEFAULT_DEMUCS_ID, newSongId } from "../../services/songSchema.js";
+import { DEFAULT_DEMUCS_ID, importedTakeName, newSongId } from "../../services/songSchema.js";
 import { flushPendingSaves, registerPendingSave } from "../../services/pendingSaves.js";
 import { initialPartSlots, matchedLyricsTake, withLyrics } from "../../services/runInput.js";
 import { queueJobFor, queueJobIdFor, queueRunByJob, stopQueue, subscribeQueue, subscribeQueueRecords } from "../../services/generationQueue.js";
@@ -2138,7 +2138,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       ? [
           {
             id: "imported",
-            name: "Imported Clone Hero",
+            name: importedTakeName(importedSong?.meta),
             source: "imported-chart",
             status: "charted",
             settings: buildRunSettings(),

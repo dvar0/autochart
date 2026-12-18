@@ -114,12 +114,33 @@ function normalizeSourceArtifacts(raw = {}) {
   };
 }
 
+// Where an imported song came from, and the song.ini details its export
+// writes back (songImport.js importedIniDetails).
+function importedSongDetails(meta) {
+  const out = {};
+  if (meta.importedFrom === "rock-band") out.importedFrom = "rock-band";
+  if (Number.isFinite(Number(meta.previewStartMs)) && Number(meta.previewStartMs) > 0) out.previewStartMs = Math.round(Number(meta.previewStartMs));
+  if (Number.isInteger(Number(meta.albumTrack)) && Number(meta.albumTrack) > 0) out.albumTrack = Number(meta.albumTrack);
+  if (meta.partTiers && typeof meta.partTiers === "object" && !Array.isArray(meta.partTiers)) {
+    const tiers = Object.fromEntries(Object.entries(meta.partTiers)
+      .filter(([key, tier]) => /^diff_[a-z_]+$/.test(key) && Number.isInteger(tier) && tier >= 0 && tier <= 6));
+    if (Object.keys(tiers).length) out.partTiers = tiers;
+  }
+  return out;
+}
+
+// The name of the take a song's own chart becomes; saved in English
+// (generate/takeNames.js translates it).
+export function importedTakeName(meta) {
+  return meta?.importedFrom === "rock-band" ? "Imported Rock Band" : "Imported Clone Hero";
+}
+
 function importedVersionFromRecord(record) {
   const settings = record.settings || {};
   const meta = record.meta || {};
   return normalizeVersion(null, {
     id: "imported",
-    name: "Imported Clone Hero",
+    name: importedTakeName(meta),
     source: "imported-chart",
     status: record.status || "charted",
     createdAt: record.createdAt,
@@ -188,6 +209,7 @@ export function createSongFromImport(result) {
       durationSec: m.durationSec ?? 0,
       availableDifficulties: m.availableDifficulties || [],
       favorite: Boolean(m.favorite ?? m.fav),
+      ...importedSongDetails(m),
     },
     settings: {
       difficulty: m.difficulty || "expert",
@@ -294,6 +316,7 @@ export function migrateRecord(raw) {
       durationSec: meta.durationSec ?? 0,
       availableDifficulties: meta.availableDifficulties || [],
       favorite: Boolean(meta.favorite ?? meta.fav ?? raw.favorite ?? raw.fav),
+      ...importedSongDetails(meta),
     },
     settings: raw.settings || {
       difficulty: meta.difficulty || "expert",

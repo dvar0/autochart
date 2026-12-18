@@ -74,6 +74,7 @@ export function takeCardName(version, generators = []) {
 // Names the app gives charts it didn't write; saved in English.
 const IMPORTED_NAMES = {
   "Imported Clone Hero": () => t("Imported Clone Hero"),
+  "Imported Rock Band": () => t("Imported Rock Band"),
   "Edited outside Autochart": () => t("Edited outside Autochart"),
   // A vocals take made from lyrics with times (vocals/LyricsTake.jsx).
   "Timed lyrics": () => t("Timed lyrics"),

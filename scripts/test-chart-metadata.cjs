@@ -497,6 +497,30 @@ const library = require("../electron/libraryStore.cjs");
           assert.match(buildSongIni(meta), /^loading_phrase = Contains AI-generated vocals\. Generated with Autochart\.$/m);
           assert.match(buildSongIni(meta), /^autochart_generated_vocals = easy,medium,hard,expert$/m);
         }
+        // An imported song's own song.ini details go back out: the preview
+        // moved by the lead-in, the album track, and each charted part's tier
+        // only while the export carries that part as its charter made it.
+        {
+          const { importedIniDetails } = await import("../src/services/songImport.js");
+          const details = importedIniDetails({ preview_start_time: "30000", album_track: "9", diff_guitar: "5", diff_drums: "3", diff_bass: "-1", diff_keys: "4", diff_band: "4", diff_vocals: "x" });
+          assert.deepEqual(details, { previewStartMs: 30000, albumTrack: 9, partTiers: { diff_guitar: 5, diff_drums: 3, diff_keys: 4, diff_band: 4 } }, "imported song.ini details");
+          const guitarChart = "[Song]\n{\n}\n[ExpertSingle]\n{\n  0 = N 0 0\n}\n";
+          const human = { difficulties: ["expert"], generatedDifficulties: [] };
+          const none = { difficulties: [], generatedDifficulties: [] };
+          const ini = buildSongIni({ title: "T", ...details }, { leadInMs: 2000, chartText: guitarChart, parts: { drums: human, bass: none, vocals: none } });
+          assert.match(ini, /^preview_start_time = 32000$/m, "preview moved by the lead-in");
+          assert.match(ini, /^album_track = 9$/m);
+          for (const line of ["diff_guitar = 5", "diff_drums = 3", "diff_keys = 4", "diff_band = 4"]) assert.ok(ini.includes(`\n${line}\n`), `imported tier kept: ${line}`);
+          const generated = buildSongIni(
+            { title: "T", ...details, autochart_ai_generated: "true", autochart_generated_difficulties: "expert" },
+            { chartText: guitarChart, parts: { drums: { difficulties: ["expert"], generatedDifficulties: ["expert"] }, bass: none, vocals: none } },
+          );
+          for (const key of ["diff_guitar", "diff_drums", "diff_band"]) assert.ok(!generated.includes(`\n${key} =`), `no tier for a generated part: ${key}`);
+          assert.match(generated, /^diff_keys = 4$/m, "a kept track keeps its tier");
+          const noDrums = buildSongIni({ title: "T", ...details }, { chartText: guitarChart, parts: { drums: none, bass: none, vocals: none } });
+          assert.ok(!noDrums.includes("\ndiff_drums ="), "no tier for a part the export leaves out");
+          assert.ok(!buildSongIni({ title: "T" }).includes("preview_start_time"), "no preview without one");
+        }
       }
 
       // Guitar takes: the Expert slot's take gives the sections; the song's
