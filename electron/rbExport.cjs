@@ -532,7 +532,8 @@ async function decodeWithNativeImage(bytes, shared) {
 
 async function loadAlbumArtRgba({ options, song, internalDir, canonicalProjectFile, shared }) {
   const candidates = [];
-  if (options.albumArt?.data instanceof Uint8Array) candidates.push({ bytes: options.albumArt.data, name: options.albumArt.name || "" });
+  const prepared = libraryStore._exportInternals.preparedAlbumArt(options.albumArt);
+  if (prepared?.data) candidates.push({ bytes: new Uint8Array(prepared.data), name: prepared.name || "" });
   if (song.assets?.albumArt) {
     try {
       const asset = await canonicalProjectFile(internalDir, song.assets.albumArt, "album asset");
@@ -614,6 +615,15 @@ function firstBpmFromChart(text) {
 function buildRanksForSong(song, midiResult, shared) {
   const ranks = {};
   const hints = midiResult.ranksHint || {};
+  const parts = midiResult.parts || {};
+  const keptPro = midiResult.keptPro || {};
+  const present = {
+    drum: Boolean(parts.drums?.present),
+    guitar: Boolean(parts.guitar?.present),
+    bass: Boolean(parts.bass?.present),
+    vocals: Boolean(parts.vocals?.present),
+    keys: Boolean(parts.keys?.present),
+  };
   const tiers = {};
   const rawTiers = song.meta?.partTiers && typeof song.meta.partTiers === "object" ? song.meta.partTiers : {};
   for (const [rawKey, rawTier] of Object.entries(rawTiers)) {
@@ -632,28 +642,45 @@ function buildRanksForSong(song, midiResult, shared) {
     return null;
   };
   for (const instrument of ["drum", "guitar", "bass", "vocals", "keys"]) {
+    if (!present[instrument]) {
+      ranks[instrument] = 0;
+      continue;
+    }
     const tier = tierFor(instrument);
     if (tier !== null) ranks[instrument] = shared.tierToRbRank(instrument === "drum" ? "drum" : instrument, tier);
     else if (hints[instrument] !== undefined) ranks[instrument] = hints[instrument];
     else ranks[instrument] = 0;
   }
-  const otherNames = new Set(
-    (Array.isArray(song.otherTracks?.tracks) ? song.otherTracks.tracks : []).map((track) => String(track?.name || "").toUpperCase())
-  );
   const proMap = [
-    ["real_guitar", ["PART REAL_GUITAR", "PART REAL_GUITAR_22"], "guitar"],
-    ["real_bass", ["PART REAL_BASS", "PART REAL_BASS_22"], "bass"],
-    ["real_keys", ["PART REAL_KEYS_X", "PART REAL_KEYS_H", "PART REAL_KEYS_M", "PART REAL_KEYS_E"], "keys"],
+    ["real_guitar", "guitar"],
+    ["real_bass", "bass"],
+    ["real_keys", "keys"],
   ];
-  for (const [key, names, fallback] of proMap) {
+  for (const [key, fallback] of proMap) {
+    if (!keptPro[key]) {
+      ranks[key] = 0;
+      continue;
+    }
     const tier = tierFor(key);
     if (tier !== null) ranks[key] = shared.tierToRbRank(key, tier);
-    else if (names.some((name) => otherNames.has(name))) ranks[key] = ranks[fallback] || shared.tierToRbRank(fallback, 1);
-    else ranks[key] = 0;
+    else ranks[key] = ranks[fallback] || shared.tierToRbRank(key, 1);
   }
-  const bandTier = tierFor("band");
-  if (bandTier !== null) ranks.band = shared.tierToRbRank("band", bandTier);
-  else ranks.band = hints.band || 0;
+  const bandTiers = [];
+  for (const instrument of ["drum", "guitar", "bass", "vocals", "keys"]) {
+    if (!present[instrument]) continue;
+    const tier = tierFor(instrument);
+    if (tier !== null) {
+      bandTiers.push(tier);
+      continue;
+    }
+    const hintTier = shared.rbRankToTier(instrument === "drum" ? "drum" : instrument, hints[instrument]);
+    if (hintTier !== null) bandTiers.push(hintTier);
+  }
+  if (bandTiers.length) {
+    ranks.band = shared.tierToRbRank("band", Math.round(bandTiers.reduce((sum, tier) => sum + tier, 0) / bandTiers.length));
+  } else {
+    ranks.band = Object.values(keptPro).some(Boolean) ? (hints.band || 0) : 0;
+  }
   return ranks;
 }
 
@@ -666,8 +693,8 @@ function shortDisplayName(title, artist) {
 
 async function checkDestination(destPath) {
   const dir = path.dirname(destPath);
-  const parent = await fs.lstat(dir).catch(() => null);
-  if (!parent || !parent.isDirectory() || parent.isSymbolicLink()) {
+  const parent = await fs.stat(dir).catch(() => null);
+  if (!parent || !parent.isDirectory()) {
     throw new Error("Choose an existing folder for the Rock Band 3 package.");
   }
   let stat = null;

@@ -646,6 +646,8 @@ export function createOggPageScanner() {
   function readU64le(bytes, offset) {
     const low = u32le(bytes, offset);
     const high = u32le(bytes, offset + 4);
+    // Ogg uses all-ones for a page on which no packet ends.
+    if (low === 0xffffffff && high === 0xffffffff) return -1;
     return high * 0x100000000 + low;
   }
 
@@ -720,8 +722,13 @@ export function scanOggPages(oggBytes) {
  */
 export function buildOggMap(pages, { interval = MOGG_SEEK_INTERVAL, totalSamples = null } = {}) {
   const step = Math.max(1, Math.round(Number(interval) || MOGG_SEEK_INTERVAL));
+  const MAX_GRANULE = 2 ** 64 - 1;
   const list = (Array.isArray(pages) ? pages : [])
-    .filter((page) => page && Number.isFinite(Number(page.offset)) && Number.isFinite(Number(page.granulePos)))
+    .filter((page) => {
+      if (!page || !Number.isFinite(Number(page.offset))) return false;
+      const granule = Number(page.granulePos);
+      return Number.isFinite(granule) && granule >= 0 && granule < MAX_GRANULE;
+    })
     .map((page) => ({ offset: Number(page.offset), granulePos: Number(page.granulePos) }))
     .sort((a, b) => a.offset - b.offset);
   const audio = list.filter((page) => page.granulePos > 0);

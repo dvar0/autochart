@@ -452,6 +452,28 @@ function singable(pitch) {
   return key;
 }
 
+function snapStarToPhrases(starRanges, phrases) {
+  const phraseStarts = phrases.map(([start, length]) => [start, start + length]);
+  const star = [];
+  const seen = new Set();
+  for (const range of starRanges || []) {
+    const rawStart = Math.max(0, Number(range?.[0]) || 0);
+    const rawLength = Math.max(0, Number(range?.[1]) || 0);
+    const rawEnd = rawStart + rawLength;
+    if (rawLength <= 0) continue;
+    for (const [start, end] of phraseStarts) {
+      if (rawStart < end && rawEnd > start) {
+        const key = `${start}|${end}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        star.push([start, end - start]);
+      }
+    }
+  }
+  star.sort((a, b) => a[0] - b[0]);
+  return star;
+}
+
 function sanitizeVocalLine(line) {
   const linesWarnings = [];
   const rawNotes = (line.notes || [])
@@ -464,6 +486,11 @@ function sanitizeVocalLine(line) {
     }))
     .sort((a, b) => a.tick - b.tick);
   if (!rawNotes.length) return { line: null, warnings: linesWarnings };
+  // Notes on a track never overlap the next one (after retiming).
+  for (let i = 0; i + 1 < rawNotes.length; i += 1) {
+    const nextTick = rawNotes[i + 1].tick;
+    if (nextTick > rawNotes[i].tick) rawNotes[i].length = Math.min(rawNotes[i].length, nextTick - rawNotes[i].tick);
+  }
   // Phrases: merge close/overlapping given ones, then cover any missing note.
   let phrases = mergeRanges((line.phrases || []).map((range) => range), 15);
   const covers = (tick, end, ranges) => ranges.some(([start, length]) => start <= tick && start + length >= end);
@@ -486,19 +513,17 @@ function sanitizeVocalLine(line) {
   for (const raw of rawNotes) {
     let key;
     let lyric = raw.lyric;
-    let pitched = raw.pitch != null && Number.isFinite(Number(raw.pitch)) && Number(raw.pitch) >= 0;
+    const pitched = raw.pitch != null && Number.isFinite(Number(raw.pitch)) && Number(raw.pitch) >= 0;
     if (pitched) {
       key = singable(Number(raw.pitch));
       lastPitch = key;
     } else {
       key = lastPitch;
-      if (!/[#^]$/.test(lyric)) lyric = lyric ? `${lyric}#` : "#";
     }
     const phraseIndex = phraseIndexAt(raw.tick);
     const firstInPhrase = phraseIndex >= 0 && !rawNotes.some((other) => other.tick < raw.tick && phraseIndexAt(other.tick) === phraseIndex);
-    if (lyric === "+" && firstInPhrase) {
-      lyric = "";
-    } else if (!lyric) {
+    if (lyric === "+" && firstInPhrase) lyric = "";
+    if (!lyric) {
       if (pitched) {
         lyric = "ooh";
         if (!linesWarnings.includes("Empty lyrics were filled with 'ooh'.")) linesWarnings.push("Empty lyrics were filled with 'ooh'.");
@@ -510,46 +535,25 @@ function sanitizeVocalLine(line) {
     noteData.push({ tick: raw.tick, length: raw.length, key, lyric, pitched });
   }
   // Overdrive snaps to exact phrase boundaries; it drops when it covers none.
-  const phraseStarts = phrases.map(([start, length]) => [start, start + length]);
-  const star = [];
-  const starSeen = new Set();
-  for (const range of line.star || []) {
-    const rawStart = Math.max(0, Number(range?.[0]) || 0);
-    const rawLength = Math.max(0, Number(range?.[1]) || 0);
-    const rawEnd = rawStart + rawLength;
-    if (rawLength <= 0) continue;
-    for (const [start, end] of phraseStarts) {
-      if (rawStart < end && rawEnd > start) {
-        const key = `${start}|${end}`;
-        if (starSeen.has(key)) continue;
-        starSeen.add(key);
-        star.push([start, end - start]);
-      }
-    }
-  }
-  star.sort((a, b) => a[0] - b[0]);
-  const percussion = [];
-  for (const rawTick of line.percussion || []) {
-    const tick = Math.max(0, Math.round(Number(rawTick) || 0));
-    if (phraseStarts.some(([start, end]) => tick >= start && tick < end)) continue;
-    percussion.push(tick);
-  }
-  percussion.sort((a, b) => a - b);
+  const star = snapStarToPhrases(line.star, phrases);
+  const percussion = (line.percussion || [])
+    .map((rawTick) => Math.max(0, Math.round(Number(rawTick) || 0)))
+    .sort((a, b) => a - b);
   return {
     line: { id: line.id, notes: noteData, phrases, star, percussion },
     warnings: linesWarnings,
   };
 }
 
-function makeVocalsTrack(name, line, phrases) {
+function makeVocalsTrack(name, line, phrases, { star = line.star, percussion = line.percussion } = {}) {
   const track = new Track(name);
   for (const note of line.notes) {
     track.note(note.tick, note.length, note.key, VELOCITY);
     if (note.lyric) track.meta(note.tick, META.lyric, note.lyric);
   }
   for (const [tick, length] of phrases) track.note(tick, length, KEY.vocalPhrase, VELOCITY);
-  for (const [tick, length] of line.star) track.note(tick, length, KEY.starPower, VELOCITY);
-  for (const tick of line.percussion) track.note(tick, 1, KEY.percussion, VELOCITY);
+  for (const [tick, length] of star) track.note(tick, length, KEY.starPower, VELOCITY);
+  for (const tick of percussion) track.note(tick, 1, KEY.percussion, VELOCITY);
   return track;
 }
 
@@ -682,7 +686,14 @@ function buildDrumsPart(chart, timing, warnings) {
     const base = BASE[difficulty];
     for (const at of groups) {
       if (difficulty === "expert" && at.doubleKick > 0) {
-        track.note(at.tick, Math.max(1, at.doubleKick), KEY.doubleKick, VELOCITY);
+        const kickLength = Math.max(1, at.doubleKick);
+        track.note(at.tick, kickLength, KEY.doubleKick, VELOCITY);
+        if (first === null || at.tick < first) first = at.tick;
+        const kickEnd = at.tick + kickLength;
+        if (kickEnd > lastEnd) lastEnd = kickEnd;
+        expertNotes += 1;
+        if (expertFirst === null || at.tick < expertFirst) expertFirst = at.tick;
+        if (kickEnd > expertLast) expertLast = kickEnd;
       } else if (at.doubleKick > 0 && difficulty !== "expert") {
         // Owner decision: 2x kick stays as note 95 on Expert only.
       }
@@ -742,7 +753,8 @@ function buildDrumsPart(chart, timing, warnings) {
     const index = ticks.indexOf(mark.tick);
     const nextTick = index >= 0 && index + 1 < ticks.length ? ticks[index + 1] : null;
     const gap = nextTick != null ? nextTick - mark.tick : mark.length || 120;
-    track.note(mark.tick, Math.min(120, Math.max(1, gap)), KEY.toms[mark.lane], VELOCITY);
+    const length = nextTick != null ? Math.min(120, Math.max(1, gap - 1)) : Math.min(120, Math.max(1, gap));
+    track.note(mark.tick, length, KEY.toms[mark.lane], VELOCITY);
   }
   // Fills are a 5-lane set 120..124 at each S 64 fill.
   const mergedFills = mergeRanges(fills, 0);
@@ -814,10 +826,14 @@ function buildVocalsParts(vocals, timing, warnings, hasOtherParts) {
   const tracks = [makeVocalsTrack("PART VOCALS", lead, leadPhrases)];
   let vocalParts = 1;
   if (harmonies.length) {
-    vocalParts = harmonies.some((line) => line.id === "harm3") ? 3 : 2;
-    tracks.push(makeVocalsTrack("HARM1", lead, allPhrases));
+    vocalParts = 1 + harmonies.length;
+    tracks.push(makeVocalsTrack("HARM1", lead, allPhrases, {
+      star: snapStarToPhrases(lead.star, allPhrases),
+      percussion: lead.percussion,
+    }));
     harmonies.forEach((line, index) => {
-      tracks.push(makeVocalsTrack(`HARM${index + 2}`, line, lowerPhrases));
+      const name = `HARM${index + 2}`;
+      tracks.push(makeVocalsTrack(name, line, name === "HARM3" ? [] : lowerPhrases, { star: [], percussion: [] }));
     });
   }
   let first = null;
@@ -959,19 +975,39 @@ function buildBeatTrack(chart, tempoData, endTick) {
       bounds += 1;
     }
     const downbeat = beatIndex % signature.numerator === 0;
-    track.note(tick, 120, downbeat ? 12 : 13, VELOCITY);
-    if (tick >= maxTick) break;
-    beatIndex += Math.max(1, Math.round(step / beatTicks));
+    let nextSegment = segment;
     let next = tick + step;
     if (segment + 1 < signatures.length && next >= signatures[segment + 1].tick) {
-      segment += 1;
-      beatIndex = 0;
-      next = signatures[segment].tick;
+      nextSegment = segment + 1;
+      next = signatures[nextSegment].tick;
     }
+    const length = tick >= maxTick ? 120 : Math.min(120, Math.max(1, next - tick - 1));
+    track.note(tick, length, downbeat ? 12 : 13, VELOCITY);
+    if (tick >= maxTick) break;
+    beatIndex += Math.max(1, Math.round(step / beatTicks));
     if (next <= tick) break;
+    if (nextSegment !== segment) {
+      segment = nextSegment;
+      beatIndex = 0;
+    }
     tick = next;
   }
   return track;
+}
+
+const STOCK_PRACTICE_SECTION = /^(?:intro(?:_(?:heavy|[a-z]))?|gtr_intro|keyboard_intro|verse(?:_\d+[a-z]?)?|alt_verse(?:_[a-z])?|alt_chorus(?:_[a-z])?|prechorus(?:_\d+[a-z]?)?|chorus(?:_\d+[a-z]?)?|hook(?:_\d+[a-z]?|_[a-z])?|bridge(?:_\d+[a-z]?|_[a-z])?|interlude(?:_[a-z])?|breakdown|break|outro|fade_out(?:_[a-z])?|main_riff(?:_[a-z])?|bass_riff|build_up(?:_\d+[a-z]?)?|gtr_solo(?:_\d+[a-z]?|_[a-z])?|keyboard_solo(?:_\d+[a-z]?|_[a-z])?|perc_solo(?:_\d+[a-z]?|_[a-z])?|spoken_word|chant|ah|trippy_part(?:_[a-z])?)$/;
+
+function practiceSectionToken(name) {
+  let norm = String(name || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  if (norm.startsWith("prc_")) norm = norm.slice(4);
+  norm = norm
+    .replace(/^guitar_solo/, "gtr_solo")
+    .replace(/^gtr_solo/, "gtr_solo")
+    .replace(/^(?:keyboard|keys|key)_solo/, "keyboard_solo")
+    .replace(/^(?:percussion|perc)_solo/, "perc_solo")
+    .replace(/^pre_chorus(?=_|$)/, "prechorus")
+    .replace(/^prechorus_/, "prechorus_");
+  return STOCK_PRACTICE_SECTION.test(norm) ? `[prc_${norm}]` : null;
 }
 
 function buildEventsTrack(chart, { firstNoteTick, lastNoteEndTick, audioEndTick, endTickOverride = null, tsList, warnings }) {
@@ -1009,9 +1045,8 @@ function buildEventsTrack(chart, { firstNoteTick, lastNoteEndTick, audioEndTick,
     const sectionMatch = /^section\s+(.+)$/i.exec(inner);
     if (sectionMatch) {
       const name = sectionMatch[1].trim();
-      const norm = name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
-      if (/^(?:intro|verse|chorus|bridge|solo|outro|breakdown|guitar_solo|bass_solo|drum_solo|keys_solo|percussion|hook|prechorus|interlude|refrain)(?:_\d+[a-z]?)?$/.test(norm)) text = `[prc_${norm}]`;
-      else text = `[section ${name}]`;
+      const token = practiceSectionToken(name);
+      text = token || `[section ${name}]`;
       inner = text.slice(1, -1);
     } else if (/^prc_[a-z0-9_]+$/i.test(inner)) {
       text = `[${inner.toLowerCase()}]`;
@@ -1156,8 +1191,10 @@ export function buildRbMidi(chartText, options = {}) {
   if (!anyPartPresent) throw new RbExportError(RB_NO_PARTS_MESSAGE, "RB_NO_PARTS");
 
   // 480 PPQ, clamp tempos, eliminate Offset, then pad to a 2450 ms minimum lead-in.
-  let text = rescaleChartText(rawText, 480);
-  text = clampChartTempos(text, warnings);
+  const rescaledText = rescaleChartText(rawText, 480);
+  let text = clampChartTempos(rescaledText, warnings);
+  const tempoClamped = text !== rescaledText;
+  let delayTicks = 0;
   const offsetMs = Number(originalTiming.offsetMs) || 0;
   const extraNegMs = offsetMs < 0 ? Math.round(-offsetMs) : 0;
   const leadShiftMs = Math.max(0, offsetMs);
@@ -1186,23 +1223,65 @@ export function buildRbMidi(chartText, options = {}) {
   if (Number.isFinite(firstNoteMs) && firstNoteMs < 2450) {
     padMs = Math.ceil((2450 - firstNoteMs) / 500) * 500;
   }
-  const extraAudioLeadInMs = extraNegMs + padMs;
+  let totalDelayMs = Math.max(0, Math.round(offsetMs)) + padMs;
+  let minDelayPadMs = 0;
+  if (totalDelayMs > 0 && totalDelayMs < 500) {
+    minDelayPadMs = 500 - totalDelayMs;
+    totalDelayMs += minDelayPadMs;
+  }
+  const extraAudioLeadInMs = extraNegMs + padMs + minDelayPadMs;
   const totalLeadInMs = leadInMs + extraAudioLeadInMs;
-  const totalDelayMs = Math.max(0, Math.round(offsetMs)) + padMs;
   if (totalDelayMs > 0) {
-    text = delayChart(text, totalDelayMs).chartText;
+    const delayed = delayChart(text, totalDelayMs);
+    text = delayed.chartText;
+    delayTicks = delayed.ticks;
     // delayChart's lead-in meter is 1/4; RB3 wants 4/4 at tick 0.
     text = text.split(/\r?\n/).map((line) => line.replace(/^(\s*)0(\s*=\s*TS\s+)1(?:\s+2)?\s*$/, "$10$24 2")).join(text.includes("\r\n") ? "\r\n" : "\n");
   }
   text = setChartOffsetZero(text);
 
   const finalText = text;
-  const finalChart = readChart(finalText);
   const finalTiming = chartTiming(finalText);
   const mapOriginalTick = (tick) => {
-    const ms = tickToMs(originalTiming, tick) + originalTiming.offsetMs + extraNegMs + padMs;
+    const ms = tickToMs(originalTiming, tick) + originalTiming.offsetMs + extraAudioLeadInMs;
     return Math.max(0, Math.round(msToTick(finalTiming, ms)));
   };
+  // Clamping an out-of-range source tempo changes the time a chart tick plays
+  // at; retime chart events from the unclamped source timing onto the clamped
+  // MIDI timing so notes stay on the audio (vocals and kept tracks use
+  // mapOriginalTick for the same reason).
+  let retimedChartText = finalText;
+  if (tempoClamped) {
+    const sourceTiming = chartTiming(rescaledText);
+    const mapSourceTick = (tick) => Math.max(0, Math.round(msToTick(finalTiming,
+      tickToMs(sourceTiming, tick) + sourceTiming.offsetMs + extraAudioLeadInMs)));
+    const eol = finalText.includes("\r\n") ? "\r\n" : "\n";
+    let section = "";
+    retimedChartText = finalText.split(/\r?\n/).map((line) => {
+      const header = line.trim().match(/^\[(.+)\]$/);
+      if (header) {
+        section = header[1];
+        return line;
+      }
+      if (section === "SyncTrack") return line;
+      const event = line.match(/^(\s*)(\d+)(\s*=\s*)(\S+)(.*)$/);
+      if (!event) return line;
+      const [, indent, rawTick, eq, type, rawRest] = event;
+      const sourceTick = Number(rawTick) - delayTicks;
+      const tick = mapSourceTick(sourceTick);
+      let rest = rawRest;
+      if (type === "N" || type === "S") {
+        const values = rawRest.trim().split(/\s+/).map(Number);
+        if (values.length >= 2 && Number.isFinite(values[1]) && values[1] > 0) {
+          const sourceLength = values[1];
+          const length = Math.max(1, mapSourceTick(sourceTick + sourceLength) - tick);
+          rest = ` ${values[0]} ${length}`;
+        }
+      }
+      return `${indent}${tick}${eq}${type}${rest}`;
+    }).join(eol);
+  }
+  const finalChart = readChart(retimedChartText);
 
   const retimedVocals = retimeVocals(vocals, mapOriginalTick);
   const partInfo = { guitar: null, bass: null, drums: null, keys: null, vocals: null };
@@ -1230,6 +1309,14 @@ export function buildRbMidi(chartText, options = {}) {
       name: track.name,
       body: retimeMidiTrack(track.body, mapOriginalTick),
     }));
+  const keptPro = { real_guitar: false, real_bass: false, real_keys: false };
+  for (const track of keptParts) {
+    if (!noteEventsInBody(track.body).length) continue;
+    const name = track.name.trim().toUpperCase();
+    if (/^PART REAL_GUITAR(?:_22)?$/.test(name)) keptPro.real_guitar = true;
+    else if (/^PART REAL_BASS(?:_22)?$/.test(name)) keptPro.real_bass = true;
+    else if (/^PART REAL_KEYS_[XHME]$/.test(name)) keptPro.real_keys = true;
+  }
 
   let firstNoteTick = null;
   let lastNoteEndTick = 0;
@@ -1309,6 +1396,7 @@ export function buildRbMidi(chartText, options = {}) {
     midiBytes,
     parts,
     ranksHint,
+    keptPro,
     vocalParts: vocalsBuilt?.vocalParts || 0,
     endMs,
     totalLeadInMs,
