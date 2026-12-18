@@ -270,6 +270,7 @@
     "scripts/test-midi-export.mjs",
     "scripts/test-midi-import.mjs",
     "scripts/test-rb-formats.mjs",
+    "scripts/test-rb-import.mjs",
     "scripts/test-notice-paths.cjs",
     "scripts/test-owned-fullscreen-electron.cjs",
     "scripts/test-package-allowlist.cjs",

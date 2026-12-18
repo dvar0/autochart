@@ -236,11 +236,12 @@ export function keepRealStems(levels, { silencePeak = STEM_SILENCE_PEAK } = {}) 
 
 /**
  * Builds the small stored RB stem-map JSON for the kept stems:
- * { version: 1, channelCount, stems: { [id]: { channels, pans, vols } } }.
+ * { version: 1, channelCount, gain?, stems: { [id]: { channels, pans, vols } } }.
  * Each kept stem lists only its Vorbis channels and the pan/volume values
- * for those channels; crowd channels are never in a stem.
+ * for those channels; crowd channels are never in a stem. `options.gain`
+ * (0..1) is stored when the import scaled an over-1.0 mix down.
  */
-export function buildStemMap(dtaSong, channelCount, keptStemIds) {
+export function buildStemMap(dtaSong, channelCount, keptStemIds, { gain } = {}) {
   const multiPlan = rbStemMixPlans(dtaSong, channelCount);
   const settings = rbResolveChannelSettings(dtaSong, channelCount);
   const kept = new Set(Array.isArray(keptStemIds) ? keptStemIds : []);
@@ -256,7 +257,15 @@ export function buildStemMap(dtaSong, channelCount, keptStemIds) {
       vols: channels.map((ch) => settings.vols[ch]),
     };
   }
-  return { version: STEM_MAP_VERSION, channelCount: settings.channelCount, stems };
+  const map = { version: STEM_MAP_VERSION, channelCount: settings.channelCount, stems };
+  if (gain !== undefined) {
+    const value = Number(gain);
+    if (!Number.isFinite(value) || value <= 0 || value > 1) {
+      throw new RangeError("Stem map gain must be greater than 0 and at most 1.");
+    }
+    map.gain = value;
+  }
+  return map;
 }
 
 /**
@@ -279,6 +288,13 @@ export function validateStemMap(input, { crowdChannels = null } = {}) {
   const channelCount = Number(map.channelCount);
   if (!Number.isInteger(channelCount) || channelCount <= 0 || channelCount > 256) {
     throw new Error("Stem map channelCount is invalid.");
+  }
+  let gain;
+  if (map.gain !== undefined) {
+    gain = Number(map.gain);
+    if (!Number.isFinite(gain) || gain <= 0 || gain > 1) {
+      throw new Error("Stem map gain is invalid.");
+    }
   }
   const crowdList = Array.isArray(crowdChannels)
     ? crowdChannels
@@ -331,5 +347,5 @@ export function validateStemMap(input, { crowdChannels = null } = {}) {
     }
     stems[id] = { channels: cleanChannels, pans: cleanPans, vols: cleanVols };
   }
-  return { version: STEM_MAP_VERSION, channelCount, stems };
+  return { version: STEM_MAP_VERSION, channelCount, ...(gain !== undefined ? { gain } : {}), stems };
 }

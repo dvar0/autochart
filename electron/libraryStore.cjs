@@ -166,25 +166,24 @@ function extFromMime(mime, fallback) {
   return fallback;
 }
 
+function roleScopedName(role, asset, fallbackName, fallbackExt = ".ogg") {
+  const raw = safeFileName(asset?.name || fallbackName, fallbackName);
+  let ext = path.extname(raw).toLowerCase();
+  const replaceLegacyBin = ext === ".bin" && asset?.mime;
+  if (!ext || replaceLegacyBin) ext = extFromMime(asset?.mime, fallbackExt);
+  const originalExt = path.extname(raw);
+  const rawStem = originalExt
+    ? raw.slice(0, -originalExt.length)
+    : raw;
+  const stem = (rawStem || role).slice(0, 160).replace(/[ .]+$/g, "") || role;
+  const nonce = shortHash(role, crypto.randomUUID());
+  return safeFileName(`${role}-${stem}-${nonce}${ext}`, `${role}-${nonce}${fallbackExt}`);
+}
+
 function resolveAssetNames(assets) {
   const audio = assets?.audio;
   const albumArt = assets?.albumArt;
   const background = assets?.background;
-
-  const roleScopedName = (role, asset, fallbackName, fallbackExt) => {
-    const raw = safeFileName(asset?.name || fallbackName, fallbackName);
-    let ext = path.extname(raw).toLowerCase();
-    const replaceLegacyBin = ext === ".bin" && asset?.mime;
-    if (!ext || replaceLegacyBin) ext = extFromMime(asset?.mime, fallbackExt);
-    const originalExt = path.extname(raw);
-    const rawStem = originalExt
-      ? raw.slice(0, -originalExt.length)
-      : raw;
-    const stem = (rawStem || role).slice(0, 160).replace(/[ .]+$/g, "") || role;
-    const nonce = shortHash(role, crypto.randomUUID());
-    return safeFileName(`${role}-${stem}-${nonce}${ext}`, `${role}-${nonce}${fallbackExt}`);
-  };
-
   return {
     audioFile: roleScopedName("audio", audio, AUDIO_NAME, ".ogg"),
     albumFile: roleScopedName("album", albumArt, ALBUM_NAME, ".png"),
@@ -195,6 +194,18 @@ function resolveAssetNames(assets) {
       background?.type === "video" ? ".mp4" : ".png"
     ),
   };
+}
+
+// Every project file a stored real-stem declaration points at.
+function stemDeclaredFiles(stems) {
+  if (!stems || typeof stems !== "object") return [];
+  if (stems.origin === "rb-mogg") return typeof stems.source === "string" && stems.source ? [stems.source] : [];
+  if (stems.origin === "folder-import" && stems.stems && typeof stems.stems === "object") {
+    return Object.values(stems.stems).flatMap((entries) =>
+      Array.isArray(entries) ? entries.map((entry) => entry?.file).filter((file) => typeof file === "string" && file) : []
+    );
+  }
+  return [];
 }
 
 async function assertSelectedSource(source, role) {
@@ -628,6 +639,7 @@ async function copyProjectContents(sourceDir, stageDir, manifest = null, options
     manifest?.assets?.audio,
     manifest?.assets?.albumArt,
     manifest?.assets?.background?.file,
+    ...stemDeclaredFiles(manifest?.assets?.stems),
   ].filter((name) => typeof name === "string" && name && name !== MANIFEST_NAME));
   const visit = async (relativeDir) => {
     const entries = await fs.readdir(path.join(sourceDir, relativeDir), { withFileTypes: true });
@@ -885,6 +897,66 @@ async function writeSong(context, payload, options = {}) {
     // Missing upload bytes preserve media; an explicit null declaration removes it.
     const clearBackground = !assets.background && record.assets?.background === null;
     const clearAlbumArt = !assets.albumArt && record.assets?.albumArt === null;
+    const songStemSources = Array.isArray(assets.stemSources) ? assets.stemSources : [];
+    const requestedStems = record.assets && Object.hasOwn(record.assets, "stems") ? record.assets.stems : undefined;
+    let mergedStems = null;
+    const stemWrites = [];
+    if (requestedStems !== null) {
+      let stemsDeclaration = requestedStems;
+      if (stemsDeclaration === undefined) {
+        stemsDeclaration = existing?.assets?.stems || null;
+      }
+      // Replacing the song audio without uploading new stem data clears old stems.
+      if (assets.audio && !songStemSources.length) stemsDeclaration = null;
+      if (stemsDeclaration && typeof stemsDeclaration === "object" && !Array.isArray(stemsDeclaration)) {
+        if (stemsDeclaration.origin === "rb-mogg") {
+          const { validateStemMap } = await import("../shared/realStems.js");
+          const map = validateStemMap(stemsDeclaration.map);
+          const sourceRecord = songStemSources.find((source) => source.key === "source");
+          let sourceName = typeof stemsDeclaration.source === "string" ? stemsDeclaration.source : "";
+          if (sourceRecord) {
+            sourceName = roleScopedName("stem", sourceRecord.asset, sourceRecord.name || "source.ogg", ".ogg");
+            stemWrites.push({ name: sourceName, asset: sourceRecord.asset });
+          } else if (existing?.assets?.stems?.origin === "rb-mogg") {
+            if (!sourceName || sourceName === existing.assets.stems.source) sourceName = existing.assets.stems.source;
+          }
+          if (!sourceName) throw new Error("RB stem source asset is missing.");
+          mergedStems = { origin: "rb-mogg", source: sourceName, map };
+        } else if (stemsDeclaration.origin === "folder-import") {
+          const { REAL_STEM_KEYS } = await import("../shared/realStems.js");
+          if (!isPlainObject(stemsDeclaration.stems)) throw new Error("Folder stem files must be an object.");
+          const stemsOut = {};
+          for (const [key, entries] of Object.entries(stemsDeclaration.stems)) {
+            if (!REAL_STEM_KEYS.includes(key)) throw new Error(`Unknown stem key ${key}.`);
+            if (!Array.isArray(entries) || !entries.length) throw new Error(`Stem ${key} must list at least one file.`);
+            stemsOut[key] = [];
+            for (let index = 0; index < entries.length; index += 1) {
+              const entry = entries[index] && typeof entries[index] === "object" ? entries[index] : {};
+              const sourceRecord = songStemSources.find((source) => source.key === key && Number(source.index) === index);
+              let fileName = typeof entry.file === "string" ? entry.file : "";
+              if (sourceRecord) {
+                fileName = roleScopedName("stem", sourceRecord.asset, sourceRecord.name || entry.name || `${key}.ogg`, ".ogg");
+                stemWrites.push({ name: fileName, asset: sourceRecord.asset });
+              } else if (existing?.assets?.stems?.origin === "folder-import") {
+                const prior = existing.assets.stems.stems?.[key]?.[index]?.file;
+                if (prior && (!fileName || fileName === prior)) fileName = prior;
+              }
+              if (!fileName) throw new Error(`Stem ${key} is missing its file.`);
+              stemsOut[key].push({
+                file: fileName,
+                name: typeof entry.name === "string" && entry.name.trim() ? entry.name : path.basename(fileName),
+              });
+            }
+          }
+          mergedStems = { origin: "folder-import", stems: stemsOut };
+        } else {
+          throw new Error("Unknown stored stem origin.");
+        }
+      }
+    }
+    for (const write of stemWrites) {
+      await writeAsset(stage, write.name, write.asset, "audio", assertIdentity);
+    }
     const mergedAssets = {
       audio: assets.audio
         ? names.audioFile
@@ -898,6 +970,7 @@ async function writeSong(context, payload, options = {}) {
             file: names.bgFile,
           }
         : clearBackground ? null : existing?.assets?.background || record.assets?.background || null,
+      ...(mergedStems ? { stems: mergedStems } : {}),
     };
     const manifest = {
       ...(existing || {}),
@@ -912,11 +985,19 @@ async function writeSong(context, payload, options = {}) {
       mergedAssets.audio,
       mergedAssets.albumArt,
       mergedAssets.background?.file,
+      ...stemDeclaredFiles(mergedStems),
     ].filter(Boolean));
+    const existingStemFiles = stemDeclaredFiles(existing?.assets?.stems);
     const superseded = [
       assets.audio ? existing?.assets?.audio : "",
       assets.albumArt || clearAlbumArt ? existing?.assets?.albumArt : "",
       assets.background || clearBackground ? existing?.assets?.background?.file : "",
+      ...(existingStemFiles.length && (
+        requestedStems === null ||
+        requestedStems !== undefined ||
+        assets.audio ||
+        stemWrites.length
+      ) ? existingStemFiles : []),
     ].filter((name) => name && !retained.has(name));
     for (const oldName of new Set(superseded)) {
       await assertIdentity();
@@ -925,7 +1006,7 @@ async function writeSong(context, payload, options = {}) {
       });
     }
 
-    validateManifestStructure(manifest, id);
+    await validateManifestStructure(manifest, id);
     await atomicWrite(
       path.join(stage, MANIFEST_NAME),
       JSON.stringify(manifest, null, 2),
@@ -1036,7 +1117,7 @@ function declaredMediaName(value, role, label) {
   return name;
 }
 
-function validateManifestStructure(manifest, expectedId) {
+async function validateManifestStructure(manifest, expectedId) {
   if (!isPlainObject(manifest)) throw new Error("Project manifest must be a plain object.");
   if (typeof manifest.id !== "string" || manifest.id !== expectedId || !SAFE_ID_RE.test(manifest.id)) {
     throw new Error("Project manifest id does not match its directory.");
@@ -1083,7 +1164,41 @@ function validateManifestStructure(manifest, expectedId) {
       file: declaredMediaName(assets.background.file, role, "background asset"),
     };
   }
-  return { chartFile, audio, albumArt, background };
+  let stems = null;
+  if (assets.stems != null) {
+    if (!isPlainObject(assets.stems)) throw new Error("Stem declaration must be an object.");
+    if (assets.stems.origin === "rb-mogg") {
+      if (typeof assets.stems.source !== "string") throw new Error("RB stem source must be a file name.");
+      const source = declaredMediaName(assets.stems.source, "audio", "stem source asset");
+      const { validateStemMap } = await import("../shared/realStems.js");
+      const map = validateStemMap(assets.stems.map);
+      stems = { origin: "rb-mogg", source, map };
+    } else if (assets.stems.origin === "folder-import") {
+      if (!isPlainObject(assets.stems.stems)) throw new Error("Folder stem files must be an object.");
+      const { REAL_STEM_KEYS } = await import("../shared/realStems.js");
+      const stemEntries = {};
+      const seenFiles = new Set();
+      for (const [key, entries] of Object.entries(assets.stems.stems)) {
+        if (!REAL_STEM_KEYS.includes(key)) throw new Error(`Unknown stem key ${key}.`);
+        if (!Array.isArray(entries) || !entries.length) throw new Error(`Stem ${key} must list at least one file.`);
+        stemEntries[key] = [];
+        for (const entry of entries) {
+          if (!isPlainObject(entry)) throw new Error(`Stem ${key} file declaration must be an object.`);
+          const file = declaredMediaName(entry.file, "audio", `stem ${key} file`);
+          if (seenFiles.has(file)) throw new Error("Stem files must be unique.");
+          seenFiles.add(file);
+          const name = entry.name == null ? path.basename(file) : String(entry.name).trim();
+          if (!name || path.basename(name) !== name) throw new Error(`Stem ${key} has an invalid file name.`);
+          stemEntries[key].push({ file, name });
+        }
+      }
+      if (!Object.keys(stemEntries).length) throw new Error("Stored folder stems are empty.");
+      stems = { origin: "folder-import", stems: stemEntries };
+    } else {
+      throw new Error("Unknown stored stem origin.");
+    }
+  }
+  return { chartFile, audio, albumArt, background, stems };
 }
 
 async function validateManifestFiles(dir, declarations, manifest) {
@@ -1101,10 +1216,18 @@ async function validateManifestFiles(dir, declarations, manifest) {
   if (declarations.background?.file) {
     await canonicalProjectFile(dir, declarations.background.file, "background asset");
   }
+  if (declarations.stems) {
+    const stemFiles = declarations.stems.origin === "rb-mogg"
+      ? [declarations.stems.source]
+      : Object.values(declarations.stems.stems).flatMap((entries) => entries.map((entry) => entry.file));
+    for (const file of stemFiles) {
+      await canonicalProjectFile(dir, file, "stem asset");
+    }
+  }
 }
 
 async function validateManifest(dir, manifest, expectedId = path.basename(dir)) {
-  const declarations = validateManifestStructure(manifest, expectedId);
+  const declarations = await validateManifestStructure(manifest, expectedId);
   await validateManifestFiles(dir, declarations, manifest);
   return manifest;
 }
@@ -1400,6 +1523,7 @@ async function mediaAssetIn(projectDir, manifest, fileName, expectedRole = "") {
             : "background-image",
         }
       : null,
+    ...stemDeclaredFiles(manifest.assets?.stems).map((name) => ({ name, role: "audio" })),
   ].filter(Boolean);
   const match = declared.find((item) => item.name === name);
   if (!match || (expectedRole && match.role !== expectedRole)) {

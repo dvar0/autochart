@@ -74,6 +74,7 @@
     "test:drum-edit": "node scripts/test-drum-edit.mjs",
     "test:star-power-rules": "node scripts/test-star-power-rules.mjs",
     "test:rb-formats": "node scripts/test-rb-formats.mjs",
+    "test:rb-import": "node scripts/test-rb-import.mjs",
     "test:web-audio": "node scripts/test-web-audio.cjs",
     "test:web-model-download": "node scripts/test-web-model-download.mjs",
     "test:source-chart-timing": "node engine/test/source-chart-timing.cjs",

@@ -206,6 +206,7 @@ export function createSongFromImport(result) {
             file: "background.bin",
           }
         : null,
+      ...(result.stems && typeof result.stems === "object" ? { stems: result.stems } : {}),
     },
     _blobs: {
       audio: result.audioBlob,
@@ -213,6 +214,7 @@ export function createSongFromImport(result) {
       background: result.backgroundBlob
         ? { type: result.background?.type || "image", blob: result.backgroundBlob }
         : null,
+      ...(result.stemBlobs ? { stems: result.stemBlobs } : {}),
     },
   };
   // Vocals from the folder's notes.mid.
@@ -369,6 +371,11 @@ export function mergeSongRecord(existing, patch) {
   if (patch.parts) next.parts = withStoredParts(patch.parts, base.parts);
   if (patch._blobs || base._blobs) {
     next._blobs = { ...(base._blobs || {}), ...(patch._blobs || {}) };
+  }
+  // Replacing the song audio without sending stems clears old stems.
+  if (patch._blobs?.audio && !Object.hasOwn(patch.assets || {}, "stems")) {
+    next.assets = { ...(next.assets || {}), stems: null };
+    if (next._blobs) delete next._blobs.stems;
   }
   return next;
 }

@@ -85,9 +85,51 @@ export function mimeFromFile(fileName, fallback = "application/octet-stream") {
 
 async function prepareElectronPayload(record) {
   const blobs = record._blobs || {};
-  const manifest = stripBlobs(migrateRecord(record));
+  let manifest = stripBlobs(migrateRecord(record));
   const bgBlob = blobs.background?.blob || blobs.background;
   const bgType = blobs.background?.type || record.assets?.background?.type || "image";
+  // Replacing the song audio without saying anything about stems drops the
+  // old ones instead of leaving them attached to different audio.
+  if (blobs.audio && manifest.assets && !Object.hasOwn(manifest.assets, "stems")) {
+    manifest = { ...manifest, assets: { ...manifest.assets, stems: null } };
+  }
+  const stemSources = [];
+  const stemsDeclaration = manifest.assets?.stems;
+  const stemBlobs = blobs.stems;
+  if (stemsDeclaration && stemBlobs && typeof stemBlobs === "object") {
+    if (stemsDeclaration.origin === "rb-mogg" && stemBlobs.source) {
+      const source = stemBlobs.source;
+      const payload = await blobToPayload(source, stemsDeclaration.source || "source.ogg", "audio/ogg", "audio");
+      if (payload) {
+        stemSources.push({
+          key: "source",
+          index: 0,
+          name: source.name || stemsDeclaration.source || "source.ogg",
+          asset: payload,
+        });
+      }
+    } else if (stemsDeclaration.origin === "folder-import" && stemsDeclaration.stems && typeof stemsDeclaration.stems === "object") {
+      for (const [key, entries] of Object.entries(stemsDeclaration.stems)) {
+        if (!Array.isArray(entries)) continue;
+        const files = Array.isArray(stemBlobs[key]) ? stemBlobs[key] : [];
+        for (let index = 0; index < entries.length && index < files.length; index += 1) {
+          const blob = files[index];
+          if (!blob) continue;
+          const entry = entries[index] || {};
+          const fallbackName = entry.name || blob.name || `${key}.ogg`;
+          const payload = await blobToPayload(
+            blob,
+            fallbackName,
+            blob.type || mimeFromFile(fallbackName, "audio/ogg"),
+            "audio"
+          );
+          if (payload) {
+            stemSources.push({ key, index, name: blob.name || fallbackName, asset: payload });
+          }
+        }
+      }
+    }
+  }
 
   return {
     record: manifest,
@@ -110,6 +152,7 @@ async function prepareElectronPayload(record) {
             type: bgType,
           }
         : null,
+      ...(stemSources.length ? { stemSources } : {}),
     },
   };
 }

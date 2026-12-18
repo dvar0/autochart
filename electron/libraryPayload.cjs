@@ -61,6 +61,19 @@ async function resolveLibrarySavePayload(registry, sender, payload = {}) {
   for (const key of ASSET_KEYS) {
     resolvedAssets[key] = await resolveLibraryAsset(registry, sender, key, assets[key]);
   }
+  const stemSources = [];
+  for (const source of Array.isArray(assets.stemSources) ? assets.stemSources : []) {
+    if (!source || typeof source !== "object") throw new Error("Invalid library stem source.");
+    const resolved = await resolveLibraryAsset(registry, sender, "audio", source.asset);
+    if (!resolved) throw new Error("Invalid library stem source.");
+    stemSources.push({
+      key: String(source.key || ""),
+      index: Number.isInteger(source.index) ? source.index : 0,
+      name: source.name || resolved.name,
+      asset: resolved,
+    });
+  }
+  if (stemSources.length) resolvedAssets.stemSources = stemSources;
   return {
     record: payload.record,
     assets: resolvedAssets,

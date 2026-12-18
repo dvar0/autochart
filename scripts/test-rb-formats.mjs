@@ -1495,6 +1495,11 @@ function testMultiStemAndRealStems() {
   const parsedStemMap = validateStemMap(JSON.stringify(stemMap));
   eq(parsedStemMap, stemMap, "stem map JSON validates and round-trips");
   eq(validateStemMap(stemMap, { crowdChannels: [10, 11] }), stemMap, "stem map validates against crowd channels option");
+  const gainedMap = buildStemMap(mapSong, 12, ["bass"], { gain: 0.875 });
+  same(gainedMap.gain, 0.875, "stem map stores over-1.0 mix gain");
+  same(validateStemMap(gainedMap).gain, 0.875, "stem map validates stored gain");
+  throws(() => buildStemMap(mapSong, 12, ["bass"], { gain: 0 }), /gain/i, "rejects zero stem map gain");
+  throws(() => validateStemMap({ ...stemMap, gain: 1.5 }), /gain/i, "rejects stem map gain above 1");
   eq(Object.keys(buildStemMap(mapSong, 12, ["bass"]).stems), ["bass"], "stem map only includes kept stems");
   eq(buildStemMap(mapSong, 12, ["unknown"]).stems, {}, "unknown kept stem ids are ignored");
   throws(() => validateStemMap("{bad json"), /not valid JSON/, "rejects broken stem map JSON");
