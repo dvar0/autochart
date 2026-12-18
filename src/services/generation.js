@@ -339,11 +339,11 @@ export async function readEngineCacheUrl(path) {
 
 // The square album art for the song folder, when the saved cover isn't one
 // already. A cover that can't be prepared leaves the export as it was.
-async function exportAlbumArt(songId) {
+async function exportAlbumArt(songId, { forcePng = false } = {}) {
   try {
     const rec = await getSongRecord(songId);
     if (!rec) return null;
-    const cover = await exportCover(await loadCoverBlob(rec), rec.meta);
+    const cover = await exportCover(await loadCoverBlob(rec), rec.meta, { forcePng });
     return cover && { name: cover.name, data: new Uint8Array(await cover.blob.arrayBuffer()) };
   } catch (error) {
     console.warn("[export] Album art left as is:", error);
@@ -351,10 +351,18 @@ async function exportAlbumArt(songId) {
   }
 }
 
-async function invokeLibraryExport(action, payload) {
-  const albumArt = await exportAlbumArt(payload.songId);
+async function invokeLibraryExport(action, payload, { forcePng = false } = {}) {
+  const albumArt = await exportAlbumArt(payload.songId, { forcePng });
   if (albumArt) payload = { ...payload, albumArt };
   return electronLibrary()[action](payload);
+}
+
+function isRb3Format(format) {
+  return format === "rb3-xbox360" || format === "rb3-con";
+}
+
+function exportRb3Labels() {
+  return { title: t("Save Rock Band 3 package"), buttonLabel: t("Save") };
 }
 
 /**
@@ -366,6 +374,9 @@ async function invokeLibraryExport(action, payload) {
  */
 export async function exportChart(songId, versionId = null, format = null) {
   if (!songId) throw new Error("No project selected to export.");
+  if (isRb3Format(format) && !hasElectronLibrary()) {
+    throw new Error(t("Rock Band 3 export is available in the desktop app."));
+  }
   if (webExport()) {
     return countExport(await webExport().download(songId, versionId, format));
   }
@@ -373,7 +384,16 @@ export async function exportChart(songId, versionId = null, format = null) {
   if (hasElectronLibrary()) {
     const rec = await getSongRecord(songId);
     if (!rec) throw new Error("Project not found in library.");
-    const result = await invokeLibraryExport("exportSong", { songId, versionId, labels: exportFolderLabels() });
+    if (isRb3Format(format)) {
+      if (!electronLibrary()?.exportSongRb3) {
+        throw new Error(t("Rock Band 3 export is available in the desktop app."));
+      }
+      const result = await invokeLibraryExport("exportSongRb3", { songId, versionId, labels: exportRb3Labels() }, { forcePng: true });
+      if (result.canceled) return { canceled: true, message: t("Export canceled.") };
+      countExport(result);
+      return result.path ? { ...result, message: t("Exported to {path}", { path: result.path }) } : result;
+    }
+    const result = await invokeLibraryExport("exportSong", { songId, versionId, format, labels: exportFolderLabels() });
     if (result.canceled) {
       return { canceled: true, message: t("Export canceled.") };
     }
@@ -424,8 +444,12 @@ export function chooseExportFolder() {
   return electronLibrary().chooseExportFolder(exportFolderLabels());
 }
 
-export async function exportChartToChosenFolder(songId, versionId, grant) {
-  return countExport(await invokeLibraryExport("exportSongToChosenFolder", { songId, versionId, grant }));
+export async function exportChartToChosenFolder(songId, versionId, grant, format = null) {
+  return countExport(await invokeLibraryExport(
+    "exportSongToChosenFolder",
+    { songId, versionId, grant, format },
+    { forcePng: isRb3Format(format) }
+  ));
 }
 
 // Holds off system sleep while the queue runs.

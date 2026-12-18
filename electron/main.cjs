@@ -20,6 +20,7 @@ const { FileCapabilityRegistry } = require("./fileCapabilities.cjs");
 const { resolveLibrarySavePayload } = require("./libraryPayload.cjs");
 const { mixStemFiles, MAX_MIX_SOURCES } = require("./stemExport.cjs");
 const rbImport = require("./rbImport.cjs");
+const rbExport = require("./rbExport.cjs");
 const { prepareVideoPreview, getVideoPreviewSource, cancelPreviewsUnderPath } = require("./videoPreview.cjs");
 const {
   MEDIA_SCHEME,
@@ -1016,8 +1017,39 @@ function registerIpcHandlers() {
       .catch(() => {});
   }
 
-  ipcMain.handle("library:exportSong", async (_event, payload) => {
+  const isRb3ExportFormat = (format) => format === "rb3-con" || format === "rb3-xbox360";
+  const rb3ShortName = async (song) => {
+    const { sanitizeRbShortName } = await import("../shared/rbSong.js");
+    return sanitizeRbShortName(song.meta?.title || song.id, song.meta?.artist || "", song.id || "");
+  };
+  const exportSongRb3WithDialog = async (event, payload = {}) => {
     const { songId, versionId, albumArt, labels } = normalizeExportPayload(payload);
+    if (!songId) throw new Error("No project selected to export.");
+    const win = BrowserWindow.fromWebContents(event.sender) ?? BrowserWindow.getFocusedWindow();
+    const context = await libraryContext();
+    const song = await libraryStore.getSong(context, songId);
+    const defaultName = `${await rb3ShortName(song)}_rb3con`;
+    const result = await dialog.showSaveDialog(win ?? undefined, {
+      ...dialogLabels(labels, "Save Rock Band 3 package", "Save"),
+      defaultPath: path.join(app.getPath("documents"), defaultName),
+    });
+    if (result.canceled || !result.filePath) return { canceled: true };
+    const out = await rbExport.exportSongToRb3Con(context, songId, result.filePath, { versionId, albumArt });
+    countSongExport(context, songId, "rb3-con");
+    return {
+      canceled: false,
+      path: out.path,
+      format: out.format,
+      message: `Exported to ${out.path}`,
+    };
+  };
+
+  ipcMain.handle("library:exportSongRb3", async (event, payload = {}) => exportSongRb3WithDialog(event, payload));
+
+  ipcMain.handle("library:exportSong", async (event, payload) => {
+    const normalized = normalizeExportPayload(payload);
+    if (isRb3ExportFormat(normalized.format)) return exportSongRb3WithDialog(event, normalized);
+    const { songId, versionId, albumArt, labels } = normalized;
     if (!songId) throw new Error("No project selected to export.");
     const win = BrowserWindow.getFocusedWindow();
     const context = await libraryContext();
@@ -1063,14 +1095,26 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle("library:exportSongToChosenFolder", async (event, payload = {}) => {
-    const { songId, versionId, albumArt, grant } = normalizeExportPayload(payload);
+    const { songId, versionId, albumArt, grant, format } = normalizeExportPayload(payload);
     if (!songId) throw new Error("No project selected to export.");
     if (!exportGrant || exportGrant.id !== grant || exportGrant.sender !== event.sender) {
       throw new Error("Choose the export folder again.");
     }
+    const context = await libraryContext();
+    if (isRb3ExportFormat(format)) {
+      const song = await libraryStore.getSong(context, songId);
+      const shortName = await rb3ShortName(song);
+      let name = `${shortName}_rb3con`;
+      for (let n = 2; exportGrant.taken.has(name.toLowerCase()); n += 1) name = `${shortName}_${n}_rb3con`;
+      exportGrant.taken.add(name.toLowerCase());
+      const dest = path.join(exportGrant.folder, name);
+      const out = await rbExport.exportSongToRb3Con(context, songId, dest, { versionId, albumArt });
+      countSongExport(context, songId, "rb3-con");
+      return { path: out.path, format: out.format };
+    }
     const settings = await readAppSettings();
-    const out = await libraryStore.exportSongIntoFolder(await libraryContext(), songId, exportGrant.folder, exportGrant.taken, { versionId, albumArt, exportStems: settings.exportStems === true });
-    countSongExport(await libraryContext(), songId, "folder");
+    const out = await libraryStore.exportSongIntoFolder(context, songId, exportGrant.folder, exportGrant.taken, { versionId, albumArt, exportStems: settings.exportStems === true });
+    countSongExport(context, songId, "folder");
     return { path: out.path, format: out.format };
   });
 

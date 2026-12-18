@@ -117,6 +117,7 @@ contextBridge.exposeInMainWorld("autochart", {
     getAssetSource: (songId, fileName) =>
       invoke("library:getAssetSource", { songId, fileName }),
     exportSong: (payload) => invoke("library:exportSong", payload),
+    exportSongRb3: (payload) => invoke("library:exportSongRb3", payload),
     chooseExportFolder: (labels) => invoke("library:chooseExportFolder", labels),
     exportSongToChosenFolder: (payload) => invoke("library:exportSongToChosenFolder", payload),
     saveSongToCloneHeroLibrary: (payload) =>

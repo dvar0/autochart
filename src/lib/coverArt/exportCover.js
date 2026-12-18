@@ -9,7 +9,8 @@ const MAX_SIZE = 1024;
 
 // Returns { name, blob } for the song folder, or null when the song's own
 // cover is already square (or can't be decoded) and goes in unchanged.
-export async function exportCover(albumBlob, meta = {}) {
+// forcePng always returns a square PNG at least 256px (Rock Band 3 export).
+export async function exportCover(albumBlob, meta = {}, { forcePng = false } = {}) {
   if (!albumBlob) {
     const { canvas } = renderCoverArt(coverArtSeed(meta.title, meta.artist), GENERATED_SIZE);
     return { name: "album.png", blob: await encode(canvas, "image/png") };
@@ -22,15 +23,19 @@ export async function exportCover(albumBlob, meta = {}) {
   }
   const { width, height } = bitmap;
   const side = Math.min(width, height);
-  if (!side || Math.abs(width - height) <= side * 0.01) {
+  if (!side) {
     bitmap.close();
     return null;
   }
-  const size = Math.min(side, MAX_SIZE);
+  if (!forcePng && Math.abs(width - height) <= side * 0.01) {
+    bitmap.close();
+    return null;
+  }
+  const size = forcePng ? Math.min(Math.max(side, 256), MAX_SIZE) : Math.min(side, MAX_SIZE);
   const canvas = makeCanvas(size);
   canvas.getContext("2d").drawImage(bitmap, (width - side) / 2, (height - side) / 2, side, side, 0, 0, size, size);
   bitmap.close();
-  const png = albumBlob.type === "image/png";
+  const png = forcePng || albumBlob.type === "image/png";
   return {
     name: png ? "album.png" : "album.jpg",
     blob: await encode(canvas, png ? "image/png" : "image/jpeg"),
