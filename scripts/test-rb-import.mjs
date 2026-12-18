@@ -7,6 +7,7 @@
 //   RB_IMPORT_SAMPLE=/path/to/cons node scripts/test-rb-import.mjs
 
 import assert from "node:assert/strict";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -225,6 +226,13 @@ function swapPairs(input) {
   return out;
 }
 
+function plainPngBytes() {
+  return Uint8Array.from(Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64",
+  ));
+}
+
 function makeDxt1Png() {
   const header = new Uint8Array(32);
   header[0] = 1;
@@ -434,6 +442,31 @@ async function testStemStorage() {
     const after = await fs.stat(path.join(context.projectsFolder, "rb_project", saved.assets.stems.source));
     same(after.ino, before.ino, "stem source is hard-linked across saves");
 
+    // A stem declaration can't point at a source file that wasn't uploaded.
+    await assert.rejects(
+      () => libraryStore.patchSong(context, {
+        record: {
+          id: "rb_project",
+          assets: { stems: { origin: "rb-mogg", source: "renamed.ogg", map: rbMap } },
+        },
+      }),
+      /can't change without uploading/i,
+      "RB stem source file name can't change without uploading",
+    );
+    await assert.rejects(
+      () => libraryStore.saveSong(context, {
+        record: {
+          id: "rb_missing_source",
+          meta: { title: "Missing Source" },
+          chart: { text: CHART },
+          assets: { stems: { origin: "rb-mogg", source: "source.ogg", map: rbMap } },
+        },
+        assets: {},
+      }),
+      /stem source asset is missing/i,
+      "RB stem declaration without its source asset is rejected",
+    );
+
     // Folder-import originals (single and split files).
     const guitar = bytes("guitar file");
     const drum1 = bytes("drum 1");
@@ -471,6 +504,37 @@ async function testStemStorage() {
       eq(await fs.readFile(path.join(context.projectsFolder, "folder_project", entry.file)), Buffer.from(expected), `${key} original stored verbatim`);
     }
     eq(await fs.readFile(path.join(context.projectsFolder, "folder_project", folderSaved.assets.stems.stems.drums[1].file)), Buffer.from(drum2), "second split original stored verbatim");
+    await assert.rejects(
+      () => libraryStore.patchSong(context, {
+        record: {
+          id: "folder_project",
+          assets: {
+            stems: {
+              origin: "folder-import",
+              stems: {
+                guitar: [{ file: "different.ogg", name: "guitar.ogg" }],
+                drums: folderSaved.assets.stems.stems.drums,
+              },
+            },
+          },
+        },
+      }),
+      /Stem guitar can't change without uploading/i,
+      "folder stem file name can't change without uploading",
+    );
+    await assert.rejects(
+      () => libraryStore.saveSong(context, {
+        record: {
+          id: "folder_missing_stem",
+          meta: { title: "Missing Stem" },
+          chart: { text: CHART },
+          assets: { stems: { origin: "folder-import", stems: { guitar: [{ name: "guitar.ogg" }] } } },
+        },
+        assets: {},
+      }),
+      /Stem guitar is missing its file/i,
+      "folder stem declaration without its uploaded file is rejected",
+    );
 
     // Replacing the audio without new stems clears the stored stem files.
     const oldFiles = Object.values(folderSaved.assets.stems.stems).flat().map((entry) => entry.file);
@@ -629,6 +693,45 @@ async function testRbImportExport() {
     eq(extracted.midiBytes, fixture.midiBytes, "extracted MIDI bytes");
     ok(extracted.artPngBytes?.length > 8 && extracted.artPngBytes[0] === 0x89 && extracted.artPngBytes[1] === 0x50, "extracted art is a PNG");
 
+    // Plain PNG album art passes through without Xbox texture decoding (RBA
+    // slot and STFS .png fallback).
+    const plainPng = plainPngBytes();
+    const dtaText = `(encoding utf8)
+(songs
+  (synthsong
+    (name "Synth Song")
+    (artist "Test Artist")
+    (song
+      (name "songs/synthsong/synthsong")
+      (tracks ((guitar 0)))
+    )
+  )
+)
+`;
+    const pngRbaPath = path.join(root, "plain-png.rba");
+    await fs.writeFile(pngRbaPath, buildRbaFile({
+      slots: { songsDta: bytes(dtaText), midi: fixture.midiBytes, mogg: makeMogg(fixture.ogg), albumArt: plainPng },
+    }));
+    const pngRbaInspect = await rbMain.inspectRbContainer(pngRbaPath);
+    same(pngRbaInspect.songs[0].hasArt, true, "plain PNG RBA art flagged");
+    const pngRbaTemp = path.join(root, "png-rba-extract");
+    await fs.mkdir(pngRbaTemp);
+    const pngRbaExtract = await rbMain.extractRbSong(pngRbaPath, 0, { tempDir: pngRbaTemp });
+    eq(pngRbaExtract.artPngBytes, plainPng, "plain PNG RBA art is kept byte-for-byte");
+    const pngConPath = path.join(root, "plain-png.con");
+    await fs.writeFile(pngConPath, buildStfsFile({
+      files: [
+        { path: "songs/songs.dta", bytes: bytes(dtaText) },
+        { path: "songs/synthsong/synthsong.mid", bytes: fixture.midiBytes },
+        { path: "songs/synthsong/synthsong.mogg", bytes: makeMogg(fixture.ogg) },
+        { path: "songs/synthsong/gen/synthsong_keep.png", bytes: plainPng },
+      ],
+    }));
+    const pngConTemp = path.join(root, "png-con-extract");
+    await fs.mkdir(pngConTemp);
+    const pngConExtract = await rbMain.extractRbSong(pngConPath, 0, { tempDir: pngConTemp });
+    eq(pngConExtract.artPngBytes, plainPng, "plain PNG STFS art is kept byte-for-byte");
+
     // Locked mogg is rejected before creating any files.
     const lockedTemp = path.join(root, "locked-extract");
     await fs.mkdir(lockedTemp);
@@ -729,6 +832,93 @@ async function testRbImportExport() {
     ]);
     ok(comparison.rmsDiff < 0.03, `exported stems plus song.ogg match the stored mix (RMS diff ${comparison.rmsDiff.toFixed(4)})`);
     same(comparison.extra, 0, "exported stem and mix frame counts align");
+
+    // Re-exporting over the folder removes stale managed audio files
+    // (including numbered/rhythm stem names) and keeps unrelated files.
+    await fs.writeFile(path.join(dest, "rhythm_2.ogg"), "stale");
+    await fs.writeFile(path.join(dest, "drums_9.ogg"), "stale");
+    await fs.writeFile(path.join(dest, "notes.txt"), "keep me");
+    const bassOnlyMap = { ...extracted.stemMap, stems: { bass: extracted.stemMap.stems.bass } };
+    await libraryStore.patchSong(context, {
+      record: {
+        id: "synth_project",
+        assets: { stems: { origin: "rb-mogg", source: saved.assets.stems.source, map: bassOnlyMap } },
+      },
+    });
+    await libraryStore.exportSongToFolder(context, "synth_project", dest);
+    const reexported = (await fs.readdir(dest)).sort();
+    ok(reexported.includes("bass.ogg") && reexported.includes("song.ogg"), "re-export keeps current stems and song.ogg");
+    ok(!reexported.includes("drums.ogg"), "re-export removes a stale real stem");
+    ok(!reexported.includes("rhythm_2.ogg") && !reexported.includes("drums_9.ogg"), "re-export removes stale numbered/rhythm stem files");
+    ok(reexported.includes("notes.txt"), "re-export keeps unrelated user files");
+
+    // Export decodes the stored mix as stereo at the source Ogg's sample rate
+    // even when the project audio is mono at another rate.
+    const { writeRbRealStems } = require("../electron/realStemExport.cjs");
+    const oddMixPath = path.join(root, "mono-lowrate.wav");
+    await fs.writeFile(oddMixPath, pcmWav({
+      channels: 1,
+      frameCount: 22050,
+      rate: 22050,
+      generator: (frame) => tone(220, 0.3, 22050)(frame),
+    }));
+    const oddStage = path.join(root, "odd-export");
+    await fs.mkdir(oddStage);
+    const oddResult = await writeRbRealStems({
+      sourceOggPath: extracted.stemSource.path,
+      mixPath: oddMixPath,
+      stemMap: extracted.stemMap,
+      stageDir: oddStage,
+    });
+    ok(
+      oddResult.files.includes("bass.ogg") && oddResult.files.includes("drums.ogg") && oddResult.files.includes("song.ogg"),
+      "stereo-resampled mix export writes all real stems",
+    );
+    const oddFrames = decodePcm(path.join(oddStage, "song.ogg")).length / 2;
+    ok(Math.abs(oddFrames - 44100) < 2000, `stereo-resampled song.ogg keeps the source duration (${oddFrames} frames)`);
+
+    // Native Vorbis fallback when the bundled encoder lacks libvorbis.
+    const childProcess = require("child_process");
+    const originalSpawn = childProcess.spawn;
+    let rejectedLibvorbis = 0;
+    childProcess.spawn = function patchedSpawn(command, args, options) {
+      if (Array.isArray(args) && args.includes("libvorbis")) {
+        rejectedLibvorbis += 1;
+        return originalSpawn(
+          process.execPath,
+          ["-e", "process.stderr.write(\"Unknown encoder 'libvorbis'\\n\"); process.exit(1);"],
+          options,
+        );
+      }
+      return originalSpawn(command, args, options);
+    };
+    const realStemModulePath = require.resolve("../electron/realStemExport.cjs");
+    delete require.cache[realStemModulePath];
+    try {
+      const fallbackModule = require(realStemModulePath);
+      const fallbackStage = path.join(root, "fallback-export");
+      await fs.mkdir(fallbackStage);
+      const fallbackExported = await fallbackModule.writeRbRealStems({
+        sourceOggPath: extracted.stemSource.path,
+        mixPath: extracted.audio.path,
+        stemMap: extracted.stemMap,
+        stageDir: fallbackStage,
+      });
+      ok(
+        fallbackExported.files.includes("bass.ogg") && fallbackExported.files.includes("drums.ogg") && fallbackExported.files.includes("song.ogg"),
+        "codec fallback writes all real stems",
+      );
+      for (const name of fallbackExported.files) {
+        ok((await fs.stat(path.join(fallbackStage, name))).size > 0, `codec fallback ${name} is non-empty`);
+      }
+      const silentDest = path.join(root, "fallback-silent.ogg");
+      await fallbackModule.writeSilentOgg({ dest: silentDest, frames: 4410, sampleRate: 44100, leadInFrames: 0 });
+      ok((await fs.stat(silentDest)).size > 0, "silent Ogg codec fallback writes a file");
+      ok(rejectedLibvorbis >= 2, "codec fallback first attempted the libvorbis encoder");
+    } finally {
+      delete require.cache[realStemModulePath];
+      childProcess.spawn = originalSpawn;
+    }
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
@@ -763,6 +953,14 @@ async function testFolderRealStems() {
       new File([silent], "guitar.wav"),
     ], { mixStems: allSilentMixer });
     ok(!backingOnly.stems, "backing alone keeps no real stems");
+    const rhythmOnly = await importSongFolder([
+      new File([CHART], "notes.chart"),
+      new File([audible], "song.wav"),
+      new File([audible], "rhythm.wav"),
+    ], { mixStems: async () => new File([mixedWav], "mixed.flac") });
+    same(rhythmOnly.stems?.origin, "folder-import", "rhythm-only folder keeps real stems");
+    eq(Object.keys(rhythmOnly.stems.stems).sort(), ["backing", "rhythm"], "rhythm stem is kept as an instrument stem");
+    same(rhythmOnly.stemBlobs.rhythm?.[0]?.name, "rhythm.wav", "rhythm stem keeps its original file");
 
     const context = { userDataPath: path.join(root, "ud"), projectsFolder: path.join(root, "projects") };
     const audioData = new Uint8Array(await new File([mixedWav], "mixed.flac").arrayBuffer());
@@ -815,6 +1013,304 @@ async function testFolderRealStems() {
     await libraryStore.exportSongToFolder(context, "folder_ogg_copy", copyDest);
     eq(await fs.readFile(path.join(copyDest, "guitar.ogg")), Buffer.from(rawBytes), "folder original Ogg copied byte-for-byte");
     eq(await fs.readFile(path.join(copyDest, "song.ogg")), Buffer.from(rawBytes), "folder backing Ogg copied byte-for-byte");
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}
+
+async function testSplitStemReopen() {
+  const { importSongFolder } = await import("../src/services/songImport.js");
+  const projectFile = await import("../shared/projectFile.js");
+  const record = {
+    source: "generated",
+    meta: { title: "Split Export", artist: "Test" },
+    settings: { difficulty: "expert" },
+    versions: [{ id: "take", source: "generated", settings: { difficulty: "expert" }, chart: { text: CHART } }],
+  };
+  const projectJson = JSON.parse(await projectFile.buildProjectFile(record, {
+    version: record.versions[0],
+    chartText: CHART,
+    songStems: ["drums"],
+  }));
+  const calls = [];
+  const files = [
+    new File([CHART], "notes.chart"),
+    new File([JSON.stringify(projectJson)], projectFile.PROJECT_FILE),
+    new File(["OggS"], "song.ogg"),
+    new File(["d10"], "drums_10.mp3"),
+    new File(["d2"], "drums_2.ogg"),
+    new File(["d1"], "drums_1.wav"),
+    new File(["d11"], "drums_11.opus"),
+  ];
+  const result = await importSongFolder(files, {
+    mixStems: async (song, stems) => {
+      calls.push([song.name, stems.map((stem) => stem.name)]);
+      return new File(["mixed"], "song.flac");
+    },
+  });
+  eq(
+    calls,
+    [["song.ogg", ["drums_1.wav", "drums_2.ogg", "drums_10.mp3", "drums_11.opus"]]],
+    "reopened export mixes every split non-Ogg drum stem in numeric order",
+  );
+  same(result.audioBlob.name, "song.flac", "split stem reopen uses the full mixed audio");
+}
+
+async function testRbPackRobustness() {
+  const {
+    inspectRbFile,
+    isRbImportError,
+    importRbSongEntry,
+    rbSongSource,
+  } = await import("../src/services/rbImport.js");
+  const { songFoldersFromFolderPick, songFoldersFromPickedFiles } = await import("../src/services/droppedItems.js");
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "autochart-rb-pack-"));
+  try {
+    const fixture = await makeSyntheticRbFixture();
+    const packDta = bytes(`(encoding utf8)
+(songs
+  (goodsong
+    (name "Good Song")
+    (artist "A")
+    (song
+      (name "songs/goodsong/goodsong")
+      (tracks ((guitar 0)))
+    )
+  )
+  (truncsong
+    (name "Truncated")
+    (artist "A")
+    (song
+      (name "songs/truncsong/truncsong")
+      (tracks ((guitar 0)))
+    )
+  )
+  (hugesong
+    (name "Huge Offset")
+    (artist "A")
+    (song
+      (name "songs/hugesong/hugesong")
+      (tracks ((guitar 0)))
+    )
+  )
+)
+`);
+    const hugeHeader = new Uint8Array(40);
+    const hugeView = new DataView(hugeHeader.buffer);
+    hugeView.setUint32(0, 0x0a, true);
+    hugeView.setUint32(4, 0x7fffffff, true);
+    const truncatedMogg = makeMogg(fixture.ogg).slice(0, 40 + 20);
+    const packBytes = buildStfsFile({
+      files: [
+        { path: "songs/songs.dta", bytes: packDta },
+        { path: "songs/goodsong/goodsong.mid", bytes: fixture.midiBytes },
+        { path: "songs/goodsong/goodsong.mogg", bytes: makeMogg(fixture.ogg) },
+        { path: "songs/truncsong/truncsong.mid", bytes: fixture.midiBytes },
+        { path: "songs/truncsong/truncsong.mogg", bytes: truncatedMogg },
+        { path: "songs/hugesong/hugesong.mid", bytes: fixture.midiBytes },
+        { path: "songs/hugesong/hugesong.mogg", bytes: hugeHeader },
+      ],
+    });
+    const packPath = path.join(root, "mixed-pack.con");
+    await fs.writeFile(packPath, packBytes);
+    const packInspect = await rbMain.inspectRbContainer(packPath);
+    same(packInspect.songs.length, 3, "pack with damaged songs still lists every song");
+    const byTitle = Object.fromEntries(packInspect.songs.map((song) => [song.title, song]));
+    same(byTitle["Good Song"]?.audioUnusable, false, "good song in damaged pack stays usable");
+    same(byTitle["Good Song"]?.audioLocked, false, "good song in damaged pack stays unlocked");
+    same(byTitle["Truncated"]?.audioUnusable, true, "truncated mogg song is flagged unusable");
+    same(byTitle["Truncated"]?.audioIssue, "damaged", "truncated mogg issue is damaged");
+    same(byTitle["Huge Offset"]?.audioUnusable, true, "huge mogg offset song is flagged unusable");
+    same(byTitle["Huge Offset"]?.audioIssue, "damaged", "huge mogg offset issue is damaged");
+    for (const title of ["Truncated", "Huge Offset"]) {
+      const badTemp = path.join(root, `extract-${title.replace(/\s+/g, "-").toLowerCase()}`);
+      await fs.mkdir(badTemp);
+      await assert.rejects(
+        () => rbMain.extractRbSong(packPath, byTitle[title].index, { tempDir: badTemp }),
+        (error) => error.code === "RB_AUDIO_DAMAGED" && /damaged/i.test(error.message),
+        `${title}: extraction rejects a damaged mogg`,
+      );
+      eq(await fs.readdir(badTemp), [], `${title}: damaged mogg extraction writes no temp files`);
+    }
+
+    // The same flags cross from Electron inspection into the renderer picker
+    // state and typed import errors.
+    const packFile = new File([packBytes], "mixed-pack.con");
+    const webPack = await inspectRbFile(packFile);
+    same(webPack.songs.length, 3, "renderer inspects a pack with damaged songs");
+    const webBad = webPack.songs.find((song) => song.title === "Huge Offset");
+    same(webBad?.audioUnusable, true, "renderer flags huge mogg offset song unusable");
+    const badSource = rbSongSource(packFile, webPack, webBad, "Pack");
+    same(badSource.audioUnusable, true, "rbSource carries audioUnusable");
+    same(badSource.audioIssue, "damaged", "rbSource carries audioIssue");
+    await assert.rejects(
+      () => importRbSongEntry(badSource),
+      (error) => error.code === "RB_AUDIO_DAMAGED" && isRbImportError(error) && /damaged/i.test(error.message),
+      "unusable rbSource import throws a typed damaged error",
+    );
+    const restoredGood = rbSongSource(packFile, webPack, webPack.songs.find((song) => song.title === "Good Song"), "Pack");
+    same(restoredGood.audioUnusable, false, "rbSource good song is usable");
+
+    // Picking a multi-song pack with a loose chart keeps both for the sheet
+    // and the bulk importer.
+    const picked = await songFoldersFromPickedFiles([packFile, new File([CHART], "notes.chart")]);
+    same(picked.packs?.length, 1, "picked multi-song pack is collected as a pack");
+    same(picked.length, 1, "picked loose song stays alongside the pack");
+    const folderPicked = await songFoldersFromFolderPick([packFile, new File([CHART], "notes.chart")]);
+    same(folderPicked.packs?.length, 1, "folder pick collects the multi-song pack");
+    same(folderPicked.length, 1, "folder pick keeps the loose song folder");
+
+    // Oversized asset caps reject before loading the file.
+    const oversizeRba = buildRbaFile({ slots: { songsDta: new Uint8Array(16 * 1024 * 1024 + 1) } });
+    const oversizePath = path.join(root, "oversize.rba");
+    await fs.writeFile(oversizePath, oversizeRba);
+    await assert.rejects(
+      () => rbMain.inspectRbContainer(oversizePath),
+      (error) => error.code === "RB_FILE_TOO_LARGE" && /too large/i.test(error.message),
+      "oversized songs.dta RBA is rejected",
+    );
+    await assert.rejects(
+      () => inspectRbFile(new File([oversizeRba], "oversize.rba")),
+      (error) => error.code === "RB_FILE_TOO_LARGE" && isRbImportError(error) && /too large/i.test(error.message),
+      "web import rejects an oversized songs.dta RBA",
+    );
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}
+
+function dominantFrequency(samples, channels, channelIndex, frames, freqs, rate) {
+  let bestMag = -1;
+  let bestFreq = freqs[0];
+  for (const freq of freqs) {
+    let re = 0;
+    let im = 0;
+    for (let n = 0; n < frames; n += 1) {
+      const value = samples[n * channels + channelIndex];
+      const angle = (2 * Math.PI * freq * n) / rate;
+      re += value * Math.cos(angle);
+      im -= value * Math.sin(angle);
+    }
+    const mag = Math.hypot(re, im);
+    if (mag > bestMag) {
+      bestMag = mag;
+      bestFreq = freq;
+    }
+  }
+  return bestFreq;
+}
+
+function ffmpegDecodedChannelOrder(oggPath, channels, freqs, rate = 44100) {
+  const result = spawnSync(resolveFfmpegPath(), [
+    "-hide_banner", "-loglevel", "error", "-i", oggPath, "-f", "f32le", "pipe:1",
+  ], { maxBuffer: 128 * 1024 * 1024 });
+  if (result.status !== 0) throw new Error(`ffmpeg channel order decode failed: ${result.stderr}`);
+  const samples = new Float32Array(result.stdout.buffer, result.stdout.byteOffset, Math.floor(result.stdout.length / 4));
+  const frames = Math.min(4096, Math.floor(samples.length / channels));
+  return Array.from({ length: channels }, (_, index) =>
+    dominantFrequency(samples, channels, index, frames, freqs, rate));
+}
+
+async function testChromiumChannelOrder() {
+  let electronBinary = "";
+  try {
+    const candidate = require("electron");
+    if (typeof candidate === "string") electronBinary = candidate;
+  } catch {
+    electronBinary = "";
+  }
+  if (!electronBinary || !(await exists(electronBinary))) {
+    console.log("rb import chromium: skipped (Electron binary not available)");
+    return;
+  }
+  const isLinux = process.platform === "linux";
+  const xvfbRun = isLinux ? ["/usr/bin/xvfb-run", "/bin/xvfb-run"].find((file) => fsSync.existsSync(file)) : "";
+  if (isLinux && !process.env.DISPLAY && !xvfbRun) {
+    console.log("rb import chromium: skipped (no display or xvfb-run)");
+    return;
+  }
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "autochart-rb-chromium-"));
+  try {
+    const baseFreqs = [200, 300, 400, 500, 600, 700, 800, 900];
+    const cases = [];
+    for (const [channels, layout] of [[6, "5.1"], [8, "7.1"]]) {
+      const freqs = baseFreqs.slice(0, channels);
+      const wav = pcmWav({
+        channels,
+        frameCount: 12000,
+        rate: 44100,
+        generator: (frame, ch) => tone(freqs[ch], 0.4, 44100)(frame),
+      });
+      const ogg = await encodeOgg(wav, channels, layout);
+      const oggPath = path.join(root, `ch${channels}.ogg`);
+      await fs.writeFile(oggPath, ogg);
+      const ffmpegOrder = ffmpegDecodedChannelOrder(oggPath, channels, freqs);
+      eq(ffmpegOrder, freqs, `${channels}ch FFmpeg decoded channel order follows the WAV layout`);
+      cases.push({ channels, oggPath, freqs, ffmpegOrder });
+    }
+    const scriptPath = path.join(root, "chromium-order.cjs");
+    const script = [
+      "const { app, BrowserWindow } = require('electron');",
+      "const fs = require('fs');",
+      `const cases = ${JSON.stringify(cases.map(({ channels, oggPath, freqs }) => ({ channels, oggPath, freqs })))};`,
+      "app.whenReady().then(async () => {",
+      "  try {",
+      "    const win = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: false, contextIsolation: true } });",
+      "    await win.loadURL('data:text/html,<meta charset=\"utf-8\">');",
+      "    const results = [];",
+      "    for (const item of cases) {",
+      "      const b64 = fs.readFileSync(item.oggPath).toString('base64');",
+      "      const pageCode = '(async () => {'",
+      "        + 'const b64 = ' + JSON.stringify(b64) + ';'",
+      "        + 'const channels = ' + item.channels + ';'",
+      "        + 'const freqs = ' + JSON.stringify(item.freqs) + ';'",
+      "        + 'const bin = atob(b64); const bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);'",
+      "        + 'const rate = 44100; const ctx = new OfflineAudioContext(channels, 1, rate);'",
+      "        + 'const buf = await ctx.decodeAudioData(bytes.buffer);'",
+      "        + 'const frames = Math.min(4096, buf.length); const out = [];'",
+      "        + 'for (let ch = 0; ch < buf.numberOfChannels; ch++) {'",
+      "        + '  const data = buf.getChannelData(ch); let best = -1, bestF = 0;'",
+      "        + '  for (const f of freqs) { let re = 0, im = 0; for (let n = 0; n < frames; n++) { const a = 2 * Math.PI * f * n / rate; const v = data[n]; re += v * Math.cos(a); im -= v * Math.sin(a); } const mag = Math.hypot(re, im); if (mag > best) { best = mag; bestF = f; } }'",
+      "        + '  out.push(bestF);'",
+      "        + '}'",
+      "        + 'return { channels: buf.numberOfChannels, order: out };'",
+      "        + '})()';",
+      "      const decoded = await win.webContents.executeJavaScript(pageCode);",
+      "      results.push({ channels: item.channels, decodedChannels: decoded.channels, order: decoded.order });",
+      "    }",
+      "    console.log('RB_CHROMIUM_ORDER:' + JSON.stringify(results));",
+      "    app.exit(0);",
+      "  } catch (error) {",
+      "    console.error('RB_CHROMIUM_ERROR:' + (error && error.stack || error));",
+      "    app.exit(1);",
+      "  }",
+      "});",
+    ].join("\n");
+    await fs.writeFile(scriptPath, script);
+    const command = isLinux && !process.env.DISPLAY ? xvfbRun : electronBinary;
+    const args = isLinux && !process.env.DISPLAY
+      ? ["-a", electronBinary, scriptPath, "--no-sandbox", "--disable-gpu"]
+      : [scriptPath, "--no-sandbox", "--disable-gpu"];
+    const result = spawnSync(command, args, { encoding: "utf8", timeout: 60000, maxBuffer: 16 * 1024 * 1024 });
+    if (result.error) {
+      if (result.error.code === "ENOENT") {
+        console.log("rb import chromium: skipped (could not start Chromium)");
+        return;
+      }
+      throw result.error;
+    }
+    const line = String(result.stdout || "").split(/\r?\n/).find((entry) => entry.startsWith("RB_CHROMIUM_ORDER:"));
+    if (!line) {
+      throw new Error(`Chromium decode probe failed (code ${result.status}): ${String(result.stderr || "").slice(-2000)}`);
+    }
+    const orders = JSON.parse(line.slice("RB_CHROMIUM_ORDER:".length));
+    for (const testCase of cases) {
+      const got = orders.find((entry) => entry.channels === testCase.channels);
+      ok(got, `${testCase.channels}ch Chromium result present`);
+      same(got.decodedChannels, testCase.channels, `${testCase.channels}ch Chromium decoded channel count`);
+      eq(got.order, testCase.ffmpegOrder, `${testCase.channels}ch Chromium decode order matches FFmpeg order`);
+    }
+    console.log("rb import chromium: 6ch and 8ch decode order matches FFmpeg order");
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
@@ -924,6 +1420,9 @@ async function main() {
   await testStemStorage();
   await testRbImportExport();
   await testFolderRealStems();
+  await testSplitStemReopen();
+  await testRbPackRobustness();
+  await testChromiumChannelOrder();
   console.log(`rb import: ${checks} checks passed`);
   if (process.env.RB_IMPORT_SAMPLE) await runSampleMode();
 }
