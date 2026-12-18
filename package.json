@@ -169,6 +169,8 @@
       "shared/feedbackAsk.js",
       "shared/starPowerRules.js",
       "shared/rbStfs.js",
+      "shared/rbRba.js",
+      "shared/rbDta.js",
       "engine/licenses/**/*",
       "docs/third-party-notices.md",
       "docs/privacy.md",

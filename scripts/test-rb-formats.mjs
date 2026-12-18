@@ -15,6 +15,8 @@ import {
   stfsBlockShift,
   stfsDataBaseOffset,
 } from "../shared/rbStfs.js";
+import { RBA_MAGIC, RBA_SLOTS, isRbaMagic, openRba } from "../shared/rbRba.js";
+import { extractRbSongs, parseDta, serializeDta } from "../shared/rbDta.js";
 
 let checks = 0;
 const eq = (actual, expected, label) => {
@@ -403,8 +405,247 @@ async function collectAsync(iterable) {
   return out;
 }
 
+function buildRba({ version = 4, slots = {} } = {}) {
+  const contents = RBA_SLOTS.map((name) => slots[name] ?? null);
+  const header = new Uint8Array(0x40);
+  const view = new DataView(header.buffer);
+  header.set([...RBA_MAGIC].map((ch) => ch.charCodeAt(0)), 0);
+  view.setUint32(4, version, true);
+  let offset = 0x40;
+  const offsets = [];
+  const lengths = [];
+  for (const content of contents) {
+    offsets.push(content ? offset : 0);
+    lengths.push(content ? content.length : 0);
+    if (content) offset += content.length;
+  }
+  offsets.forEach((value, index) => view.setUint32(0x08 + index * 4, value, true));
+  lengths.forEach((value, index) => view.setUint32(0x24 + index * 4, value, true));
+  const bytes = new Uint8Array(offset);
+  bytes.set(header, 0);
+  let at = 0x40;
+  for (const content of contents) {
+    if (!content) continue;
+    bytes.set(content, at);
+    at += content.length;
+  }
+  return bytes;
+}
+
+async function testRba() {
+  same(RBA_MAGIC, "RBSF", "RBA magic");
+  eq(RBA_SLOTS, ["songsDta", "midi", "mogg", "milo", "albumArt", "weights", "backend"], "RBA slot names");
+  ok(isRbaMagic(new TextEncoder().encode("RBSF\0\0")), "RBSF magic is recognized");
+  ok(!isRbaMagic(new TextEncoder().encode("CON ")), "CON isn't RBA");
+
+  const dta = new TextEncoder().encode("(song (name \"RBA\"))");
+  const midi = concatBytes([new TextEncoder().encode("MThd"), patternBytes(40, 21)]);
+  const mogg = concatBytes([new Uint8Array([0x0a, 0, 0, 0]), patternBytes(80, 22)]);
+  const milo = patternBytes(15, 23);
+  const art = patternBytes(33, 24);
+  const weights = patternBytes(7, 25);
+  const backend = patternBytes(90, 26);
+  const bytes = buildRba({
+    version: 4,
+    slots: { songsDta: dta, midi, mogg, milo, albumArt: art, weights, backend },
+  });
+  const source = spySource(bytes);
+  const rba = await openRba(source);
+  same(rba.version, 4, "RBA version");
+  for (const name of RBA_SLOTS) ok(rba.has(name), `RBA has ${name}`);
+  eq(rba.slots.songsDta, { offset: 0x40, length: dta.length }, "RBA slot descriptor");
+  eq(await rba.readSlot("songsDta"), dta, "readSlot dta");
+  eq(await rba.readSlot("midi"), midi, "readSlot midi");
+  eq(await rba.readSlot("mogg"), mogg, "readSlot mogg");
+  eq(await rba.readSlotSlice("mogg", 4, 10), mogg.slice(4, 14), "readSlotSlice mogg");
+  eq(await rba.readSlotSlice("mogg", mogg.length - 2, 10), mogg.slice(mogg.length - 2), "readSlotSlice clamps at slot end");
+  eq(await rba.readSlotSlice("weights", 99, 5), new Uint8Array(0), "readSlotSlice past end is empty");
+  eq(concatBytes([...(await collectAsync(rba.streamSlot("backend", { chunkSize: 17 })))]), backend, "streamSlot chunked");
+  eq(concatBytes([...(await collectAsync(rba.streamSlot("backend", { start: 10, chunkSize: 8 })))]), backend.slice(10), "streamSlot start");
+
+  const sparse = buildRba({
+    version: 3,
+    slots: { songsDta: dta, midi, mogg: concatBytes([new TextEncoder().encode("OggS"), patternBytes(30, 27)]) },
+  });
+  const sparsePkg = await openRba(spySource(sparse));
+  same(sparsePkg.version, 3, "RBA version 3");
+  ok(sparsePkg.has("albumArt") === false, "absent slot has() is false");
+  same(await sparsePkg.readSlot("albumArt"), null, "absent slot readSlot is null");
+  same(await sparsePkg.readSlotSlice("albumArt", 0, 4), null, "absent slot readSlotSlice is null");
+  eq(await collectAsync(sparsePkg.streamSlot("albumArt")), [], "absent slot stream is empty");
+
+  const badVersion = buildRba({ version: 0, slots: { songsDta: dta } });
+  await assert.rejects(() => openRba(spySource(badVersion)), /version/i, "rejects bad version");
+  const outOfBounds = buildRba({ version: 4, slots: { songsDta: dta } });
+  new DataView(outOfBounds.buffer).setUint32(0x24, 0xffffffff, true);
+  await assert.rejects(() => openRba(spySource(outOfBounds)), /out of bounds/i, "rejects slot past EOF");
+  const truncated = new Uint8Array(0x20);
+  await assert.rejects(() => openRba(spySource(truncated)), /too small/i, "rejects truncated header");
+  const badMidi = buildRba({ version: 4, slots: { midi: new TextEncoder().encode("NOPE1234") } });
+  await assert.rejects(() => openRba(spySource(badMidi)), /MThd/i, "rejects a midi slot without MThd");
+  const badMogg = buildRba({ version: 4, slots: { mogg: new TextEncoder().encode("garbage!") } });
+  await assert.rejects(() => openRba(spySource(badMogg)), /MOGG|Ogg/i, "rejects a bogus mogg slot");
+  return checks;
+}
+
+function latin1Bytes(text) {
+  const out = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i += 1) out[i] = text.charCodeAt(i) & 0xff;
+  return out;
+}
+
+async function testDta() {
+  const utf8Source = `; line comment
+/* block
+   comment */
+(encoding utf8)
+(song_version 3)
+(songs
+  (testsong
+    (name "Café \\qSong\\q")
+    (artist "Test Artist")
+    (album_track_number 4)
+    (year_released 2007)
+    (year_recorded 2006)
+    (genre classic_rock)
+    (sub_genre rock)
+    (author "Charter One")
+    (master FALSE)
+    (song_length 210000)
+    (preview 12000 25000)
+    (album_art TRUE)
+    (song_id 1234)
+    #ifdef HX_PS3
+    (album_name "Wrong Album")
+    #else
+    (album_name "Test Album")
+    #endif
+    #ifndef HX_PS3
+    (drum_bank "sfx")
+    #endif
+    (rank (band 200) (guitar 300) (bass 150) (drum 100) (vocals 250) (keys 0) (real_guitar 500))
+    (song
+      (name "songs/testsong/testsong")
+      (tracks
+        ((drum (0 1))
+         (bass 4)
+         (guitar (2 3))
+         (vocals (6 7))
+         (keys 8 9)))
+      (pans (-1 1 -0.5 0.5 0 0 0.25 -0.25 0 0))
+      (vols (0 -1.5 2.5 0 0 0 -3 0 0 0))
+      (cores (1 2 3))
+      (crowd_channels 10 11)
+      (hopo_threshold 170)
+      (vocal_parts 3)
+    )
+  )
+  (secondsong
+    (name "Second")
+    (artist "Other")
+    (genre numetal)
+    (song
+      (name "songs/secondsong/secondsong")
+      (tracks ((guitar 0) (bass 1)))
+    )
+  )
+)
+`;
+  const songs = extractRbSongs(new TextEncoder().encode(utf8Source));
+  same(songs.length, 2, "extracts two songs");
+  const [first, second] = songs;
+  same(first.shortName, "testsong", "short name");
+  same(first.songId, 1234, "song id");
+  same(first.name, 'Café "Song"', "name with escaped quotes");
+  same(first.artist, "Test Artist", "artist");
+  same(first.album, "Test Album", "album (xbox branch)");
+  same(first.trackNumber, 4, "track number");
+  same(first.year, 2007, "prefers year_released");
+  same(first.genre, "classic_rock", "genre token");
+  same(first.subGenre, "rock", "sub genre");
+  same(first.author, "Charter One", "author");
+  same(first.master, false, "master false");
+  same(first.songLengthMs, 210000, "song length");
+  same(first.previewStartMs, 12000, "preview start");
+  same(first.previewEndMs, 25000, "preview end");
+  same(first.vocalParts, 3, "vocal parts");
+  same(first.hopoThreshold, 170, "hopo threshold");
+  same(first.drumBank, "sfx", "drum bank (ifndef branch)");
+  same(first.encoding, "utf8", "utf8 encoding");
+  same(first.songPath, "songs/testsong/testsong", "song path");
+  eq(first.tracks, { drum: [0, 1], bass: [4], guitar: [2, 3], vocals: [6, 7], keys: [8, 9] }, "tracks single and list forms");
+  eq(first.pans, [-1, 1, -0.5, 0.5, 0, 0, 0.25, -0.25, 0, 0], "pans");
+  eq(first.vols, [0, -1.5, 2.5, 0, 0, 0, -3, 0, 0, 0], "vols");
+  eq(first.cores, [1, 2, 3], "cores");
+  eq(first.crowdChannels, [10, 11], "crowd channels");
+  same(first.ranks.guitar, 300, "guitar rank");
+  same(first.ranks.real_guitar, 500, "real guitar rank");
+  same(first.ranks.keys, 0, "keys rank");
+  same(first.hasAlbumArt, true, "album art flag");
+  same(second.shortName, "secondsong", "second short name");
+  same(second.name, "Second", "second name");
+  same(second.year, null, "missing year is null");
+  same(second.master, true, "master defaults true");
+  same(second.encoding, "utf8", "second encoding");
+  eq(second.tracks, { drum: [], bass: [1], guitar: [0], vocals: [], keys: [] }, "second tracks");
+  eq(second.crowdChannels, [], "second crowd default");
+
+  const latin1Source = `; Latin-1 file
+(songs
+  (latin
+    (name "Café")
+    (artist "Björk")
+    (song
+      (name "songs/latin/latin")
+      (tracks ((guitar 0)))
+    )
+  )
+)
+`;
+  const latinSongs = extractRbSongs(latin1Bytes(latin1Source));
+  same(latinSongs.length, 1, "Latin-1 song extracted");
+  same(latinSongs[0].name, "Café", "Latin-1 name decoded");
+  same(latinSongs[0].artist, "Björk", "Latin-1 artist decoded");
+  same(latinSongs[0].encoding, "latin1", "Latin-1 encoding reported");
+  same(latinSongs[0].songPath, "songs/latin/latin", "Latin-1 song path");
+
+  const direct = extractRbSongs('(mysong (name "Direct") (song (name "songs/direct/direct") (tracks ((guitar 0)))))');
+  same(direct.length, 1, "top-level song block without songs wrapper");
+  same(direct[0].shortName, "mysong", "direct short name");
+  same(direct[0].name, "Direct", "direct name");
+  eq(direct[0].tracks.guitar, [0], "direct guitar track");
+
+  const definedTest = extractRbSongs(`
+    #define HX_PS3
+    #ifdef HX_PS3
+    (defined (name "Defined"))
+    #endif
+    #undef HX_PS3
+    #ifdef HX_PS3
+    (hidden (name "Hidden"))
+    #endif
+  `);
+  same(definedTest.length, 1, "define/undef preprocessing");
+  same(definedTest[0].name, "Defined", "defined branch taken");
+
+  const astText = `(encoding utf8)\n(song\n  (name "Quote \\qHere\\q\\nLine")\n  (num -3.5)\n  (raw 0012)\n  (flag TRUE)\n  (sym 'with space')\n  (list (a 1) (b (c 2)))\n)\n`;
+  const ast = parseDta(astText);
+  const serialized = serializeDta(ast);
+  eq(parseDta(serialized), ast, "parse -> serialize -> parse round-trips");
+  ok(serialized.includes('"Quote \\qHere\\q\\nLine"'), "string escapes are serialized");
+  ok(serialized.includes("'with space'"), "symbols needing quotes are quoted");
+  ok(serialized.includes("0012"), "number text survives round-trip");
+
+  throws(() => parseDta("(a (b)"), /Unclosed/, "rejects unclosed list");
+  throws(() => parseDta("(a \"x)"), /Unclosed string/, "rejects unclosed string");
+  throws(() => parseDta("(a))"), /Unbalanced/, "rejects stray close paren");
+  return checks;
+}
+
 const main = async () => {
   await testStfs();
+  await testRba();
+  await testDta();
   console.log(`rb formats: ${checks} checks passed`);
 };
 
