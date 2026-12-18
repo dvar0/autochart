@@ -938,6 +938,103 @@ function filterStarPhrases(starRanges, noteTicksByDifficulty, label, warnings) {
   return out;
 }
 
+const OVERDRIVE_UNISON_TICKS = 480;
+
+function coversEveryDifficulty(noteTicksByDifficulty, start, end) {
+  const difficulties = Object.keys(noteTicksByDifficulty || {}).filter((difficulty) => noteTicksByDifficulty[difficulty].length);
+  if (!difficulties.length) return false;
+  return difficulties.every((difficulty) => noteTicksByDifficulty[difficulty].some((tick) => tick >= start && tick < end));
+}
+
+function starPhrasesInBody(body) {
+  const active = [];
+  const out = [];
+  for (const event of trackEvents(body)) {
+    const { bytes } = event;
+    if (!bytes || bytes.length < 3 || bytes[1] !== KEY.starPower) continue;
+    const status = bytes[0] & 0xf0;
+    if (status === 0x90 && bytes[2] > 0) {
+      active.push(event.tick);
+    } else if (status === 0x80 || status === 0x90) {
+      if (!active.length) continue;
+      const start = active.shift();
+      out.push([start, Math.max(1, event.tick - start)]);
+    }
+  }
+  for (const start of active) out.push([start, 1]);
+  return out.sort((a, b) => a[0] - b[0]);
+}
+
+// Overdrive phrases on different parts starting within one beat of the
+// earliest start are a unison, and their ends must line up too. Only parts we
+// build are changed; kept tracks take part in grouping but keep their phrases.
+function alignOverdriveUnisons(sources, warnings) {
+  const entries = [];
+  const prepared = sources.map((source) => {
+    const phrases = (source.phrases || [])
+      .map(([start, rawLength]) => [
+        Math.max(0, Math.round(Number(start) || 0)),
+        Math.max(1, Math.round(Number(rawLength) || 0)),
+      ])
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    return { ...source, phrases };
+  });
+  for (const source of prepared) {
+    for (const phrase of source.phrases) {
+      entries.push({ source, phrase, start: phrase[0], end: phrase[0] + phrase[1] });
+    }
+  }
+  entries.sort((a, b) => a.start - b.start || a.end - b.end);
+  const droppedPhrases = new Set();
+  const statsByLabel = new Map();
+  const statFor = (label) => {
+    if (!statsByLabel.has(label)) statsByLabel.set(label, { shortened: 0, dropped: 0 });
+    return statsByLabel.get(label);
+  };
+  for (let i = 0; i < entries.length;) {
+    const groupStart = entries[i].start;
+    let j = i + 1;
+    while (j < entries.length && entries[j].start - groupStart <= OVERDRIVE_UNISON_TICKS) j += 1;
+    const group = entries.slice(i, j);
+    const partLabels = new Set(group.map((entry) => entry.source.label));
+    if (partLabels.size >= 2) {
+      const earliestEnd = Math.min(...group.map((entry) => entry.end));
+      for (const entry of group) {
+        if (entry.end - earliestEnd < OVERDRIVE_UNISON_TICKS) continue;
+        if (!entry.source.movable) continue;
+        if (coversEveryDifficulty(entry.source.noteTicksByDifficulty, entry.start, earliestEnd)) {
+          entry.phrase[1] = earliestEnd - entry.start;
+          statFor(entry.source.label).shortened += 1;
+        } else {
+          droppedPhrases.add(entry.phrase);
+          statFor(entry.source.label).dropped += 1;
+        }
+      }
+    }
+    i = j;
+  }
+  for (const source of prepared) {
+    if (!source.setPhrases) continue;
+    const finalPhrases = source.phrases.filter((phrase) => !droppedPhrases.has(phrase));
+    source.setPhrases(finalPhrases);
+  }
+  const emitted = new Set();
+  for (const source of prepared) {
+    if (!source.movable) continue;
+    const label = source.label;
+    if (emitted.has(label)) continue;
+    emitted.add(label);
+    const stats = statsByLabel.get(label);
+    if (!stats) continue;
+    if (stats.shortened) {
+      warnings.push(`Shortened ${stats.shortened} overdrive ${stats.shortened === 1 ? "phrase" : "phrases"} on ${label} to line up with other parts.`);
+    }
+    if (stats.dropped) {
+      warnings.push(`Dropped ${stats.dropped} overdrive ${stats.dropped === 1 ? "phrase" : "phrases"} on ${label} to line up with other parts.`);
+    }
+  }
+}
+
 function cloneChord(chord) {
   return { tick: chord.tick, frets: new Map(chord.frets), forced: chord.forced, tap: chord.tap };
 }
@@ -1192,6 +1289,8 @@ function buildFiveFretPart(part, chart, timing, warnings) {
     expertLast: expertLast || lastEnd,
     intervals,
     timing,
+    star,
+    noteTicksByDifficulty,
   };
 }
 
@@ -1430,6 +1529,8 @@ function buildDrumsPart(chart, timing, warnings, sourceAnimation = []) {
     expertLast: expertLast || lastEnd,
     intervals,
     timing,
+    star,
+    noteTicksByDifficulty,
   };
 }
 
@@ -1494,6 +1595,8 @@ function buildVocalsParts(vocals, timing, warnings, hasOtherParts) {
     intervals,
     lead,
     lines,
+    star: lead.star,
+    noteTicksByDifficulty: { expert: lead.notes.map((note) => note.tick) },
   };
 }
 
@@ -2082,6 +2185,46 @@ export function buildRbMidi(chartText, options = {}) {
     else if (/^PART REAL_BASS(?:_22)?$/.test(name)) keptPro.real_bass = true;
     else if (/^PART REAL_KEYS_[XHME]$/.test(name)) keptPro.real_keys = true;
   }
+
+  const starSources = [];
+  for (const built of partTracks) {
+    const label = built.part === "drums" ? "PART DRUMS" : FIVE_FRET_PARTS[built.part].trackName;
+    starSources.push({
+      label,
+      phrases: built.star,
+      noteTicksByDifficulty: built.noteTicksByDifficulty,
+      movable: true,
+      setPhrases(phrases) {
+        built.star = phrases;
+        built.track.notes = built.track.notes.filter((note) => note.key !== KEY.starPower);
+        for (const [tick, length] of phrases) built.track.note(tick, Math.max(1, length), KEY.starPower, VELOCITY);
+      },
+    });
+  }
+  if (vocalsBuilt) {
+    const leadTrack = vocalsBuilt.tracks[0];
+    starSources.push({
+      label: "PART VOCALS",
+      phrases: vocalsBuilt.star,
+      noteTicksByDifficulty: vocalsBuilt.noteTicksByDifficulty,
+      movable: true,
+      setPhrases(phrases) {
+        vocalsBuilt.star = phrases;
+        leadTrack.notes = leadTrack.notes.filter((note) => note.key !== KEY.starPower);
+        for (const [tick, length] of phrases) leadTrack.note(tick, Math.max(1, length), KEY.starPower, VELOCITY);
+      },
+    });
+  }
+  for (const kept of keptParts) {
+    const phrases = starPhrasesInBody(kept.body);
+    if (!phrases.length) continue;
+    starSources.push({
+      label: kept.name.trim().toUpperCase(),
+      phrases,
+      movable: false,
+    });
+  }
+  alignOverdriveUnisons(starSources, warnings);
 
   let firstNoteTick = null;
   let lastNoteEndTick = 0;
