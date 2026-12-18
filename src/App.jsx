@@ -8,6 +8,7 @@ import { queueSongRunning, subscribeGenerationEvents } from "./services/generati
 import { startBulkImport } from "./services/bulkImport.js";
 import { getQueue, subscribeQueue } from "./services/generationQueue.js";
 import { importSongFolder, saveImportedSong } from "./services/songImport.js";
+import { importRbSongEntry } from "./services/rbImport.js";
 import Generate from "./pages/generate/GeneratePage.jsx";
 import Library from "./pages/Library.jsx";
 import Start from "./pages/Start.jsx";
@@ -344,7 +345,10 @@ export default function App() {
       startBulkImport(folders).catch((error) => console.warn("[import] Folder import failed:", error));
       return;
     }
-    const saved = await saveImportedSong(await importSongFolder(folders[0].files));
+    const folder = folders[0];
+    const saved = await saveImportedSong(
+      folder?.rbSource ? await importRbSongEntry(folder.rbSource) : await importSongFolder(folder.files)
+    );
     const data = await recordToImported((await getSongRecord(saved.id)) || saved);
     // The web holds one song at a time: it opens the way Start opens one.
     if (isWebApp()) {

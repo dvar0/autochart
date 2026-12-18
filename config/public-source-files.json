@@ -670,6 +670,10 @@
     "src/web/webEngine.js",
     "vite.config.js",
     "vite.web.config.js",
-    "web.html"
+    "web.html",
+    "electron/rbImport.cjs",
+    "electron/realStemExport.cjs",
+    "src/services/rbImport.js",
+    "src/components/RbPackSheet.jsx"
   ]
 }

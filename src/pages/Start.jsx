@@ -8,13 +8,16 @@ import {
   CAN_PICK_FOLDERS, dragHasFiles, dragLooksLikeFolders, readDrop, songFoldersFromFolderPick, songFoldersFromPickedFiles,
 } from "../services/droppedItems.js";
 import { SongArchiveError, isSongArchive } from "../services/songArchives.js";
+import { sniffRbContainer } from "../services/rbImport.js";
+import RbPackSheet from "../components/RbPackSheet.jsx";
 
 // Open a Clone Hero song picks the song's folder. Where folders can't be
 // picked (phones), it picks the folder's files together or a .sng/.zip.
-// Choose a song also takes a .sng/.zip. Android gets no list (see MEDIA_ACCEPT).
-const SONG_ACCEPT = MEDIA_ACCEPT && [".sng", ".zip", ".chart", ".ini", ".png", ".jpg", ".jpeg", MEDIA_ACCEPT].join(",");
-const CHOOSE_ACCEPT = MEDIA_ACCEPT && [MEDIA_ACCEPT, ".sng", ".zip"].join(",");
+// Choose a song also takes a .sng/.zip/.rba/.con. Android gets no list (see MEDIA_ACCEPT).
+const SONG_ACCEPT = MEDIA_ACCEPT && [".sng", ".zip", ".rba", ".con", ".chart", ".ini", ".png", ".jpg", ".jpeg", MEDIA_ACCEPT].join(",");
+const CHOOSE_ACCEPT = MEDIA_ACCEPT && [MEDIA_ACCEPT, ".sng", ".zip", ".rba", ".con"].join(",");
 import { importSongFolder, saveImportedSong } from "../services/songImport.js";
+import { importRbSongEntry } from "../services/rbImport.js";
 import { getSongRecord, recordToImported } from "../services/songLibrary.js";
 import { electronHardware } from "../services/runtimeBridge.js";
 import { unsupportedSongMessage } from "../services/browserAudio.js";
@@ -439,6 +442,7 @@ export default function Start({ onSong, onOpenChart, onOpenSettings, confirmClos
   const [hotFolder, setHotFolder] = useState(false);
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState("");
+  const [rbPacks, setRbPacks] = useState(null);
   const [clockStart] = useState(() => performance.now());
   const songRef = useRef(null);
   const folderRef = useRef(null);
@@ -459,12 +463,13 @@ export default function Start({ onSong, onOpenChart, onOpenSettings, confirmClos
   };
 
   // A folder opens as a Clone Hero song; an Autochart export brings its
-  // takes back with it.
-  const openFolder = async (files) => {
+  // takes back with it. A Rock Band song opens through its container importer.
+  const openFolder = async (folder) => {
     setOpenError("");
     setOpening(true);
     try {
-      const saved = await saveImportedSong(await importSongFolder(files));
+      const result = folder?.rbSource ? await importRbSongEntry(folder.rbSource) : await importSongFolder(folder.files);
+      const saved = await saveImportedSong(result);
       onOpenChart(await recordToImported((await getSongRecord(saved.id)) || saved));
     } catch (error) {
       setOpenError(error?.message || t("That folder couldn't be opened."));
@@ -482,7 +487,7 @@ export default function Start({ onSong, onOpenChart, onOpenSettings, confirmClos
       setOpenError(fallback);
       return;
     }
-    void confirmCloseSong().then((ok) => { if (ok) openFolder(folders[0].files); });
+    void confirmCloseSong().then((ok) => { if (ok) openFolder(folders[0]); });
   };
 
   // A song file the browser can't decode is turned away here, before its project opens.
@@ -502,8 +507,10 @@ export default function Start({ onSong, onOpenChart, onOpenSettings, confirmClos
     event.preventDefault();
     setHot(false);
     if (opening) return;
-    readDrop(event.dataTransfer).then(({ folders, songs, directories, archives, file }) => {
-      if (folders.length || directories || archives || songs.length > 1) {
+    readDrop(event.dataTransfer).then(({ folders, songs, directories, archives, file, packs = [] }) => {
+      if (packs.length) {
+        setRbPacks(packs);
+      } else if (folders.length || directories || archives || songs.length > 1) {
         openSongFolders(songs.length > 1 ? songs : folders, noSong());
       } else if (file) {
         return openSong(file);
@@ -512,14 +519,44 @@ export default function Start({ onSong, onOpenChart, onOpenSettings, confirmClos
     }).catch((error) => setOpenError(error instanceof SongArchiveError ? error.message : t("That drop couldn't be read. Try Open a Clone Hero song instead.")));
   };
 
+  const openPicked = (folders) => {
+    const packs = folders.packs || [];
+    if (packs.length) setRbPacks(packs);
+    else openSongFolders(folders, noSong());
+  };
+
   const handleSongPick = (event) => {
     const input = event.target;
     const picked = Array.from(input.files || []);
     input.value = "";
     if (!picked.length) return;
     (CAN_PICK_FOLDERS ? songFoldersFromFolderPick(picked) : songFoldersFromPickedFiles(picked))
-      .then((folders) => openSongFolders(folders, noSong()))
+      .then(openPicked)
       .catch((error) => setOpenError(error instanceof SongArchiveError ? error.message : t("Those files couldn't be read.")));
+  };
+
+  const pickChosenFile = (event) => {
+    const input = event.target;
+    const file = input.files?.[0];
+    if (!file) return;
+    if (isSongArchive(file)) {
+      handleSongPick(event);
+      return;
+    }
+    sniffRbContainer(file).then((kind) => {
+      if (kind) {
+        const picked = Array.from(input.files || []);
+        input.value = "";
+        songFoldersFromPickedFiles(picked).then(openPicked)
+          .catch((error) => setOpenError(error instanceof SongArchiveError ? error.message : t("Those files couldn't be read.")));
+      } else {
+        input.value = "";
+        void openSong(file);
+      }
+    }).catch(() => {
+      input.value = "";
+      void openSong(file);
+    });
   };
 
   const actions = (
@@ -541,15 +578,7 @@ export default function Start({ onSong, onOpenChart, onOpenSettings, confirmClos
           type="file"
           accept={CHOOSE_ACCEPT}
           hidden
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            if (file && isSongArchive(file)) {
-              handleSongPick(event);
-              return;
-            }
-            event.target.value = "";
-            if (file) void openSong(file);
-          }}
+          onChange={pickChosenFile}
         />
         {CAN_PICK_FOLDERS
           ? <input ref={folderRef} type="file" webkitdirectory="" multiple hidden onChange={handleSongPick} />
@@ -582,6 +611,19 @@ export default function Start({ onSong, onOpenChart, onOpenSettings, confirmClos
         </div>
       </div>
       <div className="start-drop-veil" aria-hidden="true"><span>{hotFolder ? t("Let go to open this song") : t("Let go to start")}</span></div>
+      {rbPacks && (
+        <RbPackSheet
+          packs={rbPacks}
+          singleSelect
+          onClose={() => setRbPacks(null)}
+          onImport={(sources) => {
+            const source = sources[0];
+            setRbPacks(null);
+            if (!source) return;
+            void confirmCloseSong().then((ok) => { if (ok) openFolder({ name: source.title || "", rbSource: source }); });
+          }}
+        />
+      )}
     </div>
   );
 }

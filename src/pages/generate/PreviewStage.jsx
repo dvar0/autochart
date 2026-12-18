@@ -5,8 +5,10 @@ import JoinedHighwayCompare from "../../highway/JoinedHighwayCompare.jsx";
 import DensityStrip from "../../highway/DensityStrip.jsx";
 import { activeLyricPhrase, resolveLyricPhrases } from "../../highway/noteFlags.js";
 import { MEDIA_ACCEPT } from "../../services/mediaMetadata.js";
-import { dragHasFiles, readDrop, songFoldersFromFileList } from "../../services/droppedItems.js";
+import { dragHasFiles, readDrop, songFoldersFromFolderPick, songFoldersFromFileList, songFoldersFromPickedFiles } from "../../services/droppedItems.js";
 import { SongArchiveError } from "../../services/songArchives.js";
+import { sniffRbContainer } from "../../services/rbImport.js";
+import RbPackSheet from "../../components/RbPackSheet.jsx";
 import { I } from "../../icons.jsx";
 import { takeCardName, takeTitle } from "./takeNames.js";
 import { GenerationPreviewStage, LyricsMatchStage } from "./LiveGeneration.jsx";
@@ -923,6 +925,7 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
   const inCompare = regenCompare || previewMode === "compare";
 
   const [dropHot, setDropHot] = useState(false);
+  const [rbPacks, setRbPacks] = useState(null);
   // An empty project also opens Clone Hero song folders, in its own place.
   const [folderBusy, setFolderBusy] = useState(false);
   const [folderError, setFolderError] = useState("");
@@ -1058,8 +1061,9 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
       return;
     }
     if (folderBusy) return;
-    readDrop(e.dataTransfer).then(({ folders, songs, directories, archives, file }) => {
-      if (folders.length || songs.length > 1) openSongFolders(songs);
+    readDrop(e.dataTransfer).then(({ folders, songs, directories, archives, file, packs = [] }) => {
+      if (packs.length) setRbPacks(packs);
+      else if (folders.length || songs.length > 1) openSongFolders(songs);
       else if (directories || archives) setFolderError(t("No Clone Hero song in there. It needs a notes.chart or notes.mid and the song's audio."));
       else if (file) {
         setFolderError("");
@@ -1300,9 +1304,14 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
           multiple
           hidden
           onChange={(e) => {
-            const folders = songFoldersFromFileList(e.target.files);
+            const picked = e.target.files;
             e.target.value = "";
-            if (folders.length) openSongFolders(folders);
+            songFoldersFromFolderPick(picked)
+              .then((folders) => {
+                if (folders.packs?.length) setRbPacks(folders.packs);
+                else if (folders.length) openSongFolders(folders);
+              })
+              .catch((err) => setFolderError(err instanceof SongArchiveError ? err.message : t("Those files couldn't be read.")));
           }}
         />
         <label
@@ -1311,12 +1320,27 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
           onDragLeave={handleMediaDragLeave}
           onDrop={handleMediaDrop}
         >
-          <input type="file" accept={MEDIA_ACCEPT} multiple={canOpenFolders} onChange={(e) => {
-            const picked = Array.from(e.target.files || []);
-            e.target.value = "";
-            if (picked.length > 1) openSongFolders(picked.map((file) => ({ name: file.name, file })));
-            else if (picked[0]) handleMediaFile(picked[0]);
-          }} hidden />
+          <input
+            type="file"
+            accept={MEDIA_ACCEPT ? [MEDIA_ACCEPT, ".rba", ".con"].join(",") : undefined}
+            multiple={canOpenFolders}
+            onChange={async (e) => {
+              const picked = Array.from(e.target.files || []);
+              e.target.value = "";
+              if (picked.length === 1) {
+                const kind = await sniffRbContainer(picked[0]).catch(() => null);
+                if (kind) {
+                  const folders = await songFoldersFromPickedFiles(picked);
+                  if (folders.packs?.length) setRbPacks(folders.packs);
+                  else if (folders.length) openSongFolders(folders);
+                  return;
+                }
+              }
+              if (picked.length > 1) openSongFolders(picked.map((file) => ({ name: file.name, file })));
+              else if (picked[0]) handleMediaFile(picked[0]);
+            }}
+            hidden
+          />
           {body}
         </label>
       </>
@@ -1505,6 +1529,18 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
             </button>
         </div>}
         </div>
+      )}
+      {rbPacks && (
+        <RbPackSheet
+          packs={rbPacks}
+          singleSelect
+          onClose={() => setRbPacks(null)}
+          onImport={(sources) => {
+            setRbPacks(null);
+            const source = sources[0];
+            if (source) void openSongFolders([{ name: source.title || "", rbSource: source }]);
+          }}
+        />
       )}
     </section>
   );

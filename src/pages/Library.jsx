@@ -31,6 +31,7 @@ import {
   bulkImportBusy, dismissBulkImport, getBulkImport, getImportCoversMade, startBulkImport, stopBulkImport, subscribeBulkImport, undoBulkImport,
 } from "../services/bulkImport.js";
 import { dragHasFiles, dragLooksLikeSongs, readDrop } from "../services/droppedItems.js";
+import RbPackSheet from "../components/RbPackSheet.jsx";
 import {
   addToQueue, getQueue, queueMarks, queueSummary, removeFromQueue, setQueueOpen, subscribeQueue, toggleInQueue,
 } from "../services/generationQueue.js";
@@ -448,6 +449,7 @@ export default function Library({
   const queue = useSyncExternalStore(subscribeQueue, getQueue);
   const queueOpen = queue.open;
   const [dropHot, setDropHot] = useState("");
+  const [rbPacks, setRbPacks] = useState(null);
   const [importError, setImportError] = useState(null);
   const [statusMsg, setStatusMsg] = useState("");
 
@@ -574,17 +576,19 @@ export default function Library({
     setDropHot("");
     setImportError(null);
     setStatusMsg("");
-    readDrop(event.dataTransfer).then(({ folders, songs, directories, archives, file, skipped }) => {
+    readDrop(event.dataTransfer).then(({ folders, songs, directories, archives, file, skipped, packs = [] }) => {
       // Archives that couldn't be opened are left out, and said so.
       if (skipped.length) setStatusMsg(skipped.join(" "));
-      if (folders.length || songs.length > 1 || (queueOpen && songs.length)) {
+      if (packs.length) {
+        setRbPacks(packs);
+      } else if (folders.length || songs.length > 1 || (queueOpen && songs.length)) {
         if (bulkImportBusy()) setImportError(t("Songs are still importing. Drop more once they're in."));
         else {
           startBulkImport(songs, { onSaved: queueOpen ? (saved) => addToQueue([saved]) : undefined })
             .catch((err) => setImportError(err.message || String(err)));
         }
       } else if (directories || archives) {
-        setImportError(t("No Clone Hero songs in there. Each song needs a notes.chart or notes.mid and its audio."));
+        setImportError(t("No songs in there. Each song needs a notes.chart or notes.mid and its audio, or a Rock Band file."));
       } else if (file) {
         onCreate?.(file);
       }
@@ -1017,6 +1021,23 @@ export default function Library({
         />
       )}
       <LibraryFolderPrompt gate={libraryFolderGate} onOpenSettings={() => setPage?.("settings")} />
+      {rbPacks && (
+        <RbPackSheet
+          packs={rbPacks}
+          onClose={() => setRbPacks(null)}
+          onImport={(sources) => {
+            setRbPacks(null);
+            if (!sources.length) return;
+            if (bulkImportBusy()) {
+              setImportError(t("Songs are still importing. Drop more once they're in."));
+              return;
+            }
+            const folders = sources.map((source) => ({ name: source.title || "", rbSource: source }));
+            startBulkImport(folders, { onSaved: queueOpen ? (saved) => addToQueue([saved]) : undefined })
+              .catch((err) => setImportError(err.message || String(err)));
+          }}
+        />
+      )}
       {bulk && <ImportNotice bulk={bulk} onStop={stopBulkImport} onUndo={handleUndoImport} onDismiss={dismissBulkImport} />}
       <div className="library-drop-veil" aria-hidden="true">
         <span>

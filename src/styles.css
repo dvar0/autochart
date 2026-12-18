@@ -9659,3 +9659,38 @@ html.is-dragging-take * { cursor: grabbing !important; }
 }
 /* Full screen: the speed and the stems on the highway itself, top right. */
 .stage-top-keys { position: absolute; z-index: 6; top: 10px; right: 12px; display: flex; align-items: center; }
+
+/* Rock Band pack picker */
+.rb-pack-sheet { width: min(520px, calc(100vw - 24px)); }
+.rb-pack-sheet .ms-head > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rb-pack-sub { color: var(--text-dim); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rb-pack-body { min-height: 0; gap: 10px; }
+.rb-pack-search { max-width: none; flex: none; }
+.rb-pack-actions { display: flex; gap: 6px; }
+.rb-pack-actions .btn-quiet { padding: 4px 8px; font-size: var(--fs-sm); color: var(--purple); font-weight: 600; }
+.rb-pack-actions .btn-quiet:disabled { opacity: .45; cursor: default; }
+.rb-pack-note, .rb-pack-empty { margin: 0; padding: 10px 12px; border-radius: var(--r-box); background: var(--surface-2); color: var(--text-dim); font-size: var(--fs-sm); }
+.rb-pack-list { display: flex; flex-direction: column; gap: 4px; min-height: 0; overflow-y: auto; max-height: 52vh; padding-right: 2px; }
+.rb-pack-row {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0;
+  padding: 9px 10px; border: 1px solid transparent; border-radius: var(--r-box);
+  background: var(--surface-2); color: var(--text); text-align: left; cursor: pointer;
+  transition: background .12s, border-color .12s;
+}
+.rb-pack-row:hover:not(:disabled) { border-color: var(--purple-bd); }
+.rb-pack-row.is-selected { border-color: var(--purple-bd); background: var(--purple-bg); }
+.rb-pack-row.is-locked { opacity: .55; cursor: not-allowed; }
+.rb-pack-check {
+  flex: none; width: 18px; height: 18px; border-radius: 5px;
+  border: 1.5px solid var(--border); background: var(--surface);
+  display: grid; place-items: center; color: var(--purple);
+}
+.rb-pack-check svg { width: 12px; height: 12px; }
+.rb-pack-row.is-selected .rb-pack-check { border-color: var(--purple); }
+.rb-pack-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.rb-pack-title { font-size: var(--fs-md); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rb-pack-meta { font-size: var(--fs-sm); color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rb-pack-parts { display: flex; align-items: center; gap: 3px; flex: none; color: var(--text-dim); }
+.rb-pack-parts .part-icon { width: 16px; height: 16px; }
+.rb-pack-badge { flex: none; font-size: var(--fs-sm); color: var(--text-dim); background: var(--surface); border-radius: 999px; padding: 2px 7px; white-space: nowrap; }
+.rb-pack-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 4px; }
