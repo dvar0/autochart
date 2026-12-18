@@ -9,6 +9,8 @@ export const STFS_BLOCKS_PER_L1 = 0xAA * 0xAA;
 export const STFS_HEADER_SIZE = 0xad0e;
 export const STFS_DATA_BASE = 0xb000;
 export const RB3_TITLE_ID = 0x45410914;
+// Safe pack ceiling below FAT32 / FATX's 4 GiB single-file limit.
+export const STFS_MAX_PACK_BYTES = 4290000000;
 
 const HASH_ENTRY_SIZE = 24;
 const FILE_TABLE_ENTRY_SIZE = 0x40;
@@ -505,7 +507,15 @@ export function layoutStfsBlocks(filesInput) {
     const parentPath = slash < 0 ? "" : dirPath.slice(0, slash);
     const name = slash < 0 ? dirPath : dirPath.slice(slash + 1);
     if (parentPath) ensureDir(parentPath);
-    const item = { isDir: true, name, path: dirPath, parentPath, children: [], parentIndex: -1 };
+    const item = {
+      isDir: true,
+      name,
+      path: dirPath,
+      parentPath,
+      parent: parentPath ? dirs.get(parentPath) : null,
+      children: [],
+      parentIndex: -1,
+    };
     stfsNameBytes(name, dirPath);
     dirs.set(dirPath, item);
     dirOrder.push(item);
@@ -536,16 +546,13 @@ export function layoutStfsBlocks(filesInput) {
     });
   });
 
-  // Directories breadth-first (songs, songs/<short>, songs/<short>/gen, ...).
+  // Directories breadth-first, siblings sorted deterministically by name
+  // (songs, then songs/<short>..., then songs/<short>/gen...).
   const entries = [];
   const dirIndex = new Map();
-  const queue = dirOrder.filter((dir) => !dir.parentPath);
-  const enqueue = (dir) => {
-    if (dir.parent) dir.parent.children.push(dir);
-    else queue.push(dir);
-  };
-  queue.length = 0;
-  dirOrder.forEach(enqueue);
+  const allDirs = [...dirs.values()].sort((a, b) => a.path.localeCompare(b.path));
+  const roots = allDirs.filter((dir) => !dir.parentPath);
+  const queue = [...roots];
   for (let at = 0; at < queue.length; at += 1) {
     const dir = queue[at];
     const parentIndex = dir.parentPath ? dirIndex.get(dir.parentPath) : -1;
@@ -563,12 +570,16 @@ export function layoutStfsBlocks(filesInput) {
       consecutive: false,
       sourceIndex: -1,
     });
-    for (const child of dir.children) queue.push(child);
+    const children = allDirs.filter((child) => child.parentPath === dir.path).sort((a, b) => a.name.localeCompare(b.name));
+    for (const child of children) queue.push(child);
   }
 
   const fileTableBlockCount = Math.max(1, Math.ceil((entries.length + fileItems.length) / 64));
   let nextLogical = fileTableBlockCount;
   const layoutFiles = fileItems.map((item) => {
+    if (item.size > 0xffffffff) {
+      throw Object.assign(new RangeError(`STFS file ${item.path} is larger than 4 GiB.`), { code: "RB_PACK_TOO_LARGE" });
+    }
     const allocatedBlocks = Math.ceil(item.size / STFS_BLOCK_SIZE);
     const startingBlock = allocatedBlocks ? nextLogical : 0;
     nextLogical += allocatedBlocks;
@@ -612,6 +623,19 @@ export function layoutStfsBlocks(filesInput) {
   const l1Backing = Array.from({ length: l1Count }, (_, u) =>
     u === 0 ? STFS_BLOCKS_PER_L0 + 1 : dataBlockToBackingBlock(u * STFS_BLOCKS_PER_L1, 0) - 2);
   const l2Backing = l2Count ? [dataBlockToBackingBlock(STFS_BLOCKS_PER_L1, 0) - 3] : [];
+  if (entries.length > 0x7fff) {
+    throw Object.assign(new RangeError("STFS package has too many directory/file entries."), { code: "RB_PACK_TOO_LARGE" });
+  }
+  if (fileTableBlockCount > 0xffff) {
+    throw Object.assign(new RangeError("STFS file table has too many blocks."), { code: "RB_PACK_TOO_LARGE" });
+  }
+  if (totalAllocatedBlockCount > 0xfffffe) {
+    throw Object.assign(new RangeError("STFS package has too many data blocks."), { code: "RB_PACK_TOO_LARGE" });
+  }
+  const totalSize = STFS_DATA_BASE + backingBlockCount * STFS_BLOCK_SIZE;
+  if (totalSize > STFS_MAX_PACK_BYTES) {
+    throw Object.assign(new RangeError("Rock Band 3 package is too large for a single STFS file."), { code: "RB_PACK_TOO_LARGE" });
+  }
   return {
     entries,
     files: layoutFiles,
@@ -900,6 +924,18 @@ export async function writeStfs(sink, options = {}) {
   }
   const layout = layoutStfsBlocks(files);
   const totalSize = STFS_DATA_BASE + layout.backingBlockCount * STFS_BLOCK_SIZE;
+  const onProgress = typeof options.onProgress === "function" ? options.onProgress : null;
+  const signal = options.signal || null;
+  const abortError = () => {
+    const error = new Error("Export canceled.");
+    error.name = "AbortError";
+    error.code = "ABORT_ERR";
+    return error;
+  };
+  const checkAbort = () => {
+    if (signal?.aborted) throw abortError();
+  };
+  checkAbort();
   await sink.prepare?.(totalSize);
   const timestamp = fatDosTime(metadata.timestamp);
   const table = fillFileTable(layout, timestamp);
@@ -934,7 +970,14 @@ export async function writeStfs(sink, options = {}) {
     l1Buf = new Uint8Array(STFS_BLOCK_SIZE);
   };
 
+  let writtenBlocks = 0;
+  const reportProgress = async (force = false) => {
+    if (!onProgress) return;
+    if (!force && writtenBlocks > 0 && writtenBlocks % STFS_BLOCKS_PER_L0 !== 0) return;
+    await onProgress({ writtenBlocks, totalBlocks });
+  };
   const flushL0 = async (t) => {
+    checkAbort();
     await writeBacking(l0Backing[t], l0Buf);
     const l0Hash = sha1Bytes(l0Buf);
     if (!useL1) {
@@ -948,10 +991,13 @@ export async function writeStfs(sink, options = {}) {
       }
     }
     l0Buf = new Uint8Array(STFS_BLOCK_SIZE);
+    await reportProgress();
   };
 
   const writeLogicalBlock = async (logicalBlock, bytes, nextBlock) => {
+    checkAbort();
     await writeBacking(dataBlockToBackingBlock(logicalBlock, 0), bytes);
+    writtenBlocks += 1;
     const hash = sha1Bytes(bytes);
     const slot = logicalBlock % STFS_BLOCKS_PER_L0;
     const entryAt = slot * HASH_ENTRY_SIZE;
@@ -999,7 +1045,9 @@ export async function writeStfs(sink, options = {}) {
     }
     await flushL2();
   }
+  checkAbort();
   if (!topHashTableHash) throw new Error("STFS hash tables were not completed.");
+  await reportProgress(true);
 
   const header = buildStfsHeaderBytes({ metadata, layout, topHashTableHash });
   await sink.write(0, header);

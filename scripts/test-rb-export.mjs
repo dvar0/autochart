@@ -1001,6 +1001,161 @@ async function testSyncOffsetExport(root, context) {
   eq(con.song.tracks.guitar, [4, 5], "sync songs.dta guitar mapping");
 }
 
+
+async function testRbPackExport(root, context) {
+  const packRoot = path.join(root, "pack");
+  await fs.mkdir(packRoot, { recursive: true });
+  const dupChart = fullChart({ offset: 0, parts: ["guitar", "drums"] });
+  const secondChart = fullChart({ offset: 0.5, parts: ["guitar", "drums"] });
+  const pair = [
+    ["pack_dup_a", dupChart, "same song", "Same Artist"],
+    ["pack_dup_b", secondChart, "Same Song", "Same Artist"],
+  ];
+  for (const [id, chartText, title, artist] of pair) {
+    const record = makeRecord({
+      id, title, artist, chartText, durationSec: 6,
+      extraMeta: { album: "Pack Album", previewStartMs: 1000, albumTrack: 2, partTiers: { diff_guitar: 0, diff_drums: 0 } },
+      extra: { otherTracks: null },
+    });
+    await libraryStore.saveSong(context, {
+      record,
+      assets: {
+        audio: { name: "song.wav", mime: "audio/wav", data: pcmWavStereo({ freq: id.endsWith("a") ? 440 : 660, seconds: 6, amp: 0.2 }) },
+        albumArt: null,
+        background: null,
+      },
+    });
+  }
+  const missingRecord = makeRecord({
+    id: "pack_missing_audio", title: "Broken Song", artist: "No Audio", chartText: dupChart, durationSec: 6,
+    extraMeta: {}, extra: { otherTracks: null },
+  });
+  await libraryStore.saveSong(context, { record: missingRecord, assets: { albumArt: null, background: null } });
+  const items = [
+    { songId: "rb_mogg_project", versionId: "imported" },
+    { songId: "pack_dup_a", versionId: "imported" },
+    { songId: "pack_dup_b", versionId: "imported" },
+  ];
+  const packDest = path.join(packRoot, "weekend_setlist_rb3con");
+  const progress = [];
+  const result = await rbExport.exportSongsToRb3Pack(context, items, packDest, {
+    displayName: "Weekend Setlist",
+    onProgress: (event) => progress.push(event),
+  });
+  same(result.format, "rb3-pack", "pack export format");
+  same(result.path, packDest, "pack export path");
+  same(result.exported.length, 3, "pack exports three songs");
+  same(result.failed.length, 0, "pack has no failed songs");
+  ok(result.size > 100000, "pack has content");
+  ok(new Set(result.exported.map((song) => song.shortName)).size === 3, "pack short names are unique");
+  same(result.exported[1].shortName, "same_song", "first duplicate keeps base short name");
+  same(result.exported[2].shortName, "same_song_2", "second duplicate gets _2 short name");
+  ok(progress.some((event) => event.phase === "preparing" && event.total === 3), "pack emits preparing progress");
+  ok(progress.some((event) => event.phase === "packing"), "pack emits packing progress");
+  ok(progress.filter((event) => event.phase === "packing").every((event) => event.done <= event.total), "packing progress within total");
+  ok((await fs.stat(packDest)).isFile(), "pack CON written");
+  eq((await fs.readdir(packRoot)).filter((name) => name.includes(".tmp-") || name.includes(".autochart-rb3-pack-")), [], "pack leaves no temp files");
+
+  const inspected = await rbImport.inspectRbContainer(packDest);
+  same(inspected.kind, "stfs", "pack is STFS");
+  same(inspected.title, "Weekend Setlist", "pack display name");
+  same(inspected.songs.length, 3, "pack lists three songs");
+  eq(inspected.songs.map((song) => song.title), ["Synth Export", "same song", "Same Song"], "pack songs metadata order");
+  eq(inspected.songs.map((song) => song.shortName), result.exported.map((song) => song.shortName), "pack songs short names match result");
+
+  const reextract = path.join(packRoot, "pack-reextract");
+  await fs.mkdir(reextract);
+  const reimported = [];
+  for (let index = 0; index < 3; index += 1) {
+    const dir = path.join(reextract, `song-${index}`);
+    await fs.mkdir(dir);
+    const re = await rbImport.extractRbSong(packDest, index, { tempDir: dir });
+    reimported.push(re);
+    const midi = parseMidi(re.midiBytes);
+    same(midi.division, 480, `pack song ${index} MIDI parsed`);
+    ok(re.audio?.path, `pack song ${index} audio extracted`);
+    ok((await fs.stat(re.audio.path)).size > 1000, `pack song ${index} audio has bytes`);
+    if (re.stemMap) ok(re.stemMap.channelCount >= 10, `pack song ${index} stem map readable`);
+  }
+  eq(reimported.map((re) => re.dtaSong.shortName), result.exported.map((song) => song.shortName), "reimported short names");
+  same(reimported[0].dtaSong.name, "Synth Export", "pack first song title");
+  same(reimported[0].dtaSong.vocalParts, 3, "pack first song keeps vocal parts");
+  eq(reimported[0].dtaSong.tracks.keys, [8, 9], "pack first song keeps keys track");
+  ok(reimported[0].stemMap && reimported[0].stemMap.channelCount === 12, "pack first song keeps 12ch stems");
+  const packBytes = await fs.readFile(packDest);
+  const packStfs = await openStfs({ size: packBytes.length, async read(o, l) { return new Uint8Array(packBytes.buffer, packBytes.byteOffset + o, l); } });
+  const firstShort = result.exported[0].shortName;
+  const miloEntry = packStfs.files.find((file) => file.path.endsWith(`${firstShort}.milo_xbox`));
+  ok(miloEntry, "pack holds first song milo");
+  const packMilo = parseRbMilo(await packStfs.readFile(miloEntry));
+  same(packMilo.blockCount, 3, "pack song lipsync survives as animated three-part milo");
+  ok(packMilo.parts.some((part) => part.visemes.some((name) => name.endsWith("_hi"))), "pack song lipsync has mouth frames");
+  const singlePath = path.join(root, "rb_mogg_export_rb3con");
+  const singleDir = path.join(packRoot, "single-reextract");
+  await fs.mkdir(singleDir);
+  const single = await rbImport.extractRbSong(singlePath, 0, { tempDir: singleDir });
+  eq(reimported[0].dtaSong.name, single.dtaSong.name, "pack song metadata matches single export");
+  eq(reimported[0].dtaSong.tracks, single.dtaSong.tracks, "pack song tracks match single export");
+  eq(reimported[0].midiBytes, single.midiBytes, "pack song chart MIDI matches single export");
+  assert.deepEqual(await fs.readFile(reimported[0].audio.path), await fs.readFile(single.audio.path), "pack song audio matches single export");
+  same(reimported[1].dtaSong.name, "same song", "pack duplicate title metadata");
+  same(reimported[2].dtaSong.name, "Same Song", "pack second duplicate title metadata");
+  ok(reimported[1].dtaSong.songId !== reimported[2].dtaSong.songId, "duplicate songs get distinct song ids");
+  eq(reimported[1].dtaSong.tracks.guitar, [4, 5], "pack second song guitar tracks");
+  ok(reimported[2].dtaSong.songLengthMs >= 8000, "pack offset song length includes lead-in");
+
+  const partialDest = path.join(packRoot, "partial_rb3con");
+  const partial = await rbExport.exportSongsToRb3Pack(context, [
+    { songId: "pack_dup_a", versionId: "imported" },
+    { songId: "pack_missing_audio", versionId: "imported" },
+    { songId: "pack_dup_b", versionId: "imported" },
+  ], partialDest, { displayName: "Partial Pack", onSongError: "skip" });
+  same(partial.exported.length, 2, "partial failure pack keeps good songs");
+  same(partial.failed.length, 1, "partial failure pack reports skipped song");
+  same(partial.failed[0].songId, "pack_missing_audio", "partial failure names skipped song");
+  same(partial.exported[0].shortName, "same_song", "partial pack keeps unique short name");
+  const partialInspect = await rbImport.inspectRbContainer(partialDest);
+  same(partialInspect.songs.length, 2, "partial pack is a valid two-song CON");
+  eq((await fs.readdir(packRoot)).filter((name) => name.includes(".tmp-") || name.includes(".autochart-rb3-pack-")), [], "partial failure cleans temp files");
+
+  const emptyDest = path.join(packRoot, "empty_rb3con");
+  await assert.rejects(
+    () => rbExport.exportSongsToRb3Pack(context, [{ songId: "pack_missing_audio" }], emptyDest),
+    (err) => err.code === "RB_PACK_EMPTY",
+    "all-failed pack refuses with RB_PACK_EMPTY"
+  );
+  await assert.rejects(fs.access(emptyDest), "all-failed pack writes no output");
+  eq((await fs.readdir(packRoot)).filter((name) => name.includes(".tmp-") || name.includes(".autochart-rb3-pack-")), [], "all-failed pack leaves no temp files");
+
+  const cancelDest = path.join(packRoot, "cancel_rb3con");
+  const controller = new AbortController();
+  let canceled = null;
+  try {
+    await rbExport.exportSongsToRb3Pack(context, items, cancelDest, {
+      signal: controller.signal,
+      onProgress: (event) => { if (event.phase === "packing") controller.abort(); },
+    });
+  } catch (err) {
+    canceled = err;
+  }
+  ok(canceled && canceled.name === "AbortError", "pack abort rejects with AbortError");
+  await assert.rejects(fs.access(cancelDest), "aborted pack writes no output");
+  eq((await fs.readdir(packRoot)).filter((name) => name.includes(".tmp-") || name.includes(".autochart-rb3-pack-")), [], "aborted pack cleans temp files");
+
+  const abortDest = path.join(packRoot, "abort_rb3con");
+  await assert.rejects(
+    () => rbExport.exportSongsToRb3Pack(context, [
+      { songId: "pack_dup_a" },
+      { songId: "pack_missing_audio" },
+      { songId: "pack_dup_b" },
+    ], abortDest, { onSongError: "abort" }),
+    /No project|audio|file/i,
+    "onSongError abort stops the pack"
+  );
+  await assert.rejects(fs.access(abortDest), "aborted-by-policy pack writes no output");
+  eq((await fs.readdir(packRoot)).filter((name) => name.includes(".tmp-") || name.includes(".autochart-rb3-pack-")), [], "policy abort cleans temp files");
+}
+
 async function testErrorsAndAtomicity(root, context) {
   // Missing audio.
   const chartText = fullChart({ offset: 0, parts: ["guitar", "bass", "drums", "keys"] });
@@ -1150,6 +1305,7 @@ async function main() {
     await testSeparatedStemsExport(root, context);
     await testBackingOnlyExport(root, context);
     await testSyncOffsetExport(root, context);
+    await testRbPackExport(root, context);
     await testErrorsAndAtomicity(root, context);
     console.log(`rb export: ${checks} checks passed`);
   } finally {

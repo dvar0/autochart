@@ -709,7 +709,7 @@ async function checkDestination(destPath) {
   return stat;
 }
 
-async function writePackageFile({ tempPath, files, metadata, shared }) {
+async function writePackageFile({ tempPath, files, metadata, shared, onProgress = null, signal = null }) {
   let handle = null;
   try {
     handle = await fs.open(tempPath, "w+");
@@ -726,7 +726,7 @@ async function writePackageFile({ tempPath, files, metadata, shared }) {
         }
       },
     };
-    const result = await shared.writeStfs(sink, { files, metadata });
+    const result = await shared.writeStfs(sink, { files, metadata, onProgress, signal });
     await handle.sync();
     return result;
   } finally {
@@ -734,7 +734,7 @@ async function writePackageFile({ tempPath, files, metadata, shared }) {
   }
 }
 
-async function readFileStream(filePath, size) {
+function readFileStream(filePath, size) {
   return {
     size,
     async *stream() {
@@ -755,12 +755,37 @@ async function readFileStream(filePath, size) {
   };
 }
 
-async function exportSnapshotToRb3Con(context, songId, snapshot, destPath, options, shared) {
+function abortError() {
+  const error = new Error("Export canceled.");
+  error.name = "AbortError";
+  error.code = "ABORT_ERR";
+  return error;
+}
+
+function diskStreamFile(file) {
+  return {
+    path: file.path,
+    diskPath: file.diskPath,
+    size: file.size,
+    stream: () => readFileStream(file.diskPath, file.size).stream(),
+  };
+}
+
+function humanizePackDisplayName(destPath) {
+  const base = path.basename(String(destPath || ""))
+    .replace(/\.rb3con$|\.con$/i, "")
+    .replace(/_rb3con$/i, "")
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return Array.from(base || "Autochart Pack").slice(0, 127).join("");
+}
+
+async function prepareRbSongPayload({ context, songId, snapshot, workDir, options = {}, shared }) {
   const song = snapshot.song;
   const internalDir = snapshot.dir;
   const internals = libraryStore._exportInternals;
-  const resolvedDest = path.resolve(destPath);
-  await checkDestination(resolvedDest);
+  await fs.mkdir(workDir, { recursive: true });
   if (!song.assets?.audio) throw Object.assign(new Error(NO_AUDIO_MESSAGE), { code: "RB_NO_AUDIO" });
   const rawAudioAsset = await internals.canonicalProjectFile(internalDir, song.assets.audio, "audio asset");
   const exportChart = await internals.chartForExport(song, options.versionId);
@@ -832,11 +857,8 @@ async function exportSnapshotToRb3Con(context, songId, snapshot, destPath, optio
     availableStems,
     hasKeys,
   });
-  const workDir = path.join(internalDir, `.rb-export-${crypto.randomUUID()}`);
-  await fs.mkdir(workDir);
   const oggPath = path.join(workDir, "audio.ogg");
-  const moggPath = path.join(workDir, "song.mogg");
-  let tempDest = null;
+  const moggPath = path.join(workDir, `song.mogg`);
   try {
     if (hasRealStems && song.assets.stems.origin === "rb-mogg") {
       await encodeRbMoggAudio({
@@ -870,7 +892,7 @@ async function exportSnapshotToRb3Con(context, songId, snapshot, destPath, optio
       });
     }
     const moggInfo = await writeMoggFromOgg({ oggPath, moggPath, shared });
-
+    await fs.rm(oggPath, { force: true }).catch(() => {});
     const rgba256 = await loadAlbumArtRgba({
       options,
       song,
@@ -887,11 +909,11 @@ async function exportSnapshotToRb3Con(context, songId, snapshot, destPath, optio
       lines: midi.lipsyncLines,
       lang: song.parts?.vocals?.lyricsLang || "",
     });
-
     const title = String(song.meta?.title || "Untitled");
     const artist = String(song.meta?.artist || "Unknown");
     const charter = String(song.meta?.charter || exportChart.meta?.charter || exportChart.songMeta?.charter || "");
-    const shortName = shared.sanitizeRbShortName(title, artist, song.id || "");
+    const shortName = options.shortName || shared.sanitizeRbShortName(title, artist, song.id || "");
+    const songIdValue = options.songIdValue ?? shared.generateRbSongId({ projectId: song.id || shortName, title, artist, charter });
     const ranks = buildRanksForSong(song, midi, shared);
     const songLengthMs = Math.max(Math.round(midi.endMs), Math.round(outputDurationSec * 1000));
     const dtaText = shared.buildRbSongDta({
@@ -903,7 +925,7 @@ async function exportSnapshotToRb3Con(context, songId, snapshot, destPath, optio
       year: song.meta?.year,
       genre: song.meta?.genre,
       charter,
-      songId: shared.generateRbSongId({ projectId: song.id || shortName, title, artist, charter }),
+      songId: songIdValue,
       songLengthMs,
       previewStartMs: song.meta?.previewStartMs,
       previewEndMs: song.meta?.previewEndMs,
@@ -916,17 +938,50 @@ async function exportSnapshotToRb3Con(context, songId, snapshot, destPath, optio
       bpm: firstBpmFromChart(chartText),
       fallbackId: song.id || "",
     });
-    const dtaBytes = new TextEncoder().encode(dtaText);
-    const moggFile = await readFileStream(moggPath, moggInfo.size);
+    const midiPath = path.join(workDir, "song.mid");
+    const miloPath = path.join(workDir, "song.milo_xbox");
+    const texPath = path.join(workDir, "keep.png_xbox");
+    await fs.writeFile(midiPath, midi.midiBytes);
+    await fs.writeFile(miloPath, miloBytes);
+    await fs.writeFile(texPath, texBytes);
+    return {
+      shortName,
+      songIdValue,
+      versionId: exportChart.versionId,
+      title,
+      artist,
+      dtaText,
+      thumbPng,
+      warnings: midi.warnings,
+      totalLeadInMs: midi.totalLeadInMs,
+      endMs: midi.endMs,
+      files: [
+        { path: `songs/${shortName}/${shortName}.mid`, diskPath: midiPath, size: midi.midiBytes.length },
+        { path: `songs/${shortName}/${shortName}.mogg`, diskPath: moggPath, size: moggInfo.size },
+        { path: `songs/${shortName}/gen/${shortName}.milo_xbox`, diskPath: miloPath, size: miloBytes.length },
+        { path: `songs/${shortName}/gen/${shortName}_keep.png_xbox`, diskPath: texPath, size: texBytes.length },
+      ],
+    };
+  } catch (err) {
+    await fs.rm(oggPath, { force: true }).catch(() => {});
+    throw err;
+  }
+}
+
+async function exportSnapshotToRb3Con(context, songId, snapshot, destPath, options, shared) {
+  const resolvedDest = path.resolve(destPath);
+  await checkDestination(resolvedDest);
+  const workDir = path.join(path.dirname(resolvedDest), `.autochart-rb3-pack-${process.pid}-${crypto.randomUUID()}`);
+  let tempDest = null;
+  await fs.mkdir(workDir, { recursive: true });
+  try {
+    const payload = await prepareRbSongPayload({ context, songId, snapshot, workDir, options, shared });
     const files = [
-      { path: "songs/songs.dta", data: dtaBytes },
-      { path: `songs/${shortName}/${shortName}.mid`, data: midi.midiBytes },
-      { path: `songs/${shortName}/${shortName}.mogg`, ...moggFile },
-      { path: `songs/${shortName}/gen/${shortName}.milo_xbox`, data: miloBytes },
-      { path: `songs/${shortName}/gen/${shortName}_keep.png_xbox`, data: texBytes },
+      { path: "songs/songs.dta", data: new TextEncoder().encode(payload.dtaText) },
+      ...payload.files.map(diskStreamFile),
     ];
-    const displayName = shortDisplayName(title, artist);
     tempDest = `${resolvedDest}.tmp-${process.pid}-${crypto.randomUUID()}`;
+    const displayName = shortDisplayName(payload.title, payload.artist);
     const stfsResult = await writePackageFile({
       tempPath: tempDest,
       files,
@@ -934,8 +989,8 @@ async function exportSnapshotToRb3Con(context, songId, snapshot, destPath, optio
         displayName,
         displayDescription: "Exported from Autochart",
         titleName: "Rock Band 3",
-        thumbnail: thumbPng,
-        titleThumbnail: thumbPng,
+        thumbnail: payload.thumbPng,
+        titleThumbnail: payload.thumbPng,
         transferFlags: 0xc0,
         contentType: 1,
         titleId: shared.RB3_TITLE_ID,
@@ -949,11 +1004,11 @@ async function exportSnapshotToRb3Con(context, songId, snapshot, destPath, optio
       path: resolvedDest,
       format: "rb3-con",
       songId,
-      versionId: exportChart.versionId,
-      shortName,
-      totalLeadInMs: midi.totalLeadInMs,
-      endMs: midi.endMs,
-      warnings: midi.warnings,
+      versionId: payload.versionId,
+      shortName: payload.shortName,
+      totalLeadInMs: payload.totalLeadInMs,
+      endMs: payload.endMs,
+      warnings: payload.warnings,
       size: stfsResult.totalSize,
     };
   } finally {
@@ -974,8 +1029,125 @@ async function exportSongToRb3Con(context, songId, destFilePath, options = {}) {
   }
 }
 
+async function exportSongsToRb3Pack(context, items, destFilePath, options = {}) {
+  if (!Array.isArray(items) || !items.length) throw new Error("No songs selected to pack.");
+  if (!destFilePath) throw new Error("Choose a destination for the Rock Band 3 pack.");
+  const shared = await sharedModules();
+  const resolvedDest = path.resolve(destFilePath);
+  await checkDestination(resolvedDest);
+  const workRoot = path.join(path.dirname(resolvedDest), `.autochart-rb3-pack-${process.pid}-${crypto.randomUUID()}`);
+  await fs.mkdir(workRoot, { recursive: true });
+  const usedShortNames = new Set();
+  const usedSongIds = new Set();
+  const prepared = [];
+  const failed = [];
+  let tempDest = null;
+  try {
+    for (let index = 0; index < items.length; index += 1) {
+      const item = items[index] || {};
+      if (options.signal?.aborted) throw abortError();
+      if (!item.songId) {
+        failed.push({ songId: "", title: "", code: "RB_BAD_ITEM", message: "No project selected to export." });
+        continue;
+      }
+      await options.onProgress?.({ phase: "preparing", done: index, total: items.length, songId: item.songId });
+      let snapshot = null;
+      let songWorkDir = null;
+      try {
+        snapshot = await libraryStore._exportInternals.snapshotProjectForExport(context, item.songId);
+        const song = snapshot.song;
+        const title = String(song.meta?.title || "Untitled");
+        const artist = String(song.meta?.artist || "Unknown");
+        const charter = String(song.meta?.charter || "");
+        const baseShort = shared.sanitizeRbShortName(title, artist, song.id || "");
+        const shortName = shared.uniqueRbShortName(baseShort, usedShortNames);
+        const candidateSongId = shared.generateRbSongId({ projectId: song.id || shortName, title, artist, charter });
+        const songIdValue = shared.uniqueRbSongId(candidateSongId, usedSongIds);
+        songWorkDir = path.join(workRoot, `song-${index}-${shortName}`);
+        const payload = await prepareRbSongPayload({
+          context,
+          songId: item.songId,
+          snapshot,
+          workDir: songWorkDir,
+          options: { ...item, shortName, songIdValue },
+          shared,
+        });
+        prepared.push({ ...payload, projectSongId: item.songId });
+      } catch (err) {
+        if (options.onSongError === "abort" || err?.code === "RB_NO_LIBVORBIS" || err?.name === "AbortError") throw err;
+        failed.push({
+          songId: item.songId,
+          title: snapshot?.song?.meta?.title || "",
+          code: err?.code || "",
+          message: err?.message || String(err),
+        });
+        if (songWorkDir) await fs.rm(songWorkDir, { recursive: true, force: true }).catch(() => {});
+      } finally {
+        if (snapshot?.dir) await fs.rm(snapshot.dir, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+    if (!prepared.length) {
+      const error = new Error(failed.length
+        ? `No songs could be added to the Rock Band 3 pack (${failed.length} skipped).`
+        : "No songs selected to pack.");
+      error.code = "RB_PACK_EMPTY";
+      error.failed = failed;
+      throw error;
+    }
+    const dtaBytes = new TextEncoder().encode(shared.mergeRbSongsDta(prepared.map((payload) => payload.dtaText)));
+    const files = [
+      { path: "songs/songs.dta", data: dtaBytes },
+      ...prepared.flatMap((payload) => payload.files.map(diskStreamFile)),
+    ];
+    const layout = shared.layoutStfsBlocks(files);
+    await options.onProgress?.({ phase: "packing", done: 0, total: layout.totalAllocatedBlockCount });
+    tempDest = `${resolvedDest}.tmp-${process.pid}-${crypto.randomUUID()}`;
+    const thumbnail = prepared[0].thumbPng;
+    const stfsResult = await writePackageFile({
+      tempPath: tempDest,
+      files,
+      metadata: {
+        displayName: options.displayName || humanizePackDisplayName(destFilePath),
+        displayDescription: prepared.length === 1 ? "Exported from Autochart" : `${prepared.length} songs · Exported from Autochart`,
+        titleName: "Rock Band 3",
+        thumbnail,
+        titleThumbnail: thumbnail,
+        transferFlags: 0xc0,
+        contentType: 1,
+        titleId: shared.RB3_TITLE_ID,
+      },
+      shared,
+      onProgress: async ({ writtenBlocks, totalBlocks }) => {
+        await options.onProgress?.({ phase: "packing", done: writtenBlocks, total: totalBlocks });
+      },
+      signal: options.signal || null,
+    });
+    await checkDestination(resolvedDest);
+    await fs.rename(tempDest, resolvedDest);
+    tempDest = null;
+    return {
+      path: resolvedDest,
+      format: "rb3-pack",
+      exported: prepared.map((payload) => ({
+        songId: payload.projectSongId,
+        versionId: payload.versionId,
+        title: payload.title,
+        shortName: payload.shortName,
+        warnings: payload.warnings,
+      })),
+      failed,
+      size: stfsResult.totalSize,
+    };
+  } finally {
+    if (tempDest) await fs.rm(tempDest, { force: true }).catch(() => {});
+    await fs.rm(workRoot, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 module.exports = {
   exportSongToRb3Con,
+  exportSongsToRb3Pack,
+  prepareRbSongPayload,
   NO_AUDIO_MESSAGE,
   BAD_DESTINATION_MESSAGE,
   MISSING_LIBVORBIS_MESSAGE,

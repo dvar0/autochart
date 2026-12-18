@@ -354,6 +354,47 @@ export function generateRbSongId(seedParts) {
   return min + value;
 }
 
+/**
+ * A short name that doesn't collide with `usedSet` (case-insensitive). A
+ * collision appends _2, _3, ... while keeping the name at most 26 chars.
+ */
+export function uniqueRbShortName(baseShortName, usedSet = new Set()) {
+  const used = usedSet instanceof Set ? usedSet : new Set(usedSet || []);
+  const base = String(baseShortName || "song").toLowerCase().replace(/[^a-z0-9_]/g, "_").replace(/^_+|_+$/g, "").slice(0, 26) || "song";
+  const validBase = /^[a-z]/.test(base) ? base : `ac_${base}`.slice(0, 26);
+  let candidate = validBase;
+  for (let n = 2; used.has(candidate.toLowerCase()); n += 1) {
+    const suffix = `_${n}`;
+    let stem = validBase.slice(0, 26 - suffix.length).replace(/_+$/g, "");
+    if (!/^[a-z]/.test(stem)) stem = "ac";
+    candidate = `${stem}${suffix}`;
+  }
+  used.add(candidate.toLowerCase());
+  return candidate;
+}
+
+/**
+ * A 31-bit community-range song id in [1670000000, 2147483646] that isn't in
+ * `usedIds`; collisions increment (wrapping in the range).
+ */
+export function uniqueRbSongId(candidateId, usedIds = new Set()) {
+  const used = usedIds instanceof Set ? usedIds : new Set(usedIds || []);
+  const min = 1670000000;
+  const max = 2147483646;
+  let value = Math.round(Number(candidateId));
+  if (!Number.isFinite(value)) value = min;
+  value = Math.min(max, Math.max(min, value));
+  while (used.has(value)) value = value >= max ? min : value + 1;
+  used.add(value);
+  return value;
+}
+
+/** One songs.dta for a pack: the songs' serialized entries, blank-line separated. */
+export function mergeRbSongsDta(entries = []) {
+  const texts = (Array.isArray(entries) ? entries : []).map((entry) => String(entry ?? "").trim()).filter(Boolean);
+  return texts.length ? `${texts.join("\n\n")}\n` : "";
+}
+
 const DTA_SOLO_PARTS = ["guitar", "bass", "drum", "keys", "vocal_percussion"];
 
 function dtaSymbol(value) {

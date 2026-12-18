@@ -22,6 +22,7 @@ import {
   STFS_DATA_BASE,
   STFS_HEADER_SIZE,
   STFS_MAGICS,
+  STFS_MAX_PACK_BYTES,
   backingBlockToOffset,
   buildStfs as buildStfsPackage,
   dataBlockToBackingBlock,
@@ -70,6 +71,9 @@ import {
   rbRankToTier,
   resolveStfsSongAssets,
   sanitizeRbShortName,
+  mergeRbSongsDta,
+  uniqueRbShortName,
+  uniqueRbSongId,
   tierToRbRank,
 } from "../shared/rbSong.js";
 import { buildMinimalRbMilo, buildRbMilo, parseRbMilo } from "../shared/rbMilo.js";
@@ -795,6 +799,51 @@ async function testStfsWriter() {
   throws(() => layoutStfsBlocks([{ path: "songs/café/c", size: 1 }]), /printable ASCII/, "rejects non-ASCII segment");
   throws(() => layoutStfsBlocks([{ path: "songs/../x", size: 1 }]), /path segment/, "rejects traversal segments");
   await assert.rejects(() => buildStfsPackage({ files: [], metadata: { thumbnail: new Uint8Array(0x4001) } }), /thumbnail/, "rejects oversized thumbnail");
+
+  // Directory entries are true breadth-first with deterministic sorted siblings.
+  const layout = layoutStfsBlocks([
+    { path: "songs/bsong/bsong.mid", data: new Uint8Array([1]) },
+    { path: "songs/asong/asong.mid", data: new Uint8Array([2]) },
+    { path: "songs/asong/gen/asong.milo_xbox", data: new Uint8Array([3]) },
+    { path: "songs/csong/gen/csong.milo_xbox", data: new Uint8Array([4]) },
+    { path: "songs/bsong/gen/bsong.milo_xbox", data: new Uint8Array([5]) },
+  ]);
+  const dirs = layout.entries.filter((entry) => entry.isDir);
+  eq(dirs.map((entry) => entry.path), ["songs", "songs/asong", "songs/bsong", "songs/csong", "songs/asong/gen", "songs/bsong/gen", "songs/csong/gen"], "STFS directories breadth-first, siblings sorted");
+  ok(dirs.every((entry) => entry.parentIndex < 0 || layout.entries[entry.parentIndex]?.isDir), "STFS directory parentIndex links to its parent");
+  const fileEntries = layout.entries.filter((entry) => !entry.isDir);
+  eq(fileEntries.map((entry) => entry.path), ["songs/bsong/bsong.mid", "songs/asong/asong.mid", "songs/asong/gen/asong.milo_xbox", "songs/csong/gen/csong.milo_xbox", "songs/bsong/gen/bsong.milo_xbox"], "STFS file entries keep input order after directories");
+  ok(fileEntries.every((entry) => entry.parentIndex >= 0), "STFS file parentIndex set");
+
+  // Size/count guards fail before writing.
+  let tooBig = null;
+  try { layoutStfsBlocks([{ path: "songs/huge/huge.mogg", size: STFS_MAX_PACK_BYTES }]); } catch (err) { tooBig = err; }
+  ok(tooBig && tooBig.code === "RB_PACK_TOO_LARGE", "STFS rejects packs over the single-file ceiling");
+  let hugeFile = null;
+  try { layoutStfsBlocks([{ path: "songs/big/big.mogg", size: 0x100000000 }]); } catch (err) { hugeFile = err; }
+  ok(hugeFile && hugeFile.code === "RB_PACK_TOO_LARGE", "STFS rejects individual files over 4 GiB");
+  const l1Layout = layoutStfsBlocks([{ path: "songs/l1/l1.mogg", size: 171 * 4096 }]);
+  ok(l1Layout.hashTables.l1Count >= 1, "STFS layout uses an L1 hash table over 170 blocks");
+  ok(l1Layout.hashTables.l0Count >= 2, "STFS layout has multiple L0 blocks");
+  const l2Layout = layoutStfsBlocks([{ path: "songs/l2/l2.mogg", size: 28901 * 4096 }]);
+  same(l2Layout.hashTables.l2Count, 1, "STFS layout uses one L2 hash block over 28,900 blocks");
+  ok(l2Layout.hashTables.l1Count > 1, "STFS L2 layout spans multiple L1 blocks");
+  ok(l2Layout.hashTables.l2Backing[0] > 0, "STFS L2 backing block placed after data/L1 region");
+
+  // Progress callbacks and cancellation.
+  const progress = [];
+  const progressBuilt = await buildStfsPackage({
+    files: [{ path: "songs/a/a.txt", data: new Uint8Array(700 * 1024) }],
+    metadata: { displayName: "Progress" },
+    onProgress: (value) => progress.push(value),
+  });
+  ok(progressBuilt.length > 700 * 1024, "progress build writes package");
+  ok(progress.length > 0 && progress[progress.length - 1].writtenBlocks === progress[progress.length - 1].totalBlocks, "STFS progress finishes at totalBlocks");
+  const controller = new AbortController();
+  controller.abort();
+  let aborted = null;
+  try { await buildStfsPackage({ files: [{ path: "songs/a/a.txt", data: new Uint8Array(10) }], signal: controller.signal }); } catch (err) { aborted = err; }
+  ok(aborted && aborted.name === "AbortError", "STFS aborted signal stops before writing");
 }
 
 async function testRbExportPieces() {
@@ -1189,6 +1238,25 @@ async function testRbExportPieces() {
   ok(longName.length <= 26 && /_[0-9a-f]{4}$/.test(longName), "long short name gets hash suffix");
   ok(sanitizeRbShortName("123 Song", "", "").startsWith("ac_"), "digit-leading short name gets ac_ prefix");
   ok(/_[0-9a-f]{4}$/.test(sanitizeRbShortName("Untitled", "Artist", "abc")), "generic short name gets hash suffix");
+  const usedNames = new Set();
+  const shortA = uniqueRbShortName("long_duplicate_title_name", usedNames);
+  const shortB = uniqueRbShortName("long_duplicate_title_name", usedNames);
+  const shortC = uniqueRbShortName("long_duplicate_title_name", usedNames);
+  same(shortA, "long_duplicate_title_name", "unique short name keeps first");
+  same(shortB, "long_duplicate_title_nam_2", "unique short name appends _2 without exceeding 26 chars");
+  same(shortC, "long_duplicate_title_nam_3", "unique short name appends _3");
+  ok([shortA, shortB, shortC].every((name) => name.length <= 26 && /^[a-z0-9_]+$/.test(name)), "unique short names stay legal length/charset");
+  ok(!usedNames.has(shortB.toUpperCase()), "used short names are case-insensitive");
+  const usedIds = new Set();
+  same(uniqueRbSongId(1670000000, usedIds), 1670000000, "unique song id keeps free candidate");
+  same(uniqueRbSongId(1670000000, usedIds), 1670000001, "unique song id increments collision");
+  same(uniqueRbSongId(2147483646, new Set([2147483646])), 1670000000, "unique song id wraps inside range");
+  const merged = mergeRbSongsDta([
+    buildRbSongDta({ shortName: "first_song", title: "First", artist: "A", songLengthMs: 60000 }),
+    buildRbSongDta({ shortName: "other_song", title: "Other", artist: "A", songLengthMs: 60000 }),
+  ]);
+  same(extractRbSongs(merged).length, 2, "merged songs.dta parses as a two-song pack");
+  same(extractRbSongs(merged + "  ").length, 2, "merged songs.dta trailing whitespace tolerated");
   const id1 = generateRbSongId(["project", "Title", "Artist", "Charter"]);
   const id2 = generateRbSongId(["project", "Title", "Artist", "Charter"]);
   const id3 = generateRbSongId(["project", "Other", "Artist", "Charter"]);
