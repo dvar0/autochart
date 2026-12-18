@@ -56,6 +56,12 @@ const CLONE_HERO_ASSET_NAMES = [
   "video.ogv",
 ];
 const CLONE_HERO_ASSET_SET = new Set(CLONE_HERO_ASSET_NAMES);
+const CLONE_HERO_MANAGED_RE = /^(?:notes\.(?:chart|mid|midi)|song\.(?:ini|ogg|mp3|opus|wav|flac|m4a|aac|aiff?|mp4)|(?:guitar|bass|drums|vocals|keys|rhythm)(?:_\d+)?\.(?:ogg|wav)|album\.(?:png|jpe?g)|background\.(?:png|jpe?g|webp|mp4)|video\.(?:mp4|webm|ogv))$/i;
+
+function isCloneHeroManagedAsset(name) {
+  const lower = String(name || "").toLowerCase();
+  return CLONE_HERO_ASSET_SET.has(lower) || CLONE_HERO_MANAGED_RE.test(lower);
+}
 
 function getUserDataPath(context) {
   if (typeof context === "string") return context;
@@ -917,10 +923,14 @@ async function writeSong(context, payload, options = {}) {
           if (sourceRecord) {
             sourceName = roleScopedName("stem", sourceRecord.asset, sourceRecord.name || "source.ogg", ".ogg");
             stemWrites.push({ name: sourceName, asset: sourceRecord.asset });
-          } else if (existing?.assets?.stems?.origin === "rb-mogg") {
-            if (!sourceName || sourceName === existing.assets.stems.source) sourceName = existing.assets.stems.source;
+          } else {
+            const existingSource = existing?.assets?.stems?.origin === "rb-mogg" ? existing.assets.stems.source : "";
+            if (!existingSource) throw new Error("RB stem source asset is missing.");
+            if (sourceName && sourceName !== existingSource) {
+              throw new Error("RB stem source can't change without uploading it.");
+            }
+            sourceName = existingSource;
           }
-          if (!sourceName) throw new Error("RB stem source asset is missing.");
           mergedStems = { origin: "rb-mogg", source: sourceName, map };
         } else if (stemsDeclaration.origin === "folder-import") {
           const { REAL_STEM_KEYS } = await import("../shared/realStems.js");
@@ -937,9 +947,15 @@ async function writeSong(context, payload, options = {}) {
               if (sourceRecord) {
                 fileName = roleScopedName("stem", sourceRecord.asset, sourceRecord.name || entry.name || `${key}.ogg`, ".ogg");
                 stemWrites.push({ name: fileName, asset: sourceRecord.asset });
-              } else if (existing?.assets?.stems?.origin === "folder-import") {
-                const prior = existing.assets.stems.stems?.[key]?.[index]?.file;
-                if (prior && (!fileName || fileName === prior)) fileName = prior;
+              } else {
+                const prior = existing?.assets?.stems?.origin === "folder-import"
+                  ? existing.assets.stems.stems?.[key]?.[index]?.file
+                  : "";
+                if (!prior) throw new Error(`Stem ${key} is missing its file.`);
+                if (fileName && fileName !== prior) {
+                  throw new Error(`Stem ${key} can't change without uploading it.`);
+                }
+                fileName = prior;
               }
               if (!fileName) throw new Error(`Stem ${key} is missing its file.`);
               stemsOut[key].push({
@@ -1988,7 +2004,7 @@ function isAutochartExportIni(text) {
 // the folder is a previous Autochart export. Refuse to clobber any other song.
 async function assertReplaceableExportDestination(destDir) {
   const entries = await fs.readdir(destDir);
-  const managed = entries.filter((name) => CLONE_HERO_ASSET_SET.has(name.toLowerCase()));
+  const managed = entries.filter((name) => isCloneHeroManagedAsset(name));
   if (managed.length === 0) return;
   const iniNames = managed.filter((name) => name.toLowerCase() === "song.ini");
   let owned = iniNames.length > 0;
@@ -2239,7 +2255,7 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
           filter: async (source) => {
             const name = path.basename(source).toLowerCase();
             if (path.dirname(source) !== resolvedDestDir ||
-                !(CLONE_HERO_ASSET_SET.has(name) || projectFile.isProjectFileName(name))) return true;
+                !(isCloneHeroManagedAsset(name) || projectFile.isProjectFileName(name))) return true;
             // A directory with a managed filename may contain user data. As with
             // the previous non-recursive removal, refuse to replace it.
             if ((await fs.lstat(source)).isDirectory()) {
