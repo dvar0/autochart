@@ -71,16 +71,20 @@ import {
   rbRankToTier,
   resolveStfsSongAssets,
   sanitizeRbShortName,
+  sanitizeRbSaveName,
+  rbFatxNameProblems,
+  splitTwoXBassPedalTitle,
   mergeRbSongsDta,
   uniqueRbShortName,
   uniqueRbSongId,
   tierToRbRank,
 } from "../shared/rbSong.js";
+import { importedTakeName } from "../src/services/songSchema.js";
 import { buildMinimalRbMilo, buildRbMilo, parseRbMilo } from "../shared/rbMilo.js";
 import {
   ALL_RB3_VISEMES, PEAK_MOUTH_WEIGHT, buildLipsyncPart, detectLipsyncLang, syllableToVisemes,
 } from "../shared/rbLipsync.js";
-import { rbPartDifficulties, missingRbDifficulties, buildRbMidi, fillMissingDifficulties, RbExportError } from "../shared/rbMidi.js";
+import { rbPartDifficulties, missingRbDifficulties, buildRbMidi, fillMissingDifficulties, RbExportError, rbLatin1Text } from "../shared/rbMidi.js";
 import { convertFiveLaneToProDrums, isFiveLaneDrumChart } from "../shared/fiveLaneDrums.js";
 import { Track } from "../shared/chartMidi.js";
 import { parseMidi } from "../src/lib/chart/midiFile.js";
@@ -1548,7 +1552,7 @@ async function testRbMidi() {
     keptTracks,
     audioDurationSec: 30,
   });
-  same(result.totalLeadInMs, 2000, "offset 0.5 + first note pad yields 2000ms audio lead-in");
+  same(result.totalLeadInMs, 3000, "offset 0.5 + first note pad yields 3000ms audio lead-in");
   same(result.vocalParts, 2, "two vocal parts for harm2");
   eq(result.parts.guitar, { present: true, difficulties: ["easy", "medium", "hard", "expert"] }, "guitar difficulties reported");
   eq(result.parts.drums.difficulties, ["easy", "medium", "hard", "expert"], "drum difficulties reported");
@@ -1590,7 +1594,7 @@ async function testRbMidi() {
   same(convertedTiming.offsetMs, 0, "converted MIDI chart Offset 0");
   const guitarOn = midiTrackEvents(midi, "PART GUITAR").filter((event) => event.kind === "on");
   const firstGuitarMs = Math.min(...guitarOn.map((event) => tickToMs(convertedTiming, event.tick) + convertedTiming.offsetMs));
-  ok(firstGuitarMs >= 2450, `first guitar note >= 2450ms (${firstGuitarMs.toFixed(1)})`);
+  ok(firstGuitarMs >= 2600, `first guitar note >= 2600ms (${firstGuitarMs.toFixed(1)})`);
   const keptRealOn = midiTrackEvents(midi, "PART REAL_GUITAR").filter((event) => event.kind === "on");
   ok(keptRealOn.length > 0, "kept Pro guitar has notes");
   ok(keptRealOn[0].tick > 0, "kept Pro guitar retimed to 480 PPQ with delay");
@@ -1602,7 +1606,7 @@ async function testRbMidi() {
   ok(beatOns.length > 0 && beatOns[0].tick === 0, "BEAT starts at tick 0");
   ok(beatOns.every((event) => (event.key === 12 || event.key === 13) && event.velocity === 96), "BEAT keys/velocity");
   const endTick = eventTrack.find(([, text]) => text === "[end]")[0];
-  ok(beatOns[beatOns.length - 1].tick >= endTick, "BEAT spans through the end event");
+  ok(beatOns[beatOns.length - 1].tick < endTick - 15, "BEAT ends at least 15 ticks before [end]");
   const beatSpacing = beatOns.slice(1).map((event, i) => (event.tick - beatOns[i].tick) / 480 * 500);
   ok(beatSpacing.every((ms) => ms >= 200 && ms <= 1500), "BEAT spacing within 200..1500ms");
 
@@ -1765,7 +1769,7 @@ async function testRbMidi() {
   ].join("\n") + "\n";
   const offsetTiming = chartTiming(smallOffsetChart);
   const originalNoteMs = tickToMs(offsetTiming, 1152) + offsetTiming.offsetMs;
-  ok(originalNoteMs > 2450, "offset fixture first note already past 2450ms");
+  ok(originalNoteMs > 2600, "offset fixture first note already past 2600ms");
   const offsetResult = buildRbMidi(smallOffsetChart, { audioDurationSec: 30 });
   const offsetMidi = parseMidi(offsetResult.midiBytes);
   const offsetTempos = midiTrackEvents(offsetMidi, "TEMPO").filter((event) => event.kind === "tempo");
@@ -1934,6 +1938,315 @@ async function testRbMidi() {
   ok(!drumOnTicks(110).has(baseTick + 1920), "yellow cymbal alone has no tom mark");
 
   return checks;
+}
+
+async function testRbMidiEdgeCases() {
+  const makeChart = ({ sync = ["0 = B 120000", "0 = TS 4 2"], events = [], sections = {} } = {}) => {
+    const lines = [
+      "[Song]", "{", '  Name = "Edge Case"', "  Offset = 0", "  Resolution = 480", "}",
+      "[SyncTrack]", "{", ...sync.map((line) => `  ${line}`), "}",
+      "[Events]", "{", ...events.map((line) => `  ${line}`), "}",
+    ];
+    for (const [name, notes] of Object.entries(sections)) {
+      lines.push(`[${name}]`, "{", ...notes.map((line) => `  ${line}`), "}");
+    }
+    return `${lines.join("\n")}\n`;
+  };
+  const singleSections = (expert, others = ["0 = N 0 0"]) => ({
+    EasySingle: others, MediumSingle: others, HardSingle: others, ExpertSingle: expert,
+  });
+  const drumSections = (expert, others = ["0 = N 0 0"]) => ({
+    EasyDrums: others, MediumDrums: others, HardDrums: others, ExpertDrums: expert,
+  });
+  const keysSections = (expert, others = ["0 = N 0 0"]) => ({
+    EasyKeyboard: others, MediumKeyboard: others, HardKeyboard: others, ExpertKeyboard: expert,
+  });
+  const vocalChart = (vocals, extra = {}) => buildRbMidi(makeChart(extra), { vocals, audioDurationSec: 30 });
+  const bytesAt = (bytes, pattern) => {
+    outer: for (let i = 0; i + pattern.length <= bytes.length; i += 1) {
+      for (let j = 0; j < pattern.length; j += 1) {
+        if (bytes[i + j] !== pattern[j]) continue outer;
+      }
+      return i;
+    }
+    return -1;
+  };
+  const parseTempoEvents = (result) => {
+    const midi = parseMidi(result.midiBytes);
+    return {
+      tempos: midiTrackEvents(midi, "TEMPO").filter((event) => event.kind === "tempo"),
+      signatures: midiTrackEvents(midi, "TEMPO").filter((event) => event.kind === "timeSignature"),
+    };
+  };
+  const noteTimes = (result, keyPredicate) => {
+    const converted = midiToChart(result.midiBytes, { ini: { hopo_frequency: 170 } });
+    const timing = chartTiming(converted.chartText);
+    const notes = pairedMidiNotes(midiTrackEvents(parseMidi(result.midiBytes), "PART GUITAR"), keyPredicate);
+    return notes.map((note) => Math.round((tickToMs(timing, note.tick) + timing.offsetMs - result.totalLeadInMs) * 10) / 10);
+  };
+
+  // A1: Latin-1 MIDI text, rich-text tags stripped, accent bytes preserved,
+  // typographic punctuation folded, Japanese words shown as romaji.
+  eq(rbLatin1Text("‘hi’ “x” – — … 日本"), [39, 104, 105, 39, 32, 34, 120, 34, 32, 45, 32, 45, 32, 46, 46, 46, 32, 63, 63], "rbLatin1Text folds punctuation and replaces non-Latin-1");
+  const l1 = buildRbMidi(makeChart({
+    events: ['0 = E "section <b>Chorus</b> — “Live”"'],
+  }), {
+    vocals: {
+      resolution: 480,
+      lines: [{
+        id: "lead",
+        notes: [[0, 240, 60, "<b>canción</b> ¿qué?", "<b>canción</b> ¿qué?"], [480, 240, 60, "こんにちは", "konnichiwa"]],
+        phrases: [[0, 720]], star: [], percussion: [],
+      }],
+    },
+    audioDurationSec: 30,
+  });
+  const l1Midi = parseMidi(l1.midiBytes);
+  const l1Events = midiTextEvents(l1Midi, "EVENTS").map(([, text]) => text);
+  ok(l1Events.some((text) => text.includes("Chorus") && !text.includes("<") && text.includes('"Live"')), "A1 rich-text tags stripped from events and punctuation folded");
+  const l1Lyrics = midiTrackEvents(l1Midi, "PART VOCALS").filter((event) => event.kind === "text" && event.type === 5).map((event) => event.text);
+  ok(l1Lyrics.includes("canción ¿qué?"), "A1 Latin-1 lyric decodes as written");
+  ok(l1Lyrics.includes("konnichiwa"), "A1 Japanese lyric uses the romaji reading");
+  ok(bytesAt(l1.midiBytes, [99, 97, 110, 99, 105, 243, 110]) >= 0, "A1 accented lyric is written as Latin-1 bytes");
+  ok(bytesAt(l1.midiBytes, [99, 97, 110, 99, 105, 195, 179, 110]) < 0, "A1 accented lyric is not UTF-8");
+  ok(bytesAt(l1.midiBytes, [226, 128, 148]) < 0, "A1 em dash is not UTF-8");
+  eq(l1.warnings.filter((warning) => /Japanese|romaji/.test(warning)).length, 0, "A1 romaji Japanese lyric doesn't warn");
+  const jpNoRomaji = vocalChart({
+    resolution: 480,
+    lines: [{ id: "lead", notes: [[0, 240, 60, "こんにちは"], [240, 240, 60, "さようなら"]], phrases: [[0, 480]], star: [], percussion: [] }],
+  });
+  eq(jpNoRomaji.warnings.filter((warning) => /Japanese|romaji/.test(warning)).length, 1, "A1 Japanese lyric without romaji warns once");
+
+  // A2: open notes remapped per difficulty, chords drop opens, runs shift,
+  // full ascending run swaps R/Y, same-fret notes never force HOPO.
+  const openRemap = (expert) => buildRbMidi(makeChart({ sections: singleSections(expert) }), { audioDurationSec: 30 });
+  const guitarAt = (result) => {
+    const events = midiTrackEvents(parseMidi(result.midiBytes), "PART GUITAR").filter((event) => event.kind === "on");
+    const base = Math.min(...events.map((event) => event.tick));
+    return events.filter((event) => event.key >= 96 && event.key <= 102).map((event) => [event.tick - base, event.key - 96]);
+  };
+  eq(guitarAt(openRemap(["0 = N 7 0", "120 = N 0 0", "240 = N 0 0"])), [[0, 0], [120, 1], [240, 1]], "A2 open shifts a green run up one fret");
+  eq(guitarAt(openRemap(["0 = N 7 0", "0 = N 1 0"])), [[0, 1]], "A2 open inside a chord is dropped");
+  eq(guitarAt(openRemap(["0 = N 7 0", "120 = N 0 0", "240 = N 1 0", "360 = N 2 0", "480 = N 3 0", "600 = N 4 0"])),
+    [[0, 0], [120, 1], [240, 2], [360, 1], [480, 3], [600, 4]], "A2 ascending open run swaps R and Y");
+  const sameHopo = guitarAt(openRemap(["0 = N 0 0", "120 = N 0 0", "120 = N 5 0"]));
+  ok(!sameHopo.some(([, fret]) => fret === 5), "A2 same-fret note never gets a forced HOPO marker");
+  const chordStrum = guitarAt(openRemap(["0 = N 0 0", "0 = N 1 0", "120 = N 1 0"]));
+  ok(chordStrum.some(([tick, fret]) => tick === 120 && fret === 6), "A2 same-fret note after a chord gets forced strum");
+
+  // A3: left-hand positions, keys animation, drum animation, moods.
+  const handResult = openRemap(["0 = N 0 0", "480 = N 2 0"]);
+  const handEvents = midiTrackEvents(parseMidi(handResult.midiBytes), "PART GUITAR").filter((event) => event.kind === "on" && event.key >= 40 && event.key <= 59);
+  const handBase = Math.min(...handEvents.map((event) => event.tick));
+  eq(handEvents.map((event) => [event.tick - handBase, event.key]), [[0, 40], [480, 42]], "A3 guitar hand positions follow frets");
+  const keysResult = buildRbMidi(makeChart({ sections: keysSections(["0 = N 0 60", "480 = N 2 60"]) }), { audioDurationSec: 30 });
+  const keysAnim = midiTrackEvents(parseMidi(keysResult.midiBytes), "PART KEYS_ANIM_RH").filter((event) => event.kind === "on");
+  const keysAnimBase = Math.min(...keysAnim.map((event) => event.tick));
+  eq(keysAnim.map((event) => [event.tick - keysAnimBase, event.key]), [[0, 60], [480, 64]], "A3 keys animation follows Expert keys");
+  const drumAnim = buildRbMidi(makeChart({
+    sections: drumSections(["0 = N 1 0", "120 = N 1 0", "240 = N 1 0", "480 = N 2 0", "480 = N 66 0", "720 = N 2 0", "720 = N 3 0", "720 = N 66 0", "720 = N 67 0"]),
+  }), { audioDurationSec: 30 });
+  const drumLow = (result) => {
+    const events = midiTrackEvents(parseMidi(result.midiBytes), "PART DRUMS").filter((event) => event.kind === "on" && event.key >= 24 && event.key <= 51 && event.key !== 32);
+    const base = Math.min(...midiTrackEvents(parseMidi(result.midiBytes), "PART DRUMS").filter((event) => event.kind === "on" && event.key >= 96 && event.key <= 100).map((event) => event.tick));
+    return events.map((event) => [event.tick - base, event.key]);
+  };
+  const animNotes = drumLow(drumAnim);
+  eq(animNotes.filter(([tick]) => tick === 0 || tick === 120 || tick === 240).map(([, key]) => key), [26, 27, 26], "A3 fast single hits alternate drum hands");
+  eq(animNotes.filter(([tick]) => tick === 480).map(([, key]) => key), [31], "A3 moving to a different pad switches drum hands");
+  eq(animNotes.filter(([tick]) => tick === 720).map(([, key]) => key).sort((a, b) => a - b), [38, 39], "A3 two cymbals hit together use both hands crash");
+  const snareTom = buildRbMidi(makeChart({ sections: drumSections(["0 = N 1 0", "0 = N 2 0"]) }), { audioDurationSec: 30 });
+  eq(drumLow(snareTom).filter(([tick]) => tick === 0).map(([, key]) => key).sort((a, b) => a - b), [26, 27], "A3 snare and yellow tom use both hands on the snare");
+  const sourceAnim = buildRbMidi(makeChart({ sections: drumSections(["0 = N 30 60", "480 = N 1 0"]) }), { audioDurationSec: 30 });
+  eq([...new Set(drumLow(sourceAnim).map(([, key]) => key))], [30], "A3 source animation notes are kept instead of generated");
+  const moodResult = openRemap(["0 = N 0 0", "2880 = N 2 0"]);
+  const moodEvents = midiTextEvents(parseMidi(moodResult.midiBytes), "PART GUITAR");
+  const moodTexts = moodEvents.map(([tick, text]) => [tick, text]);
+  ok(moodTexts.every(([tick]) => tick >= 480), "A3 no mood event before beat 2");
+  ok(moodTexts.filter(([, text]) => text === "[play]").length === 2, "A3 play mood starts each phrase");
+  const idleMood = moodTexts.find(([tick, text]) => text === "[idle]" && tick > 500);
+  ok(idleMood && idleMood[0] < moodTexts.filter(([, text]) => text === "[play]").at(-1)[0], "A3 idle mood after a long gap");
+  eq(moodTexts.at(-1)[1], "[idle_realtime]", "A3 idle_realtime mood at the end");
+
+  // B4: five-fret chord shapes (keys keep theirs).
+  const chordShapes = openRemap(["0 = N 0 0", "0 = N 1 0", "0 = N 2 0", "0 = N 3 0", "0 = N 4 0"]);
+  eq(guitarAt(chordShapes).filter(([tick]) => tick === 0).map(([, fret]) => fret), [0, 1, 3, 4], "B4 five-note chord drops yellow");
+  const equalSustain = openRemap(["0 = N 0 240", "0 = N 1 480", "1920 = N 3 0"]);
+  const equalNotes = pairedMidiNotes(midiTrackEvents(parseMidi(equalSustain.midiBytes), "PART GUITAR"), (event) => event.key >= 96 && event.key <= 100);
+  eq(equalNotes.filter((note) => note.key === 96 || note.key === 97).map((note) => note.length), [480, 480], "B4 chord gems share the longest sustain");
+  const trimmedSustain = openRemap(["0 = N 0 600", "480 = N 1 0"]);
+  const trimNotes = pairedMidiNotes(midiTrackEvents(parseMidi(trimmedSustain.midiBytes), "PART GUITAR"), (event) => event.key >= 96 && event.key <= 100);
+  same(trimNotes.find((note) => note.key === 96).length, 420, "B4 sustain trimmed 1/8 beat before next chord");
+  const shortSustain = openRemap(["0 = N 0 120", "960 = N 1 0"]);
+  const shortNotes = pairedMidiNotes(midiTrackEvents(parseMidi(shortSustain.midiBytes), "PART GUITAR"), (event) => event.key >= 96 && event.key <= 100);
+  same(shortNotes.find((note) => note.key === 96).length, 60, "B4 short sustain becomes a plain note");
+  const keysChord = buildRbMidi(makeChart({ sections: keysSections(["0 = N 0 900", "0 = N 1 300", "0 = N 2 600", "0 = N 3 200", "0 = N 4 500"]) }), { audioDurationSec: 30 });
+  const keysChordNotes = pairedMidiNotes(midiTrackEvents(parseMidi(keysChord.midiBytes), "PART KEYS"), (event) => event.key >= 96 && event.key <= 100);
+  eq(keysChordNotes.map((note) => note.key).sort((a, b) => a - b), [96, 97, 98, 99, 100], "B4 keys keep five-note chords");
+  ok(new Set(keysChordNotes.map((note) => note.length)).size > 1, "B4 keys keep extended independent sustains");
+
+  // B5: overdrive phrases with missing notes on a difficulty are dropped.
+  const phraseChart = makeChart({
+    sections: {
+      EasySingle: ["0 = N 0 0", "700 = N 1 0", "2000 = N 2 0"],
+      MediumSingle: ["0 = N 0 0", "2000 = N 1 0"],
+      HardSingle: ["0 = N 0 0", "700 = N 1 0", "2000 = N 2 0"],
+      ExpertSingle: ["0 = N 0 0", "700 = N 1 0", "1000 = N 2 0", "2000 = N 3 0", "0 = S 2 480", "960 = S 2 480", "1920 = S 2 480"],
+    },
+  });
+  const phraseResult = buildRbMidi(phraseChart, { audioDurationSec: 30 });
+  ok(phraseResult.warnings.some((warning) => /Dropped 2 overdrive phrases/.test(warning)), "B5 dropped phrases warned with count");
+  const phraseOns = midiTrackEvents(parseMidi(phraseResult.midiBytes), "PART GUITAR").filter((event) => event.kind === "on" && event.key === 116);
+  same(phraseOns.length, 1, "B5 only complete overdrive phrase kept");
+
+  // B6: out-of-range measure tempo fixing and beat grid rules.
+  const tempoChart = (sync) => makeChart({ sync, sections: singleSections(["0 = N 0 0", "480 = N 1 0"]) });
+  const slowResult = buildRbMidi(tempoChart(["0 = B 20000", "0 = TS 4 2"]), { audioDurationSec: 30 });
+  const slowTempo = parseTempoEvents(slowResult);
+  ok(slowResult.warnings.some((warning) => /Tempo/.test(warning)), "B6 fixed tempo warns");
+  const slowSecondTempo = slowTempo.tempos.find((event) => event.tick > 0);
+  const slowSecondSig = slowTempo.signatures.find((event) => event.tick > 0);
+  same(Math.round(60000000 / slowSecondTempo.usPerQuarter), 40, "B6 slow measure tempo doubled into range");
+  eq([slowSecondSig.numerator, slowSecondSig.denominator], [8, 4], "B6 slow measure doubles time-sig numerator");
+  const slowTimes = noteTimes(slowResult, (event) => event.key >= 96 && event.key <= 100);
+  eq(slowTimes, [0, 3000], "B6 slow measure keeps note times");
+  const fastResult = buildRbMidi(tempoChart(["0 = B 600000", "0 = TS 4 2"]), { audioDurationSec: 30 });
+  const fastTempo = parseTempoEvents(fastResult);
+  const fastSecondTempo = fastTempo.tempos.find((event) => event.tick > 0);
+  const fastSecondSig = fastTempo.signatures.find((event) => event.tick > 0);
+  same(Math.round(60000000 / fastSecondTempo.usPerQuarter), 300, "B6 fast measure tempo halved into range");
+  eq([fastSecondSig.numerator, fastSecondSig.denominator], [4, 8], "B6 fast measure doubles denominator");
+  eq(noteTimes(fastResult, (event) => event.key >= 96 && event.key <= 100), [0, 100], "B6 fast measure keeps note times");
+  const slow54 = buildRbMidi(tempoChart(["0 = B 20000", "0 = TS 5 2"]), { audioDurationSec: 30 });
+  const slow54Sig = parseTempoEvents(slow54).signatures.find((event) => event.tick > 0);
+  eq([slow54Sig.numerator, slow54Sig.denominator], [10, 4], "B6 5/4 slow measure becomes 10/4");
+  const fast54 = buildRbMidi(tempoChart(["0 = B 600000", "0 = TS 5 2"]), { audioDurationSec: 30 });
+  const fast54Sig = parseTempoEvents(fast54).signatures.find((event) => event.tick > 0);
+  eq([fast54Sig.numerator, fast54Sig.denominator], [5, 8], "B6 5/4 fast measure becomes 5/8");
+  const wideResult = buildRbMidi(tempoChart(["0 = B 20000", "0 = TS 4 2", "480 = B 400000"]), { audioDurationSec: 30 });
+  const wideTempos = parseTempoEvents(wideResult).tempos.filter((event) => event.tick > 0).map((event) => Math.round(60000000 / event.usPerQuarter));
+  ok(wideTempos.includes(40) && wideTempos.includes(300), "B6 unfittable measure falls back to tempo clamp");
+  const beatCheck = (result) => {
+    const midi = parseMidi(result.midiBytes);
+    const beats = midiTrackEvents(midi, "BEAT").filter((event) => event.kind === "on");
+    const endTick = midiTextEvents(midi, "EVENTS").find(([, text]) => text === "[end]")[0];
+    ok(beats.length >= 3 && beats[0].tick === 0 && beats[2].tick <= 960, "B6 first three beats within two quarter notes");
+    ok(beats.every((beat, i) => i === 0 || beat.tick - beats[i - 1].tick >= 240), "B6 beats at least 240 ticks apart");
+    ok(beats.every((beat, i) => i === 0 || !(beat.key === 12 && beats[i - 1].key === 12)), "B6 no two downbeats in a row");
+    ok(beats.at(-1).tick <= endTick - 15 && beats.at(-1).tick >= endTick - 480, "B6 final beat within 480 ticks before end and outside last 15");
+  };
+  for (const result of [slowResult, fastResult, slow54, fast54, wideResult]) beatCheck(result);
+
+  // B7: minimum lead-in 2.6 s padded in whole seconds.
+  const padResult = buildRbMidi(makeChart({ sections: singleSections(["0 = N 0 0"]) }), { audioDurationSec: 30 });
+  ok(padResult.totalLeadInMs >= 2600 && padResult.totalLeadInMs % 1000 === 0, "B7 lead-in at least 2.6 s and whole seconds");
+  const padConverted = midiToChart(padResult.midiBytes, { ini: { hopo_frequency: 170 } });
+  const padTiming = chartTiming(padConverted.chartText);
+  const padFirst = pairedMidiNotes(midiTrackEvents(parseMidi(padResult.midiBytes), "PART GUITAR"), (event) => event.key >= 96 && event.key <= 100)[0];
+  ok(tickToMs(padTiming, padFirst.tick) + padTiming.offsetMs >= 2600, "B7 first note plays after the 2.6 s lead-in");
+
+  // B8: fill spacing, events at/after end removed, music_start/end bounds.
+  const fillResult = buildRbMidi(makeChart({
+    sections: drumSections(["0 = N 0 0", "0 = S 64 60", "1200 = S 64 60", "3600 = S 64 60"]),
+  }), { audioDurationSec: 30 });
+  const fillOns = midiTrackEvents(parseMidi(fillResult.midiBytes), "PART DRUMS").filter((event) => event.kind === "on" && event.key === 120);
+  same(fillOns.length, 2, "B8 fill starting under 2.5 s after previous fill dropped");
+  const lateChart = makeChart({
+    sync: ["0 = B 120000", "0 = TS 4 2", "100000 = B 90000", "100000 = TS 3 2"],
+    events: ['0 = E "music_start"'],
+    sections: singleSections(["0 = N 0 0"]),
+  });
+  const lateResult = buildRbMidi(lateChart, { audioDurationSec: 30 });
+  const lateMidi = parseMidi(lateResult.midiBytes);
+  const lateEnd = midiTextEvents(lateMidi, "EVENTS").find(([, text]) => text === "[end]")[0];
+  ok(midiTextEvents(lateMidi, "EVENTS").find(([, text]) => text === "[music_start]")[0] >= 480, "B8 music_start not before beat 2");
+  ok(lateEnd >= Math.round(30000 / 500 * 480), "B8 end at least 30 s into the song");
+  const lateTempo = parseTempoEvents(lateResult);
+  ok(lateTempo.tempos.every((event) => event.tick < lateEnd), "B8 tempo events at/after end removed");
+  ok(lateTempo.signatures.every((event) => event.tick < lateEnd), "B8 time-signature events at/after end removed");
+  ok(lateResult.endMs >= 30000, "B8 end time at least 30 s");
+  const lateGuitar = midiTrackEvents(lateMidi, "PART GUITAR").filter((event) => event.kind === "off" || event.kind === "on");
+  ok(lateGuitar.every((event) => event.tick < lateEnd), "B8 end after the last note event");
+
+  // B9 and B9b: vocal phrases never end on a lyric; short squeezed notes join
+  // a nearby phrase; short phrases merge into a closer neighbour.
+  const vocalPhrases = (vocals) => {
+    const midi = parseMidi(vocalChart(vocals).midiBytes);
+    const events = midiTrackEvents(midi, "PART VOCALS");
+    const ons = events.filter((event) => event.kind === "on" && event.key === 105).sort((a, b) => a.tick - b.tick);
+    return ons.map((event) => {
+      const off = events.find((other) => other.kind === "off" && other.key === 105 && other.tick > event.tick);
+      return [event.tick, (off ? off.tick : event.tick) - event.tick];
+    });
+  };
+  const squeezed = vocalPhrases({
+    resolution: 480,
+    lines: [{
+      id: "lead",
+      notes: [[0, 200, 60, "Hi"], [1200, 200, 60, "There"], [1440, 240, 60, "Next"]],
+      phrases: [[0, 960], [1440, 480]], star: [], percussion: [],
+    }],
+  });
+  same(squeezed.length, 2, "B9b squeezed note joins a nearby phrase instead of a one-note phrase");
+  ok(squeezed.some(([, length]) => length >= 1400), "B9b note 240 ticks away extends the previous phrase");
+  const farShort = vocalPhrases({
+    resolution: 480,
+    lines: [{ id: "lead", notes: [[0, 96, 60, "A"], [1200, 96, 60, "B"]], phrases: [], star: [], percussion: [] }],
+  });
+  same(farShort.length, 2, "B9b far notes get their own phrases");
+  const shortMerge = vocalPhrases({
+    resolution: 480,
+    lines: [{ id: "lead", notes: [[0, 96, 60, "A"], [500, 480, 60, "B"]], phrases: [[0, 96], [500, 480]], star: [], percussion: [] }],
+  });
+  eq(shortMerge, [[2880, 980]], "B9b short phrase merges into closer neighbour");
+  const squeezedResult = vocalChart({
+    resolution: 480,
+    lines: [{ id: "lead", notes: [[0, 240, 60, "One"], [192, 240, 60, "Two"]], phrases: [[0, 192], [192, 240]], star: [], percussion: [] }],
+  });
+  const squeezedMidi = squeezedResult.midiBytes;
+  ok(bytesAt(squeezedMidi, [...rbLatin1Text("One")]) >= 0, "B9 lyric stays in the MIDI");
+  const phraseRanges = squeezed.map(([start, length]) => [start, start + length]);
+  ok(phraseRanges.every(([start, length]) => squeezed.length > 1 || length > 0), "B9 vocal phrases valid");
+  const phraseSqueezed = vocalPhrases({ resolution: 480, lines: [{ id: "lead", notes: [[0, 96, 60, "A"]], phrases: [[0, 96]], star: [], percussion: [] }] });
+  ok(phraseSqueezed.length === 1, "B9 single phrase still emitted");
+  const endAtLyric = vocalPhrases({
+    resolution: 480,
+    lines: [{ id: "lead", notes: [[0, 240, 60, "A"], [720, 240, 60, "B"]], phrases: [[0, 720]], star: [], percussion: [] }],
+  });
+  const allLyricTicks = [0, 720].map((tick) => phraseSqueezed[0][0] + tick);
+  const endsOnLyric = endAtLyric.some(([start, length]) => allLyricTicks.includes(start + length));
+  ok(!endsOnLyric, "B9 vocal phrase never ends on the same tick as a lyric");
+
+  // B10: practice drum assist backing notes from Expert drums.
+  const backing = buildRbMidi(makeChart({
+    sections: drumSections(["0 = N 0 0", "480 = N 1 0", "960 = N 2 0", "960 = N 66 0", "1440 = N 2 0", "1920 = N 32 0"]),
+  }), { audioDurationSec: 30 });
+  const backingMidi = parseMidi(backing.midiBytes);
+  const backingOns = midiTrackEvents(backingMidi, "EVENTS").filter((event) => event.kind === "on" && [24, 25, 26].includes(event.key));
+  const backingBase = Math.min(...backingOns.map((event) => event.tick));
+  eq(backingOns.map((event) => [event.tick - backingBase, event.key]), [
+    [0, 24], [480, 25], [960, 26], [1440, 24], [1920, 24],
+  ], "B10 EVENTS backing notes map kick/tom, snare and cymbal");
+  const backingSource = buildRbMidi(makeChart({
+    events: ["0 = N 24 1"],
+    sections: drumSections(["0 = N 0 0", "480 = N 1 0"]),
+  }), { audioDurationSec: 30 });
+  const backingSourceOns = midiTrackEvents(parseMidi(backingSource.midiBytes), "EVENTS").filter((event) => event.kind === "on");
+  same(backingSourceOns.length, 1, "B10 source EVENTS backing notes are not duplicated");
+
+  // C11 and C12: FATX save names and "(2x Bass Pedal)" titles.
+  ok(sanitizeRbSaveName("My Song + Live, Vol. 2_rb3con").length <= 42, "C11 sanitized save name fits FATX");
+  ok(!/[+,]/.test(sanitizeRbSaveName("My Song + Live, Vol. 2_rb3con")), "C11 sanitized save name drops + and ,");
+  ok(sanitizeRbSaveName("A".repeat(80) + "_rb3con").endsWith("_rb3con") && sanitizeRbSaveName("A".repeat(80) + "_rb3con").length <= 42, "C11 long save name keeps the extension within 42 chars");
+  eq(rbFatxNameProblems("ok_rb3con"), [], "C11 valid save name has no problems");
+  eq(rbFatxNameProblems("a".repeat(43)), ["too-long"], "C11 over-long save name flagged");
+  ok(rbFatxNameProblems("bad+name,").includes("comma-or-plus"), "C11 + and , save name flagged");
+  eq(splitTwoXBassPedalTitle("Song Name (2x Bass Pedal)"), { title: "Song Name", twoXBassPedal: true }, "C12 2x Bass Pedal suffix stripped");
+  eq(splitTwoXBassPedalTitle("Song Name (2X Bass Pedal)"), { title: "Song Name", twoXBassPedal: true }, "C12 uppercase 2X suffix stripped");
+  eq(splitTwoXBassPedalTitle("Song Name"), { title: "Song Name", twoXBassPedal: false }, "C12 plain title unchanged");
+  same(dtaToSongIni({ name: "Song Name (2x Bass Pedal)" }).name, "Song Name", "C12 imported song.ini title stripped");
+  same(importedTakeName({ importedFrom: "rock-band", twoXBassPedal: true }), "Imported Rock Band (2x Kick)", "C12 take name notes 2x kick");
+  same(importedTakeName({ importedFrom: "rock-band" }), "Imported Rock Band", "C12 regular take name unchanged");
 }
 
 async function collectAsync(iterable) {
@@ -3185,6 +3498,7 @@ const main = async () => {
   await testStfsWriter();
   await testRbExportPieces();
   await testRbMidi();
+  await testRbMidiEdgeCases();
   await testRba();
   await testDta();
   await testMogg();

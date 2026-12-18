@@ -781,6 +781,32 @@ async function testRbImportExport() {
     same(twoChResult.audioBlob.name, "song.ogg", "2ch neutral RB song passes the raw Ogg through");
     ok(twoChResult.audioBlob.size === twoChOgg.length, "passthrough Ogg is exact length");
     ok(!twoChResult.stems, "2ch neutral passthrough stores no stems");
+    const twoXDta = bytes(`(encoding utf8)
+(songs
+  (stereo
+    (name "Stereo Song (2x Bass Pedal)")
+    (artist "A")
+    (song (name "songs/stereo/stereo"))
+  )
+)
+`);
+    const twoXRba = buildRbaFile({
+      slots: { songsDta: twoXDta, midi: fixture.midiBytes, mogg: makeMogg(twoChOgg), albumArt: fixture.artBytes },
+    });
+    const twoXPath = path.join(root, "twox.rba");
+    await fs.writeFile(twoXPath, twoXRba);
+    const twoXInspect = await rbMain.inspectRbContainer(twoXPath);
+    same(twoXInspect.songs[0].title, "Stereo Song", "import strips (2x Bass Pedal) from listed titles");
+    const twoXTemp = path.join(root, "twox-extract");
+    await fs.mkdir(twoXTemp);
+    const twoXExtract = await rbMain.extractRbSong(twoXPath, 0, { tempDir: twoXTemp });
+    ok(twoXExtract.iniText.includes("name = Stereo Song\n"), "import strips (2x Bass Pedal) from song.ini title");
+    const twoXResult = await importRbSongEntry({ file: new File([twoXRba], "twox.rba"), songIndex: 0, audioLocked: false });
+    same(twoXResult.meta.title, "Stereo Song", "imported song title drops (2x Bass Pedal)");
+    same(twoXResult.meta.importedFrom, "rock-band", "imported song remembers Rock Band source");
+    same(twoXResult.meta.twoXBassPedal, true, "imported song notes 2x bass pedal");
+    const { importedTakeName } = await import("../src/services/songSchema.js");
+    same(importedTakeName(twoXResult.meta), "Imported Rock Band (2x Kick)", "imported take name notes 2x kick");
 
     // Renderer helper imports a synthetic MIDI file result directly too.
     const files = [
