@@ -21,6 +21,7 @@ import { getStoredAssetSource, recordFromImport, saveSongRecord, updateSongRecor
 import { MAX_MIX_SOURCES, mixSongStems } from "./stemMix.js";
 import { decodeAudioFile } from "../../engine/web/audio.mjs";
 import { STEM_SILENCE_PEAK, keepRealStems } from "../../shared/realStems.js";
+import { isFiveLaneDrumChart } from "../../shared/fiveLaneDrums.js";
 
 // In preference order when a stem has multiple encodings.
 const AUDIO_EXTS = [".ogg", ".oga", ".ogx", ".opus", ".flac", ".wav", ".wave", ".m4a", ".aac", ".mp3", ".aiff", ".aif"];
@@ -688,6 +689,7 @@ export async function importSongFolder(fileList, {
     noteCount: track.notes.length,
     durationSec,
     ...importedIniDetails(ini),
+    fiveLaneDrums: /^(?:1|true|yes|on)$/i.test(String(ini.five_lane_drums ?? "").trim()) || isFiveLaneDrumChart(chartText),
   };
 
   return {

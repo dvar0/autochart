@@ -84,6 +84,8 @@ export function buildSongIni(meta, resources = {}) {
     ["loading_phrase", meta.autochart_ai_generated === "true" ? aiLoadingPhrase(meta) : ""],
     // Drums are 4-lane pro: the games read the cymbal marks only with this.
     ["pro_drums", resources.proDrums ? "True" : ""],
+    // Native five-lane drums stay as they came for Clone Hero / YARG.
+    ["five_lane_drums", resources.fiveLane ? "True" : ""],
     ["song_length", meta.durationSec ? Math.round(meta.durationSec * 1000) : ""],
     // An imported song's preview, moved by the lead-in silence the audio got.
     ["preview_start_time", meta.previewStartMs > 0 ? Math.round(meta.previewStartMs + (resources.leadInMs || 0)) : ""],

@@ -17,6 +17,7 @@ import { delayChart } from "./chartDelay.js";
 import { chartTiming, msToTick, tickToMs } from "./partTracks.js";
 import { exportedVocals, keptMidiTracks } from "./vocalsExport.js";
 import { estimateRbTierFromDensity, rbRankToTier, tierToRbRank } from "./rbSong.js";
+import { convertFiveLaneToProDrums, isFiveLaneDrumChart } from "./fiveLaneDrums.js";
 
 export class RbExportError extends Error {
   constructor(message, code = "RB_EXPORT_ERROR", details = null) {
@@ -655,7 +656,10 @@ function parseDrumEvents(events) {
     if (!Number.isFinite(lane)) continue;
     if (!byTick.has(event.tick)) byTick.set(event.tick, { tick: event.tick, lanes: new Map(), doubleKick: 0, cymbals: new Set() });
     const at = byTick.get(event.tick);
-    if (lane >= 0 && lane <= 5) at.lanes.set(lane, Math.max(at.lanes.get(lane) || 0, Math.max(0, Number(length) || 0)));
+    if (lane >= 0 && lane <= 5) {
+      const outLane = lane === 5 ? 4 : lane;
+      at.lanes.set(outLane, Math.max(at.lanes.get(outLane) || 0, Math.max(0, Number(length) || 0)));
+    }
     else if (lane === 32) at.doubleKick = Math.max(1, Number(length) || 0);
     else if (lane >= 66 && lane <= 68) at.cymbals.add(lane - 64);
   }
@@ -670,7 +674,6 @@ function buildDrumsPart(chart, timing, warnings) {
   let expertFirst = null;
   let expertLast = 0;
   let hasSolo = false;
-  let orangeWarned = false;
   const track = new Track("PART DRUMS");
   const tomMarks = new Map(); // tick|lane -> { cymbal, length }
   const laneTicks = { 2: new Set(), 3: new Set(), 4: new Set() };
@@ -698,11 +701,7 @@ function buildDrumsPart(chart, timing, warnings) {
         // Owner decision: 2x kick stays as note 95 on Expert only.
       }
       for (const [lane, rawLength] of at.lanes) {
-        if (lane === 5 && !orangeWarned) {
-          orangeWarned = true;
-          warnings.push("Five-lane orange drum notes were folded to green.");
-        }
-        const outLane = lane === 5 ? 4 : lane;
+        const outLane = lane;
         const length = Math.max(1, rawLength || 1);
         track.note(at.tick, length, base + outLane, VELOCITY);
         if (first === null || at.tick < first) first = at.tick;
@@ -1281,7 +1280,15 @@ export function buildRbMidi(chartText, options = {}) {
       return `${indent}${tick}${eq}${type}${rest}`;
     }).join(eol);
   }
-  const finalChart = readChart(retimedChartText);
+  // Five-lane drum sources are converted to 4-lane Pro for Rock Band 3.
+  // A chart already converted by withPartTracks carries cymbal flags.
+  const hasDrumFlags = /(?:^|\r?\n)\s*\d+\s*=\s*N\s+(?:66|67|68)\b/.test(retimedChartText);
+  const fiveLaneDrums = !hasDrumFlags && isFiveLaneDrumChart(retimedChartText, {
+    fiveLaneDrums: record?.meta?.fiveLaneDrums === true ? true : null,
+  });
+  const drumChartText = fiveLaneDrums ? convertFiveLaneToProDrums(retimedChartText, { fiveLaneDrums: true }) : retimedChartText;
+  if (fiveLaneDrums) warnings.push("Converted 5-lane drums to 4-lane Pro Drums for Rock Band 3.");
+  const finalChart = readChart(drumChartText);
 
   const retimedVocals = retimeVocals(vocals, mapOriginalTick);
   const partInfo = { guitar: null, bass: null, drums: null, keys: null, vocals: null };

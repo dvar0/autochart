@@ -10614,3 +10614,10 @@ html.is-dragging-take * { cursor: grabbing !important; }
   .video-sheet { width: calc(100vw - 32px); }
   .video-sheet-body { grid-template-columns: minmax(0, 1fr) 300px; gap: 18px; }
 }
+
+.drum-five-lane {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 10px; border-radius: var(--r-box); background: var(--surface-2);
+  color: var(--text-dim); font-size: var(--fs-xs); line-height: 1.35;
+}
+.drum-five-lane .field-link { flex: none; }

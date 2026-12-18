@@ -172,6 +172,8 @@ export function buildPlayableDrumTrack(chart, difficulty = "expert") {
   return {
     instrument: "drums",
     ...playIdentity(chart, "drums", difficulty),
+    fiveLaneDrums: Boolean(chart.fiveLaneDrums),
+    iniText: chart.fiveLaneDrums ? "[song]\n{\n  five_lane_drums = True\n}\n" : null,
     song: chart.song,
     tempoMap,
     notes: resolveNoteTimes(track.notes, tempoMap),

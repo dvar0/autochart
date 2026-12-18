@@ -1862,4 +1862,6 @@ export default {
   "Keys": "Teclas",
   "Keys needs all four difficulties in the chart already.": "Teclas precisa das quatro dificuldades já no chart.",
   "Nothing could be queued.": "Nada pôde ser colocado na fila.",
+  "5-lane drums · shown as 4-lane Pro": "Bateria de 5 faixas · mostrada como Pro de 4 faixas",
+  "Convert to 4-lane Pro": "Converter para Pro de 4 faixas",
 };

@@ -345,7 +345,8 @@ export async function cloneHeroFiles(songId, versionId = null) {
     files.push({ name: /^(jpe?g|webp|gif)$/.test(ext) ? "album.jpg" : "album.png", data: album });
   }
   const resources = {
-    proDrums: merged.parts.drums.difficulties.length > 0 && !merged.parts.drums.orange,
+    proDrums: merged.parts.drums.difficulties.length > 0 && !merged.parts.drums.orange && !merged.parts.drums.fiveLane,
+    fiveLane: Boolean(merged.parts.drums.fiveLane),
     // An imported song's preview start and tiers (shared/songIni.js).
     leadInMs,
     parts: merged.parts,

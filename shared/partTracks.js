@@ -7,6 +7,7 @@
 // the browser export. Kept dependency-free apart from projectFile.js.
 
 import { versionLeadInMs } from "./projectFile.js";
+import { convertFiveLaneToProDrums, isFiveLaneDrumChart } from "./fiveLaneDrums.js";
 
 // What varies by part, in one place (the UI's wording for each part is in
 // src/pages/generate/parts.jsx).
@@ -805,11 +806,12 @@ export function withPartTracks(chartText, record, leadInMs = 0) {
   let text = String(chartText || "");
   const target = chartTiming(text);
   const imported = importedSource(record);
+  const metaFiveLane = record?.meta?.fiveLaneDrums === true;
   const parts = {};
   for (const part of EXPORTED_PARTS) {
     text = removeSections(text, DIFFICULTIES.map((difficulty) => partSectionName(part, difficulty)));
     const slots = partSlots(record, part, imported);
-    const info = { difficulties: [], generatedDifficulties: [], generators: [], orange: false };
+    const info = { difficulties: [], generatedDifficulties: [], generators: [], orange: false, fiveLane: false };
     // Each filled slot's track, on the exported chart's timing, hardest first.
     const tracks = [];
     for (const difficulty of [...DIFFICULTIES].reverse()) {
@@ -819,6 +821,30 @@ export function withPartTracks(chartText, record, leadInMs = 0) {
       if (!body) continue;
       const moved = retimeBody(body, chartTiming(source.text), target, leadInMs - source.leadInMs);
       if (hasNotes(moved)) tracks.push({ difficulty, id, source, moved });
+    }
+    // Five-lane drum takes: keep a wholly five-lane part native for Clone
+    // Hero / YARG, but convert every track when even one slot is 4-lane Pro
+    // so a single exported song never mixes both conventions.
+    if (part === "drums" && tracks.length) {
+      const fiveFlags = tracks.map((track) => {
+        const synthetic = `[${partSectionName("drums", track.difficulty)}]\n{\n${track.moved.join("\n")}\n}`;
+        if (isFiveLaneDrumChart(synthetic)) return true;
+        return metaFiveLane && /^drums_imported_/.test(String(track.id || "")) && !track.source.generated;
+      });
+      const anyFive = fiveFlags.some(Boolean);
+      const allFive = fiveFlags.every(Boolean);
+      if (anyFive && !allFive) {
+        const combined = tracks
+          .map((track) => `[${partSectionName("drums", track.difficulty)}]\n{\n${track.moved.join("\n")}\n}`)
+          .join("\n");
+        const converted = convertFiveLaneToProDrums(combined);
+        for (const track of tracks) {
+          const body = sectionBody(converted, partSectionName("drums", track.difficulty));
+          if (body) track.moved = body;
+        }
+      } else if (allFive) {
+        info.fiveLane = true;
+      }
     }
     // One take's star power and solos serve every difficulty.
     const sourceDifficulty = phraseSourceDifficulty(Object.fromEntries(tracks.map((track) => [track.difficulty, track.id])));
@@ -835,6 +861,7 @@ export function withPartTracks(chartText, record, leadInMs = 0) {
       }
       if (part === "drums" && moved.some((line) => /^\s*\d+\s*=\s*N\s+5\s/.test(line))) info.orange = true;
     }
+    if (part === "drums" && info.fiveLane) info.orange = true;
     if (sections.length) text = `${text.replace(/\s*$/, "")}\n${sections.join("\n")}\n`;
     parts[part] = info;
   }

@@ -371,6 +371,7 @@
     "shared/chartProvenance.js",
     "shared/chartWriter.js",
     "shared/feedbackAsk.js",
+    "shared/fiveLaneDrums.js",
     "shared/finalSlots.js",
     "shared/generatedVersion.js",
     "shared/jaLyrics.js",

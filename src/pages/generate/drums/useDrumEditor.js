@@ -22,6 +22,7 @@ import {
   withDrumTouched,
   writeDrumDoc,
 } from "../../../lib/chart/drumEdit.js";
+import { convertFiveLaneToProDrums, isFiveLaneDrumChart } from "../../../../shared/fiveLaneDrums.js";
 import { pickPartTake } from "../partTakes.js";
 import { fmtTime, MAX_COMPARE_CHARTS, MIN_COMPARE_CHARTS } from "../useGenerateProject.js";
 import { tn } from "../../../i18n/index.js";
@@ -170,6 +171,7 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
   useEffect(() => () => jobRef.current?.cancel(), []);
 
   const current = session.key === sessionKey ? session : null;
+  const fiveLaneDrums = Boolean(current?.text && isFiveLaneDrumChart(current.text));
   const doc = current?.doc || null;
   const resolution = doc?.resolution || 192;
   const hits = useMemo(() => (doc ? [...doc.hits].sort((a, b) => a.tick - b.tick) : []), [doc]);
@@ -336,6 +338,20 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     setSelected((ids) => (ids.every((hitId) => alive.has(hitId)) ? ids : ids.filter((hitId) => alive.has(hitId))));
     return true;
   }, [difficulty, editable, saveChart, drums.takes]);
+
+  // Makes a clean 4-lane Pro "Edit 1" take from the imported 5-lane take.
+  const convertToPro = useCallback(() => {
+    const state = sessionRef.current;
+    const source = takeRef.current;
+    if (!state.doc || !source || state.key !== `${source.id}:${difficulty}`) return false;
+    if (!isFiveLaneDrumChart(state.text)) return false;
+    const converted = convertFiveLaneToProDrums(state.text);
+    const id = saveChart(source, converted, difficulty);
+    const updated = { ...state, key: `${id || source.id}:${difficulty}`, text: converted, doc: state.doc, past: [], future: [] };
+    sessionRef.current = updated;
+    setSession(updated);
+    return true;
+  }, [difficulty, saveChart]);
 
   const travel = useCallback((back) => {
     const state = sessionRef.current;
@@ -1072,6 +1088,8 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     difficulty,
     tab,
     editable,
+    fiveLaneDrums,
+    convertToPro,
     canInpaint: drumsCanInpaint,
     doc,
     hits,

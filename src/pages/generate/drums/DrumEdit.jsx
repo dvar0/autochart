@@ -228,6 +228,14 @@ export function DrumEditRail({ project, ed }) {
   return (
     <aside className="console-rail edit-inspector drum-edit-rail">
       <WorkTabs project={project} part="drums" />
+      {ed.fiveLaneDrums && (
+        <div className="drum-five-lane">
+          <span>{t("5-lane drums · shown as 4-lane Pro")}</span>
+          <button type="button" className="field-link" onClick={() => ed.convertToPro()}>
+            {t("Convert to 4-lane Pro")}
+          </button>
+        </div>
+      )}
       {ed.tab === "regen" ? (
         <RegenTab
           doc={ed.doc}

@@ -2215,7 +2215,8 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
     // The exported audio has silence prepended, but the source video does not.
     // Clone Hero and YARG use negative values to delay video playback.
     videoStartTime: bg?.type === "video" && leadInSilenceMs > 0 ? -leadInSilenceMs : 0,
-    proDrums: exportChart.parts.drums.difficulties.length > 0 && !exportChart.parts.drums.orange,
+    proDrums: exportChart.parts.drums.difficulties.length > 0 && !exportChart.parts.drums.orange && !exportChart.parts.drums.fiveLane,
+    fiveLane: Boolean(exportChart.parts.drums.fiveLane),
     // An imported song's preview start and tiers (shared/songIni.js).
     leadInMs: leadInSilenceMs,
     parts: exportChart.parts,

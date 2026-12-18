@@ -207,6 +207,7 @@ function isAllowedAppFile(relative, platform, arch, distAllowlist = new Set()) {
     "shared/rbMogg.js",
     "shared/rbMilo.js",
     "shared/rbMidi.js",
+    "shared/fiveLaneDrums.js",
     "shared/rbTex.js",
     "shared/rbSong.js",
     "shared/realStems.js",

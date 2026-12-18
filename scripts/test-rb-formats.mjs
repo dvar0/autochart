@@ -74,6 +74,7 @@ import {
 } from "../shared/rbSong.js";
 import { buildMinimalRbMilo } from "../shared/rbMilo.js";
 import { rbPartDifficulties, missingRbDifficulties, buildRbMidi, RbExportError } from "../shared/rbMidi.js";
+import { convertFiveLaneToProDrums, isFiveLaneDrumChart } from "../shared/fiveLaneDrums.js";
 import { Track } from "../shared/chartMidi.js";
 import { parseMidi } from "../src/lib/chart/midiFile.js";
 import { midiToChart } from "../src/lib/chart/midiChart.js";
@@ -1621,6 +1622,39 @@ async function testRbMidi() {
   }
   ok(sectionTexts.includes("[section drum_solo]"), "unverified section name stays free text");
   ok(sectionTexts.includes("[section my_custom_part]"), "custom section name stays free text");
+
+  // Five-lane drums convert to four-lane Pro for RB3 with proper tom/cymbal marks.
+  const fiveLaneChart = [
+    "[Song]", "{", '  Name = "Five Lane"', "  Offset = 0", "  Resolution = 192", "}",
+    "[SyncTrack]", "{", "  0 = B 120000", "  0 = TS 4 2", "}",
+    "[Events]", "{", "}",
+    "[EasyDrums]", "{", "  0 = N 2 0", "}",
+    "[MediumDrums]", "{", "  0 = N 1 0", "}",
+    "[HardDrums]", "{", "  0 = N 2 0", "}",
+    "[ExpertDrums]", "{",
+    "  0 = N 2 0", "  0 = N 3 0", "  0 = N 4 0", "  0 = N 5 0",
+    "  192 = N 4 0", "  192 = N 5 0",
+    "  384 = N 2 0", "  384 = N 3 0", "  384 = N 4 0",
+    "  576 = N 5 0",
+    "  768 = N 2 0",
+    "}",
+  ].join("\n") + "\n";
+  ok(isFiveLaneDrumChart(fiveLaneChart), "RB fixtures five-lane chart detected");
+  const fiveResult = buildRbMidi(fiveLaneChart, { record: { meta: { fiveLaneDrums: true } }, audioDurationSec: 30 });
+  ok(fiveResult.warnings.some((warning) => /Converted 5-lane drums/.test(warning)), "RB3 export warns five-lane conversion");
+  ok(!fiveResult.warnings.some((warning) => /orange drum/.test(warning)), "old orange fold warning removed");
+  const fourResult = buildRbMidi(convertFiveLaneToProDrums(fiveLaneChart), { audioDurationSec: 30 });
+  eq(fiveResult.midiBytes, fourResult.midiBytes, "RB3 MIDI converts five-lane exactly like the shared converter");
+  const fiveMidi = parseMidi(fourResult.midiBytes);
+  const fiveDrumTrack = midiTrackEvents(fiveMidi, "PART DRUMS");
+  const drumOnTicks = (key) => new Set(fiveDrumTrack.filter((event) => event.kind === "on" && event.key === key).map((event) => event.tick));
+  const baseTick = Math.min(...fiveDrumTrack.filter((event) => event.kind === "on" && event.key >= 96 && event.key <= 100).map((event) => event.tick));
+  ok(!drumOnTicks(110).has(baseTick), "all-four tick: yellow cymbal has no tom mark");
+  ok(drumOnTicks(111).has(baseTick) && drumOnTicks(112).has(baseTick), "all-four tick: blue and green toms marked");
+  ok(!drumOnTicks(111).has(baseTick + 480) && drumOnTicks(112).has(baseTick + 480), "N 4 + N 5: Blue Cymbal and Green Tom");
+  ok(drumOnTicks(111).has(baseTick + 960) && !drumOnTicks(112).has(baseTick + 960), "N 2 + N 3 + N 4: Blue Tom and cymbals");
+  ok(drumOnTicks(112).has(baseTick + 1440), "floor tom alone is Green Tom");
+  ok(!drumOnTicks(110).has(baseTick + 1920), "yellow cymbal alone has no tom mark");
 
   return checks;
 }

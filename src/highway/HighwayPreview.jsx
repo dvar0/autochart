@@ -339,7 +339,7 @@ function HighwayPreview(
     disposeSession();
     let session;
     try {
-      session = createPlaySession({ chartText: text, part, difficulty });
+      session = createPlaySession({ chartText: text, part, difficulty, iniText: nextTrack?.iniText || null });
     } catch (err) {
       setPlayError(err?.code || "chart-load-failed");
       return null;

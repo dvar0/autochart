@@ -121,6 +121,7 @@ function importedSongDetails(meta) {
   if (meta.importedFrom === "rock-band") out.importedFrom = "rock-band";
   if (Number.isFinite(Number(meta.previewStartMs)) && Number(meta.previewStartMs) > 0) out.previewStartMs = Math.round(Number(meta.previewStartMs));
   if (Number.isInteger(Number(meta.albumTrack)) && Number(meta.albumTrack) > 0) out.albumTrack = Number(meta.albumTrack);
+  if (meta.fiveLaneDrums === true) out.fiveLaneDrums = true;
   if (meta.partTiers && typeof meta.partTiers === "object" && !Array.isArray(meta.partTiers)) {
     const tiers = Object.fromEntries(Object.entries(meta.partTiers)
       .filter(([key, tier]) => /^diff_[a-z_]+$/.test(key) && Number.isInteger(tier) && tier >= 0 && tier <= 6));
