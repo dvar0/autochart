@@ -940,6 +940,16 @@ function filterStarPhrases(starRanges, noteTicksByDifficulty, label, warnings) {
 
 const OVERDRIVE_UNISON_TICKS = 480;
 
+// Unisons are between band instruments. Vocals never join one, and a pro track
+// is the same player as its five-lane part.
+function unisonPartOf(trackName) {
+  if (/^PART (GUITAR|REAL_GUITAR(_22)?)$/.test(trackName)) return "guitar";
+  if (/^PART (BASS|REAL_BASS(_22)?)$/.test(trackName)) return "bass";
+  if (/^PART DRUMS$/.test(trackName)) return "drums";
+  if (/^PART (KEYS|REAL_KEYS_X)$/.test(trackName)) return "keys";
+  return null;
+}
+
 function coversEveryDifficulty(noteTicksByDifficulty, start, end) {
   const difficulties = Object.keys(noteTicksByDifficulty || {}).filter((difficulty) => noteTicksByDifficulty[difficulty].length);
   if (!difficulties.length) return false;
@@ -996,7 +1006,7 @@ function alignOverdriveUnisons(sources, warnings) {
     let j = i + 1;
     while (j < entries.length && entries[j].start - groupStart <= OVERDRIVE_UNISON_TICKS) j += 1;
     const group = entries.slice(i, j);
-    const partLabels = new Set(group.map((entry) => entry.source.label));
+    const partLabels = new Set(group.map((entry) => entry.source.unisonPart));
     if (partLabels.size >= 2) {
       const earliestEnd = Math.min(...group.map((entry) => entry.end));
       for (const entry of group) {
@@ -1595,8 +1605,6 @@ function buildVocalsParts(vocals, timing, warnings, hasOtherParts) {
     intervals,
     lead,
     lines,
-    star: lead.star,
-    noteTicksByDifficulty: { expert: lead.notes.map((note) => note.tick) },
   };
 }
 
@@ -2191,6 +2199,7 @@ export function buildRbMidi(chartText, options = {}) {
     const label = built.part === "drums" ? "PART DRUMS" : FIVE_FRET_PARTS[built.part].trackName;
     starSources.push({
       label,
+      unisonPart: unisonPartOf(label),
       phrases: built.star,
       noteTicksByDifficulty: built.noteTicksByDifficulty,
       movable: true,
@@ -2201,28 +2210,13 @@ export function buildRbMidi(chartText, options = {}) {
       },
     });
   }
-  if (vocalsBuilt) {
-    const leadTrack = vocalsBuilt.tracks[0];
-    starSources.push({
-      label: "PART VOCALS",
-      phrases: vocalsBuilt.star,
-      noteTicksByDifficulty: vocalsBuilt.noteTicksByDifficulty,
-      movable: true,
-      setPhrases(phrases) {
-        vocalsBuilt.star = phrases;
-        leadTrack.notes = leadTrack.notes.filter((note) => note.key !== KEY.starPower);
-        for (const [tick, length] of phrases) leadTrack.note(tick, Math.max(1, length), KEY.starPower, VELOCITY);
-      },
-    });
-  }
   for (const kept of keptParts) {
     const phrases = starPhrasesInBody(kept.body);
     if (!phrases.length) continue;
-    starSources.push({
-      label: kept.name.trim().toUpperCase(),
-      phrases,
-      movable: false,
-    });
+    const label = kept.name.trim().toUpperCase();
+    const unisonPart = unisonPartOf(label);
+    if (!unisonPart) continue;
+    starSources.push({ label, unisonPart, phrases, movable: false });
   }
   alignOverdriveUnisons(starSources, warnings);
 

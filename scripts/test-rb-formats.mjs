@@ -1665,8 +1665,7 @@ async function testRbMidi() {
   for (const star of overdriveNotes) {
     const off = vocalEvents.find((event) => event.kind === "off" && event.key === 116 && event.tick > star.tick);
     const end = off ? off.tick : star.tick;
-    // A unison trim can shorten an overdrive phrase inside its vocal phrase.
-    ok(phraseRanges.some(([start, phraseEnd]) => start === star.tick && end <= phraseEnd), "overdrive starts on a phrase boundary and stays within its phrase");
+    ok(phraseRanges.some(([start, phraseEnd]) => start === star.tick && phraseEnd === end), "overdrive snaps to exact phrase boundaries");
   }
   const lyricEvents = vocalEvents.filter((event) => event.kind === "text" && event.type === 5);
   ok(lyricEvents.every((event) => event.text.trim().length > 0), "no empty lyric meta events");
@@ -2125,7 +2124,11 @@ async function testRbMidiEdgeCases() {
     const midi = parseMidi(result.midiBytes);
     const entries = [];
     for (const track of midi.tracks) {
-      const name = String(track.name || "").trim().toUpperCase();
+      const trackName = String(track.name || "").trim().toUpperCase();
+      const name = /^PART (GUITAR|REAL_GUITAR(_22)?)$/.test(trackName) ? "guitar"
+        : /^PART (BASS|REAL_BASS(_22)?)$/.test(trackName) ? "bass"
+          : /^PART (KEYS|REAL_KEYS_X)$/.test(trackName) ? "keys"
+            : trackName === "PART DRUMS" ? "drums" : null;
       if (!name) continue;
       for (const note of pairedMidiNotes(track.events || [], (event) => event.key === 116)) {
         entries.push({ name, start: note.tick, end: note.tick + note.length });
@@ -2225,21 +2228,33 @@ async function testRbMidiEdgeCases() {
   ok(!fResult.warnings.some((warning) => /line up with other parts/.test(warning) && !/PART DRUMS/.test(warning)), "C13f only drums warned");
 
   // g: a kept MIDI track takes part in grouping but its own phrase is untouched.
-  const keptStarTrack = new Track("PART REAL_GUITAR");
+  const keptStarTrack = new Track("PART REAL_BASS");
   keptStarTrack.note(0, 1920, 116, 96);
+  for (let tick = 0; tick <= 3840; tick += 480) keptStarTrack.note(tick, 120, 96, 96);
   const gResult = unisonChart({
     ...fiveFretSections("Single", ["0 = S 2 3840", ...cGuitarNotes], cGuitarNotes),
   }, {
-    keptTracks: [{ name: "PART REAL_GUITAR", body: Uint8Array.from(keptStarTrack.encode()) }],
+    keptTracks: [{ name: "PART REAL_BASS", body: Uint8Array.from(keptStarTrack.encode()) }],
   });
   const gGuitar = starPhrasesOf(gResult, "PART GUITAR");
-  const gKept = starPhrasesOf(gResult, "PART REAL_GUITAR");
+  const gKept = starPhrasesOf(gResult, "PART REAL_BASS");
   same(gKept.length, 1, "C13g kept phrase stays");
   same(gKept[0][0], gGuitar[0][0], "C13g kept phrase starts with guitar");
   same(gKept[0][1], 1920, "C13g kept phrase untouched");
   same(gGuitar[0][1], 1920, "C13g guitar trimmed to kept phrase end");
   ok(gResult.warnings.includes("Shortened 1 overdrive phrase on PART GUITAR to line up with other parts."), "C13g guitar shortened warning");
-  ok(!gResult.warnings.some((warning) => /PART REAL_GUITAR.*to line up/.test(warning)), "C13g no kept track warning");
+  ok(!gResult.warnings.some((warning) => /PART REAL_BASS.*to line up/.test(warning)), "C13g no kept track warning");
+
+  // g2: a kept pro guitar track is the same player as guitar, so it is no unison.
+  const keptProTrack = new Track("PART REAL_GUITAR");
+  keptProTrack.note(0, 1920, 116, 96);
+  const g2Result = unisonChart({
+    ...fiveFretSections("Single", ["0 = S 2 3840", ...cGuitarNotes], cGuitarNotes),
+  }, {
+    keptTracks: [{ name: "PART REAL_GUITAR", body: Uint8Array.from(keptProTrack.encode()) }],
+  });
+  same(starPhrasesOf(g2Result, "PART GUITAR")[0][1], 3840, "C13g2 guitar not trimmed against its own pro track");
+  ok(!g2Result.warnings.some((warning) => /to line up with other parts/.test(warning)), "C13g2 no unison warnings");
 
   // h: every unison group's ends line up within 480 ticks after export.
   const invariantGroups = [
