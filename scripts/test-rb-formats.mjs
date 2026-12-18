@@ -1665,7 +1665,8 @@ async function testRbMidi() {
   for (const star of overdriveNotes) {
     const off = vocalEvents.find((event) => event.kind === "off" && event.key === 116 && event.tick > star.tick);
     const end = off ? off.tick : star.tick;
-    ok(phraseRanges.some(([start, phraseEnd]) => start === star.tick && phraseEnd === end), "overdrive snaps to exact phrase boundaries");
+    // A unison trim can shorten an overdrive phrase inside its vocal phrase.
+    ok(phraseRanges.some(([start, phraseEnd]) => start === star.tick && end <= phraseEnd), "overdrive starts on a phrase boundary and stays within its phrase");
   }
   const lyricEvents = vocalEvents.filter((event) => event.kind === "text" && event.type === 5);
   ok(lyricEvents.every((event) => event.text.trim().length > 0), "no empty lyric meta events");
@@ -2107,6 +2108,150 @@ async function testRbMidiEdgeCases() {
   ok(phraseResult.warnings.some((warning) => /Dropped 2 overdrive phrases/.test(warning)), "B5 dropped phrases warned with count");
   const phraseOns = midiTrackEvents(parseMidi(phraseResult.midiBytes), "PART GUITAR").filter((event) => event.kind === "on" && event.key === 116);
   same(phraseOns.length, 1, "B5 only complete overdrive phrase kept");
+
+  // C13: overdrive unisons on different parts line up their ends.
+  const fiveFretSections = (suffix, expert, others = ["0 = N 0 0"]) => ({
+    [`Easy${suffix}`]: others,
+    [`Medium${suffix}`]: others,
+    [`Hard${suffix}`]: others,
+    [`Expert${suffix}`]: expert,
+  });
+  const unisonChart = (sections, options = {}) => buildRbMidi(makeChart({ sections }), { audioDurationSec: 30, ...options });
+  const starPhrasesOf = (result, trackName) => pairedMidiNotes(
+    midiTrackEvents(parseMidi(result.midiBytes), trackName),
+    (event) => event.key === 116,
+  ).map((note) => [note.tick, note.length]);
+  const checkUnisonInvariant = (result, label) => {
+    const midi = parseMidi(result.midiBytes);
+    const entries = [];
+    for (const track of midi.tracks) {
+      const name = String(track.name || "").trim().toUpperCase();
+      if (!name) continue;
+      for (const note of pairedMidiNotes(track.events || [], (event) => event.key === 116)) {
+        entries.push({ name, start: note.tick, end: note.tick + note.length });
+      }
+    }
+    entries.sort((a, b) => a.start - b.start || a.end - b.end);
+    let groups = 0;
+    for (let i = 0; i < entries.length;) {
+      const groupStart = entries[i].start;
+      let j = i + 1;
+      while (j < entries.length && entries[j].start - groupStart <= 480) j += 1;
+      const group = entries.slice(i, j);
+      if (new Set(group.map((entry) => entry.name)).size >= 2) {
+        const ends = group.map((entry) => entry.end);
+        const spread = Math.max(...ends) - Math.min(...ends);
+        ok(spread <= 480, `${label}: unison group at ${groupStart} ends within 480 ticks (${spread})`);
+        groups += 1;
+      }
+      i = j;
+    }
+    return groups;
+  };
+
+  const guitarNotes = ["0 = N 0 0", "480 = N 1 0", "960 = N 2 0", "1440 = N 3 0", "1920 = N 4 0", "2880 = N 0 0", "3840 = N 1 0"];
+  const bassNotes = ["0 = N 0 0", "480 = N 1 0", "960 = N 2 0", "1440 = N 3 0", "1920 = N 4 0", "2880 = N 0 0", "3840 = N 1 0"];
+  // a: bass phrase longer than guitar is trimmed to the guitar end.
+  const aResult = unisonChart({
+    ...fiveFretSections("Single", ["0 = S 2 1920", ...guitarNotes], guitarNotes),
+    ...fiveFretSections("DoubleBass", ["0 = S 2 3840", ...bassNotes], bassNotes),
+  });
+  const aGuitar = starPhrasesOf(aResult, "PART GUITAR");
+  const aBass = starPhrasesOf(aResult, "PART BASS");
+  same(aGuitar.length, 1, "C13a guitar has one overdrive phrase");
+  same(aBass.length, 1, "C13a bass has one overdrive phrase");
+  same(aGuitar[0][1], 1920, "C13a guitar overdrive unchanged");
+  same(aBass[0][0], aGuitar[0][0], "C13a bass phrase starts with guitar");
+  same(aBass[0][1], 1920, "C13a bass overdrive trimmed to guitar end");
+  ok(aResult.warnings.includes("Shortened 1 overdrive phrase on PART BASS to line up with other parts."), "C13a shortened warning");
+  ok(!aResult.warnings.some((warning) => /PART GUITAR to line up/.test(warning)), "C13a no guitar warning");
+
+  // b: a bass phrase whose trimmed range covers no Expert note is dropped.
+  const bResult = unisonChart({
+    ...fiveFretSections("Single", ["0 = S 2 1920", ...guitarNotes], guitarNotes),
+    ...fiveFretSections("DoubleBass", ["0 = S 2 3840", "1920 = N 0 0", "2880 = N 1 0"], ["0 = N 0 0"]),
+  });
+  same(starPhrasesOf(bResult, "PART BASS").length, 0, "C13b bass phrase dropped");
+  same(starPhrasesOf(bResult, "PART GUITAR")[0][1], 1920, "C13b guitar unchanged");
+  ok(bResult.warnings.includes("Dropped 1 overdrive phrase on PART BASS to line up with other parts."), "C13b dropped warning");
+  ok(!bResult.warnings.some((warning) => /Shortened .*PART BASS/.test(warning)), "C13b no shortened warning for bass");
+
+  // c: starts 240 ticks apart are still one unison group.
+  const cGuitarNotes = ["0 = N 0 0", "960 = N 1 0", "1920 = N 2 0", "2880 = N 3 0", "3840 = N 4 0"];
+  const cBassOthers = ["240 = N 0 0", "960 = N 1 0", "1920 = N 2 0"];
+  const cResult = unisonChart({
+    ...fiveFretSections("Single", ["0 = S 2 3840", ...cGuitarNotes], cGuitarNotes),
+    ...fiveFretSections("DoubleBass", ["240 = S 2 1920", ...cBassOthers], cBassOthers),
+  });
+  const cGuitar = starPhrasesOf(cResult, "PART GUITAR");
+  const cBass = starPhrasesOf(cResult, "PART BASS");
+  same(cGuitar[0][1], 2160, "C13c guitar trimmed to bass end");
+  same(cGuitar[0][0] + cGuitar[0][1], cBass[0][0] + cBass[0][1], "C13c ends line up");
+  same(cBass[0][0] - cGuitar[0][0], 240, "C13c phrases start 240 ticks apart");
+  ok(cResult.warnings.includes("Shortened 1 overdrive phrase on PART GUITAR to line up with other parts."), "C13c shortened warning");
+
+  // d: starts 600 ticks apart are separate groups, so nothing changes.
+  const dBassOthers = ["600 = N 0 0", "1440 = N 1 0"];
+  const dResult = unisonChart({
+    ...fiveFretSections("Single", ["0 = S 2 3840", ...cGuitarNotes], cGuitarNotes),
+    ...fiveFretSections("DoubleBass", ["600 = S 2 1920", ...dBassOthers], dBassOthers),
+  });
+  const dGuitar = starPhrasesOf(dResult, "PART GUITAR");
+  const dBass = starPhrasesOf(dResult, "PART BASS");
+  same(dGuitar[0][1], 3840, "C13d guitar unchanged");
+  same(dBass[0][1], 1920, "C13d bass unchanged");
+  same(dBass[0][0] - dGuitar[0][0], 600, "C13d phrases start 600 ticks apart");
+  ok(!dResult.warnings.some((warning) => /to line up with other parts/.test(warning)), "C13d no unison warnings");
+
+  // e: ends only 200 ticks apart are fine, so nothing changes.
+  const eResult = unisonChart({
+    ...fiveFretSections("Single", ["0 = S 2 1920", "0 = N 0 0"]),
+    ...fiveFretSections("DoubleBass", ["0 = S 2 2120", "0 = N 0 0"]),
+  });
+  same(starPhrasesOf(eResult, "PART GUITAR")[0][1], 1920, "C13e guitar unchanged");
+  same(starPhrasesOf(eResult, "PART BASS")[0][1], 2120, "C13e bass unchanged");
+  ok(!eResult.warnings.some((warning) => /to line up with other parts/.test(warning)), "C13e no unison warnings");
+
+  // f: three parts; the middle-length phrase is fine and only the longest is trimmed.
+  const fResult = unisonChart({
+    ...fiveFretSections("Single", ["0 = S 2 1920", "0 = N 0 0"]),
+    ...fiveFretSections("DoubleBass", ["0 = S 2 2160", "0 = N 0 0"]),
+    ...drumSections(["0 = S 2 3840", "0 = N 0 0"]),
+  });
+  same(starPhrasesOf(fResult, "PART GUITAR")[0][1], 1920, "C13f guitar unchanged");
+  same(starPhrasesOf(fResult, "PART BASS")[0][1], 2160, "C13f middle-length bass unchanged");
+  same(starPhrasesOf(fResult, "PART DRUMS")[0][1], 1920, "C13f longest drums trimmed to earliest end");
+  ok(fResult.warnings.includes("Shortened 1 overdrive phrase on PART DRUMS to line up with other parts."), "C13f drums shortened warning");
+  ok(!fResult.warnings.some((warning) => /line up with other parts/.test(warning) && !/PART DRUMS/.test(warning)), "C13f only drums warned");
+
+  // g: a kept MIDI track takes part in grouping but its own phrase is untouched.
+  const keptStarTrack = new Track("PART REAL_GUITAR");
+  keptStarTrack.note(0, 1920, 116, 96);
+  const gResult = unisonChart({
+    ...fiveFretSections("Single", ["0 = S 2 3840", ...cGuitarNotes], cGuitarNotes),
+  }, {
+    keptTracks: [{ name: "PART REAL_GUITAR", body: Uint8Array.from(keptStarTrack.encode()) }],
+  });
+  const gGuitar = starPhrasesOf(gResult, "PART GUITAR");
+  const gKept = starPhrasesOf(gResult, "PART REAL_GUITAR");
+  same(gKept.length, 1, "C13g kept phrase stays");
+  same(gKept[0][0], gGuitar[0][0], "C13g kept phrase starts with guitar");
+  same(gKept[0][1], 1920, "C13g kept phrase untouched");
+  same(gGuitar[0][1], 1920, "C13g guitar trimmed to kept phrase end");
+  ok(gResult.warnings.includes("Shortened 1 overdrive phrase on PART GUITAR to line up with other parts."), "C13g guitar shortened warning");
+  ok(!gResult.warnings.some((warning) => /PART REAL_GUITAR.*to line up/.test(warning)), "C13g no kept track warning");
+
+  // h: every unison group's ends line up within 480 ticks after export.
+  const invariantGroups = [
+    ["C13a", aResult],
+    ["C13b", bResult],
+    ["C13c", cResult],
+    ["C13d", dResult],
+    ["C13e", eResult],
+    ["C13f", fResult],
+    ["C13g", gResult],
+  ].map(([label, result]) => checkUnisonInvariant(result, label));
+  ok(invariantGroups[0] > 0 && invariantGroups[2] > 0 && invariantGroups[4] > 0, "C13h unison cases have checked groups");
 
   // B6: out-of-range measure tempo fixing and beat grid rules.
   const tempoChart = (sync) => makeChart({ sync, sections: singleSections(["0 = N 0 0", "480 = N 1 0"]) });
