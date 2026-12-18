@@ -374,6 +374,7 @@
     "shared/rbSong.js",
     "shared/rbStfs.js",
     "shared/rbTex.js",
+    "shared/realStems.js",
     "shared/sng.js",
     "shared/songIni.js",
     "shared/starPowerRules.js",

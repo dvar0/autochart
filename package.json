@@ -174,6 +174,7 @@
       "shared/rbMogg.js",
       "shared/rbTex.js",
       "shared/rbSong.js",
+      "shared/realStems.js",
       "engine/licenses/**/*",
       "docs/third-party-notices.md",
       "docs/privacy.md",

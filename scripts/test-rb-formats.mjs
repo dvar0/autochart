@@ -1,11 +1,20 @@
 // Checks for the pure-JS Rock Band format modules in shared/: STFS package
 // reading, Magma .rba reading, songs.dta parsing, MOGG headers and stereo
-// mixing, .png_xbox texture decoding, and songs.dta -> song.ini mapping.
-// Every fixture is synthesized in code.
+// mixing, .png_xbox texture decoding, songs.dta -> song.ini mapping,
+// multi-stem mixing, silent-stem detection, and the stored stem map.
+// Every synthetic fixture is built in code. Optionally, RB_FORMATS_SAMPLE=<dir>
+// checks every CON file in a local directory (real customs, never in the repo).
 //
 //   node scripts/test-rb-formats.mjs
+//   RB_FORMATS_SAMPLE=/path/to/cons node scripts/test-rb-formats.mjs
 
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import {
   STFS_MAGICS,
   backingBlockToOffset,
@@ -21,9 +30,12 @@ import {
   FFMPEG_VORBIS_CHANNEL_MAP,
   MOGG_UNENCRYPTED,
   mixMoggAudioBuffer,
+  mixMoggAudioBufferMulti,
   mixMoggFrames,
+  mixMoggFramesMulti,
   parseMoggHeader,
   rbAudioMixPlan,
+  rbStemMixPlans,
 } from "../shared/rbMogg.js";
 import {
   decodeXboxTexRgba,
@@ -38,6 +50,18 @@ import {
   rbRankToTier,
   resolveStfsSongAssets,
 } from "../shared/rbSong.js";
+import {
+  REAL_STEM_KEYS,
+  STEM_SILENCE_PEAK,
+  buildStemMap,
+  canonicalStemKey,
+  createStemLevelMeter,
+  folderFamilyToStemKey,
+  isCompleteStemPartition,
+  keepRealStems,
+  rbGroupToStemKey,
+  validateStemMap,
+} from "../shared/realStems.js";
 
 let checks = 0;
 const eq = (actual, expected, label) => {
@@ -1084,6 +1108,16 @@ async function testSong() {
   same(rbRankToTier("band", 345), 6, "band tier 6");
   same(rbRankToTier("unknown", 100), null, "unknown instrument has no tier");
 
+  same(rbGenreLabel("classicrock"), "Classic Rock", "run-together classic rock label");
+  same(rbGenreLabel("popdanceelectronic"), "Pop/Dance/Electronic", "pop/dance/electronic label");
+  same(rbGenreLabel("rbsoulfunk"), "R&B/Soul/Funk", "r&b/soul/funk label");
+  same(rbGenreLabel("jrock"), "J-Rock", "J-rock label");
+  same(rbGenreLabel("fusion"), "Fusion", "fusion label");
+  same(rbGenreLabel("latin"), "Latin", "latin label");
+  same(rbGenreLabel("inspirational"), "Inspirational", "inspirational label");
+  same(rbGenreLabel("novelty"), "Novelty", "novelty label");
+  same(rbGenreLabel("classical"), "Classical", "classical label");
+  same(rbGenreLabel("world"), "World", "world label");
   same(rbGenreLabel("classic_rock"), "Classic Rock", "classic rock label");
   same(rbGenreLabel("numetal"), "Nu-Metal", "nu metal label");
   same(rbGenreLabel("indierock"), "Indie Rock", "indie rock label");
@@ -1198,6 +1232,449 @@ async function testSong() {
   return checks;
 }
 
+function bitstreamSamples(channelCount, frames) {
+  const out = [];
+  for (let frame = 0; frame < frames; frame += 1) {
+    const row = new Float32Array(channelCount);
+    for (let ch = 0; ch < channelCount; ch += 1) {
+      const sign = frame % 2 === 0 ? 1 : -1;
+      row[ch] = sign * ((ch + 1) * 0.11 + frame * 0.03);
+    }
+    out.push(row);
+  }
+  return out;
+}
+
+function interleavedFromBitstream(channelCount, rows, ffmpegOrder = true) {
+  const map = ffmpegOrder ? FFMPEG_VORBIS_CHANNEL_MAP[channelCount] || null : null;
+  const input = new Float32Array(rows.length * channelCount);
+  for (let frame = 0; frame < rows.length; frame += 1) {
+    for (let i = 0; i < channelCount; i += 1) {
+      const vorbisCh = map && i < map.length ? map[i] : i;
+      input[frame * channelCount + i] = rows[frame][vorbisCh];
+    }
+  }
+  return input;
+}
+
+function planarFromBitstream(channelCount, rows, ffmpegOrder = true) {
+  const map = ffmpegOrder ? FFMPEG_VORBIS_CHANNEL_MAP[channelCount] || null : null;
+  const planar = Array.from({ length: channelCount }, () => new Float32Array(rows.length));
+  for (let i = 0; i < channelCount; i += 1) {
+    const vorbisCh = map && i < map.length ? map[i] : i;
+    for (let frame = 0; frame < rows.length; frame += 1) planar[i][frame] = rows[frame][vorbisCh];
+  }
+  return {
+    numberOfChannels: channelCount,
+    length: rows.length,
+    sampleRate: 44100,
+    getChannelData: (index) => planar[index],
+  };
+}
+
+function testMultiStemAndRealStems() {
+  const configs = [
+    {
+      channelCount: 3,
+      dta: { tracks: { guitar: [0], bass: [1] }, pans: [-0.5, 0.3, 0], vols: [-3, 0, 1], crowdChannels: [] },
+    },
+    {
+      channelCount: 5,
+      dta: {
+        tracks: { drum: [0], guitar: [1], bass: [2], vocals: [3] },
+        pans: [0, -0.5, 0.5, -1, 0],
+        vols: [0, -2, 1, 0, 0],
+        crowdChannels: [4],
+      },
+    },
+    {
+      channelCount: 6,
+      dta: {
+        tracks: { drum: [0, 1], bass: [2], guitar: [3], vocals: [4] },
+        pans: [0, 0, -0.5, 0.25, -0.25, -1],
+        vols: [-1, 0, 2, 0, -3, 0],
+        crowdChannels: [],
+      },
+    },
+    {
+      channelCount: 10,
+      dta: {
+        tracks: { drum: [0, 1], bass: [2, 3], guitar: [4, 5], vocals: [5, 6], keys: [7] },
+        pans: [0, 0, -0.5, 0.5, 0, 0.25, -0.25, 0, 0, 0],
+        vols: [-1, 0, 2, -2, 12, 0, -3, 1, 0, 0],
+        crowdChannels: [8, 9],
+      },
+    },
+  ];
+
+  for (const config of configs) {
+    const { channelCount, dta } = config;
+    const multi = rbStemMixPlans(dta, channelCount);
+    same(multi.passthrough, false, `${channelCount}ch multitrack is not passthrough`);
+    ok(multi.stemPlans.length > 0, `${channelCount}ch has stem plans`);
+    same(multi.channelOwner.length, channelCount, `${channelCount}ch channelOwner length`);
+    const crowdSet = new Set(multi.mixPlan.crowdChannels);
+    for (const ch of crowdSet) {
+      same(multi.channelOwner[ch], -1, `${channelCount}ch crowd channel ${ch} has no owner`);
+      same(multi.mixPlan.gainsL[ch], 0, `${channelCount}ch crowd channel ${ch} left gain 0`);
+      same(multi.mixPlan.gainsR[ch], 0, `${channelCount}ch crowd channel ${ch} right gain 0`);
+    }
+    const seenInStems = new Set();
+    multi.stemPlans.forEach((plan, owner) => {
+      ok(plan.channels.length > 0, `${channelCount}ch stem ${plan.id} has channels`);
+      same(plan.gainsL.length, channelCount, `${channelCount}ch stem ${plan.id} gainsL length`);
+      same(plan.gainsR.length, channelCount, `${channelCount}ch stem ${plan.id} gainsR length`);
+      for (const ch of plan.channels) {
+        ok(!seenInStems.has(ch), `${channelCount}ch channel ${ch} belongs to at most one stem`);
+        seenInStems.add(ch);
+        ok(!crowdSet.has(ch), `${channelCount}ch crowd channel not in stem ${plan.id}`);
+        same(multi.channelOwner[ch], owner, `${channelCount}ch channelOwner for ${ch}`);
+        same(plan.gainsL[ch], multi.mixPlan.gainsL[ch], `${channelCount}ch stem ${plan.id} ch ${ch} left gain`);
+        same(plan.gainsR[ch], multi.mixPlan.gainsR[ch], `${channelCount}ch stem ${plan.id} ch ${ch} right gain`);
+      }
+    });
+    for (let ch = 0; ch < channelCount; ch += 1) {
+      if (crowdSet.has(ch)) continue;
+      const owner = multi.channelOwner[ch];
+      if (owner >= 0) ok(multi.stemPlans[owner].channels.includes(ch), `${channelCount}ch owner points at channel`);
+    }
+
+    const frames = 4;
+    const rows = bitstreamSamples(channelCount, frames);
+    const input = interleavedFromBitstream(channelCount, rows, true);
+    const outMix = new Float32Array(frames * 2);
+    const outStems = multi.stemPlans.map(() => new Float32Array(frames * 2));
+    same(
+      mixMoggFramesMulti(input, channelCount, multi, outMix, outStems, { ffmpegOrder: true }),
+      frames,
+      `${channelCount}ch multi mix wrote frames`,
+    );
+    let sawOvers = false;
+    for (let i = 0; i < outMix.length; i += 1) {
+      let sum = 0;
+      for (const stemOut of outStems) sum += stemOut[i];
+      close(sum, outMix[i], 1e-5, `${channelCount}ch sum of stems equals mix at ${i}`);
+      if (Math.abs(outMix[i]) > 1) sawOvers = true;
+    }
+    if (channelCount === 10) ok(sawOvers, "10ch mix keeps values above 1.0 (never clamps)");
+    for (let owner = 0; owner < multi.stemPlans.length; owner += 1) {
+      const plan = multi.stemPlans[owner];
+      for (let frame = 0; frame < frames; frame += 1) {
+        let expL = 0;
+        let expR = 0;
+        for (const ch of plan.channels) {
+          const sample = rows[frame][ch];
+          expL += sample * plan.gainsL[ch];
+          expR += sample * plan.gainsR[ch];
+        }
+        close(outStems[owner][frame * 2], expL, 1e-5, `${channelCount}ch ${plan.id} frame ${frame} L`);
+        close(outStems[owner][frame * 2 + 1], expR, 1e-5, `${channelCount}ch ${plan.id} frame ${frame} R`);
+      }
+    }
+
+    const audioBuffer = planarFromBitstream(channelCount, rows, true);
+    const planar = mixMoggAudioBufferMulti(audioBuffer, multi, { ffmpegOrder: true });
+    same(planar.mix.sampleRate, 44100, `${channelCount}ch planar sampleRate`);
+    same(Object.keys(planar.stems).length, multi.stemPlans.length, `${channelCount}ch planar stem count`);
+    for (let frame = 0; frame < frames; frame += 1) {
+      close(planar.mix.left[frame], outMix[frame * 2], 1e-5, `${channelCount}ch planar mix L frame ${frame}`);
+      close(planar.mix.right[frame], outMix[frame * 2 + 1], 1e-5, `${channelCount}ch planar mix R frame ${frame}`);
+    }
+    let planarStemSumL = 0;
+    let planarStemSumR = 0;
+    multi.stemPlans.forEach((plan, owner) => {
+      const stem = planar.stems[plan.id];
+      ok(stem, `${channelCount}ch planar stem ${plan.id} exists`);
+      same(stem.isMonoCentered, plan.isMonoCentered, `${channelCount}ch planar ${plan.id} mono centered flag`);
+      for (let frame = 0; frame < frames; frame += 1) {
+        close(stem.left[frame], outStems[owner][frame * 2], 1e-5, `${channelCount}ch planar ${plan.id} L frame ${frame}`);
+        close(stem.right[frame], outStems[owner][frame * 2 + 1], 1e-5, `${channelCount}ch planar ${plan.id} R frame ${frame}`);
+        planarStemSumL += stem.left[frame];
+        planarStemSumR += stem.right[frame];
+      }
+    });
+    close(planarStemSumL, planar.mix.left.reduce((a, b) => a + b, 0), 1e-4, `${channelCount}ch planar stems sum to mix L`);
+    close(planarStemSumR, planar.mix.right.reduce((a, b) => a + b, 0), 1e-4, `${channelCount}ch planar stems sum to mix R`);
+  }
+
+  const tenMulti = rbStemMixPlans(configs[3].dta, 10);
+  eq(tenMulti.stemPlans.find((plan) => plan.id === "vocals").channels, [6], "duplicate track channel kept by priority group");
+  eq(tenMulti.stemPlans.find((plan) => plan.id === "guitar").channels, [4, 5], "priority guitar keeps duplicated channel");
+  same(tenMulti.stemPlans.find((plan) => plan.id === "guitar").isMonoCentered, false, "off-centre group is not mono centered");
+  const centeredSix = rbStemMixPlans({
+    tracks: { drum: [0, 1], bass: [2], guitar: [3], vocals: [4] },
+    pans: [0, 0, 0, 0, 0, 0],
+    vols: [0, 0, 0, 0, 0, 0],
+    crowdChannels: [],
+  }, 6);
+  same(centeredSix.stemPlans.find((plan) => plan.id === "drums").isMonoCentered, true, "centred stereo group is mono centered");
+
+  const neutral = rbStemMixPlans(null, 2);
+  same(neutral.passthrough, true, "2ch neutral multi plan is passthrough");
+  eq(neutral.stemPlans, [], "2ch neutral has no stem plans");
+  eq(Array.from(neutral.channelOwner), [-1, -1], "2ch neutral channelOwner all -1");
+
+  // Streaming level meter and silent-stem decision.
+  const meterSong = {
+    tracks: { drum: [2], bass: [1], guitar: [0], vocals: [3], keys: [4] },
+    pans: [0, 0, 0, 0, 0, 0],
+    vols: [0, 0, 0, 0, 0, 0],
+    crowdChannels: [],
+  };
+  const meterPlan = rbStemMixPlans(meterSong, 6);
+  const meter = createStemLevelMeter(meterPlan);
+  const meterFrames = 3;
+  const meterRows = Array.from({ length: meterFrames }, () => new Float32Array([0.5, 0, 0.00005, -0.2, 0, 0.1]));
+  const meterInput = interleavedFromBitstream(6, meterRows, true);
+  // Split mid-frame to check the meter's frame carry.
+  const splitAt = 6 + 2;
+  meter.add(meterInput.subarray(0, splitAt));
+  meter.add(meterInput.subarray(splitAt));
+  const levels = meter.result();
+  const onset = levels.map((level) => level.id);
+  eq(onset, ["drums", "bass", "guitar", "vocals", "keys", "backing"], "meter result stem order");
+  const byId = Object.fromEntries(levels.map((level) => [level.id, level]));
+  const half = Math.SQRT1_2;
+  close(byId.guitar.peak, 0.5 * half, 1e-5, "meter guitar peak");
+  close(byId.vocals.peak, 0.2 * half, 1e-5, "meter vocals peak");
+  close(byId.backing.peak, 0.1 * half, 1e-5, "meter backing peak");
+  close(byId.drums.peak, 0.00005 * half, 1e-6, "meter drums tiny peak");
+  same(byId.bass.peak, 0, "meter bass peak is zero");
+  same(byId.keys.peak, 0, "meter keys peak is zero");
+  same(byId.bass.rmsDb, -Infinity, "meter silent RMS dB is -Infinity");
+  close(byId.guitar.rmsDb, 20 * Math.log10(byId.guitar.peak), 1e-4, "meter constant stem RMS dB matches peak dB");
+  same(byId.guitar.frames, meterFrames, "meter counted all frames");
+  eq(keepRealStems(levels), ["guitar", "vocals", "backing"], "silent stems dropped, backing kept with instruments");
+  eq(keepRealStems([{ id: "guitar", peak: 0 }, { id: "backing", peak: 0.4 }]), [], "backing alone keeps no stems");
+  eq(
+    keepRealStems([
+      { id: "bass", peak: STEM_SILENCE_PEAK },
+      { id: "drums", peak: STEM_SILENCE_PEAK * 0.99 },
+      { id: "backing", peak: STEM_SILENCE_PEAK },
+    ]),
+    ["bass", "backing"],
+    "silence threshold is peak below 1e-4",
+  );
+  eq(
+    keepRealStems({ guitar: { peak: 0.2 }, keys: { peak: 0 }, backing: { peak: 0.1 } }),
+    ["guitar", "backing"],
+    "keepRealStems accepts a level map",
+  );
+  const silentMeter = createStemLevelMeter(meterPlan);
+  silentMeter.add(new Float32Array(6 * 2));
+  eq(keepRealStems(silentMeter.result()), [], "all-silent meter keeps no stems");
+
+  // Stored stem map builder and validator.
+  eq(REAL_STEM_KEYS, ["guitar", "bass", "drums", "vocals", "keys", "rhythm", "backing", "other"], "REAL_STEM_KEYS allowlist");
+  same(canonicalStemKey("drum"), "drums", "canonical drum -> drums");
+  same(canonicalStemKey("piano"), "keys", "canonical piano -> keys");
+  same(canonicalStemKey("song"), "backing", "canonical song -> backing");
+  same(canonicalStemKey("bogus"), null, "unknown canonical key is null");
+  same(rbGroupToStemKey("drums"), "drums", "rb group mapping");
+  same(folderFamilyToStemKey("backing"), "backing", "folder family mapping");
+  ok(isCompleteStemPartition({ guitar: { origin: "rb-mogg" }, bass: { origin: "folder-import" } }), "mixed import origins are a complete partition");
+  ok(!isCompleteStemPartition({ guitar: { origin: "user" } }), "user stem is not a complete partition");
+  ok(!isCompleteStemPartition({}), "empty stems are not a complete partition");
+  ok(!isCompleteStemPartition({ bogus: { origin: "rb-mogg" } }), "unknown key is not a complete partition");
+
+  const mapSong = {
+    tracks: { drum: [0, 1], bass: [2, 3], guitar: [4], vocals: [5], keys: [6] },
+    pans: [-1, 1, -0.5, 0.5, 0.25, -0.25, 0, 0, 0, 0, 0, 0],
+    vols: [0, 0, -1.5, 2.5, 0, -3, 0, 0, 0, 0, 0, 0],
+    crowdChannels: [10, 11],
+  };
+  const stemMap = buildStemMap(mapSong, 12, ["bass", "backing"]);
+  same(stemMap.version, 1, "stem map version");
+  same(stemMap.channelCount, 12, "stem map channelCount");
+  eq(Object.keys(stemMap.stems), ["bass", "backing"], "stem map keeps selected stems");
+  eq(stemMap.stems.bass, { channels: [2, 3], pans: [-0.5, 0.5], vols: [-1.5, 2.5] }, "stem map bass channels/pans/vols");
+  eq(stemMap.stems.backing, { channels: [7, 8, 9], pans: [0, 0, 0], vols: [0, 0, 0] }, "stem map backing defaults");
+  for (const entry of Object.values(stemMap.stems)) {
+    for (const ch of entry.channels) ok(!mapSong.crowdChannels.includes(ch), "crowd channels excluded from stem map");
+  }
+  const parsedStemMap = validateStemMap(JSON.stringify(stemMap));
+  eq(parsedStemMap, stemMap, "stem map JSON validates and round-trips");
+  eq(validateStemMap(stemMap, { crowdChannels: [10, 11] }), stemMap, "stem map validates against crowd channels option");
+  eq(Object.keys(buildStemMap(mapSong, 12, ["bass"]).stems), ["bass"], "stem map only includes kept stems");
+  eq(buildStemMap(mapSong, 12, ["unknown"]).stems, {}, "unknown kept stem ids are ignored");
+  throws(() => validateStemMap("{bad json"), /not valid JSON/, "rejects broken stem map JSON");
+  throws(() => validateStemMap([]), /must be an object/, "rejects non-object stem map");
+  throws(() => validateStemMap({ ...stemMap, version: 2 }), /Unsupported stem map version/, "rejects wrong stem map version");
+  throws(() => validateStemMap({ ...stemMap, channelCount: 0 }), /channelCount is invalid/, "rejects bad channelCount");
+  throws(() => validateStemMap({ ...stemMap, stems: [] }), /stems must be an object/, "rejects stems array");
+  throws(() => validateStemMap({ ...stemMap, stems: { bogus: { channels: [0], pans: [0], vols: [0] } } }), /Unknown stem key/, "rejects unknown stem key");
+  throws(() => validateStemMap({ ...stemMap, stems: { bass: { channels: [], pans: [], vols: [] } } }), /at least one channel/, "rejects empty channels");
+  throws(() => validateStemMap({ ...stemMap, stems: { bass: { channels: [2], pans: [], vols: [0] } } }), /one pan per channel/, "rejects missing pan");
+  throws(() => validateStemMap({ ...stemMap, stems: { bass: { channels: [2], pans: [0], vols: [] } } }), /one volume per channel/, "rejects missing volume");
+  throws(() => validateStemMap({ ...stemMap, stems: { bass: { channels: [12], pans: [0], vols: [0] } } }), /out-of-range channel/, "rejects out-of-range channel");
+  throws(() => validateStemMap({ ...stemMap, stems: { bass: { channels: [2], pans: [0], vols: [0] }, drums: { channels: [2], pans: [0], vols: [0] } } }), /more than one stem/, "rejects duplicate channels across stems");
+  throws(() => validateStemMap({ ...stemMap, stems: { bass: { channels: [10], pans: [0], vols: [0] } } }, { crowdChannels: [10, 11] }), /crowd channel/, "rejects crowd channel in stem map");
+  throws(() => validateStemMap({ ...stemMap, crowdChannels: [2] }), /crowd channel/, "rejects crowd channel from map crowdChannels");
+  throws(() => validateStemMap({ ...stemMap, stems: { bass: { channels: [2], pans: [1.5], vols: [0] } } }), /invalid pan/, "rejects invalid pan");
+  throws(() => validateStemMap({ ...stemMap, stems: { bass: { channels: [2], pans: [0], vols: [-100] } } }), /invalid volume/, "rejects invalid volume");
+}
+
+function parseMidiHeaderAndChunks(bytes, label) {
+  if (bytes.length < 14) throw new Error(`${label}: MIDI is too short.`);
+  const ascii = (at, length) => {
+    let text = "";
+    for (let i = 0; i < length; i += 1) text += String.fromCharCode(bytes[at + i]);
+    return text;
+  };
+  if (ascii(0, 4) !== "MThd") throw new Error(`${label}: MIDI does not start with MThd.`);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const headerLength = view.getUint32(4, false);
+  if (headerLength < 6 || 8 + headerLength > bytes.length) throw new Error(`${label}: bad MIDI header length.`);
+  const format = view.getUint16(8, false);
+  const trackCount = view.getUint16(10, false);
+  const division = view.getUint16(12, false);
+  if (!division) throw new Error(`${label}: MIDI division is zero.`);
+  let at = 8 + headerLength;
+  let tracks = 0;
+  while (at < bytes.length) {
+    if (at + 8 > bytes.length) throw new Error(`${label}: truncated MIDI chunk header.`);
+    const type = ascii(at, 4);
+    const length = view.getUint32(at + 4, false);
+    if (at + 8 + length > bytes.length) throw new Error(`${label}: truncated MIDI ${type} chunk.`);
+    if (type === "MTrk") tracks += 1;
+    at += 8 + length;
+  }
+  if (tracks !== trackCount) throw new Error(`${label}: MIDI header has ${trackCount} tracks, found ${tracks}.`);
+  return { format, trackCount, division, tracks };
+}
+
+async function decodeMoggForStems(stfs, entry, oggOffset, multiPlan) {
+  const meter = createStemLevelMeter(multiPlan, { ffmpegOrder: true });
+  const channels = multiPlan.channelOwner.length;
+  const child = spawn("ffmpeg", [
+    "-v", "error", "-f", "ogg", "-i", "pipe:0", "-map", "0:a:0", "-vn", "-f", "f32le", "pipe:1",
+  ], { stdio: ["pipe", "pipe", "pipe"] });
+  child.stdin.on("error", () => {});
+  let stderr = "";
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk) => { stderr += chunk; });
+  let leftover = Buffer.alloc(0);
+  let byteCount = 0;
+  const stdoutDone = new Promise((resolve, reject) => {
+    child.stdout.on("data", (chunk) => {
+      byteCount += chunk.length;
+      const combined = leftover.length ? Buffer.concat([leftover, chunk]) : chunk;
+      const count = Math.floor(combined.length / 4);
+      if (count > 0) {
+        const floats = new Float32Array(count);
+        for (let i = 0; i < count; i += 1) floats[i] = combined.readFloatLE(i * 4);
+        meter.add(floats);
+      }
+      leftover = combined.subarray(count * 4);
+    });
+    child.stdout.on("end", resolve);
+    child.stdout.on("error", reject);
+  });
+  const closed = new Promise((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", (code, signal) => {
+      if (code === 0) resolve();
+      else reject(new Error(`ffmpeg failed (${code ?? signal}): ${stderr.trim()}`));
+    });
+  });
+  async function* oggChunks() {
+    for await (const chunk of stfs.streamFile(entry, { start: oggOffset })) {
+      yield Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    }
+  }
+  const feeding = pipeline(Readable.from(oggChunks(), { objectMode: false }), child.stdin);
+  feeding.catch(() => {
+    try { child.kill(); } catch { /* already gone */ }
+  });
+  await Promise.all([feeding, stdoutDone, closed]);
+  if (leftover.length) throw new Error("ffmpeg f32le output ended mid-sample.");
+  if (!byteCount) throw new Error("ffmpeg decoded no audio.");
+  if (byteCount % (4 * channels) !== 0) throw new Error("ffmpeg f32le output ended mid-frame.");
+  return { levels: meter.result(), frames: byteCount / (4 * channels) };
+}
+
+async function runSampleMode() {
+  const requested = process.env.RB_FORMATS_SAMPLE || "";
+  const dir = requested.startsWith("~") ? path.join(os.homedir(), requested.slice(1)) : requested;
+  const entries = fs.readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => entry.name).sort();
+  if (!entries.length) throw new Error(`No files found in RB_FORMATS_SAMPLE directory: ${dir}`);
+  let openCount = 0;
+  let lockedCount = 0;
+  let songCount = 0;
+  for (const name of entries) {
+    const handle = await fs.promises.open(path.join(dir, name), "r");
+    try {
+      const stat = await handle.stat();
+      const source = {
+        size: stat.size,
+        async read(offset, length) {
+          const buffer = Buffer.alloc(length);
+          const { bytesRead } = await handle.read(buffer, 0, length, offset);
+          if (bytesRead !== length) throw new Error(`Short read from ${name}.`);
+          return new Uint8Array(buffer.buffer, buffer.byteOffset, bytesRead);
+        },
+      };
+      const stfs = await openStfs(source);
+      const dtaEntry = stfs.findFile("songs/songs.dta");
+      ok(dtaEntry, `${name}: has songs/songs.dta`);
+      const songs = extractRbSongs(await stfs.readFile(dtaEntry));
+      ok(songs.length > 0, `${name}: lists songs`);
+      for (const song of songs) {
+        songCount += 1;
+        const label = `${name}/${song.shortName}`;
+        const assets = resolveStfsSongAssets(stfs, song);
+        ok(assets.midiEntry, `${label}: has MIDI`);
+        const midiInfo = parseMidiHeaderAndChunks(await stfs.readFile(assets.midiEntry), label);
+        ok(midiInfo.trackCount > 0, `${label}: MIDI has tracks`);
+        ok(assets.moggEntry, `${label}: has mogg`);
+        let probeLength = Math.min(assets.moggEntry.size, 65536);
+        let moggHeader = parseMoggHeader(await stfs.readFileSlice(assets.moggEntry, 0, probeLength));
+        if (moggHeader.kind === "mogg" && moggHeader.version === 0x0a && !moggHeader.channels) {
+          probeLength = Math.min(assets.moggEntry.size, moggHeader.oggOffset + 64);
+          moggHeader = parseMoggHeader(await stfs.readFileSlice(assets.moggEntry, 0, probeLength));
+        }
+        same(moggHeader.encrypted, moggHeader.version !== 0x0a, `${label}: encrypted flag matches version`);
+        ok(assets.artEntry, `${label}: has album art`);
+        const artBytes = await stfs.readFile(assets.artEntry);
+        const png = await decodeXboxTexToPng(artBytes, {
+          swapXbox16: !assets.artEntry.path.toLowerCase().endsWith(".png_ps3"),
+        });
+        ok(png && png[0] === 0x89 && png[1] === 0x50 && png[2] === 0x4e && png[3] === 0x47, `${label}: art decodes to PNG`);
+        const details = `${name}: ${song.shortName}, ${midiInfo.trackCount} MIDI tracks, mogg 0x${moggHeader.version.toString(16)} ${moggHeader.encrypted ? "locked" : "open"}`;
+        if (moggHeader.encrypted) {
+          lockedCount += 1;
+          ok(moggHeader.channels === null && moggHeader.sampleRate === null, `${label}: locked mogg has no sniffed audio info`);
+          console.log(`rb formats sample: ${details}`);
+          continue;
+        }
+        openCount += 1;
+        ok(moggHeader.channels > 0 && moggHeader.sampleRate > 0, `${label}: open mogg sniffs channels/sample rate`);
+        let prefix = Buffer.alloc(0);
+        let oggBytes = 0;
+        for await (const chunk of stfs.streamFile(assets.moggEntry, { start: moggHeader.oggOffset })) {
+          if (prefix.length < 4) {
+            const need = Math.min(4 - prefix.length, chunk.length);
+            prefix = Buffer.concat([prefix, Buffer.from(chunk.subarray(0, need))]);
+          }
+          oggBytes += chunk.length;
+        }
+        ok(prefix.length === 4 && prefix.toString("latin1") === "OggS", `${label}: Ogg stream starts with OggS`);
+        same(oggBytes, assets.moggEntry.size - moggHeader.oggOffset, `${label}: Ogg stream length matches entry size minus oggOffset`);
+        const multiPlan = rbStemMixPlans(song, moggHeader.channels);
+        const decoded = await decodeMoggForStems(stfs, assets.moggEntry, moggHeader.oggOffset, multiPlan);
+        ok(decoded.frames > 0, `${label}: ffmpeg decoded audio frames`);
+        const kept = keepRealStems(decoded.levels);
+        const dropped = decoded.levels.map((level) => level.id).filter((id) => !kept.includes(id));
+        console.log(`rb formats sample: ${details}, ${decoded.frames} frames`);
+        console.log(`rb formats sample: ${name}: kept stems: ${kept.length ? kept.join(", ") : "(none)"}; dropped: ${dropped.length ? dropped.join(", ") : "(none)"}`);
+      }
+    } finally {
+      await handle.close();
+    }
+  }
+  console.log(`rb formats sample: ${entries.length} files, ${songCount} songs, ${openCount} open, ${lockedCount} locked passed`);
+}
+
 const main = async () => {
   await testStfs();
   await testRba();
@@ -1205,7 +1682,9 @@ const main = async () => {
   await testMogg();
   await testTex();
   await testSong();
+  testMultiStemAndRealStems();
   console.log(`rb formats: ${checks} checks passed`);
+  if (process.env.RB_FORMATS_SAMPLE) await runSampleMode();
 };
 
 main().catch((error) => {

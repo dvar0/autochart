@@ -115,13 +115,7 @@ function validChannels(list, channelCount) {
   return out;
 }
 
-/**
- * Works out which channels belong to which instrument and the stereo gains
- * for each Vorbis channel from a song's songs.dta tracks, pans, vols and
- * crowd_channels. With an already stereo, neutral 2-channel song the caller
- * can pass the Ogg stream through untouched (passthrough: true).
- */
-export function rbAudioMixPlan(dtaSong, channelCount) {
+function resolveMixChannels(dtaSong, channelCount) {
   const channels = Math.max(0, Math.floor(Number(channelCount) || 0));
   const tracks = dtaSong && typeof dtaSong === "object" ? dtaSong.tracks || {} : {};
   const crowdChannels = validChannels(dtaSong && dtaSong.crowdChannels, channels);
@@ -173,12 +167,36 @@ export function rbAudioMixPlan(dtaSong, channelCount) {
     Math.abs(resolvedVols[1]) < 0.1;
 
   return {
-    channelCount: channels,
-    passthrough,
-    stems,
-    crowdChannels,
-    gainsL,
-    gainsR,
+    channels, stems, crowdChannels, gainsL, gainsR, resolvedPans, resolvedVols, passthrough,
+  };
+}
+
+/**
+ * Works out which channels belong to which instrument and the stereo gains
+ * for each Vorbis channel from a song's songs.dta tracks, pans, vols and
+ * crowd_channels. With an already stereo, neutral 2-channel song the caller
+ * can pass the Ogg stream through untouched (passthrough: true).
+ */
+export function rbAudioMixPlan(dtaSong, channelCount) {
+  const resolved = resolveMixChannels(dtaSong, channelCount);
+  return {
+    channelCount: resolved.channels,
+    passthrough: resolved.passthrough,
+    stems: resolved.stems,
+    crowdChannels: resolved.crowdChannels,
+    gainsL: resolved.gainsL,
+    gainsR: resolved.gainsR,
+  };
+}
+
+/** Resolved per-channel pan [-1, 1] and volume [dB] values for a song. */
+export function rbResolveChannelSettings(dtaSong, channelCount) {
+  const resolved = resolveMixChannels(dtaSong, channelCount);
+  return {
+    channelCount: resolved.channels,
+    pans: resolved.resolvedPans.slice(),
+    vols: resolved.resolvedVols.slice(),
+    crowdChannels: resolved.crowdChannels.slice(),
   };
 }
 
@@ -250,6 +268,201 @@ export function mixMoggAudioBuffer(audioBuffer, plan, { ffmpegOrder = false } = 
     right[frame] = r;
   }
   return { left, right, sampleRate: audioBuffer.sampleRate };
+}
+
+const STEM_GROUP_ORDER = ["drums", "bass", "guitar", "vocals", "keys", "backing"];
+
+/**
+ * Builds both the full-mix plan and per-stem plans from one songs.dta song.
+ * Channels listed in more than one tracks group go to the first group in
+ * priority order (drums, bass, guitar, vocals, keys, backing); crowd
+ * channels never belong to a stem. Returns { passthrough, mixPlan,
+ * stemPlans, channelOwner }. stemPlans is empty when there is no named
+ * instrument track (all non-crowd channels are backing).
+ */
+export function rbStemMixPlans(dtaSong, channelCount) {
+  const resolved = resolveMixChannels(dtaSong, channelCount);
+  const channels = resolved.channels;
+  const mixPlan = rbAudioMixPlan(dtaSong, channels);
+  const crowdSet = new Set(resolved.crowdChannels);
+  const taken = new Set();
+  const groupChannels = {};
+  for (const id of STEM_GROUP_ORDER) {
+    const list = [];
+    for (const ch of resolved.stems[id] || []) {
+      if (crowdSet.has(ch) || taken.has(ch)) continue;
+      taken.add(ch);
+      list.push(ch);
+    }
+    groupChannels[id] = list;
+  }
+  const hasNamedInstrument = STEM_GROUP_ORDER.some((id) => id !== "backing" && groupChannels[id].length > 0);
+  const stemPlans = [];
+  const channelOwner = new Int8Array(channels).fill(-1);
+  if (hasNamedInstrument) {
+    for (const id of STEM_GROUP_ORDER) {
+      const groupChannelsForId = groupChannels[id];
+      if (!groupChannelsForId.length) continue;
+      const gainsL = new Float32Array(channels);
+      const gainsR = new Float32Array(channels);
+      let isMonoCentered = true;
+      for (const ch of groupChannelsForId) {
+        gainsL[ch] = resolved.gainsL[ch];
+        gainsR[ch] = resolved.gainsR[ch];
+        if (Math.abs(resolved.resolvedPans[ch]) >= 0.01) isMonoCentered = false;
+      }
+      const owner = stemPlans.length;
+      for (const ch of groupChannelsForId) channelOwner[ch] = owner;
+      stemPlans.push({
+        id,
+        channels: groupChannelsForId.slice(),
+        gainsL,
+        gainsR,
+        isMonoCentered,
+      });
+    }
+  }
+  return {
+    passthrough: mixPlan.passthrough,
+    mixPlan,
+    stemPlans,
+    channelOwner,
+  };
+}
+
+/**
+ * Single-pass mix of decoded multichannel frames into the full mix and every
+ * stem at once. stemPlans gainsL/gainsR are indexed by Vorbis channel.
+ * outStems is an array of interleaved stereo Float32Arrays parallel to
+ * multiPlan.stemPlans. Never clamps; values above 1.0 are preserved.
+ */
+export function mixMoggFramesMulti(
+  interleavedIn,
+  channelCount,
+  multiPlan,
+  outMix,
+  outStems,
+  { ffmpegOrder = true } = {},
+) {
+  const channels = Math.floor(Number(channelCount) || 0);
+  if (channels <= 0) return 0;
+  const stemPlans = multiPlan && Array.isArray(multiPlan.stemPlans) ? multiPlan.stemPlans : [];
+  const owners = multiPlan && multiPlan.channelOwner ? multiPlan.channelOwner : null;
+  const mixGainsL = multiPlan && multiPlan.mixPlan ? multiPlan.mixPlan.gainsL : [];
+  const mixGainsR = multiPlan && multiPlan.mixPlan ? multiPlan.mixPlan.gainsR : [];
+  const stemsOut = Array.isArray(outStems) ? outStems : [];
+  const mixOut = outMix || new Float32Array(0);
+  const frames = Math.min(
+    Math.floor(interleavedIn.length / channels),
+    Math.floor(mixOut.length / 2),
+  );
+  const map = ffmpegOrder ? FFMPEG_VORBIS_CHANNEL_MAP[channels] || null : null;
+  const frameStemL = new Float32Array(stemPlans.length);
+  const frameStemR = new Float32Array(stemPlans.length);
+  let inAt = 0;
+  let outAt = 0;
+
+  for (let frame = 0; frame < frames; frame += 1) {
+    let mixL = 0;
+    let mixR = 0;
+    frameStemL.fill(0);
+    frameStemR.fill(0);
+    for (let i = 0; i < channels; i += 1) {
+      const vorbisCh = map && i < map.length ? map[i] : i;
+      const sample = interleavedIn[inAt + i];
+      const gainL = mixGainsL[vorbisCh] || 0;
+      const gainR = mixGainsR[vorbisCh] || 0;
+      mixL += sample * gainL;
+      mixR += sample * gainR;
+      const owner = owners ? owners[vorbisCh] : -1;
+      if (owner >= 0 && owner < stemPlans.length) {
+        const plan = stemPlans[owner];
+        const stemGainL = plan.gainsL ? plan.gainsL[vorbisCh] || 0 : gainL;
+        const stemGainR = plan.gainsR ? plan.gainsR[vorbisCh] || 0 : gainR;
+        frameStemL[owner] += sample * stemGainL;
+        frameStemR[owner] += sample * stemGainR;
+      }
+    }
+    mixOut[outAt] = mixL;
+    mixOut[outAt + 1] = mixR;
+    for (let owner = 0; owner < stemPlans.length; owner += 1) {
+      const buffer = stemsOut[owner];
+      if (buffer && outAt + 1 < buffer.length) {
+        buffer[outAt] = frameStemL[owner];
+        buffer[outAt + 1] = frameStemR[owner];
+      }
+    }
+    inAt += channels;
+    outAt += 2;
+  }
+  return frames;
+}
+
+/**
+ * Planar browser version of mixMoggFramesMulti. Returns
+ * { mix: { left, right, sampleRate }, stems: { [id]: { left, right,
+ * sampleRate, isMonoCentered } } }. Never clamps.
+ */
+export function mixMoggAudioBufferMulti(audioBuffer, multiPlan, { ffmpegOrder = true } = {}) {
+  const channels = audioBuffer.numberOfChannels;
+  const frames = audioBuffer.length;
+  const sampleRate = audioBuffer.sampleRate;
+  const stemPlans = multiPlan && Array.isArray(multiPlan.stemPlans) ? multiPlan.stemPlans : [];
+  const owners = multiPlan && multiPlan.channelOwner ? multiPlan.channelOwner : null;
+  const mixPlan = multiPlan && multiPlan.mixPlan ? multiPlan.mixPlan : {};
+  const map = ffmpegOrder ? FFMPEG_VORBIS_CHANNEL_MAP[channels] || null : null;
+
+  const mixLeft = new Float32Array(frames);
+  const mixRight = new Float32Array(frames);
+  const stems = {};
+  const stemBuffers = stemPlans.map((plan) => {
+    const entry = {
+      left: new Float32Array(frames),
+      right: new Float32Array(frames),
+      sampleRate,
+      isMonoCentered: Boolean(plan.isMonoCentered),
+    };
+    stems[plan.id] = entry;
+    return entry;
+  });
+
+  const inputs = [];
+  for (let i = 0; i < channels; i += 1) {
+    const vorbisCh = map && i < map.length ? map[i] : i;
+    const owner = owners ? owners[vorbisCh] : -1;
+    const plan = owner >= 0 && owner < stemPlans.length ? stemPlans[owner] : null;
+    const stemBuffersForOwner = plan ? stemBuffers[owner] : null;
+    inputs.push({
+      data: audioBuffer.getChannelData(i),
+      mixGainL: mixPlan.gainsL ? mixPlan.gainsL[vorbisCh] || 0 : 0,
+      mixGainR: mixPlan.gainsR ? mixPlan.gainsR[vorbisCh] || 0 : 0,
+      stemLeft: stemBuffersForOwner ? stemBuffersForOwner.left : null,
+      stemRight: stemBuffersForOwner ? stemBuffersForOwner.right : null,
+      stemGainL: plan && plan.gainsL ? plan.gainsL[vorbisCh] || 0 : 0,
+      stemGainR: plan && plan.gainsR ? plan.gainsR[vorbisCh] || 0 : 0,
+    });
+  }
+
+  for (let frame = 0; frame < frames; frame += 1) {
+    let l = 0;
+    let r = 0;
+    for (const input of inputs) {
+      const sample = input.data[frame];
+      l += sample * input.mixGainL;
+      r += sample * input.mixGainR;
+      if (input.stemLeft) {
+        input.stemLeft[frame] += sample * input.stemGainL;
+        input.stemRight[frame] += sample * input.stemGainR;
+      }
+    }
+    mixLeft[frame] = l;
+    mixRight[frame] = r;
+  }
+
+  return {
+    mix: { left: mixLeft, right: mixRight, sampleRate },
+    stems,
+  };
 }
 
 // Room for future .con export: buildMoggHeader(oggLength) belongs here.
