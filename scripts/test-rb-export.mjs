@@ -27,6 +27,8 @@ import {
 } from "../shared/rbTex.js";
 import { buildRbSongDta, resolveStfsSongAssets, tierToRbRank } from "../shared/rbSong.js";
 import { extractRbSongs, parseDta } from "../shared/rbDta.js";
+import { parseRbMilo } from "../shared/rbMilo.js";
+import { ALL_RB3_VISEMES } from "../shared/rbLipsync.js";
 import { rbMissingRows, mergeMissingOverrides, resetRequestedRuns } from "../shared/rbMissingQueue.js";
 import { Track, bytesToBase64, fileBytes } from "../shared/chartMidi.js";
 import { midiToChart } from "../src/lib/chart/midiChart.js";
@@ -661,6 +663,20 @@ async function testRbMoggExport(root, context) {
   artAvg = artAvg.map((value) => value / (256 * 256));
   ok(Math.abs(artAvg[0] - 190) < 12 && Math.abs(artAvg[1] - 70) < 12 && Math.abs(artAvg[2] - 35) < 12, "exported art keeps source color");
   validateSongsDtaShape(con.dtaBytes, { channels: 12 });
+  // Exported lipsync parses as a real animated 3-part Milo archive.
+  const milo = parseRbMilo(await con.stfs.readFile(con.assets.miloEntry));
+  same(milo.blockCount, 3, "exported lipsync has three blocks");
+  eq(milo.objectDir.entries.map((entry) => entry.name), ["part2.lipsync", "part3.lipsync", "song.lipsync"], "exported lipsync entries sorted alphabetically");
+  ok(milo.parts.every((part) => part.visemes.every((viseme) => ALL_RB3_VISEMES.includes(viseme))), "exported lipsync uses RB3 viseme names");
+  ok(milo.parts.every((part) => part.visemes.includes("Blink")), "exported lipsync parts blink");
+  for (const part of milo.parts) {
+    ok(part.visemes.some((name) => name.endsWith("_hi")), `${part.name} animates mouth shapes`);
+    for (const frame of part.frames) {
+      const hi = frame.filter(([name]) => name.endsWith("_hi")).map(([name, weight]) => [name.slice(0, -3), weight]);
+      const lo = frame.filter(([name]) => name.endsWith("_lo")).map(([name, weight]) => [name.slice(0, -3), weight]);
+      eq(hi, lo, `${part.name} mouth _hi and _lo weights match`);
+    }
+  }
 
   const decoded = decodePcmChannels(con.oggPath, 12);
   const skipFrames = Math.round((result.totalLeadInMs / 1000) * RATE) + 2000;

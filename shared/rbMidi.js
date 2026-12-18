@@ -350,7 +350,7 @@ function retimeVocals(vocals, mapTick) {
         const end = mapTick((Number(note[0]) || 0) + originalLength);
         length = Math.max(1, end - tick);
       }
-      notes.push([tick, length, note[2], note[3] ?? ""]);
+      notes.push([tick, length, note[2], note[3] ?? "", note[4] ?? ""]);
     }
     if (!notes.length) continue;
     const phrases = (line.phrases || []).map((range) => mapRange(range, mapTick)).filter((range) => range[1] > 0);
@@ -484,6 +484,7 @@ function sanitizeVocalLine(line) {
       length: Math.max(1, Math.round(Number(note[1]) || 0) || 1),
       pitch: note[2],
       lyric: String(note[3] ?? "").trim(),
+      lipsyncText: String(note[4] ?? note[3] ?? "").trim(),
     }))
     .sort((a, b) => a.tick - b.tick);
   if (!rawNotes.length) return { line: null, warnings: linesWarnings };
@@ -533,7 +534,7 @@ function sanitizeVocalLine(line) {
       }
     }
     if (!pitched && !/[#^]$/.test(lyric)) lyric += "#";
-    noteData.push({ tick: raw.tick, length: raw.length, key, lyric, pitched });
+    noteData.push({ tick: raw.tick, length: raw.length, key, lyric, pitched, lipsyncText: raw.lipsyncText || lyric });
   }
   // Overdrive snaps to exact phrase boundaries; it drops when it covers none.
   const star = snapStarToPhrases(line.star, phrases);
@@ -859,6 +860,7 @@ function buildVocalsParts(vocals, timing, warnings, hasOtherParts) {
     expertLast: lastEnd,
     percussion,
     lead,
+    lines,
   };
 }
 
@@ -1174,7 +1176,7 @@ export function buildRbMidi(chartText, options = {}) {
   }
   let vocals = options.vocals;
   let keptTracks = options.keptTracks;
-  if (vocals === undefined && record) vocals = exportedVocals(record, rawText, leadInMs);
+  if (vocals === undefined && record) vocals = exportedVocals(record, rawText, leadInMs, { keepLipsyncRomaji: true });
   if (keptTracks === undefined && record) keptTracks = keptMidiTracks(record, rawText, leadInMs, Boolean(vocals));
   const warnings = [];
   const originalTiming = chartTiming(rawText);
@@ -1399,12 +1401,24 @@ export function buildRbMidi(chartText, options = {}) {
   if (vocalsBuilt?.percussion) soloParts.push("vocal_percussion");
   const ranksHint = computeRanksHint(partInfo, finalTiming);
   const endMs = Math.round(tickToMs(finalTiming, endTick));
+  const lipsyncLines = { lead: [], harm2: [], harm3: [] };
+  for (const line of vocalsBuilt?.lines || []) {
+    const key = line.id === "lead" ? "lead" : line.id === "harm2" ? "harm2" : line.id === "harm3" ? "harm3" : "";
+    if (!key) continue;
+    lipsyncLines[key] = line.notes.map((note) => ({
+      startMs: Math.round(tickToMs(finalTiming, note.tick)),
+      endMs: Math.round(tickToMs(finalTiming, note.tick + note.length)),
+      lyric: note.lyric,
+      lipsyncText: note.lipsyncText || note.lyric,
+    }));
+  }
   return {
     midiBytes,
     parts,
     ranksHint,
     keptPro,
     vocalParts: vocalsBuilt?.vocalParts || 0,
+    lipsyncLines,
     endMs,
     totalLeadInMs,
     soloParts,

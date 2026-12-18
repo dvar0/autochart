@@ -72,7 +72,10 @@ import {
   sanitizeRbShortName,
   tierToRbRank,
 } from "../shared/rbSong.js";
-import { buildMinimalRbMilo } from "../shared/rbMilo.js";
+import { buildMinimalRbMilo, buildRbMilo, parseRbMilo } from "../shared/rbMilo.js";
+import {
+  ALL_RB3_VISEMES, PEAK_MOUTH_WEIGHT, buildLipsyncPart, detectLipsyncLang, syllableToVisemes,
+} from "../shared/rbLipsync.js";
 import { rbPartDifficulties, missingRbDifficulties, buildRbMidi, RbExportError } from "../shared/rbMidi.js";
 import { convertFiveLaneToProDrums, isFiveLaneDrumChart } from "../shared/fiveLaneDrums.js";
 import { Track } from "../shared/chartMidi.js";
@@ -997,54 +1000,171 @@ async function testRbExportPieces() {
     const view = new DataView(milo.buffer, milo.byteOffset, milo.byteLength);
     same(view.getUint32(0, true), 0xcabedeaf, "milo magic");
     same(view.getUint32(4, true), 0x810, "milo dataOffset");
-    same(view.getUint32(8, true), 1, "milo blockCount");
-    same(view.getUint32(12, true), milo.length - 0x810, "milo maxBlockSize");
-    same(view.getUint32(16, true), milo.length - 0x810, "milo blockSizes[0]");
-    let at = 0x810;
-    same(u32(milo, at), 28, "ObjectDir version 28"); at += 4;
-    const readStr = () => { const len = u32(milo, at); at += 4; const value = Buffer.from(milo.subarray(at, at + len)).toString("latin1"); at += len; return value; };
-    same(readStr(), "ObjectDir", "ObjectDir name");
-    same(readStr(), "lipsync", "lipsync dir name");
-    same(u32(milo, at), 2 * (1 + expectedEntries), "stringTableCount"); at += 4;
-    same(u32(milo, at), expectedBytes, "stringTableBytes"); at += 4;
-    same(u32(milo, at), expectedEntries, "entryCount"); at += 4;
-    const names = [];
-    for (let i = 0; i < expectedEntries; i += 1) {
-      same(readStr(), "CharLipSync", "CharLipSync entry type");
-      names.push(readStr());
+    same(view.getUint32(8, true), expectedEntries.length, "milo blockCount matches entries");
+    const sizes = expectedEntries.map((_, i) => view.getUint32(16 + i * 4, true));
+    same(view.getUint32(12, true), Math.max(...sizes), "milo maxBlockSize");
+    same(sizes.reduce((a, b) => a + b, 0) + 0x810, milo.length, "milo block sizes cover payload");
+    const parsed = parseRbMilo(milo);
+    same(parsed.objectDir.version, 28, "ObjectDir version 28");
+    same(parsed.objectDir.type, "ObjectDir", "ObjectDir type");
+    same(parsed.objectDir.name, "lipsync", "ObjectDir name");
+    same(parsed.objectDir.stringTableCount, 2 * (1 + expectedEntries.length), "stringTableCount");
+    same(parsed.objectDir.stringTableBytes, expectedBytes, "stringTableBytes");
+    eq(parsed.objectDir.entries.map((entry) => entry.name), expectedEntries, "lipsync entry names sorted");
+    eq(parsed.parts.map((part) => part.name), expectedEntries, "one block per entry");
+    for (const part of parsed.parts) {
+      same(part.rev, 1, "CharLipSync rev 1");
+      same(part.objRev, 2, "Hmx::Object rev 2");
+      same(part.type, "", "CharLipSync type empty");
+      same(part.note, 0, "CharLipSync note empty");
+      eq(part.visemes, ["Blink"], "silent part only Blink");
+      same(part.frameCount, 120, "frameCount 30fps x 4s");
+      same(part.dataLen, 120, "silent dataLen is one byte a frame");
+      same(part.propAnimCount, 0, "propAnimCount 0");
+      ok(part.events.every((frame) => frame.length === 0), "silent lip frames");
     }
-    eq(names, expectedEntries === 1 ? ["song.lipsync"] : expectedEntries === 2 ? ["song.lipsync", "part2.lipsync"] : ["song.lipsync", "part2.lipsync", "part3.lipsync"], "lipsync entry names");
-    same(u32(milo, at), 27, "ObjectDir rev 27 body"); at += 4;
-    same(u32(milo, at), 2, "Object rev 2"); at += 4;
-    same(u32(milo, at), 0, "Object type empty"); at += 4;
-    same(u32(milo, at), 0, "Object props null"); at += 4;
-    same(u32(milo, at), 0, "Object note empty"); at += 4;
-    same(u32(milo, at), 7, "viewport count 7"); at += 4;
-    at += 336;
-    same(u32(milo, at), 0, "curViewport 0"); at += 4;
-    same(milo[at], 1, "inlineProxy 1"); at += 1 + 26;
-    eq([...milo.subarray(at, at + 4)], [0xad, 0xde, 0xad, 0xde], "ObjectDir terminator"); at += 4;
-    for (let i = 0; i < expectedEntries; i += 1) {
-      same(u32(milo, at), 1, "CharLipSync rev 1"); at += 4;
-      same(u32(milo, at), 2, "Hmx::Object rev 2"); at += 4;
-      same(u32(milo, at), 0, "CharLipSync type"); at += 4;
-      same(u32(milo, at), 0, "CharLipSync props"); at += 4;
-      same(milo[at], 0, "CharLipSync note"); at += 1;
-      same(u32(milo, at), 1, "viseme count 1"); at += 4;
-      same(readStr(), "Blink", "viseme Blink");
-      same(u32(milo, at), 120, "frameCount 30fps x 4s"); at += 4;
-      same(u32(milo, at), 120, "dataLen frameCount"); at += 4;
-      ok(milo.subarray(at, at + 120).every((byte) => byte === 0), "silent lip frames"); at += 120;
-      same(u32(milo, at), 0, "propAnimCount 0"); at += 4;
-      eq([...milo.subarray(at, at + 4)], [0xad, 0xde, 0xad, 0xde], "CharLipSync terminator"); at += 4;
-    }
-    same(at, milo.length, "milo payload fully parsed");
   };
-  expectMilo(1, 1, 21);
-  expectMilo(2, 2, 35);
-  expectMilo(3, 3, 49);
+  expectMilo(1, ["song.lipsync"], 21);
+  expectMilo(2, ["part2.lipsync", "song.lipsync"], 35);
+  expectMilo(3, ["part2.lipsync", "part3.lipsync", "song.lipsync"], 49);
   same(buildMinimalRbMilo({ durationSec: 9999, vocalParts: 0 }).length, 0x810 + (() => { return buildMinimalRbMilo({ durationSec: 9999, vocalParts: 0 }).length - 0x810; })(), "duration cap deterministic");
   ok(buildMinimalRbMilo({ durationSec: 9999 }).length > 1000, "long duration capped around 20 minutes");
+
+  // Lipsync G2P: English, Spanish, Brazilian Portuguese and Japanese.
+  const names = (text, lang) => syllableToVisemes(text, lang).map((item) => item.viseme);
+  eq(names("the", "en"), ["Though", "Earth"], "English irregular the");
+  eq(names("night", "en"), ["New", "Eat", "Told"], "English silent gh");
+  eq(names("make", "en"), ["Bump", "Cage"], "English magic e");
+  eq(names("church", "en"), ["Church", "Earth", "Roar", "Church"], "English ch digraph");
+  eq(names("chico", "es"), ["Church", "Eat", "Cage", "Oat"], "Spanish ch and vowels");
+  eq(names("perro", "es"), ["Bump", "Cage", "Roar", "Oat"], "Spanish rr digraph");
+  eq(names("mañana", "es"), ["Bump", "Ox", "New", "Ox", "New", "Ox"], "Spanish ñ");
+  eq(names("que", "es"), ["Cage"], "Spanish que keeps one Cage vowel (merged)");
+  eq(names("güe", "es"), ["Cage", "Wet", "Cage"], "Spanish güe keeps the u");
+  eq(names("coração", "pt"), ["Cage", "Oat", "Roar", "Ox", "Size", "Ox", "Wet"], "Brazilian Portuguese ç and ão");
+  eq(names("filho", "pt"), ["Fave", "Eat", "New", "Oat"], "Brazilian Portuguese lh");
+  eq(names("tia", "pt"), ["Church", "Eat", "Ox"], "Brazilian Portuguese t before i");
+  eq(names("mal", "pt"), ["Bump", "Ox", "Wet"], "Brazilian Portuguese final l");
+  eq(names("きっと", "ja"), ["Cage", "Eat", "Told", "Oat"], "Japanese hiragana with geminate collapse");
+  eq(names("キャット", "ja"), ["Cage", "Eat", "Told", "Oat"], "Japanese katakana");
+  eq(names("しゃしん", "ja"), ["Church", "Ox", "Church", "Eat", "New"], "Japanese Hepburn digraphs");
+  eq(names("漢字", "ja"), ["Ox"], "Japanese kanji-only syllable falls back to Ox");
+  same(detectLipsyncLang("Esperando y esperando el corazón"), "es", "lipsync detects Spanish");
+  same(detectLipsyncLang("Não sei o que você quer"), "pt", "lipsync detects Portuguese");
+  same(detectLipsyncLang("I will always love you"), "en", "lipsync detects English");
+  same(detectLipsyncLang("きっと", ""), "ja", "lipsync detects Japanese");
+  same(detectLipsyncLang("hello", "pt"), "pt", "explicit language hint wins");
+
+  // Animated lipsync parts: timing, talky, slides, percussion and weights.
+  const lineFor = (notes, lang = "en") => buildLipsyncPart(notes, { durationSec: 4, lang, partIndex: 0 });
+  const vocalLine = lineFor([
+    { startMs: 500, endMs: 900, lyric: "Hello", lipsyncText: "Hello" },
+    { startMs: 950, endMs: 1300, lyric: "Talk#", lipsyncText: "Talk#" },
+  ]);
+  ok(vocalLine.visemeNames.includes("Blink"), "animated part includes Blink");
+  ok(vocalLine.visemeNames.some((name) => name.endsWith("_hi")) && vocalLine.visemeNames.some((name) => name.endsWith("_lo")), "animated part includes mouth pairs");
+  ok(vocalLine.visemeNames.every((name) => ALL_RB3_VISEMES.includes(name)), "animated visemes are RB3 names");
+  eq(vocalLine.visemeNames, [...vocalLine.visemeNames].sort(), "viseme names sorted alphabetically");
+  for (const frame of vocalLine.frames) {
+    const hi = frame.filter(([name]) => name.endsWith("_hi"));
+    const lo = frame.filter(([name]) => name.endsWith("_lo"));
+    eq(hi.map(([name, weight]) => [name.replace(/_hi$/, ""), weight]), lo.map(([name, weight]) => [name.replace(/_lo$/, ""), weight]), "mouth _hi and _lo weights are equal");
+    ok(frame.every(([, weight]) => weight >= 0 && weight <= 255), "weights fit u8");
+    ok(hi.every(([, weight]) => weight <= PEAK_MOUTH_WEIGHT), "mouth peak at PEAK_MOUTH_WEIGHT");
+  }
+  // Mouth opens near 500ms and closes after the last word.
+  const firstOpen = vocalLine.frames.findIndex((frame) => frame.some(([name]) => name.endsWith("_hi") && name !== "Blink"));
+  ok(firstOpen >= 13 && firstOpen <= 16, `mouth opens near note start (frame ${firstOpen})`);
+  ok(vocalLine.frames.slice(0, 13).every((frame) => !frame.some(([name]) => name.endsWith("_hi"))), "mouth closed before first note (pre-open one frame allowed)");
+  ok(vocalLine.frames.slice(46).every((frame) => !frame.some(([name]) => name.endsWith("_hi"))), "mouth closed after last note");
+  // repeatZero: when a weight decays to 0, the next frame emits 0 once more.
+  let repeated = 0;
+  for (let f = 0; f + 1 < vocalLine.events.length; f += 1) {
+    for (const event of vocalLine.events[f]) {
+      if (event.weight !== 0) continue;
+      const next = vocalLine.events[f + 1].find((item) => item.index === event.index && item.weight === 0);
+      if (next) repeated += 1;
+    }
+  }
+  ok(repeated > 0, "closing viseme weight repeats zero on the next frame");
+  // Talky "#" animates the same as sung words.
+  const talky = lineFor([{ startMs: 1000, endMs: 1300, lyric: "Rap#", lipsyncText: "Rap#" }]);
+  ok(talky.frames.some((frame) => frame.some(([name]) => name.endsWith("_hi"))), "talky note opens the mouth");
+  // Slide chain: no re-articulation on "+", held vowel, coda deferred.
+  const slide = lineFor([
+    { startMs: 500, endMs: 800, lyric: "lov", lipsyncText: "lov" },
+    { startMs: 800, endMs: 1400, lyric: "+", lipsyncText: "+" },
+  ]);
+  const slideStems = slide.events.flatMap((frame) => frame.map((event) => event.name));
+  ok(slideStems.includes("New_hi") && slideStems.includes("Ox_hi") && slideStems.includes("Fave_hi"), "slide chain articulates the base syllable and deferred coda");
+  ok(slide.frames.slice(20, 38).every((frame) => frame.every(([name]) => name === "Blink" || name.endsWith("_lo") || name === "Ox_hi" || name === "Ox_lo")), "slide span holds the vowel without re-articulating consonants");
+  // Percussion (note 96) is not in lipsync lines at all; a line with only punctuation uses Ox.
+  const fallback = lineFor([{ startMs: 500, endMs: 800, lyric: "…", lipsyncText: "" }]);
+  ok(fallback.frames.some((frame) => frame.some(([name]) => name === "Ox_hi")), "empty/symbol-only syllable falls back to Ox");
+  // Deterministic output for the same input.
+  const again = lineFor([
+    { startMs: 500, endMs: 900, lyric: "Hello", lipsyncText: "Hello" },
+    { startMs: 950, endMs: 1300, lyric: "Talk#", lipsyncText: "Talk#" },
+  ]);
+  eq(again.events, vocalLine.events, "lipsync frames are deterministic");
+
+  // buildRbMilo round-trips 1, 2 and 3 parts with animated frames.
+  const miloLines = {
+    lead: [{ startMs: 500, endMs: 900, lyric: "Hello", lipsyncText: "Hello" }],
+    harm2: [{ startMs: 500, endMs: 900, lyric: "Ooh", lipsyncText: "Ooh" }],
+    harm3: [{ startMs: 900, endMs: 1300, lyric: "Ah", lipsyncText: "Ah" }],
+  };
+  for (const vocalParts of [1, 2, 3]) {
+    const milo = buildRbMilo({ durationSec: 4, vocalParts, lines: miloLines, lang: "en" });
+    const parsed = parseRbMilo(milo);
+    same(parsed.blockCount, vocalParts, `buildRbMilo ${vocalParts} block count`);
+    eq(parsed.objectDir.entries.map((entry) => entry.name), vocalParts === 1 ? ["song.lipsync"] : vocalParts === 2 ? ["part2.lipsync", "song.lipsync"] : ["part2.lipsync", "part3.lipsync", "song.lipsync"], `buildRbMilo ${vocalParts} entry order`);
+    same(parsed.parts[parsed.parts.length - 1].name, "song.lipsync", `buildRbMilo ${vocalParts} song is last`);
+    for (const part of parsed.parts) {
+      same(part.frameCount, 120, "30 fps frame count");
+      ok(part.visemes.some((name) => name.endsWith("_hi")), `buildRbMilo ${vocalParts} ${part.name} animates mouth`);
+      ok(part.visemes.every((name) => ALL_RB3_VISEMES.includes(name)), "buildRbMilo visemes use the RB3 set");
+    }
+  }
+  // Silent vocalParts 0 emits song.lipsync only with Blink.
+  const silentMilo = parseRbMilo(buildRbMilo({ durationSec: 4, vocalParts: 0, lines: miloLines }));
+  same(silentMilo.blockCount, 1, "zero vocal parts emits one block");
+  eq(silentMilo.parts[0].visemes, ["Blink"], "zero vocal parts is silent Blink");
+
+  // Conditional real-CON lipsync parity check (local fixtures only, never in the repo).
+  const realFixtures = process.env.RB_TEST_FIXTURES || path.join(os.homedir(), "rb-test-fixtures");
+  if (fs.existsSync(realFixtures)) {
+    const files = fs.readdirSync(realFixtures).filter((name) => !name.startsWith("."));
+    let parsedReal = 0;
+    const realVisemeUnion = new Set();
+    for (const name of files) {
+      const full = path.join(realFixtures, name);
+      if (!fs.statSync(full).isFile()) continue;
+      const bytes = new Uint8Array(fs.readFileSync(full));
+      let stfsDoc = null;
+      try {
+        stfsDoc = await openStfs({ size: bytes.length, async read(offset, length) { return bytes.subarray(offset, offset + length); } });
+      } catch {
+        continue;
+      }
+      const miloEntry = stfsDoc.files.find((file) => /\.milo_xbox$/i.test(file.path));
+      if (!miloEntry) continue;
+      const parsed = parseRbMilo(await stfsDoc.readFile(miloEntry));
+      parsedReal += 1;
+      ok(parsed.blockCount >= 1 && parsed.blockCount <= 3, `${name}: real lipsync block count`);
+      same(parsed.objectDir.entryCount, parsed.blockCount, `${name}: real entries match blocks`);
+      eq(parsed.objectDir.entries.map((entry) => entry.name), [...new Set(parsed.objectDir.entries.map((entry) => entry.name))].sort(), `${name}: real entries sorted alphabetically`);
+      ok(parsed.parts.every((part) => part.visemes.every((viseme) => ALL_RB3_VISEMES.includes(viseme))), `${name}: real visemes in RB3 36 set`);
+      ok(parsed.parts.every((part) => part.frames.length === part.frameCount), `${name}: real frame count decodes`);
+      for (const part of parsed.parts) for (const viseme of part.visemes) realVisemeUnion.add(viseme);
+    }
+    ok(parsedReal > 0, "real fixture milo files parsed");
+    // Generated visemes are drawn from the real 36-viseme names.
+    const generated = buildRbMilo({ durationSec: 4, vocalParts: 3, lines: miloLines, lang: "en" });
+    for (const part of parseRbMilo(generated).parts) {
+      ok(part.visemes.every((viseme) => ALL_RB3_VISEMES.includes(viseme) && realVisemeUnion.has(viseme)), "generated viseme is in the real CON 36-viseme set");
+    }
+  }
 
   // rbSong: tier/rank, density, genre, short name, song id, DTA round-trip.
   for (const instrument of ["guitar", "bass", "drum", "vocals", "keys", "band"]) {
@@ -1474,6 +1594,18 @@ async function testRbMidi() {
   eq(extremeTimes.length, 2, "clamped tempo fixture has two note times");
   for (let i = 0; i < 2; i += 1) close(extremeTimes[i], extremeExpected[i], 1, `clamped tempo note ${i} stays at original audio time`);
   ok(result.endMs >= 30000, "endMs covers the song audio");
+
+  // Timed lipsync lines mirror the exported vocal notes and lyrics.
+  ok(result.lipsyncLines.lead.length > 0 && result.lipsyncLines.harm2.length > 0, "buildRbMidi returns timed lipsync lines");
+  same(result.lipsyncLines.harm2[0].lyric, "Ooh", "lipsync line keeps the lyric");
+  same(result.lipsyncLines.harm2[0].lipsyncText, "Ooh", "lipsyncText falls back to lyric");
+  ok(result.lipsyncLines.lead[0].endMs > result.lipsyncLines.lead[0].startMs, "lipsync note spans its duration");
+  const rawVocalResult = buildRbMidi(rbChartFixture(), {
+    vocals: { resolution: 192, lines: [{ id: "lead", notes: [[0, 192, 60, "こんにちは", "konnichiwa"]], phrases: [[0, 192]], star: [], percussion: [50] }] },
+    audioDurationSec: 30,
+  });
+  same(rawVocalResult.lipsyncLines.lead[0].lipsyncText, "konnichiwa", "lipsyncText keeps un-scripted romaji when present");
+  same(rawVocalResult.lipsyncLines.lead.length, 1, "percussion is not a lipsync note");
 
   // Small positive chart Offset (0.05): the lead-in is padded so its tempo
   // stays within 40..300 BPM and note times in audio are unchanged.

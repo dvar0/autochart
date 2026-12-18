@@ -770,7 +770,7 @@ async function exportSnapshotToRb3Con(context, songId, snapshot, destPath, optio
   const takeLeadInMs = shared.versionLeadInMs(exportVersion || { meta: exportChart.meta });
   const leadInSilenceMs = shared.audioLeadInMs(song, exportVersion || { meta: exportChart.meta });
   const chartText = shared.delayChart(exportChart.chartText, leadInSilenceMs - takeLeadInMs).chartText;
-  const vocals = shared.exportedVocals(song, chartText, leadInSilenceMs);
+  const vocals = shared.exportedVocals(song, chartText, leadInSilenceMs, { keepLipsyncRomaji: true });
   const keptTracks = shared.keptMidiTracks(song, chartText, leadInSilenceMs, Boolean(vocals));
   let audioDurationSec = audioDurationFromRecord(song, exportChart);
   if (!(audioDurationSec > 0)) audioDurationSec = (await probeAudioDurationSec(rawAudioAsset.path)) || 0;
@@ -881,7 +881,12 @@ async function exportSnapshotToRb3Con(context, songId, snapshot, destPath, optio
     const thumbPng = await makeThumbnailPng(rgba256, shared);
     const texBytes = shared.encodeRgbaToXboxTex(256, 256, rgba256, { mipmaps: 4, swapXbox16: true });
     const outputDurationSec = audioDurationSec + midi.totalLeadInMs / 1000;
-    const miloBytes = shared.buildMinimalRbMilo({ durationSec: outputDurationSec, vocalParts: midi.vocalParts || 1 });
+    const miloBytes = shared.buildRbMilo({
+      durationSec: outputDurationSec,
+      vocalParts: midi.vocalParts || 0,
+      lines: midi.lipsyncLines,
+      lang: song.parts?.vocals?.lyricsLang || "",
+    });
 
     const title = String(song.meta?.title || "Untitled");
     const artist = String(song.meta?.artist || "Unknown");
