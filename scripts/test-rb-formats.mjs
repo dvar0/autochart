@@ -9,6 +9,7 @@
 //   RB_FORMATS_SAMPLE=/path/to/cons node scripts/test-rb-formats.mjs
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -16,13 +17,19 @@ import { spawn } from "node:child_process";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
+  RB3_TITLE_ID,
+  STFS_DATA_BASE,
+  STFS_HEADER_SIZE,
   STFS_MAGICS,
   backingBlockToOffset,
+  buildStfs as buildStfsPackage,
   dataBlockToBackingBlock,
   isStfsMagic,
+  layoutStfsBlocks,
   openStfs,
   stfsBlockShift,
   stfsDataBaseOffset,
+  writeStfs as writeStfsPackage,
 } from "../shared/rbStfs.js";
 import { RBA_MAGIC, RBA_SLOTS, isRbaMagic, openRba } from "../shared/rbRba.js";
 import { extractRbSongs, parseDta, serializeDta } from "../shared/rbDta.js";
@@ -549,6 +556,197 @@ function testStfs() {
     same(zeroPkg.findFile("songs/songs.dta")?.size, dta.length, "zero-name slot keeps earlier files");
     return checks;
   })();
+}
+
+function sha1Node(bytes) {
+  return new Uint8Array(createHash("sha1").update(bytes).digest());
+}
+
+function bytesEqual(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+async function testStfsWriter() {
+  const labels = ["songs/songs.dta", "songs/synth/synth.mid", "songs/synth/synth.mogg",
+    "songs/synth/gen/synth.milo_xbox", "songs/synth/gen/synth_keep.png_xbox"];
+  const contents = [
+    patternBytes(1234, 21),
+    patternBytes(500, 22),
+    patternBytes(500, 23),
+    patternBytes(4096 * 2 + 77, 24),
+    patternBytes(4096, 25),
+  ];
+  const thumb = patternBytes(300, 26);
+  const titleThumb = patternBytes(280, 27);
+  const files = labels.map((filePath, index) => ({ path: filePath, data: contents[index] }));
+  const built = await buildStfsPackage({
+    files,
+    metadata: {
+      displayName: "Artist - Title",
+      thumbnail: thumb,
+      titleThumbnail: titleThumb,
+      timestamp: Date.UTC(2024, 4, 6, 7, 8, 9),
+    },
+  });
+  const opened = await openStfs(spySource(built));
+  same(opened.magic, "CON ", "writer magic");
+  same(opened.headerSize, STFS_HEADER_SIZE, "writer header size");
+  same(opened.contentType, 1, "writer contentType is Saved Game");
+  same(opened.metadataVersion, 2, "writer metadata version");
+  same(opened.displayName, "Artist - Title", "writer displayName readable");
+  same(opened.volume.blockShift, 0, "writer uses one hash block per table");
+  same(opened.volume.blockSeparation, 1, "writer block separation");
+  same(opened.volume.dataBaseOffset, STFS_DATA_BASE, "writer data base");
+  for (let i = 0; i < labels.length; i += 1) {
+    eq(await opened.readFile(labels[i]), contents[i], `writer round-trips ${labels[i]}`);
+  }
+  ok(opened.files.some((entry) => entry.path === "songs/synth/gen" && entry.isDir), "writer lists directories");
+  const dirPaths = opened.files.filter((entry) => entry.isDir).map((entry) => entry.path);
+  eq(dirPaths, ["songs", "songs/synth", "songs/synth/gen"], "writer directories are breadth-first");
+
+  const view = new DataView(built.buffer, built.byteOffset, built.byteLength);
+  eq([...built.subarray(0, 4)], [0x43, 0x4f, 0x4e, 0x20], "header magic bytes");
+  same(view.getUint16(0x04, false), 0x01a8, "header certSize");
+  same(built[0x1f], 2, "header consoleType");
+  same(String.fromCharCode(...built.subarray(0x20, 0x28)), "01-01-10", "header certDate");
+  same(view.getUint32(0x28, false), 0x00010001, "header publicExponent");
+  eq([...built.subarray(0x22c, 0x23c)], [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 1, 0, 0, 0, 0], "license entry 0");
+  same(view.getUint32(0x340, false), STFS_HEADER_SIZE, "headerSize field");
+  same(view.getUint32(0x344, false), 1, "contentType field");
+  same(view.getUint32(0x348, false), 2, "metadataVersion field");
+  same(view.getUint32(0x360, false), RB3_TITLE_ID, "titleId field");
+  same(built[0x1711], 0xc0, "transferFlags field");
+  same(view.getUint32(0x1712, false), thumb.length, "thumbnailImageSize field");
+  same(view.getUint32(0x1716, false), titleThumb.length, "titleThumbnailImageSize field");
+  eq(built.subarray(0x171a, 0x171a + thumb.length), thumb, "thumbnail bytes");
+  eq(built.subarray(0x571a, 0x571a + titleThumb.length), titleThumb, "title thumbnail bytes");
+  ok(built.subarray(0x971a, 0xad0e).every((byte) => byte === 0), "metadata v2 area zero");
+  ok(built.subarray(0xad0e, 0xb000).every((byte) => byte === 0), "header padding zero");
+  const decodeUtf16 = (offset) => {
+    let text = "";
+    for (let at = offset; at < offset + 256; at += 2) {
+      const unit = (built[at] << 8) | built[at + 1];
+      if (!unit) break;
+      text += String.fromCharCode(unit);
+    }
+    return text;
+  };
+  same(decodeUtf16(0x0411), "Artist - Title", "displayName UTF-16BE");
+  same(decodeUtf16(0x0d11), "Exported from Autochart", "displayDescription UTF-16BE");
+  same(decodeUtf16(0x1691), "Rock Band 3", "titleName UTF-16BE");
+  const contentSize = Number(view.getBigUint64(0x34c, false));
+  same(contentSize, built.length - 0xb000, "contentSize is package bytes minus header area");
+  same(built.length, 0xb000 + (dataBlockToBackingBlock(view.getUint32(0x395, false) - 1, 0) + 1) * 4096, "package size from backing blocks");
+
+  const headerHash = sha1Node(built.subarray(0x344, 0xb000));
+  eq(built.subarray(0x32c, 0x340), headerHash, "headerHash is SHA-1 of 0x344..0xB000");
+  eq(built.subarray(0x381, 0x395), opened.volume.topHashTableHash, "topHashTableHash field");
+
+  // Verify the small package's L0 table: hashes, allocated flag, nextBlock.
+  const entries = built.subarray(0x37c, 0x37e);
+  same(entries[0], 1, "small file table fits one block");
+  const l0Block = built.subarray(0xb000, 0xb000 + 4096);
+  eq(built.subarray(0x381, 0x395), sha1Node(l0Block), "small top hash hashes L0");
+  const totalBlocks = view.getUint32(0x395, false);
+  same(totalBlocks, opened.volume.totalAllocatedBlockCount, "totalAllocatedBlockCount matches reader");
+  const entryInfo = new Map(opened.files.filter((entry) => !entry.isDir).map((entry) => [entry.path, entry]));
+  for (let block = 0; block < totalBlocks; block += 1) {
+    const backing = dataBlockToBackingBlock(block, 0);
+    const blockBytes = built.subarray(0xb000 + backing * 4096, 0xb000 + (backing + 1) * 4096);
+    const l0Entry = l0Block.subarray(block * 24, block * 24 + 24);
+    eq(l0Entry.subarray(0, 20), sha1Node(blockBytes), `L0 hash for block ${block}`);
+    same(l0Entry[20], 0x80, `L0 allocated flag for block ${block}`);
+    const next = (l0Entry[21] << 16) | (l0Entry[22] << 8) | l0Entry[23];
+    let expectedNext = block + 1;
+    let last = block === totalBlocks - 1;
+    if (block === 0) last = block === totalBlocks - 1 || view.getUint16(0x37c, true) === 1;
+    for (const entry of entryInfo.values()) {
+      if (block === entry.startingBlock + entry.allocatedBlocks - 1) last = true;
+      if (block < entry.startingBlock || block >= entry.startingBlock + entry.allocatedBlocks) continue;
+    }
+    if (last) expectedNext = 0xffffff;
+    same(next, expectedNext, `L0 nextBlock for block ${block}`);
+  }
+  equalEmptyTail: {
+    ok(l0Block.subarray(totalBlocks * 24).every((byte) => byte === 0), "L0 unused entry bytes are zero");
+  }
+
+  // Medium package (> 170 blocks): L0+L1 tables, top hash hashes L1.
+  const mediumContent = patternBytes(175 * 4096 - 100, 31);
+  const medium = await buildStfsPackage({
+    files: [{ path: "songs/med/med.bin", data: mediumContent }],
+    metadata: { displayName: "Medium" },
+  });
+  const mediumView = new DataView(medium.buffer, medium.byteOffset, medium.byteLength);
+  const mediumTotal = mediumView.getUint32(0x395, false);
+  ok(mediumTotal > 0xaa, "medium package crosses the L0 boundary");
+  const l1Backing = 0xaa + 1;
+  const l1Block = medium.subarray(0xb000 + l1Backing * 4096, 0xb000 + (l1Backing + 1) * 4096);
+  eq(medium.subarray(0x381, 0x395), sha1Node(l1Block), "medium top hash hashes L1");
+  const l0Backings = [0, dataBlockToBackingBlock(0xaa, 0) - 1];
+  for (let t = 0; t < l0Backings.length; t += 1) {
+    const start = 0xb000 + l0Backings[t] * 4096;
+    const l0BlockBytes = medium.subarray(start, start + 4096);
+    const l1Entry = l1Block.subarray(t * 24, t * 24 + 24);
+    eq(l1Entry.subarray(0, 20), sha1Node(l0BlockBytes), `L1 entry ${t} hashes L0 table ${t}`);
+    ok(l1Entry.subarray(20, 24).every((byte) => byte === 0), `L1 entry ${t} tail is zero`);
+  }
+  ok(l1Block.subarray(l0Backings.length * 24).every((byte) => byte === 0), "L1 unused entries are zero");
+  const medOpened = await openStfs(spySource(medium));
+  eq(await medOpened.readFile("songs/med/med.bin"), mediumContent, "medium package reads back across L0/L1");
+
+  // Streaming file chunks (odd sizes) match data input byte-for-byte.
+  const streamBytes = patternBytes(10_000, 32);
+  const chunked = {
+    path: "songs/stream.bin",
+    size: streamBytes.length,
+    async *stream() {
+      for (let at = 0; at < streamBytes.length; at += 777) yield streamBytes.subarray(at, Math.min(streamBytes.length, at + 777));
+    },
+  };
+  const streamedPkg = await buildStfsPackage({ files: [chunked], metadata: { displayName: "Stream" } });
+  const streamedOpen = await openStfs(spySource(streamedPkg));
+  eq(await streamedOpen.readFile("songs/stream.bin"), streamBytes, "streamed file keeps exact bytes");
+  await assert.rejects(
+    () => buildStfsPackage({ files: [{ path: "songs/bad.bin", size: 100, async *stream() { yield new Uint8Array(50); } }] }),
+    /streamed 50 bytes, expected 100/,
+    "rejects a short file stream"
+  );
+  await assert.rejects(
+    () => buildStfsPackage({ files: [{ path: "songs/bad.bin", size: 10, async *stream() { yield new Uint8Array(20); } }] }),
+    /more bytes than its size/,
+    "rejects an overlong file stream"
+  );
+
+  // Sink contract: prepare gets total size and writes are absolute.
+  const writes = [];
+  let prepared = 0;
+  const result = await writeStfsPackage({
+    prepare(size) { prepared = size; },
+    write(offset, bytes) { writes.push([offset, bytes]); },
+  }, { files: [{ path: "songs/a.bin", data: patternBytes(10, 33) }], metadata: { displayName: "Sink" } });
+  same(prepared, result.totalSize, "sink prepare gets package size");
+  ok(writes.some(([offset, bytes]) => offset === 0 && bytes.length === 0xb000), "sink receives header at offset 0");
+
+  // Large file-table layout: L2 placement math without writing 118 MB.
+  const hugeLayout = layoutStfsBlocks([
+    { path: "songs/big/song.bin", size: (0x70e4 + 2) * 4096 },
+  ]);
+  same(hugeLayout.totalAllocatedBlockCount, 0x70e4 + 3, "large layout allocates table plus blocks");
+  same(hugeLayout.hashTables.l2Count, 1, "large layout needs one L2 table");
+  same(hugeLayout.hashTables.l2Backing[0], dataBlockToBackingBlock(0x70e4, 0) - 3, "L2 backing block placement");
+  same(hugeLayout.hashTables.l1Backing[0], 0xaa + 1, "L1[0] backing block placement");
+  same(hugeLayout.hashTables.l1Backing[1], dataBlockToBackingBlock(0x70e4, 0) - 2, "L1[1] backing block placement");
+  same(hugeLayout.hashTables.l0Backing[1], dataBlockToBackingBlock(0xaa, 0) - 1, "L0[1] backing block placement");
+  ok(hugeLayout.backingBlockCount > hugeLayout.totalAllocatedBlockCount, "hash blocks are counted in backing blocks");
+
+  throws(() => layoutStfsBlocks([{ path: "songs/a/b", size: 1 }, { path: "SONGS/A/B", size: 1 }]), /Duplicate STFS path/, "rejects duplicate paths");
+  throws(() => layoutStfsBlocks([{ path: "songs/" + "x".repeat(41), size: 1 }]), /longer than 40/, "rejects long path segments");
+  throws(() => layoutStfsBlocks([{ path: "songs/café/c", size: 1 }]), /printable ASCII/, "rejects non-ASCII segment");
+  throws(() => layoutStfsBlocks([{ path: "songs/../x", size: 1 }]), /path segment/, "rejects traversal segments");
+  await assert.rejects(() => buildStfsPackage({ files: [], metadata: { thumbnail: new Uint8Array(0x4001) } }), /thumbnail/, "rejects oversized thumbnail");
 }
 
 async function collectAsync(iterable) {
@@ -1797,6 +1995,7 @@ async function runSampleMode() {
 
 const main = async () => {
   await testStfs();
+  await testStfsWriter();
   await testRba();
   await testDta();
   await testMogg();
