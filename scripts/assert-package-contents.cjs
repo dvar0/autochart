@@ -201,6 +201,7 @@ function isAllowedAppFile(relative, platform, arch, distAllowlist = new Set()) {
     "shared/usageFields.js",
     "shared/feedbackAsk.js",
     "shared/starPowerRules.js",
+    "shared/rbStfs.js",
     "engine/lib/generationStages.cjs",
     "engine/lib/chartTiming.mjs",
     "engine/lib/transcriberSettings.mjs",
