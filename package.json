@@ -38,6 +38,7 @@
     "test:video-preview": "node scripts/test-video-preview.cjs",
     "test:media-protocol-range": "node scripts/test-media-protocol-range.cjs",
     "test:windows-media-locks": "node scripts/test-windows-media-locks.cjs",
+    "test:controlled-folder-access": "node scripts/test-controlled-folder-access.cjs",
     "test:game-engine-stream": "node scripts/test-game-engine-stream.cjs",
     "test:i18n": "node scripts/test-i18n.cjs",
     "test:v010:frontend": "node scripts/test-v010-frontend.cjs",

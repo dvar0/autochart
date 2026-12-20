@@ -26,6 +26,7 @@ import {
   chooseModelsFolder,
   chooseProjectsFolder,
   clearCacheFolder,
+  dismissFolderAccessNotice,
   dismissSettingsRecoveryNotice,
   getAppSettings,
   openSettingsPath,
@@ -58,6 +59,7 @@ const EMPTY_SETTINGS = {
   pathDefaults: null,
   homeFolder: "",
   settingsRecovery: null,
+  folderAccessNotice: null,
 };
 
 const FOLDER_ROWS = [
@@ -926,6 +928,32 @@ export default function Settings() {
               className="settings-secondary"
               disabled={Boolean(busy)}
               onClick={() => runAction("dismiss-recovery", dismissSettingsRecoveryNotice)}
+            >
+              {t("Dismiss")}
+            </button>
+          </section>
+        )}
+
+        {settings.folderAccessNotice && (
+          <section className="settings-card settings-recovery" role="status">
+            <div>
+              <h2 className="settings-card-title">{t("Your projects moved")}</h2>
+              <p className="settings-card-sub">
+                {t("Windows blocked Autochart from saving in {place}, so your projects now live in {folder}.", {
+                  place: settings.folderAccessNotice.place || settings.folderAccessNotice.fromFolder,
+                  folder: settings.folderAccessNotice.folder,
+                })}
+              </p>
+              {settings.folderAccessNotice.failed?.length > 0 && (
+                <p className="settings-card-sub">
+                  {t("Some projects couldn't be copied. Their originals are still in {folder}.", { folder: settings.folderAccessNotice.fromFolder })}
+                </p>
+              )}
+            </div>
+            <button
+              className="settings-secondary"
+              disabled={Boolean(busy)}
+              onClick={() => runAction("dismiss-folder-access", dismissFolderAccessNotice)}
             >
               {t("Dismiss")}
             </button>

@@ -19,6 +19,7 @@ import {
   isWebApp,
 } from "./runtimeBridge.js";
 import { probeAudioUrlDuration, shouldStreamAudio } from "./audioStreamPolicy.js";
+import { routeFolderAccessError } from "./folderAccessHelp.js";
 
 const DB_NAME = "autochart";
 const DB_VERSION = 2;
@@ -266,7 +267,12 @@ export async function saveSongRecord(record) {
       }
     }
     const payload = await prepareElectronPayload(toSave);
-    const saved = await electronLibrary().saveSong(payload);
+    let saved;
+    try {
+      saved = await electronLibrary().saveSong(payload);
+    } catch (error) {
+      throw routeFolderAccessError(error);
+    }
     return migrateRecord(saved);
   }
   await idbPut(migrated);
@@ -397,7 +403,11 @@ async function patchSongRecord(id, patch) {
     // Send only the requested fields. Sending a stale whole record for a
     // favorite toggle can overwrite a take committed by background generation.
     payload.record = { ...stripBlobs(rest), id, ...(removedVersions.length ? { removedVersions } : {}) };
-    return migrateRecord(await electronLibrary().patchSong(payload));
+    try {
+      return migrateRecord(await electronLibrary().patchSong(payload));
+    } catch (error) {
+      throw routeFolderAccessError(error);
+    }
   }
   return queuePatch(id, async () => {
     const existing = await getSongRecord(id);

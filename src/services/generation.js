@@ -13,6 +13,7 @@ import {
   hasElectronLibrary,
 } from "./runtimeBridge.js";
 import { noteExportForFeedback } from "./feedbackAsk.js";
+import { routeFolderAccessError } from "./folderAccessHelp.js";
 import { RB_MISSING_DIFFICULTIES_CODE, rbMissingForRecord } from "./rbExportCheck.js";
 import { RB_MISSING_DIFFICULTIES_MESSAGE } from "../../shared/rbMidi.js";
 import { rbFatxNameProblems } from "../../shared/rbSong.js";
@@ -357,7 +358,13 @@ async function exportAlbumArt(songId, { forcePng = false } = {}) {
 async function invokeLibraryExport(action, payload, { forcePng = false } = {}) {
   const albumArt = await exportAlbumArt(payload.songId, { forcePng });
   if (albumArt) payload = { ...payload, albumArt };
-  return electronLibrary()[action](payload);
+  try {
+    return await electronLibrary()[action](payload);
+  } catch (error) {
+    // A Windows Controlled folder access block gets a plain message and the
+    // Windows Security button; other errors keep their own text.
+    throw routeFolderAccessError(error);
+  }
 }
 
 export function rbFatxWarning(filePath) {
@@ -407,7 +414,12 @@ export async function exportRb3Pack(items = [], options = {}) {
     });
   }
   if (!prepared.length) throw new Error(t("No songs selected to pack."));
-  const result = await electronLibrary().exportSongsRb3Pack({ items: prepared, fillMissing: options?.fillMissing === true, labels: exportRb3PackLabels() });
+  let result;
+  try {
+    result = await electronLibrary().exportSongsRb3Pack({ items: prepared, fillMissing: options?.fillMissing === true, labels: exportRb3PackLabels() });
+  } catch (error) {
+    throw routeFolderAccessError(error);
+  }
   if (result?.canceled) return { canceled: true, message: t("Export canceled.") };
   return countExport(result);
 }

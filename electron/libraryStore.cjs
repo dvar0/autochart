@@ -638,7 +638,9 @@ function acceptCopiedMediaIdentity(filePath, expected, current) {
 
 // Returns the names it linked: those files hold nothing new, so the save
 // doesn't sync them (on Windows a sync opens a file for writing, which a
-// file another program has open can refuse).
+// file another program has open can refuse). `options.copyAll` copies every
+// file instead of linking, for copies that must not share inodes with the
+// source (the Controlled folder access recovery, folderAccess.cjs).
 async function copyProjectContents(sourceDir, stageDir, manifest = null, options = {}) {
   const linked = new Set();
   const linkedNames = new Set([
@@ -656,7 +658,7 @@ async function copyProjectContents(sourceDir, stageDir, manifest = null, options
       if (entry.isDirectory()) {
         await fs.mkdir(target);
         await visit(relative);
-      } else if (entry.isFile() && linkedProjectFile(relative, linkedNames)) {
+      } else if (!options.copyAll && entry.isFile() && linkedProjectFile(relative, linkedNames)) {
         if (await linkOrCopyFile(source, target)) {
           linked.add(relative);
         } else if (options.lineageProjectDir && linkedNames.has(relative)) {
@@ -2400,6 +2402,7 @@ module.exports = {
   SOURCE_ASSET,
   getLibraryRoot,
   saveSong,
+  copyProjectContents,
   listSongs,
   listSongSummaries,
   forgetSummary,

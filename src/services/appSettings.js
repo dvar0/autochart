@@ -185,3 +185,11 @@ export async function dismissSettingsRecoveryNotice() {
   }
   return bridge.dismissRecovery();
 }
+
+export async function dismissFolderAccessNotice() {
+  const bridge = electronSettings();
+  if (!hasElectronSettings() || !bridge?.dismissFolderAccessNotice) {
+    return readBrowserSettings();
+  }
+  return bridge.dismissFolderAccessNotice();
+}

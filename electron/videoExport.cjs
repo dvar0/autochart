@@ -26,6 +26,7 @@ const path = require("path");
 const crypto = require("crypto");
 const { spawn } = require("child_process");
 const { resolveFfmpegPath } = require("./ffmpegPath.cjs");
+const folderAccess = require("./folderAccess.cjs");
 
 const SILENCE_RATE = 48000;
 const SILENCE_CHANNELS = 2;
@@ -891,6 +892,11 @@ function registerVideoExportIpc({ app, ipcMain, dialog, shell, BrowserWindow, re
     for (const job of [...jobs.values()]) {
       if (job.senderId === event.sender.id) await cancelJob(job);
     }
+    // A protected folder that refuses writes fails here, before encoding,
+    // instead of at the final move.
+    await folderAccess.assertFolderWritable(path.dirname(outputPath), {
+      getPath: (name) => app.getPath(name),
+    });
     const normalized = normalizeEncodeJob(payload);
     if (!resolveAudioPath) throw new Error("No project audio is available for the video.");
     const songId = typeof payload?.songId === "string" ? payload.songId : "";
@@ -1223,7 +1229,12 @@ function registerVideoExportIpc({ app, ipcMain, dialog, shell, BrowserWindow, re
     } catch (error) {
       await safeUnlink(job.stagingPath);
       await cleanupJob(job);
-      throw error;
+      // A refused final move into the picked folder (Controlled folder
+      // access) gets marked so the sheet can explain it.
+      throw await folderAccess.annotateWriteError(error, {
+        targetFolder: path.dirname(job.outputPath),
+        getPath: (name) => app.getPath(name),
+      });
     }
   }
 

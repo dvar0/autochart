@@ -8,6 +8,7 @@ function invoke(channel, ...args) {
     const clean = new Error(String(error?.message || error || "").replace(IPC_ERROR_PREFIX, ""));
     if (error?.code !== undefined) clean.code = error.code;
     else if (/audio is locked/i.test(clean.message)) clean.code = "RB_AUDIO_LOCKED";
+    else if (clean.message.startsWith("FOLDER_ACCESS_BLOCKED")) clean.code = "FOLDER_ACCESS_BLOCKED";
     if (error?.logPath !== undefined) clean.logPath = error.logPath;
     throw clean;
   });
@@ -134,6 +135,7 @@ contextBridge.exposeInMainWorld("autochart", {
     isAvailable: () => true,
     get: () => invoke("settings:get"),
     dismissRecovery: () => invoke("settings:dismissRecovery"),
+    dismissFolderAccessNotice: () => invoke("settings:dismissFolderAccessNotice"),
     update: (patch) => invoke("settings:update", patch),
     chooseProjectsFolder: (labels) => invoke("settings:chooseProjectsFolder", labels),
     chooseModelsFolder: (labels) => invoke("settings:chooseModelsFolder", labels),
@@ -149,6 +151,11 @@ contextBridge.exposeInMainWorld("autochart", {
   },
   notices: {
     open: (key) => invoke("notices:open", key),
+  },
+  folderAccess: {
+    // Opens Windows Security's Controlled folder access page (fixed URL in
+    // the main process; the page never sends one).
+    openProtectionSettings: () => invoke("folderAccess:openProtectionSettings"),
   },
   updates: {
     isAvailable: () => true,

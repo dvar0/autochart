@@ -36,6 +36,7 @@ const {
   waitForReleaseSmokeRenderer,
 } = require("./releaseSmoke.cjs");
 const { resolveNoticePath } = require("./noticePaths.cjs");
+const folderAccess = require("./folderAccess.cjs");
 const { windowDecoder } = require("./audioWindow.cjs");
 const { retryWindowsTransient } = require("./windowsFs.cjs");
 const appUpdatesModule = require("./appUpdates.cjs");
@@ -277,6 +278,63 @@ const readStoredSettings = hostContext.readSettings;
 const updateAppSettings = hostContext.updateSettings;
 const settingsWithDefaults = hostContext.settingsWithDefaults;
 const baseLibraryContext = hostContext.libraryContext;
+
+// Marks a failed write as a Controlled folder access block (EPERM/EACCES on
+// Windows into a protected folder, or while it reads as on) so the renderer
+// shows a plain explanation instead of the raw error. Other errors pass
+// through untouched.
+async function annotateWriteFailure(error, targetFolder) {
+  return folderAccess.annotateWriteError(error, {
+    targetFolder,
+    getPath: (name) => app.getPath(name),
+  });
+}
+
+// Before writing into a folder: a protected folder that refuses writes throws
+// the marked error up front (a folder created there would hang, not fail).
+async function assertWritableFolder(folder) {
+  await folderAccess.assertFolderWritable(folder, { getPath: (name) => app.getPath(name) });
+}
+
+// Startup, before the library is used: if Windows Controlled folder access
+// blocks writes to the projects folder, copy the projects to the LocalAppData
+// default, switch the setting and leave a one-time notice. Best-effort; a
+// failure here must never stop the app from starting.
+async function recoverProjectsFolderFromFolderAccessBlock() {
+  if (process.platform !== "win32") return;
+  try {
+    const settings = await readAppSettings();
+    const result = await folderAccess.recoverBlockedProjectsFolder({
+      settings,
+      recoveryFolder: hostContext.localProjectsFolder(),
+      getPath: (name) => app.getPath(name),
+      listProjectIds: async (root) => {
+        const songs = await libraryStore.listSongs({
+          userDataPath: userDataPath(),
+          projectsFolder: root,
+        });
+        return songs.map((song) => song.id);
+      },
+      copyProject: async (sourceDir, destDir) => {
+        await fs.mkdir(destDir, { recursive: true });
+        // A plain copy: the recovery must not share inodes with the
+        // originals it leaves behind in the protected folder.
+        await libraryStore.copyProjectContents(sourceDir, destDir, null, { copyAll: true });
+      },
+      saveSettings: (patch) => updateAppSettings(patch),
+      writeNotice: (notice) => settingsStore.writeFolderAccessNotice(userDataPath(), notice),
+    });
+    if (result.switched) {
+      console.warn(
+        `[library] Windows blocked writes to ${result.from}; projects now live in ${result.to} ` +
+        `(${result.copied.length} copied, ${result.failed.length} failed, ${result.skipped.length} already there).`
+      );
+    }
+  } catch (error) {
+    console.warn(`[library] Controlled folder access recovery failed: ${error.message || error}`);
+  }
+}
+
 function settingsForRenderer(settings) {
   const visible = settingsWithDefaults(settings);
   // Read-only: lets Settings disable Reset at the default and shorten paths.
@@ -622,6 +680,18 @@ function registerIpcHandlers() {
     return settingsForRenderer(await hostContext.dismissSettingsRecovery());
   });
 
+  ipcMain.handle("settings:dismissFolderAccessNotice", async () => {
+    return settingsForRenderer(await hostContext.dismissFolderAccessNotice());
+  });
+
+  // The one button on the Controlled folder access error: opens Windows
+  // Security's ransomware protection page. The URL is fixed here, never
+  // renderer-provided.
+  ipcMain.handle("folderAccess:openProtectionSettings", async () => {
+    await shell.openExternal("windowsdefender://RansomwareProtection");
+    return { ok: true };
+  });
+
   ipcMain.handle("settings:update", async (_event, patch = {}) => {
     const settings = await updateAppSettings(
       settingsStore.assertRendererSettingsPatch(patch)
@@ -795,15 +865,20 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle("library:saveSong", async (event, payload) => {
+    const context = await libraryContext();
     try {
       const resolvedPayload = await resolveLibrarySavePayload(
         fileCapabilities,
         event.sender,
         payload
       );
-      return await libraryStore.saveSong(await libraryContext(), resolvedPayload);
+      await assertWritableFolder(context.projectsFolder);
+      return await libraryStore.saveSong(context, resolvedPayload);
     } catch (err) {
-      throw new Error(err.message || "Failed to save song to library.");
+      const annotated = await annotateWriteFailure(err, context.projectsFolder);
+      const error = new Error(annotated.message || "Failed to save song to library.");
+      if (annotated?.code !== undefined) error.code = annotated.code;
+      throw error;
     }
   });
 
@@ -812,8 +887,14 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle("library:patchSong", async (event, payload) => {
-    const resolvedPayload = await resolveLibrarySavePayload(fileCapabilities, event.sender, payload);
-    return libraryStore.patchSong(await libraryContext(), resolvedPayload);
+    const context = await libraryContext();
+    try {
+      const resolvedPayload = await resolveLibrarySavePayload(fileCapabilities, event.sender, payload);
+      await assertWritableFolder(context.projectsFolder);
+      return await libraryStore.patchSong(context, resolvedPayload);
+    } catch (err) {
+      throw await annotateWriteFailure(err, context.projectsFolder);
+    }
   });
 
   ipcMain.handle("library:getSong", async (_event, id) => {
@@ -1039,7 +1120,13 @@ function registerIpcHandlers() {
       defaultPath: path.join(app.getPath("documents"), defaultName),
     });
     if (result.canceled || !result.filePath) return { canceled: true };
-    const out = await rbExport.exportSongToRb3Con(context, songId, result.filePath, { versionId, albumArt, fillMissing });
+    let out;
+    try {
+      await assertWritableFolder(path.dirname(result.filePath));
+      out = await rbExport.exportSongToRb3Con(context, songId, result.filePath, { versionId, albumArt, fillMissing });
+    } catch (err) {
+      throw await annotateWriteFailure(err, path.dirname(result.filePath));
+    }
     countSongExport(context, songId, "rb3-con");
     return {
       canceled: false,
@@ -1074,11 +1161,17 @@ function registerIpcHandlers() {
       if (!sender.isDestroyed()) sender.send("library:rb3PackProgress", progress);
     };
     try {
-      const out = await rbExport.exportSongsToRb3Pack(context, items, result.filePath, {
-        fillMissing: payload.fillMissing === true,
-        signal: controller.signal,
-        onProgress,
-      });
+      let out;
+      try {
+        await assertWritableFolder(path.dirname(result.filePath));
+        out = await rbExport.exportSongsToRb3Pack(context, items, result.filePath, {
+          fillMissing: payload.fillMissing === true,
+          signal: controller.signal,
+          onProgress,
+        });
+      } catch (err) {
+        throw await annotateWriteFailure(err, path.dirname(result.filePath));
+      }
       for (const song of out.exported) countSongExport(context, song.songId, "rb3-pack");
       return {
         canceled: false,
@@ -1124,7 +1217,13 @@ function registerIpcHandlers() {
     const selectedRoot = await fs.realpath(path.resolve(result.filePaths[0]));
     const dest = strictChildPath(selectedRoot, defaultName);
     const settings = await readAppSettings();
-    const out = await libraryStore.exportSongToFolder(context, songId, dest, { versionId, albumArt, exportStems: settings.exportStems === true });
+    let out;
+    try {
+      await assertWritableFolder(selectedRoot);
+      out = await libraryStore.exportSongToFolder(context, songId, dest, { versionId, albumArt, exportStems: settings.exportStems === true });
+    } catch (err) {
+      throw await annotateWriteFailure(err, dest);
+    }
     countSongExport(context, songId, "folder");
     return {
       canceled: false,
@@ -1163,12 +1262,24 @@ function registerIpcHandlers() {
       for (let n = 2; exportGrant.taken.has(name.toLowerCase()); n += 1) name = await rb3SaveName(`${shortName}_${n}_rb3con`);
       exportGrant.taken.add(name.toLowerCase());
       const dest = path.join(exportGrant.folder, name);
-      const out = await rbExport.exportSongToRb3Con(context, songId, dest, { versionId, albumArt, fillMissing });
+      let out;
+      try {
+        await assertWritableFolder(exportGrant.folder);
+        out = await rbExport.exportSongToRb3Con(context, songId, dest, { versionId, albumArt, fillMissing });
+      } catch (err) {
+        throw await annotateWriteFailure(err, exportGrant.folder);
+      }
       countSongExport(context, songId, "rb3-con");
       return { path: out.path, format: out.format, filled: out.filled || [] };
     }
     const settings = await readAppSettings();
-    const out = await libraryStore.exportSongIntoFolder(context, songId, exportGrant.folder, exportGrant.taken, { versionId, albumArt, exportStems: settings.exportStems === true });
+    let out;
+    try {
+      await assertWritableFolder(exportGrant.folder);
+      out = await libraryStore.exportSongIntoFolder(context, songId, exportGrant.folder, exportGrant.taken, { versionId, albumArt, exportStems: settings.exportStems === true });
+    } catch (err) {
+      throw await annotateWriteFailure(err, exportGrant.folder);
+    }
     countSongExport(context, songId, "folder");
     return { path: out.path, format: out.format };
   });
@@ -1182,12 +1293,18 @@ function registerIpcHandlers() {
       throw new Error("Choose a Clone Hero / YARG library folder in Settings first.");
     }
 
-    const out = await libraryStore.saveSongToCloneHeroLibrary(
-      await libraryContext(),
-      songId,
-      settings.cloneHeroLibraryFolder,
-      { versionId, albumArt, exportStems: settings.exportStems === true }
-    );
+    let out;
+    try {
+      await assertWritableFolder(settings.cloneHeroLibraryFolder);
+      out = await libraryStore.saveSongToCloneHeroLibrary(
+        await libraryContext(),
+        songId,
+        settings.cloneHeroLibraryFolder,
+        { versionId, albumArt, exportStems: settings.exportStems === true }
+      );
+    } catch (err) {
+      throw await annotateWriteFailure(err, settings.cloneHeroLibraryFolder);
+    }
     countSongExport(await libraryContext(), songId, "library");
     return {
       path: out.path,
@@ -1260,9 +1377,16 @@ function registerIpcHandlers() {
         try {
           const songSections = projectId ? await songSectionsWanted(projectContext, projectId, payload) : false;
           const result = await engineManager.generateChart(userDataPath(), event.sender, { ...enginePayload, songSections }, { settings });
-          saved = projectId
-            ? await persistGeneratedTake(projectContext, projectId, result, payload)
-            : result;
+          if (projectId) {
+            try {
+              await assertWritableFolder(projectContext.projectsFolder);
+              saved = await persistGeneratedTake(projectContext, projectId, result, payload);
+            } catch (err) {
+              throw await annotateWriteFailure(err, projectContext.projectsFolder);
+            }
+          } else {
+            saved = result;
+          }
         } finally {
           if (projectId) {
             const left = generatingProjects.get(projectId) - 1;
@@ -1558,7 +1682,10 @@ async function writeReleaseSmokeReadyMarker(win) {
 }
 
 if (hasSingleInstanceLock) {
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
+    // Before the library is used: recover from a Controlled folder access
+    // block on the projects folder (Windows only; no-op elsewhere).
+    await recoverProjectsFolderFromFolderAccessBlock();
     modelManager.setDigestCacheFile(path.join(userDataPath(), "model-digest-cache.json"));
     setupApplicationMenu();
     registerIpcHandlers();

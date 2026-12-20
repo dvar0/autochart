@@ -887,6 +887,12 @@ export default {
   "With {model}": "Con {model}",
   "Write whole charts": "Escribir charts completos",
   "Your settings were reset": "Se restableció tu configuración",
+  "Your projects moved": "Tus proyectos se movieron",
+  "Windows blocked Autochart from saving in {place}, so your projects now live in {folder}.": "Windows bloqueó el guardado de Autochart en {place}, así que tus proyectos ahora están en {folder}.",
+  "Some projects couldn't be copied. Their originals are still in {folder}.": "Algunos proyectos no se pudieron copiar. Sus originales siguen en {folder}.",
+  "Windows Security blocked the save": "Seguridad de Windows bloqueó el guardado",
+  "Windows Security blocked Autochart from saving here. Allow Autochart in Controlled folder access, or pick a folder outside Documents.": "Seguridad de Windows bloqueó el guardado de Autochart aquí. Permite Autochart en Acceso controlado a carpetas o elige una carpeta fuera de Documentos.",
+  "Open Windows Security": "Abrir Seguridad de Windows",
   "Your songs and charts stay in this browser.": "Tus canciones y charts se quedan en este navegador.",
 
   // Rail, dialogs, updates and what's new

@@ -11,6 +11,7 @@ import useCoverArt from "../hooks/useCoverArt.js";
 import { coverArtSeed } from "../lib/coverArt/render.js";
 import { resolveVideoBackground } from "../services/videoPreview.js";
 import { hasNativeVideoExport, chooseVideoSavePath, showVideoInFolder } from "../services/videoExport.js";
+import { routeFolderAccessError } from "../services/folderAccessHelp.js";
 import { VideoCompositor } from "../video/compositor.js";
 import { serializeScene } from "../video/serialization.js";
 import {
@@ -1023,7 +1024,8 @@ export default function VideoExportSheet({ project, parts, onClose }) {
           result: null,
         });
       } else {
-        setExportState({ status: "error", progress: 0, message: error?.message || t("Video export failed."), result: null });
+        const routed = routeFolderAccessError(error);
+        setExportState({ status: "error", progress: 0, message: routed?.message || t("Video export failed."), result: null });
       }
     }
   };
