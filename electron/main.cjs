@@ -1863,7 +1863,9 @@ if (hasSingleInstanceLock) {
       videoQuitPending = videoExport.cancelAll().catch(() => {}).finally(() => {
         videoQuitReady = true;
         videoQuitPending = null;
-        app.quit();
+        // On macOS a quit asked for while this one is still being called off is
+        // ignored, and the app would stay open with no window.
+        setImmediate(() => app.quit());
       });
     }
   });
