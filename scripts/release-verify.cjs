@@ -568,6 +568,7 @@ async function main() {
     await runNode("Application security harness", "scripts/test-application-security.cjs");
     await runNode("Path-backed media persistence harness", "scripts/test-media-persistence.cjs");
     await runNode("Windows media lock and save retry harness", "scripts/test-windows-media-locks.cjs");
+    await runNode("Windows folder protection and blocked saves", "scripts/test-controlled-folder-access.cjs");
     await runNode("Interrupted project save recovery", "scripts/test-library-recovery.cjs");
     await runNode("Imported audio/video metadata", "scripts/test-media-metadata.cjs");
     await runNode("Final-container readiness harness", "scripts/test-release-smoke.cjs");
@@ -576,6 +577,10 @@ async function main() {
     await runNode("Clone Hero export compatibility", "scripts/test-clone-hero-export.cjs");
     await runNode("Reopening an export with stems", "scripts/test-export-stems-reopen.cjs");
     await runNode("Standard multitrack folder import", "scripts/test-multitrack-import.cjs");
+    await runNode("Rock Band file formats", "scripts/test-rb-formats.mjs");
+    await runNode("Rock Band import", "scripts/test-rb-import.mjs");
+    await runNode("Rock Band export", "scripts/test-rb-export.mjs");
+    await runNode("Video export planning and encoder arguments", "scripts/test-video-export.mjs");
     await runNode("Path-based generation IPC harness", "scripts/test-path-generation.cjs");
     await runNode("Engine process exit and event draining", "scripts/test-engine-process-exit.cjs");
     await runNode("Engine Windows runtime diagnostics", "scripts/test-engine-runtime-diagnostics.cjs");
@@ -627,6 +632,8 @@ async function main() {
     await run("Electron songs-folder prompt from Library and Generate", folderPromptElectron.command, folderPromptElectron.args);
     const playbackElectron = electronHarnessCommand("scripts/test-highway-playback-electron.cjs", ["--no-sandbox"]);
     await run("Electron end-of-song playback", playbackElectron.command, playbackElectron.args);
+    const videoElectron = electronHarnessCommand("scripts/test-video-export-electron.cjs", ["--no-sandbox"]);
+    await run("Electron video export", videoElectron.command, videoElectron.args);
     const releaseSmokeElectron = electronHarnessCommand(
       "scripts/test-release-smoke-electron.cjs",
       ["--no-sandbox"]

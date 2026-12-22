@@ -268,12 +268,12 @@ It runs, in order (`scripts/release-verify.cjs`):
 - Production dependency audit (`npm audit --omit=dev`).
 - Security and integrity harnesses: installer/archive, the update feed and
   install, FFmpeg Corresponding Source, bundled FFmpeg audio, application
-  security, path-backed media persistence, interrupted project-save
-  recovery, imported audio/video metadata, final-container readiness, and
-  smoke deletion boundaries.
+  security, path-backed media persistence, Windows folder protection and
+  blocked saves, interrupted project-save recovery, imported audio/video
+  metadata, final-container readiness, and smoke deletion boundaries.
 - Behavioral and contract harnesses: transactional export, Clone Hero
-  export compatibility, reopening an export with stems, path-based
-  generation IPC, engine process exit and event draining, the v0.1.0
+  export compatibility, reopening an export with stems, Rock Band formats,
+  import and export, video export planning, path-based generation IPC, engine process exit and event draining, the v0.1.0
   frontend and backend contracts, highway playback and streaming, window
   auto-fit, chart interoperability, imported chart sync timing and its
   timing stage/cache, chart metadata and AI provenance, imported
@@ -291,8 +291,8 @@ It runs, in order (`scripts/release-verify.cjs`):
   release fails when these cannot run; a local run warns and moves on.
 - One production renderer build; Electron media CSP/CORS/range streaming,
   fullscreen ownership, system theme, navigation and durable takes, the
-  Library queue, the songs-folder prompt, end-of-song playback, and the
-  preload/release-smoke IPC harnesses.
+  Library queue, the songs-folder prompt, end-of-song playback, video
+  export, and the preload/release-smoke IPC harnesses.
 - Generation smoke, then a second Fretformer 1 generation smoke, then the
   five direct engine gates: `engine/test/generate-onnx-smoke.cjs` (1/5),
   `engine/test/transcribe-cfg-batch-parity.cjs` (2/5),
