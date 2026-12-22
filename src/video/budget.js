@@ -3,8 +3,9 @@
 // frame rate and never goes below 540p.
 //
 // Three qualities:
-// - Discord: AV1 (SVT-AV1 preset 6; capped CRF 30 when a cheap size probe says
-//   CRF 30 fits, single-pass bitrate at the budget when it wouldn't) + AAC or
+// - Discord: AV1 (SVT-AV1 preset 8; capped CRF 30 when a cheap size probe says
+//   CRF 30 fits, single-pass bitrate at the budget when it wouldn't; clips over
+//   about two minutes go straight to the budget bitrate) + AAC or
 //   H.264 (x264 slower; CRF 23 with VBV, or two-pass bitrate when a cheap CRF
 //   probe says CRF 23 would overshoot the budget) + AAC in MP4, up to 20 MB
 //   (20,000,000 bytes). Short clips land wherever CRF puts them, under
@@ -36,7 +37,7 @@ export const DISCORD_MAX_BYTES = 20_000_000;
 export const DISCORD_TARGET_BYTES = 19_600_000;
 export const DISCORD_AUDIO_BITRATES = Object.freeze([128_000, 96_000, 64_000]);
 export const DISCORD_MIN_VIDEO_BITRATE = 64_000;
-export const DISCORD_AV1_PRESET = 6;
+export const DISCORD_AV1_PRESET = 8;
 export const DISCORD_INTERMEDIATE_BITRATE = 50_000_000;
 export const DISCORD_INTERMEDIATE_BITRATE_MODE = "variable";
 
@@ -45,6 +46,9 @@ export const INTERMEDIATE_HEIGHT = 1440;
 
 export const DISCORD_AUDIO_STEP_FLOOR = 780_000;
 export const DISCORD_SOFT_FLOOR = 300_000;
+// Below this budget bitrate (clips over about two minutes) AV1 CRF 30 never
+// fits, so there is nothing to probe.
+export const DISCORD_AV1_PROBE_FLOOR = 1_200_000;
 
 export const BALANCED_WIDTH = 1920;
 export const BALANCED_HEIGHT = 1080;
@@ -62,7 +66,7 @@ export const HIGH_AV1_CRF = 26;
 export const HIGH_H264_CRF = 21;
 export const HIGH_WEB_VIDEO_BITRATE = 7_500_000;
 
-export const AV1_PRESET = 6;
+export const AV1_PRESET = 8;
 export const DISCORD_X264_PRESET = "slower";
 export const BALANCED_X264_PRESET = "medium";
 export const HIGH_X264_PRESET = "medium";
@@ -167,6 +171,8 @@ export function discordPlan(durationSec, { maxBytes = DISCORD_MAX_BYTES, format 
   // would leave several MB of the budget unused). Short clips stay on the
   // streaming capped-CRF path so they never exceed Balanced's size.
   const budgetGoverned = uncappedVideoBitrate <= shortCap;
+  // Long clips skip the probe, so their final encode runs while frames arrive.
+  const budgetOnly = chosenFormat === "av1" && budgetGoverned && videoBitrate < DISCORD_AV1_PROBE_FLOOR;
   const estimatedBytes = estimatedBytesFor(videoBitrate, audioBitrate, duration);
   // WebCodecs has no CRF/quantizer mode, so the browser runs Discord at a
   // bitrate no higher than Balanced's for the same clip (just under it, so
@@ -187,11 +193,11 @@ export function discordPlan(durationSec, { maxBytes = DISCORD_MAX_BYTES, format 
     audioBitrate,
     bitrateMode: "variable",
     codec: chosenFormat,
-    crf: chosenFormat === "av1" ? BALANCED_AV1_CRF : BALANCED_H264_CRF,
+    crf: chosenFormat === "av1" ? (budgetOnly ? null : BALANCED_AV1_CRF) : BALANCED_H264_CRF,
     av1Preset: chosenFormat === "av1" ? DISCORD_AV1_PRESET : null,
     x264Preset: chosenFormat === "h264" ? DISCORD_X264_PRESET : null,
     twoPass: false,
-    probeCrf: chosenFormat === "h264" ? true : budgetGoverned,
+    probeCrf: chosenFormat === "h264" ? true : budgetGoverned && !budgetOnly,
     intermediateWidth: INTERMEDIATE_WIDTH,
     intermediateHeight: INTERMEDIATE_HEIGHT,
     intermediateBitrate: DISCORD_INTERMEDIATE_BITRATE,

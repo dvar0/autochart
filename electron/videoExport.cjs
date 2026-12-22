@@ -13,7 +13,8 @@
 //   the intermediate so an over-budget retry only repeats the final encode;
 //   Discord H.264 runs a cheap CRF 23 probe after the intermediate is complete
 //   (single-pass CRF if it fits, two-pass bitrate if not), and H.264 retries
-//   run two-pass. Discord AV1 long clips run a cheap x264 size probe first:
+//   run two-pass. Discord AV1 clips up to about two minutes that the budget
+//   limits run a cheap x264 size probe first (longer ones stream at the budget):
 //   capped CRF 30 when CRF 30 fits under the budget, single-pass bitrate at the
 //   budget when it wouldn't (SVT-AV1 capped CRF undershoots its rate cap).
 // - The finished file is measured and must stay under the hard ceiling shown in
@@ -207,7 +208,7 @@ function buildAv1Args({
   videoBitrate = 785_000,
   maxRate = null,
   audioBitrate = 96_000,
-  preset = 6,
+  preset = 8,
   mbrOvershootPct = 0,
   metadata = {},
   outputPath,
@@ -362,12 +363,13 @@ function buildH264ProbeArgs({
 // AV1 Discord size probe: an x264 veryfast CRF 23 pass over the 1440p
 // intermediate scaled to the output size estimates what AV1 CRF 30 would
 // spend, calibrated per output height. Bounds bracket the measured ratio of
-// AV1 CRF 30 bytes to probe bytes across content; between them a second,
-// slower full-size probe is used. Pure — exported for tests.
+// AV1 CRF 30 bytes to probe bytes across content, at the app's SVT-AV1 preset
+// (measure them again if the preset changes); between them a second, slower
+// full-size probe is used. Pure — exported for tests.
 const AV1_CRF_PROBE_RATIOS = Object.freeze({
-  1080: Object.freeze({ fast: [1.8, 2.3], full: [1.12, 1.32] }),
-  720: Object.freeze({ fast: [1.10, 1.48], full: [0.68, 0.92] }),
-  540: Object.freeze({ fast: [0.8, 2.0], full: [0.8, 2.0] }),
+  1080: Object.freeze({ fast: [2.0, 2.8], full: [1.25, 1.6] }),
+  720: Object.freeze({ fast: [1.25, 1.8], full: [0.76, 1.12] }),
+  540: Object.freeze({ fast: [0.9, 2.4], full: [0.9, 2.4] }),
 });
 
 function av1CrfProbeVerdict({
@@ -677,7 +679,7 @@ function normalizeEncodeJob(payload) {
   const crf = crfValue === null || crfValue === undefined || !(Number(crfValue) > 0)
     ? null
     : clampNumber(crfValue, 1, format === "h264" ? 51 : 63, format === "h264" ? 23 : 30);
-  const av1Preset = Math.round(clampNumber(planRaw.av1Preset ?? planRaw.presetValue ?? payload?.av1Preset, 0, 13, 6));
+  const av1Preset = Math.round(clampNumber(planRaw.av1Preset ?? planRaw.presetValue ?? payload?.av1Preset, 0, 13, 8));
   const x264Preset = typeof planRaw.x264Preset === "string" && /^[a-z]+$/.test(planRaw.x264Preset) ? planRaw.x264Preset : (preset === "discord" ? "slower" : "medium");
   const intermediateBitrate = Math.round(clampNumber(planRaw.intermediateBitrate, 1_000_000, 100_000_000, 50_000_000));
   const intermediateBitrateMode = planRaw.intermediateBitrateMode === "constant" ? "constant" : "variable";

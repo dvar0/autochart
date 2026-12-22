@@ -390,9 +390,9 @@ async function runWorkerEncode({ plan, mode, scene, clip, name, fileHandle = nul
   }
 }
 
-window.runExport = async function runExport({ seconds, preset, quality, format = "av1", mode, name, start = 0, chartOffset = 0, leadIn = 0, stream = false, maxBytes = null, webCodec = null }) {
+window.runExport = async function runExport({ seconds, preset, quality, format = "av1", mode, name, start = 0, chartOffset = 0, leadIn = 0, stream = false, maxBytes = null, planMaxBytes = null, webCodec = null }) {
   const chosenQuality = quality || preset || "balanced";
-  const plan = qualityPlan(chosenQuality, seconds, { format });
+  const plan = qualityPlan(chosenQuality, seconds, { format, ...(planMaxBytes ? { maxBytes: planMaxBytes } : {}) });
   if (webCodec) plan.webCodec = webCodec;
   const scene = makeScene(seconds, start, chartOffset);
   const clip = clipAudioWindow({ start, end: start + seconds, chartOffset, leadIn, fps: plan.fps });
@@ -808,11 +808,11 @@ async function main() {
 
     const av1Pipe = buildAv1Args({
       stdin: true, audioPath: "/tmp/a.wav", sourceStart: 57.15, silence: 0,
-      duration: 30, fps: 60, width: 960, height: 540, videoBitrate: 785000, audioBitrate: 96000, preset: 6,
+      duration: 30, fps: 60, width: 960, height: 540, videoBitrate: 785000, audioBitrate: 96000, preset: 8,
       metadata: { title: "T", artist: "A" }, outputPath: "/tmp/o.mp4",
     }).join(" ");
     assert.ok(av1Pipe.includes("-f h264") && av1Pipe.includes("-i pipe:0"), "AV1 streams raw H.264 from stdin");
-    assert.ok(av1Pipe.includes("-c:v libsvtav1") && av1Pipe.includes("-preset 6"), "AV1 uses SVT-AV1 preset 6");
+    assert.ok(av1Pipe.includes("-c:v libsvtav1") && av1Pipe.includes("-preset 8"), "AV1 uses SVT-AV1 preset 8");
     assert.ok(av1Pipe.includes("-vf scale=960:540:flags=lanczos"), "AV1 scales the 1440p intermediate with Lanczos");
     assert.ok(av1Pipe.includes("-b:v 785000") && av1Pipe.includes("-g 300"), "AV1 targets the planned bitrate with GOP 300");
     assert.ok(av1Pipe.includes("-pix_fmt yuv420p") && av1Pipe.includes("-c:a aac"), "AV1 output is 8-bit yuv420p with AAC");
@@ -821,12 +821,12 @@ async function main() {
     const av1File = buildAv1Args({
       videoPath: "/tmp/video.h264", stdin: false, audioPath: "/tmp/a.wav", sourceStart: 0,
       silence: 0, duration: 5, fps: 60, videoBitrate: 500000, audioBitrate: 128000,
-      preset: 6, metadata: {}, outputPath: "/tmp/o.mp4",
+      preset: 8, metadata: {}, outputPath: "/tmp/o.mp4",
     }).join(" ");
     assert.ok(!av1File.includes("pipe:0") && av1File.includes("-i /tmp/video.h264"), "a redo reads the kept intermediate file");
     const av1Crf = buildAv1Args({
       stdin: false, videoPath: "/tmp/video.h264", audioPath: "/tmp/a.wav", duration: 30, fps: 60,
-      crf: 26, maxRate: 8_800_000, videoBitrate: 7_500_000, audioBitrate: 256000, preset: 6,
+      crf: 26, maxRate: 8_800_000, videoBitrate: 7_500_000, audioBitrate: 256000, preset: 8,
       metadata: {}, outputPath: "/tmp/o.mp4",
     }).join(" ");
     assert.ok(av1Crf.includes("-crf 26") && !av1Crf.includes("-b:v"), "Balanced/High AV1 uses capped CRF");
@@ -870,7 +870,7 @@ async function main() {
     assert.equal(av1CrfProbeVerdict({ ...verdictBase, probeBytes: 1_000_000 }), "fits");
     assert.equal(av1CrfProbeVerdict({ ...verdictBase, probeBytes: 20_000_000 }), "over");
     assert.equal(av1CrfProbeVerdict({ ...verdictBase, probeBytes: 9_000_000 }), "uncertain");
-    assert.equal(av1CrfProbeVerdict({ ...verdictBase, probeBytes: 13_900_000, full: true }), "fits");
+    assert.equal(av1CrfProbeVerdict({ ...verdictBase, probeBytes: 11_500_000, full: true }), "fits");
 
     const discordAv1 = qualityPlan("discord", 30, { format: "av1" });
     const mainRetry = retryAv1Plan(discordAv1, { maxBytes: DISCORD_MAX_BYTES, actualBytes: 23_000_000 });
@@ -902,8 +902,8 @@ async function main() {
       const full = qualityPlan("discord", 175, { format });
       assert.equal(full.maxBytes, 20_000_000, "the full song keeps Discord's 20 MB maximum");
       assert.ok(full.estimatedBytes <= 20_000_000, "the full song plan stays under 20,000,000 bytes");
-      assert.equal(full.crf, format === "av1" ? 30 : 23);
-      assert.equal(full.probeCrf, true, "long Discord encodes probe CRF's size before the final encode");
+      assert.equal(full.crf, format === "av1" ? null : 23, "a whole AV1 song encodes at the budget bitrate");
+      assert.equal(full.probeCrf, format === "h264", "a whole AV1 song skips the size probe");
     }
     assert.ok(estimateTempBytes({ intermediateBitrate: 50_000_000, duration: 30, maxBytes: 34_000_000 }) >= 50_000_000 * 30 / 8);
   }
@@ -1042,6 +1042,22 @@ async function main() {
     const redoMp4 = parseMp4(fs.readFileSync(redo.final.path));
     assertVideoTrack(redoMp4, { codec: "av01", width: 1920, height: 1080, fps: 60, frames: 120, duration: 2 });
     assertAudioTrack(redoMp4, { codecs: ["mp4a"], duration: 2 });
+
+    // When the size budget sets the bitrate, a probe picks CRF 30 if it fits; a
+    // very tight budget (a whole song) goes straight to the budget bitrate.
+    for (const { name, planMaxBytes, probe, crf } of [
+      { name: "budget-roomy-5s.mp4", planMaxBytes: 2_500_000, probe: true, crf: 30 },
+      { name: "budget-tight-5s.mp4", planMaxBytes: 400_000, probe: false, crf: null },
+    ]) {
+      const probed = await evaluate(`window.runExport(${JSON.stringify({ seconds: 5, quality: "discord", format: "av1", mode: "desktop", name, planMaxBytes })})`);
+      assert.equal(probed.plan.probeCrf, probe, `${name} probes only when CRF 30 could fit`);
+      assert.equal(probed.attempts[0].crf, crf, `${name} picks the right encode`);
+      assert.ok(fileSize(probed.path) <= planMaxBytes, `${name} is under its budget`);
+      const mp4 = parseMp4(fs.readFileSync(probed.path));
+      assertVideoTrack(mp4, { codec: "av01", width: probed.plan.width, height: probed.plan.height, fps: 60, frames: 300, duration: 5 });
+      assertAudioTrack(mp4, { codecs: ["mp4a"], duration: 5 });
+      assertNoExportLeftovers(tmpDir, exportDir);
+    }
 
     // A noisy, fast-moving real encode with a low ceiling lands under it in
     // both formats (capped CRF at work, with measurement and redo if needed).

@@ -233,7 +233,7 @@ import { createProjection } from "../src/highway/projection.js";
   assert.equal(high.format, "av1");
   assert.equal(high.codec, "av1");
   assert.equal(high.crf, HIGH_AV1_CRF);
-  assert.equal(high.av1Preset, 6);
+  assert.equal(high.av1Preset, 8);
   assert.equal(high.twoPass, false);
   assert.equal(high.audioBitrate, 256_000);
   assert.equal(high.intermediateWidth, 2560);
@@ -355,9 +355,11 @@ import { createProjection } from "../src/highway/projection.js";
   assert.equal(discordPlan(175).resolutionLabel, "1080p", "AV1 stays at 1080p for the same budget");
   assert.equal(discordPlan(30, { format: "h264" }).resolutionLabel, "1080p");
   assert.equal(discordPlan(60, { format: "h264" }).resolutionLabel, "720p");
-  assert.equal(discordPlan(175).crf, BALANCED_AV1_CRF, "Discord AV1 starts from CRF 30 on long clips");
   assert.equal(discordPlan(175).twoPass, false);
-  assert.equal(discordPlan(175).probeCrf, true, "long Discord AV1 probes whether CRF 30 fits the budget");
+  assert.equal(discordPlan(90).probeCrf, true, "a mid-length Discord AV1 clip probes whether CRF 30 fits the budget");
+  assert.equal(discordPlan(90).crf, BALANCED_AV1_CRF);
+  assert.equal(discordPlan(175).probeCrf, false, "a whole song never fits CRF 30, so it skips the probe");
+  assert.equal(discordPlan(175).crf, null, "a whole song encodes at the budget bitrate while frames arrive");
 
   const mid = discordPlan(30);
   assert.equal(mid.fps, 60);
@@ -382,15 +384,15 @@ import { createProjection } from "../src/highway/projection.js";
   assert.equal(long.probeCrf, true, "a 60 s clip's budget sets the cap and probes CRF 30's size");
   assert.equal(long.soft, false);
 
-  // AV1 arguments: SVT-AV1 preset 6, 8-bit yuv420p, GOP 300, AAC, faststart,
+  // AV1 arguments: SVT-AV1 preset 8, 8-bit yuv420p, GOP 300, AAC, faststart,
   // piped while frames arrive or reading the kept intermediate on a redo.
   const av1Pipe = buildAv1Args({
     stdin: true, audioPath: "/tmp/a.wav", sourceStart: 57.15, silence: 0,
-    duration: 30, fps: 60, width: 960, height: 540, videoBitrate: 785_000, audioBitrate: 96_000, preset: 6,
+    duration: 30, fps: 60, width: 960, height: 540, videoBitrate: 785_000, audioBitrate: 96_000, preset: 8,
     metadata: { title: "T", artist: "A" }, outputPath: "/tmp/o.mp4",
   }).join(" ");
   assert.ok(av1Pipe.includes("-f h264") && av1Pipe.includes("-i pipe:0"));
-  assert.ok(av1Pipe.includes("-c:v libsvtav1") && av1Pipe.includes("-preset 6"));
+  assert.ok(av1Pipe.includes("-c:v libsvtav1") && av1Pipe.includes("-preset 8"));
   assert.ok(av1Pipe.includes("-vf scale=960:540:flags=lanczos"), "AV1 scales the 1440p intermediate with Lanczos");
   assert.ok(av1Pipe.includes("-b:v 785000") && av1Pipe.includes("-g 300"));
   assert.ok(av1Pipe.includes("-pix_fmt yuv420p") && av1Pipe.includes("-c:a aac"));
@@ -400,14 +402,14 @@ import { createProjection } from "../src/highway/projection.js";
   const av1File = buildAv1Args({
     videoPath: "/tmp/video.h264", stdin: false, audioPath: "/tmp/a.wav", sourceStart: 0,
     silence: 0, duration: 5, fps: 60, videoBitrate: 500_000, audioBitrate: 128_000,
-    preset: 6, metadata: {}, outputPath: "/tmp/o.mp4",
+    preset: 8, metadata: {}, outputPath: "/tmp/o.mp4",
   }).join(" ");
   assert.ok(!av1File.includes("pipe:0") && av1File.includes("-i /tmp/video.h264"));
 
   // Capped CRF AV1: SVT-AV1 capped CRF with maxrate and no overshoot allowed.
   const av1Crf = buildAv1Args({
     stdin: false, videoPath: "/tmp/video.h264", audioPath: "/tmp/a.wav", duration: 30, fps: 60,
-    crf: 30, maxRate: 5_260_000, videoBitrate: 4_500_000, audioBitrate: 128_000, preset: 6,
+    crf: 30, maxRate: 5_260_000, videoBitrate: 4_500_000, audioBitrate: 128_000, preset: 8,
     metadata: {}, outputPath: "/tmp/o.mp4",
   }).join(" ");
   assert.ok(av1Crf.includes("-crf 30") && !av1Crf.includes("-b:v"));
@@ -466,7 +468,7 @@ import { createProjection } from "../src/highway/projection.js";
   assert.equal(av1CrfProbeVerdict({ ...verdictBase, probeBytes: 1_000_000 }), "fits");
   assert.equal(av1CrfProbeVerdict({ ...verdictBase, probeBytes: 20_000_000 }), "over");
   assert.equal(av1CrfProbeVerdict({ ...verdictBase, probeBytes: 9_000_000 }), "uncertain");
-  assert.equal(av1CrfProbeVerdict({ ...verdictBase, probeBytes: 13_900_000, full: true }), "fits");
+  assert.equal(av1CrfProbeVerdict({ ...verdictBase, probeBytes: 11_500_000, full: true }), "fits");
   assert.equal(av1CrfProbeVerdict({ ...verdictBase, probeBytes: 17_000_000, full: true }), "over");
   assert.equal(av1CrfProbeVerdict({ ...verdictBase, outputHeight: 720, probeBytes: 4_000_000 }), "fits");
   assert.equal(av1CrfProbeVerdict({ ...verdictBase, outputHeight: 720, probeBytes: 20_000_000 }), "over");
