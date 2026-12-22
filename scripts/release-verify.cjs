@@ -166,6 +166,12 @@ function runNode(label, relativeScript, args = []) {
   return run(label, process.execPath, [path.join(ROOT, relativeScript), ...args]);
 }
 
+// The YARG.Core checkout the engine harness is built against.
+function yargEngineCore() {
+  return process.env.AUTOCHART_YARG_ENGINE_CORE_PATH ||
+    path.join(os.homedir(), ".local", "share", "autochart-tools", "YARG.Core-nightly");
+}
+
 // These load exports in real YARG.Core builds, which need .NET: the scanner
 // check its pinned checkout (AUTOCHART_YARG_CORE_PATH, see
 // docs/yarg-compatibility.md), the notes.mid and engine checks the one the
@@ -180,8 +186,7 @@ async function runYargCoreGates(options) {
     );
     return;
   }
-  const engineCore = process.env.AUTOCHART_YARG_ENGINE_CORE_PATH ||
-    path.join(os.homedir(), ".local", "share", "autochart-tools", "YARG.Core-nightly");
+  const engineCore = yargEngineCore();
   const missing = [
     spawnSync("dotnet", ["--version"], { stdio: "ignore" }).status !== 0 && ".NET (dotnet)",
     !process.env.AUTOCHART_YARG_CORE_PATH && "AUTOCHART_YARG_CORE_PATH",
@@ -607,7 +612,9 @@ async function main() {
     // runners don't have one before the bundled build, so CI runs it after.
     if (spawnSync(process.env.FFMPEG || "ffmpeg", ["-version"]).error) console.log("[release] Browser audio formats skipped: no ffmpeg on PATH");
     else await runNode("Browser audio formats", "scripts/test-web-audio.cjs");
-    await runNode("Play session", "scripts/test-play-session.mjs");
+    await run("Play session", process.execPath, [path.join(ROOT, "scripts/test-play-session.mjs")], {
+      env: { AUTOCHART_YARG_CORE_PATH: yargEngineCore() },
+    });
     await runNode("Usage counts worker", "cloudflare/usage-counts/test.mjs");
     await runNode("Usage counts", "scripts/test-usage-counts.mjs");
     await runNode("Feedback ask", "scripts/test-feedback-ask.mjs");
