@@ -30,10 +30,12 @@ export default function ExportMenu({
   const all = formatsFor(kind, platform);
   // A star to pick the default only when there's more than one to pick from.
   const canDefault = kind !== "batch" && hasFormatChoice(kind, platform, { defaults: true });
-  const groups = kind === "library"
+  // Grouped by game; a menu with a single game (Save in the browser) needs no headings.
+  const byGame = EXPORT_GROUPS.map((group) => ({ ...group, formats: all.filter((format) => format.group === group.id) }))
+    .filter((group) => group.formats.length);
+  const groups = kind === "library" && byGame.length < 2
     ? [{ id: "library", label: "", formats: all }]
-    : EXPORT_GROUPS.map((group) => ({ ...group, formats: all.filter((format) => format.group === group.id) }))
-        .filter((group) => group.formats.length);
+    : byGame;
   const video = includeVideo && kind === "export" ? all.find((format) => format.group === "video") : null;
   const rows = [...groups.flatMap((group) => group.formats), ...(video ? [video] : [])];
 

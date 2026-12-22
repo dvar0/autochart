@@ -303,11 +303,11 @@ async function main() {
 
     // The renderer must show the actionable message from either IPC export path
     // (the preload has already stripped Electron's remote-method prefix).
-    const { exportChart, saveChartToCloneHeroLibrary } = await import("../src/services/generation.js");
+    const { exportChart, saveChartToGameLibrary } = await import("../src/services/generation.js");
     const previousWindow = global.window;
     const userMessage = 'Could not convert "broken.mp4" for Clone Hero / YARG. Try replacing it.';
     try {
-      for (const [action, invoke] of [["exportSong", exportChart], ["saveSongToCloneHeroLibrary", saveChartToCloneHeroLibrary]]) {
+      for (const [action, invoke] of [["exportSong", exportChart], ["saveSongToCloneHeroLibrary", saveChartToGameLibrary]]) {
         const ipcError = new Error(userMessage);
         global.window = { autochart: { library: {
           isAvailable: () => true,

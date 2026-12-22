@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AlbumArt } from "../components/index.jsx";
 import SongCover from "../components/SongCover.jsx";
-import { GAME_LIBRARY_NAME } from "../data/gameLibrary.js";
 import { GENERATION_DIFFICULTIES } from "../data/generationSettings.js";
 import { PART_BY_ID, isBetaGenerator } from "../data/modelFamilies.js";
 import useCoverAccent from "../hooks/useCoverAccent.js";
@@ -40,7 +39,8 @@ import PartSettingsPopover from "./queue/PartSettingsPopover.jsx";
 import { t, tn } from "../i18n/index.js";
 import { modelLabel } from "../data/humanLabels.js";
 import ExportMenu from "../components/ExportMenu.jsx";
-import { defaultFormatId, formatsFor } from "../data/exportFormats.js";
+import { defaultFormatId, formatsFor, libraryFormat } from "../data/exportFormats.js";
+import useExportFormatDefault from "../hooks/useExportFormatDefault.js";
 import { isWebApp } from "../services/runtimeBridge.js";
 
 const DIFF_LETTERS = { easy: "E", medium: "M", hard: "H", expert: "X" };
@@ -467,6 +467,11 @@ export default function QueuePanel({ songs, folderGate, onOpen, onAddAll, canAdd
   );
   const lyricsItem = pop?.kind === "lyrics" ? items.find((item) => item.songId === pop.id) : null;
 
+  const platform = isWebApp() ? "web" : "desktop";
+  // Save finished and Auto-save go to the default Save format's game.
+  const [libraryFormatId] = useExportFormatDefault("library", platform);
+  const libraryName = libraryFormat(libraryFormatId, platform)?.libraryName || "";
+
   const toggleSaveWhenDone = (trigger) => {
     if (settings.saveWhenDone) setQueueSettings({ saveWhenDone: false });
     else folderGate.run(() => setQueueSettings({ saveWhenDone: true }), trigger);
@@ -476,13 +481,12 @@ export default function QueuePanel({ songs, folderGate, onOpen, onAddAll, canAdd
   const saveFinished = (trigger) => {
     setProblem("");
     const save = () => saveQueueToGame().catch((error) => {
-      if (isMissingLibraryFolderError(error)) folderGate.request(save);
-      else setProblem(error?.message || t("Could not save to {library}.", { library: GAME_LIBRARY_NAME }));
+      if (isMissingLibraryFolderError(error)) folderGate.request(save, error.format);
+      else setProblem(error?.message || t("Could not save to {library}.", { library: libraryName }));
     });
     return folderGate.run(save, trigger);
   };
 
-  const platform = isWebApp() ? "web" : "desktop";
   const batchChoices = formatsFor("batch", platform);
   const exportableCount = items.filter((item) => !item.runs.some((run) => run.status === "running")
     && (item.runs.some((run) => run.status === "done") || songs.get(item.songId)?.hasChart === true)).length;
@@ -596,8 +600,8 @@ export default function QueuePanel({ songs, folderGate, onOpen, onAddAll, canAdd
           ))}
         </section>
 
-        <div className="queue-toggle" title={t("Saves each song to {library} as soon as it finishes", { library: GAME_LIBRARY_NAME })}>
-          <span id="queue-save-when-done">{t("Auto-save to {library}", { library: GAME_LIBRARY_NAME })}</span>
+        <div className="queue-toggle" title={t("Saves each song to {library} as soon as it finishes", { library: libraryName })}>
+          <span id="queue-save-when-done">{t("Auto-save to {library}", { library: libraryName })}</span>
           <button
             type="button"
             role="switch"
@@ -619,7 +623,7 @@ export default function QueuePanel({ songs, folderGate, onOpen, onAddAll, canAdd
                 className="field-link"
                 onClick={(event) => saveFinished(event.currentTarget)}
                 disabled={!summary.toSave || Boolean(saving)}
-                title={t("Save the finished songs to {library}", { library: GAME_LIBRARY_NAME })}
+                title={t("Save the finished songs to {library}", { library: libraryName })}
               >
                 {saving?.kind === "save" ? savingLabel : t("Save finished")}
               </button>

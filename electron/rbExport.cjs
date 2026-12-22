@@ -1,22 +1,26 @@
 "use strict";
 
-// Rock Band 3 Xbox 360 CON exporter (Electron main process). Snapshots the
-// project, builds the RB3 MIDI and metadata, encodes multichannel 0x0A MOGG
-// audio (real stems, separated stems, or full-mix backing), builds album art,
-// minimal lipsync archive and songs.dta, then streams the STFS package to a
-// sibling temp file, fsyncs and atomically renames it into place.
+// Rock Band 3 exporter (Electron main process): Xbox 360 CON packages and
+// PS3/RPCS3 loose folders. Snapshots the project, builds the RB3 MIDI and
+// metadata, encodes multichannel 0x0A MOGG audio (real stems, separated
+// stems, or full-mix backing), builds album art, minimal lipsync archive and
+// songs.dta, then either streams the STFS package to a sibling temp file,
+// fsyncs and atomically renames it into place (CON), or stages the same song
+// pieces as a folder tree and renames the folder into place (PS3).
 
 const fs = require("fs/promises");
 const path = require("path");
 const crypto = require("crypto");
 const { spawn } = require("child_process");
 const { resolveFfmpegPath } = require("./ffmpegPath.cjs");
+const { ffmpegOutput } = require("./ffmpegOutput.cjs");
 const libraryStore = require("./libraryStore.cjs");
 const { splitStemAudio } = require("./stemExport.cjs");
 
 const RATE = 44100;
 const NO_AUDIO_MESSAGE = "Add song audio before exporting to Rock Band 3.";
 const BAD_DESTINATION_MESSAGE = "Choose a regular file path for the Rock Band 3 package.";
+const PACK_FOLDER_EXISTS_MESSAGE = "That Rock Band 3 pack folder already exists. Choose another folder or name.";
 const MISSING_LIBVORBIS_MESSAGE = "FFmpeg needs libvorbis to build Rock Band 3 multichannel audio. Repair the Autochart installation.";
 
 let sharedPromise = null;
@@ -33,8 +37,9 @@ function sharedModules() {
       import("../shared/stemSplit.js"),
       import("../shared/projectFile.js"),
       import("../shared/realStems.js"),
-    ]).then(([stfs, mogg, tex, milo, song, midi, vocals, split, projectFile, realStems]) => ({
-      ...stfs, ...mogg, ...tex, ...milo, ...song, ...midi, ...vocals, ...split, ...projectFile, ...realStems,
+      import("../shared/rbDta.js"),
+    ]).then(([stfs, mogg, tex, milo, song, midi, vocals, split, projectFile, realStems, dta]) => ({
+      ...stfs, ...mogg, ...tex, ...milo, ...song, ...midi, ...vocals, ...split, ...projectFile, ...realStems, ...dta,
     }));
   }
   return sharedPromise;
@@ -66,17 +71,22 @@ function wavFloatHeader(sampleRate, channels) {
 }
 
 function startEncoder(dest, channelCount) {
+  const output = ffmpegOutput(dest);
   const child = spawn(resolveFfmpegPath(), [
     "-hide_banner", "-loglevel", "error", "-y",
     "-ignore_length", "1", "-f", "wav", "-i", "pipe:0",
-    "-c:a", "libvorbis", "-q:a", "5", dest,
+    "-c:a", "libvorbis", "-q:a", "5",
+    // Short Ogg pages. FFmpeg's default (1 s per page) makes 50-60 KB pages for
+    // 10-12 channels, which crash the PS3 game's audio decoder.
+    "-page_duration", "100000",
+    output.path,
   ], { stdio: ["pipe", "ignore", "pipe"] });
   child.stdin.on("error", () => {});
   let stderr = "";
   child.stderr.on("data", (chunk) => {
     stderr = (stderr + chunk.toString()).slice(-8000);
   });
-  const done = new Promise((resolve, reject) => {
+  const done = output.finish(new Promise((resolve, reject) => {
     child.on("error", (err) => reject(ffmpegUnavailable(err)));
     child.on("close", (code, signal) => {
       if (code === 0) resolve();
@@ -86,7 +96,7 @@ function startEncoder(dest, channelCount) {
         reject(new Error(`Could not encode Rock Band 3 audio (${code ?? signal}): ${stderr.trim()}`));
       }
     });
-  });
+  }));
   done.catch(() => {});
   async function writeBuffer(buffer) {
     if (child.stdin.write(buffer)) return;
@@ -709,6 +719,49 @@ async function checkDestination(destPath) {
   return stat;
 }
 
+// A PS3 pack is a folder the game scans loose, so its destination must not
+// exist yet: an export never overwrites a pack folder that is already there.
+async function checkPackFolderDestination(destPath) {
+  const dir = path.dirname(destPath);
+  const parent = await fs.stat(dir).catch(() => null);
+  if (!parent || !parent.isDirectory()) {
+    throw new Error("Choose an existing folder for the Rock Band 3 PS3 pack.");
+  }
+  let stat = null;
+  try {
+    stat = await fs.lstat(destPath);
+  } catch (err) {
+    if (err?.code !== "ENOENT") throw err;
+  }
+  if (stat) {
+    throw Object.assign(new Error(PACK_FOLDER_EXISTS_MESSAGE), { code: "RB_PS3_PACK_EXISTS" });
+  }
+  return null;
+}
+
+// PS3 songs.dta is Latin-1 (its entries declare `(encoding latin1)`), folded
+// the same way MIDI text is, instead of the CON's UTF-8.
+function encodeRbDtaBytes(text, shared) {
+  return Uint8Array.from(shared.rbLatin1Text(text));
+}
+
+async function copySongPayloadFiles(payloads, stageDir, { signal = null, onProgress = null, totalFiles = null } = {}) {
+  let written = 0;
+  let size = 0;
+  for (const payload of payloads) {
+    for (const file of payload.files) {
+      if (signal?.aborted) throw abortError();
+      const target = path.join(stageDir, ...file.path.split("/"));
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.copyFile(file.diskPath, target);
+      written += 1;
+      size += file.size;
+      await onProgress?.({ phase: "packing", done: written, total: totalFiles });
+    }
+  }
+  return { written, size };
+}
+
 async function writePackageFile({ tempPath, files, metadata, shared, onProgress = null, signal = null }) {
   let handle = null;
   try {
@@ -782,6 +835,11 @@ function humanizePackDisplayName(destPath) {
 }
 
 async function prepareRbSongPayload({ context, songId, snapshot, workDir, options = {}, shared }) {
+  // One pipeline builds every song piece; `target` only changes how the
+  // pieces are named and stamped for their platform (PS3: unswapped art,
+  // rating 2, Latin-1 dta, .milo_ps3/.png_ps3 and the plain MIDI under a
+  // .mid.edat name).
+  const isPs3 = options.target === "ps3";
   const song = snapshot.song;
   const internalDir = snapshot.dir;
   const internals = libraryStore._exportInternals;
@@ -901,7 +959,7 @@ async function prepareRbSongPayload({ context, songId, snapshot, workDir, option
       shared,
     });
     const thumbPng = await makeThumbnailPng(rgba256, shared);
-    const texBytes = shared.encodeRgbaToXboxTex(256, 256, rgba256, { mipmaps: 4, swapXbox16: true });
+    const texBytes = shared.encodeRgbaToXboxTex(256, 256, rgba256, { mipmaps: 4, swapXbox16: !isPs3 });
     const outputDurationSec = audioDurationSec + midi.totalLeadInMs / 1000;
     const lipsyncDurationSec = Math.max(outputDurationSec, Number.isFinite(midi.endMs) ? midi.endMs / 1000 : 0);
     const miloBytes = shared.buildRbMilo({
@@ -938,14 +996,16 @@ async function prepareRbSongPayload({ context, songId, snapshot, workDir, option
       soloParts: midi.soloParts,
       bpm: firstBpmFromChart(chartText),
       fallbackId: song.id || "",
+      ...(isPs3 ? { rating: 2, encoding: "latin1" } : {}),
     });
     const midiPath = path.join(workDir, "song.mid");
-    const miloPath = path.join(workDir, "song.milo_xbox");
-    const texPath = path.join(workDir, "keep.png_xbox");
+    const miloPath = path.join(workDir, isPs3 ? "song.milo_ps3" : "song.milo_xbox");
+    const texPath = path.join(workDir, isPs3 ? "keep.png_ps3" : "keep.png_xbox");
     await fs.writeFile(midiPath, midi.midiBytes);
     await fs.writeFile(miloPath, miloBytes);
     await fs.writeFile(texPath, texBytes);
     return {
+      target: isPs3 ? "ps3" : "xbox360",
       shortName,
       songIdValue,
       versionId: exportChart.versionId,
@@ -953,15 +1013,18 @@ async function prepareRbSongPayload({ context, songId, snapshot, workDir, option
       artist,
       dtaText,
       thumbPng,
+      midiBytes: midi.midiBytes,
+      miloBytes,
+      texBytes,
       filled: Array.isArray(exportChart.filled) ? exportChart.filled : [],
       warnings: midi.warnings,
       totalLeadInMs: midi.totalLeadInMs,
       endMs: midi.endMs,
       files: [
-        { path: `songs/${shortName}/${shortName}.mid`, diskPath: midiPath, size: midi.midiBytes.length },
+        { path: `songs/${shortName}/${shortName}.${isPs3 ? "mid.edat" : "mid"}`, diskPath: midiPath, size: midi.midiBytes.length },
         { path: `songs/${shortName}/${shortName}.mogg`, diskPath: moggPath, size: moggInfo.size },
-        { path: `songs/${shortName}/gen/${shortName}.milo_xbox`, diskPath: miloPath, size: miloBytes.length },
-        { path: `songs/${shortName}/gen/${shortName}_keep.png_xbox`, diskPath: texPath, size: texBytes.length },
+        { path: `songs/${shortName}/gen/${shortName}.${isPs3 ? "milo_ps3" : "milo_xbox"}`, diskPath: miloPath, size: miloBytes.length },
+        { path: `songs/${shortName}/gen/${shortName}_keep.${isPs3 ? "png_ps3" : "png_xbox"}`, diskPath: texPath, size: texBytes.length },
       ],
     };
   } catch (err) {
@@ -1020,16 +1083,133 @@ async function exportSnapshotToRb3Con(context, songId, snapshot, destPath, optio
   }
 }
 
+async function withExportSnapshot(context, songId, run) {
+  const snapshot = await libraryStore._exportInternals.snapshotProjectForExport(context, songId);
+  try {
+    return await run(snapshot);
+  } finally {
+    await fs.rm(snapshot.dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 async function exportSongToRb3Con(context, songId, destFilePath, options = {}) {
   if (!songId) throw new Error("No project selected to export.");
   if (!destFilePath) throw new Error("Choose a destination for the Rock Band 3 package.");
   const shared = await sharedModules();
-  const snapshot = await libraryStore._exportInternals.snapshotProjectForExport(context, songId);
+  return withExportSnapshot(context, songId, (snapshot) => exportSnapshotToRb3Con(context, songId, snapshot, destFilePath, options, shared));
+}
+
+async function exportSnapshotToRb3Ps3Folder(context, songId, snapshot, destDir, options, shared) {
+  const resolvedDest = path.resolve(destDir);
+  await checkPackFolderDestination(resolvedDest);
+  const parent = path.dirname(resolvedDest);
+  const workDir = path.join(parent, `.autochart-rb3-ps3-${process.pid}-${crypto.randomUUID()}`);
+  const stageDir = path.join(parent, `.autochart-rb3-ps3-stage-${process.pid}-${crypto.randomUUID()}`);
+  await fs.mkdir(workDir, { recursive: true });
+  let staged = false;
   try {
-    return await exportSnapshotToRb3Con(context, songId, snapshot, destFilePath, options, shared);
+    const payload = await prepareRbSongPayload({
+      context,
+      songId,
+      snapshot,
+      workDir,
+      options: { ...options, target: "ps3" },
+      shared,
+    });
+    const dtaBytes = encodeRbDtaBytes(payload.dtaText, shared);
+    await fs.mkdir(path.join(stageDir, "songs"), { recursive: true });
+    await fs.writeFile(path.join(stageDir, "songs", "songs.dta"), dtaBytes);
+    const { size } = await copySongPayloadFiles([payload], stageDir);
+    await checkPackFolderDestination(resolvedDest);
+    await fs.rename(stageDir, resolvedDest);
+    staged = true;
+    return {
+      path: resolvedDest,
+      format: "rb3-ps3",
+      songId,
+      versionId: payload.versionId,
+      shortName: payload.shortName,
+      totalLeadInMs: payload.totalLeadInMs,
+      endMs: payload.endMs,
+      filled: payload.filled,
+      warnings: payload.warnings,
+      size: size + dtaBytes.length,
+    };
   } finally {
-    await fs.rm(snapshot.dir, { recursive: true, force: true }).catch(() => {});
+    if (!staged) await fs.rm(stageDir, { recursive: true, force: true }).catch(() => {});
+    await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
   }
+}
+
+async function exportSongToRb3Ps3Folder(context, songId, destDirPath, options = {}) {
+  if (!songId) throw new Error("No project selected to export.");
+  if (!destDirPath) throw new Error("Choose a destination folder for the Rock Band 3 PS3 pack.");
+  const shared = await sharedModules();
+  return withExportSnapshot(context, songId, (snapshot) => exportSnapshotToRb3Ps3Folder(context, songId, snapshot, destDirPath, options, shared));
+}
+
+// Prepares every pack item's song pieces under workRoot, in order, with
+// unique short names and song ids. Songs that fail are skipped (and named)
+// unless the caller asked to abort on any failure; encoding and abort
+// errors always stop the pack.
+async function preparePackPayloads(context, items, workRoot, options, shared, target) {
+  const usedShortNames = new Set();
+  const usedSongIds = new Set();
+  const prepared = [];
+  const failed = [];
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index] || {};
+    if (options.signal?.aborted) throw abortError();
+    if (!item.songId) {
+      failed.push({ songId: "", title: "", code: "RB_BAD_ITEM", message: "No project selected to export." });
+      continue;
+    }
+    await options.onProgress?.({ phase: "preparing", done: index, total: items.length, songId: item.songId });
+    let snapshot = null;
+    let songWorkDir = null;
+    try {
+      snapshot = await libraryStore._exportInternals.snapshotProjectForExport(context, item.songId);
+      const song = snapshot.song;
+      const title = String(song.meta?.title || "Untitled");
+      const artist = String(song.meta?.artist || "Unknown");
+      const charter = String(song.meta?.charter || "");
+      const baseShort = shared.sanitizeRbShortName(title, artist, song.id || "");
+      const shortName = shared.uniqueRbShortName(baseShort, usedShortNames);
+      const candidateSongId = shared.generateRbSongId({ projectId: song.id || shortName, title, artist, charter });
+      const songIdValue = shared.uniqueRbSongId(candidateSongId, usedSongIds);
+      songWorkDir = path.join(workRoot, `song-${index}-${shortName}`);
+      const payload = await prepareRbSongPayload({
+        context,
+        songId: item.songId,
+        snapshot,
+        workDir: songWorkDir,
+        options: { ...item, fillMissing: options.fillMissing === true, shortName, songIdValue, target },
+        shared,
+      });
+      prepared.push({ ...payload, projectSongId: item.songId });
+    } catch (err) {
+      if (options.onSongError === "abort" || err?.code === "RB_NO_LIBVORBIS" || err?.name === "AbortError") throw err;
+      failed.push({
+        songId: item.songId,
+        title: snapshot?.song?.meta?.title || "",
+        code: err?.code || "",
+        message: err?.message || String(err),
+      });
+      if (songWorkDir) await fs.rm(songWorkDir, { recursive: true, force: true }).catch(() => {});
+    } finally {
+      if (snapshot?.dir) await fs.rm(snapshot.dir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+  return { prepared, failed };
+}
+
+function packEmptyError(failed) {
+  const error = new Error(failed.length
+    ? `No songs could be added to the Rock Band 3 pack (${failed.length} skipped).`
+    : "No songs selected to pack.");
+  error.code = "RB_PACK_EMPTY";
+  error.failed = failed;
+  return error;
 }
 
 async function exportSongsToRb3Pack(context, items, destFilePath, options = {}) {
@@ -1040,63 +1220,10 @@ async function exportSongsToRb3Pack(context, items, destFilePath, options = {}) 
   await checkDestination(resolvedDest);
   const workRoot = path.join(path.dirname(resolvedDest), `.autochart-rb3-pack-${process.pid}-${crypto.randomUUID()}`);
   await fs.mkdir(workRoot, { recursive: true });
-  const usedShortNames = new Set();
-  const usedSongIds = new Set();
-  const prepared = [];
-  const failed = [];
   let tempDest = null;
   try {
-    for (let index = 0; index < items.length; index += 1) {
-      const item = items[index] || {};
-      if (options.signal?.aborted) throw abortError();
-      if (!item.songId) {
-        failed.push({ songId: "", title: "", code: "RB_BAD_ITEM", message: "No project selected to export." });
-        continue;
-      }
-      await options.onProgress?.({ phase: "preparing", done: index, total: items.length, songId: item.songId });
-      let snapshot = null;
-      let songWorkDir = null;
-      try {
-        snapshot = await libraryStore._exportInternals.snapshotProjectForExport(context, item.songId);
-        const song = snapshot.song;
-        const title = String(song.meta?.title || "Untitled");
-        const artist = String(song.meta?.artist || "Unknown");
-        const charter = String(song.meta?.charter || "");
-        const baseShort = shared.sanitizeRbShortName(title, artist, song.id || "");
-        const shortName = shared.uniqueRbShortName(baseShort, usedShortNames);
-        const candidateSongId = shared.generateRbSongId({ projectId: song.id || shortName, title, artist, charter });
-        const songIdValue = shared.uniqueRbSongId(candidateSongId, usedSongIds);
-        songWorkDir = path.join(workRoot, `song-${index}-${shortName}`);
-        const payload = await prepareRbSongPayload({
-          context,
-          songId: item.songId,
-          snapshot,
-          workDir: songWorkDir,
-          options: { ...item, fillMissing: options.fillMissing === true, shortName, songIdValue },
-          shared,
-        });
-        prepared.push({ ...payload, projectSongId: item.songId });
-      } catch (err) {
-        if (options.onSongError === "abort" || err?.code === "RB_NO_LIBVORBIS" || err?.name === "AbortError") throw err;
-        failed.push({
-          songId: item.songId,
-          title: snapshot?.song?.meta?.title || "",
-          code: err?.code || "",
-          message: err?.message || String(err),
-        });
-        if (songWorkDir) await fs.rm(songWorkDir, { recursive: true, force: true }).catch(() => {});
-      } finally {
-        if (snapshot?.dir) await fs.rm(snapshot.dir, { recursive: true, force: true }).catch(() => {});
-      }
-    }
-    if (!prepared.length) {
-      const error = new Error(failed.length
-        ? `No songs could be added to the Rock Band 3 pack (${failed.length} skipped).`
-        : "No songs selected to pack.");
-      error.code = "RB_PACK_EMPTY";
-      error.failed = failed;
-      throw error;
-    }
+    const { prepared, failed } = await preparePackPayloads(context, items, workRoot, options, shared, "xbox360");
+    if (!prepared.length) throw packEmptyError(failed);
     const dtaBytes = new TextEncoder().encode(shared.mergeRbSongsDta(prepared.map((payload) => payload.dtaText)));
     const files = [
       { path: "songs/songs.dta", data: dtaBytes },
@@ -1148,11 +1275,239 @@ async function exportSongsToRb3Pack(context, items, destFilePath, options = {}) 
   }
 }
 
+async function exportSongsToRb3Ps3Pack(context, items, destDirPath, options = {}) {
+  if (!Array.isArray(items) || !items.length) throw new Error("No songs selected to pack.");
+  if (!destDirPath) throw new Error("Choose a destination folder for the Rock Band 3 PS3 pack.");
+  const shared = await sharedModules();
+  const resolvedDest = path.resolve(destDirPath);
+  await checkPackFolderDestination(resolvedDest);
+  const parent = path.dirname(resolvedDest);
+  const workRoot = path.join(parent, `.autochart-rb3-ps3-${process.pid}-${crypto.randomUUID()}`);
+  const stageDir = path.join(parent, `.autochart-rb3-ps3-stage-${process.pid}-${crypto.randomUUID()}`);
+  await fs.mkdir(workRoot, { recursive: true });
+  let staged = false;
+  try {
+    const { prepared, failed } = await preparePackPayloads(context, items, workRoot, options, shared, "ps3");
+    if (!prepared.length) throw packEmptyError(failed);
+    const dtaBytes = encodeRbDtaBytes(shared.mergeRbSongsDta(prepared.map((payload) => payload.dtaText)), shared);
+    const totalFiles = 1 + prepared.reduce((sum, payload) => sum + payload.files.length, 0);
+    await options.onProgress?.({ phase: "packing", done: 0, total: totalFiles });
+    if (options.signal?.aborted) throw abortError();
+    await fs.mkdir(path.join(stageDir, "songs"), { recursive: true });
+    await fs.writeFile(path.join(stageDir, "songs", "songs.dta"), dtaBytes);
+    let copied = 1;
+    const { size } = await copySongPayloadFiles(prepared, stageDir, {
+      signal: options.signal || null,
+      totalFiles,
+      onProgress: async (event) => {
+        copied = event.done + 1;
+        await options.onProgress?.({ phase: "packing", done: copied, total: totalFiles });
+      },
+    });
+    await checkPackFolderDestination(resolvedDest);
+    await fs.rename(stageDir, resolvedDest);
+    staged = true;
+    return {
+      path: resolvedDest,
+      format: "rb3-ps3-pack",
+      exported: prepared.map((payload) => ({
+        songId: payload.projectSongId,
+        versionId: payload.versionId,
+        title: payload.title,
+        shortName: payload.shortName,
+        filled: payload.filled,
+        warnings: payload.warnings,
+      })),
+      failed,
+      size: size + dtaBytes.length,
+    };
+  } finally {
+    if (!staged) await fs.rm(stageDir, { recursive: true, force: true }).catch(() => {});
+    await fs.rm(workRoot, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+// Save to Rock Band 3 on PS3: every saved song lives in one "autochart" pack
+// inside the game's USRDIR, and saving a song again replaces its folder and
+// its songs.dta entry. Saves run one at a time so the shared songs.dta never
+// loses an entry to a parallel save.
+const RB3_PS3_LIBRARY_PACK = "autochart";
+let ps3LibraryQueue = Promise.resolve();
+
+function dtaEntryName(node) {
+  const head = node?.type === "list" ? node.items?.[0] : null;
+  return head && (head.type === "symbol" || head.type === "string") ? String(head.value) : "";
+}
+
+async function readPackDtaEntries(dtaPath, shared) {
+  let bytes;
+  try {
+    bytes = await fs.readFile(dtaPath);
+  } catch (err) {
+    if (err?.code === "ENOENT") return [];
+    throw err;
+  }
+  return shared.parseDta(new Uint8Array(bytes)).filter((node) => node?.type === "list");
+}
+
+// Swaps the staged song folder in and then the new songs.dta (already written
+// to `tempDta`). The old folder is deleted only once both are in place; if
+// either step fails, the old folder comes back.
+async function replaceSongFolderAndDta(songsDir, shortName, stagedSongDir, tempDta, dtaPath) {
+  const dest = path.join(songsDir, shortName);
+  const old = path.join(songsDir, `.${shortName}.old-${process.pid}-${crypto.randomUUID()}`);
+  let moved = false;
+  try {
+    await fs.rename(dest, old);
+    moved = true;
+  } catch (err) {
+    if (err?.code !== "ENOENT") throw err;
+  }
+  let placed = false;
+  try {
+    await fs.rename(stagedSongDir, dest);
+    placed = true;
+    await fs.rename(tempDta, dtaPath);
+  } catch (err) {
+    if (placed) await fs.rm(dest, { recursive: true, force: true }).catch(() => {});
+    if (moved) await fs.rename(old, dest).catch(() => {});
+    throw err;
+  }
+  if (moved) await fs.rm(old, { recursive: true, force: true }).catch(() => {});
+  return dest;
+}
+
+async function saveSnapshotToRb3Ps3Library(context, songId, snapshot, usrdir, options, shared) {
+  const songsDir = path.join(path.resolve(usrdir), RB3_PS3_LIBRARY_PACK, "songs");
+  await fs.mkdir(songsDir, { recursive: true });
+  const workDir = path.join(songsDir, `.autochart-work-${process.pid}-${crypto.randomUUID()}`);
+  const stageDir = path.join(songsDir, `.autochart-stage-${process.pid}-${crypto.randomUUID()}`);
+  let tempDta = null;
+  try {
+    const payload = await prepareRbSongPayload({
+      context,
+      songId,
+      snapshot,
+      workDir,
+      options: { ...options, target: "ps3" },
+      shared,
+    });
+    const { size } = await copySongPayloadFiles([payload], stageDir);
+    const dtaPath = path.join(songsDir, "songs.dta");
+    const kept = (await readPackDtaEntries(dtaPath, shared)).filter((node) => dtaEntryName(node) !== payload.shortName);
+    const dtaText = shared.mergeRbSongsDta([...kept.map((node) => shared.serializeDta([node])), payload.dtaText]);
+    const dtaBytes = encodeRbDtaBytes(dtaText, shared);
+    tempDta = `${dtaPath}.tmp-${process.pid}-${crypto.randomUUID()}`;
+    const handle = await fs.open(tempDta, "w");
+    try {
+      await handle.writeFile(dtaBytes);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    const songPath = await replaceSongFolderAndDta(songsDir, payload.shortName, path.join(stageDir, "songs", payload.shortName), tempDta, dtaPath);
+    tempDta = null;
+    return {
+      path: songPath,
+      format: "rb3-ps3",
+      songId,
+      versionId: payload.versionId,
+      shortName: payload.shortName,
+      filled: payload.filled,
+      warnings: payload.warnings,
+      size: size + dtaBytes.length,
+    };
+  } finally {
+    if (tempDta) await fs.rm(tempDta, { force: true }).catch(() => {});
+    await fs.rm(stageDir, { recursive: true, force: true }).catch(() => {});
+    await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+async function saveSongToRb3Ps3Library(context, songId, usrdir, options = {}) {
+  if (!songId) throw new Error("No project selected to save.");
+  if (!usrdir) throw new Error("Choose a Rock Band 3 PS3 library folder in Settings first.");
+  const shared = await sharedModules();
+  const run = ps3LibraryQueue.then(() => withExportSnapshot(context, songId, (snapshot) => saveSnapshotToRb3Ps3Library(context, songId, snapshot, usrdir, options, shared)));
+  ps3LibraryQueue = run.catch(() => {});
+  return run;
+}
+
+async function isDir(dir) {
+  return (await fs.stat(dir).catch(() => null))?.isDirectory() === true;
+}
+
+// Rock Band 3's PS3 title ids: US, then Europe.
+const RB3_PS3_TITLE_IDS = ["BLUS30463", "BLES00986"];
+
+async function firstDir(dirs) {
+  for (const dir of dirs) if (await isDir(dir)) return dir;
+  return "";
+}
+
+// A child folder by name, whatever its case (Wine prefixes may say "Content").
+async function childDir(parent, name) {
+  const entries = await fs.readdir(parent, { withFileTypes: true }).catch(() => []);
+  const match = entries.find((entry) => entry.isDirectory() && entry.name.toLowerCase() === name.toLowerCase());
+  return match ? path.join(parent, match.name) : "";
+}
+
+// The folder the game reads songs from, found from a folder near it: Xenia's
+// own folder or its content folder resolves to Rock Band 3's songs folder,
+// RPCS3's dev_hdd0 (or the game's folder) to the game's USRDIR. Any other
+// folder (a modded console's drive) is used as picked.
+async function resolveRb3SongsFolder(format, picked) {
+  const folder = path.resolve(picked);
+  const name = path.basename(folder).toLowerCase();
+  if (format === "rb3-ps3") {
+    if (name === "usrdir") return folder;
+    const usrdirs = (gameDir) => RB3_PS3_TITLE_IDS.map((id) => path.join(gameDir, id, "USRDIR"));
+    const candidates = RB3_PS3_TITLE_IDS.some((id) => id.toLowerCase() === name) ? [path.join(folder, "USRDIR")]
+      : name === "game" ? usrdirs(folder)
+        : name === "dev_hdd0" ? usrdirs(path.join(folder, "game"))
+          : [
+            ...usrdirs(path.join(folder, "dev_hdd0", "game")),
+            ...usrdirs(path.join(folder, "config", "rpcs3", "dev_hdd0", "game")),
+          ];
+    const found = await firstDir(candidates);
+    if (found) return found;
+    // An emulator folder without the game would hide the songs where the game never looks.
+    if (name === "game" || name === "dev_hdd0" || RB3_PS3_TITLE_IDS.some((id) => id.toLowerCase() === name)) {
+      throw new Error("Couldn't find Rock Band 3 in that folder. Pick the game's USRDIR folder in Settings.");
+    }
+    return folder;
+  }
+  if (name === "00000001") return folder;
+  if (name === "45410914") return path.join(folder, "00000001");
+  if (/^[0-9a-f]{16}$/i.test(name)) return path.join(folder, "45410914", "00000001");
+  const content = name === "content" ? folder : await childDir(folder, "content");
+  if (!content) return folder;
+  // The default profile first, then the others in a fixed order.
+  const profiles = (await fs.readdir(content, { withFileTypes: true }).catch(() => []))
+    .filter((entry) => entry.isDirectory() && /^[0-9a-f]{16}$/i.test(entry.name))
+    .map((entry) => entry.name)
+    .sort((a, b) => (a === "0000000000000000" ? -1 : b === "0000000000000000" ? 1 : a.localeCompare(b)));
+  let profile = "0000000000000000";
+  for (const id of profiles) {
+    if (await isDir(path.join(content, id, "45410914"))) {
+      profile = id;
+      break;
+    }
+  }
+  return path.join(content, profile, "45410914", "00000001");
+}
+
 module.exports = {
+  saveSongToRb3Ps3Library,
+  resolveRb3SongsFolder,
+  RB3_PS3_LIBRARY_PACK,
   exportSongToRb3Con,
   exportSongsToRb3Pack,
+  exportSongToRb3Ps3Folder,
+  exportSongsToRb3Ps3Pack,
   prepareRbSongPayload,
   NO_AUDIO_MESSAGE,
   BAD_DESTINATION_MESSAGE,
+  PACK_FOLDER_EXISTS_MESSAGE,
   MISSING_LIBVORBIS_MESSAGE,
 };

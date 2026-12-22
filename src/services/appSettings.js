@@ -137,6 +137,18 @@ export async function chooseCloneHeroLibraryFolder() {
   return chooseFolder("chooseCloneHeroLibraryFolder", t("Choose Clone Hero songs folder"));
 }
 
+// The songs folder a library save format writes into (Settings > Folders).
+export async function chooseLibraryFolder(format) {
+  if (format?.folderKey === "rb3XboxLibraryFolder" || format?.folderKey === "rb3Ps3LibraryFolder") {
+    const bridge = electronSettings();
+    if (!hasElectronSettings() || !bridge?.chooseRb3LibraryFolder) {
+      throw new Error("Folder selection requires the Electron app.");
+    }
+    return bridge.chooseRb3LibraryFolder(format.id, { title: t("Choose Rock Band 3 songs folder"), buttonLabel: t("Use this folder") });
+  }
+  return chooseCloneHeroLibraryFolder();
+}
+
 export async function clearCloneHeroLibraryFolder() {
   const bridge = electronSettings();
   if (hasElectronSettings() && bridge?.clearCloneHeroLibraryFolder) {

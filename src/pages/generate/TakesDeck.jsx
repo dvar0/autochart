@@ -3,12 +3,6 @@ import DensityStrip from "../../highway/DensityStrip.jsx";
 import SplitButton from "../../components/SplitButton.jsx";
 import { DIFF } from "../../data/difficultyMetadata.js";
 import {
-  GAME_LIBRARY_NAME,
-  GAME_LIBRARY_SAVE_LABEL,
-  GAME_LIBRARY_SAVED_LABEL,
-  GAME_LIBRARY_SAVING_LABEL,
-} from "../../data/gameLibrary.js";
-import {
   ALL_DESCRIPTOR_KNOBS,
   chartNps,
   DEFAULT_TIMING_DETECTOR_ID,
@@ -1107,19 +1101,19 @@ export default function TakesDeck({ project, parts = null }) {
                   <I.check />
                 )
               }
-              label={
+              label={(format, ran) =>
                 savingLibrary
-                  ? t(GAME_LIBRARY_SAVING_LABEL)
+                  ? t(ran.savingLabel)
                   : justSavedLibrary
-                    ? t(GAME_LIBRARY_SAVED_LABEL)
-                    : t(GAME_LIBRARY_SAVE_LABEL)
+                    ? t(ran.savedLabel)
+                    : t(format.saveLabel)
               }
-              ariaLabel={
+              ariaLabel={(format, ran) =>
                 savingLibrary
-                  ? t("Saving final chart to {library}", { library: GAME_LIBRARY_NAME })
+                  ? t("Saving final chart to {library}", { library: ran.libraryName })
                   : justSavedLibrary
-                    ? t("Saved final chart to {library}", { library: GAME_LIBRARY_NAME })
-                    : t("Save final chart to {library}", { library: GAME_LIBRARY_NAME })
+                    ? t("Saved final chart to {library}", { library: ran.libraryName })
+                    : t("Save final chart to {library}", { library: format.libraryName })
               }
               disabled={finalBlocked}
               blockedTitle={

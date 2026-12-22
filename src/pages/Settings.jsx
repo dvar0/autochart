@@ -5,7 +5,7 @@ import { msg, rich, t, tn, useLanguage } from "../i18n/index.js";
 import { modelLabel } from "../data/humanLabels.js";
 import { I } from "../icons.jsx";
 import { formatSize } from "../data/generationCatalog.js";
-import { formatsFor, hasFormatChoice, normalizeFormatId } from "../data/exportFormats.js";
+import { formatById, formatsFor, hasFormatChoice, normalizeFormatId } from "../data/exportFormats.js";
 import { DeviceReadout, UNCHECKED_DEVICE, browserLabel, deviceFromProbe, memoryText } from "../components/DeviceFacts.jsx";
 import { askConfirm } from "../components/ConfirmDialog.jsx";
 import InstallProgress from "../components/InstallProgress.jsx";
@@ -23,6 +23,7 @@ import { CATALOG_DEFAULT_GENERATOR_ID, MODEL_FAMILIES, MODEL_GENERATIONS, defaul
 import {
   chooseCacheFolder,
   chooseCloneHeroLibraryFolder,
+  chooseLibraryFolder,
   chooseModelsFolder,
   chooseProjectsFolder,
   clearCacheFolder,
@@ -45,6 +46,8 @@ import { electronPlatform, isWebApp } from "../services/runtimeBridge.js";
 const EMPTY_SETTINGS = {
   setupComplete: false,
   cloneHeroLibraryFolder: "",
+  rb3XboxLibraryFolder: "",
+  rb3Ps3LibraryFolder: "",
   projectsFolder: "",
   modelsFolder: "",
   cacheParentFolder: "",
@@ -64,6 +67,8 @@ const EMPTY_SETTINGS = {
 
 const FOLDER_ROWS = [
   { key: "cloneHeroLibraryFolder", title: msg("Clone Hero / YARG songs"), choose: chooseCloneHeroLibraryFolder },
+  { key: "rb3XboxLibraryFolder", title: msg("Rock Band 3 · Xbox 360 songs"), choose: () => chooseLibraryFolder(formatById("rb3-xbox360")) },
+  { key: "rb3Ps3LibraryFolder", title: msg("Rock Band 3 · PS3 songs"), choose: () => chooseLibraryFolder(formatById("rb3-ps3")) },
   { key: "projectsFolder", title: msg("Projects"), choose: chooseProjectsFolder },
   { key: "cacheFolder", title: msg("Cache"), choose: chooseCacheFolder },
   { key: "modelsFolder", title: msg("Model files"), choose: chooseModelsFolder },
@@ -172,6 +177,7 @@ function FormatSelect({ kind, platform, value, onChange, disabled }) {
         title={kind === "library" ? t("Choose save format") : t("Choose export format")}
       >
         <span>{t(current.label)}</span>
+        {current.ext && !current.film && <span className="export-select-ext">{current.ext}</span>}
         <I.chev aria-hidden="true" />
       </button>
       {open && (
@@ -1114,7 +1120,7 @@ export default function Settings() {
                 />
               </div>}
               {hasFormatChoice("library", platform, { defaults: true }) && <div className="folder-option export-option">
-                <span id="settings-library-format">{t("Save to Clone Hero / YARG")}</span>
+                <span id="settings-library-format">{t("Save")}</span>
                 <FormatSelect
                   kind="library"
                   platform={platform}

@@ -684,7 +684,7 @@ export function buildRbSongDta(songSpec = {}) {
     dtaProp("tuning_offset_cents", dtaNumber(spec.tuningOffsetCents ?? 0)),
     dtaProp("guide_pitch_volume", dtaNumber(spec.guidePitchVolume ?? -3, Number(spec.guidePitchVolume ?? -3).toFixed(2))),
     dtaProp("game_origin", dtaSymbol(sanitizeToken(spec.gameOrigin || "ugc_plus", "ugc_plus"))),
-    dtaProp("encoding", dtaSymbol("utf8")),
+    dtaProp("encoding", dtaSymbol(spec.encoding === "latin1" ? "latin1" : "utf8")),
   ];
   if (album) rootItems.push(dtaProp("album_name", dtaString(album)));
   if (albumTrack !== null) rootItems.push(dtaProp("album_track_number", dtaNumber(albumTrack)));

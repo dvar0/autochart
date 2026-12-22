@@ -32,20 +32,20 @@ function assert(condition, message) {
 (async () => {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), "autochart-frontend-contract-"));
   try {
-    const gameLibrary = await bundle("src/data/gameLibrary.js", temp);
-    assert(gameLibrary.GAME_LIBRARY_NAME === "Clone Hero / YARG", "game-library destination is ambiguous");
-    assert(
-      gameLibrary.GAME_LIBRARY_SAVE_LABEL === "Save to Clone Hero / YARG",
-      "game-library save action does not name Clone Hero / YARG"
-    );
-    assert(
-      gameLibrary.GAME_LIBRARY_SAVING_LABEL === "Saving to Clone Hero / YARG…",
-      "game-library busy action does not name Clone Hero / YARG"
-    );
-    assert(
-      gameLibrary.GAME_LIBRARY_SAVED_LABEL === "Saved to Clone Hero / YARG",
-      "game-library success action does not name Clone Hero / YARG"
-    );
+    const saveFormats = await bundle("src/data/exportFormats.js", temp);
+    const chSave = saveFormats.libraryFormat("folder", "desktop");
+    assert(chSave.libraryName === "Clone Hero / YARG", "game-library destination is ambiguous");
+    assert(chSave.saveLabel === "Save to Clone Hero / YARG", "game-library save action does not name Clone Hero / YARG");
+    assert(chSave.savingLabel === "Saving to Clone Hero / YARG…", "game-library busy action does not name Clone Hero / YARG");
+    assert(chSave.savedLabel === "Saved to Clone Hero / YARG", "game-library success action does not name Clone Hero / YARG");
+    for (const id of ["rb3-xbox360", "rb3-ps3"]) {
+      const rbSave = saveFormats.libraryFormat(id, "desktop");
+      assert(rbSave.id === id && rbSave.saveLabel === "Save to Rock Band 3", `${id} is not a desktop Save format`);
+      assert(rbSave.folderKey && rbSave.folderKey !== chSave.folderKey, `${id} saves into the Clone Hero folder`);
+      assert(saveFormats.libraryFormat(id, "web").id !== id, `${id} offered as a browser Save format`);
+    }
+    assert(saveFormats.formatById("rb3-xbox360").ext === "CON", "Xbox 360 export doesn't show its CON type");
+    assert(saveFormats.formatById("rb3-ps3").ext === "folder", "PS3 export doesn't show its folder type");
     const chartVersions = await bundle("src/services/chartVersions.js", temp);
     assert(!Object.prototype.hasOwnProperty.call(chartVersions, "createMergedVersion"), "range merge API is still public");
     const runtimeBridge = await bundle("src/services/runtimeBridge.js", temp);
@@ -76,7 +76,7 @@ function assert(condition, message) {
     if (browserWindow === undefined) delete global.window;
     else global.window = browserWindow;
     const exportFormats = await bundle("src/data/exportFormats.js", temp);
-    assert(JSON.stringify(exportFormats.batchFormatsFor("desktop").map((format) => format.id)) === JSON.stringify(["folder", "rb3-pack", "rb3-con-each"]), "desktop batch formats missing");
+    assert(JSON.stringify(exportFormats.batchFormatsFor("desktop").map((format) => format.id)) === JSON.stringify(["folder", "rb3-pack", "rb3-con-each", "rb3-ps3-pack"]), "desktop batch formats missing");
     assert(JSON.stringify(exportFormats.batchFormatsFor("web").map((format) => format.id)) === JSON.stringify(["folder"]), "Rock Band batch formats must stay hidden on web");
     assert(exportFormats.defaultFormatId("batch", "desktop") === "folder", "desktop batch default");
     assert(exportFormats.defaultFormatId("batch", "web") === "folder", "web batch default");

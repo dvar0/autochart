@@ -5,13 +5,8 @@ import ProgressRing from "../components/ProgressRing.jsx";
 import SongCover from "../components/SongCover.jsx";
 import SplitButton from "../components/SplitButton.jsx";
 import { DIFF } from "../data/difficultyMetadata.js";
-import { defaultFormatId, isFormatReady, resolveFormat, stubExportMessage } from "../data/exportFormats.js";
+import { defaultFormatId, isFormatReady, libraryFormat, resolveFormat, stubExportMessage } from "../data/exportFormats.js";
 import { isWebApp } from "../services/runtimeBridge.js";
-import {
-  GAME_LIBRARY_NAME,
-  GAME_LIBRARY_SAVE_LABEL,
-  GAME_LIBRARY_SAVING_LABEL,
-} from "../data/gameLibrary.js";
 import { I } from "../icons.jsx";
 import { PartIcon, PartSlotDots, partSlotTitle } from "./generate/parts.jsx";
 import { takeTitle } from "./generate/takeNames.js";
@@ -29,7 +24,7 @@ import {
   finalValidationMessage,
 } from "../services/finalChart.js";
 import { ensureFinalVersionSaved } from "../services/finalChartSave.js";
-import { exportChart, saveChartToCloneHeroLibrary } from "../services/generation.js";
+import { exportChart, saveChartToGameLibrary } from "../services/generation.js";
 import {
   bulkImportBusy, dismissBulkImport, getBulkImport, getImportCoversMade, startBulkImport, stopBulkImport, subscribeBulkImport, undoBulkImport,
 } from "../services/bulkImport.js";
@@ -352,11 +347,11 @@ function DetailPanel({
             className="act slim purple"
             placement="up"
             icon={<I.check />}
-            label={t(actionBusy === "saving-library" ? GAME_LIBRARY_SAVING_LABEL : GAME_LIBRARY_SAVE_LABEL)}
-            ariaLabel={
+            label={(format, ran) => t(actionBusy === "saving-library" ? ran.savingLabel : format.saveLabel)}
+            ariaLabel={(format, ran) =>
               actionBusy === "saving-library"
-                ? t("Saving final chart to {library}", { library: GAME_LIBRARY_NAME })
-                : t("Save final chart to {library}", { library: GAME_LIBRARY_NAME })
+                ? t("Saving final chart to {library}", { library: ran.libraryName })
+                : t("Save final chart to {library}", { library: format.libraryName })
             }
             disabled={actionDisabled}
             blockedTitle={summary.canExportFinal ? "" : summary.finalBlocker}
@@ -870,7 +865,7 @@ export default function Library({
     }
   };
 
-  const saveFinalToLibrary = async (songId) => {
+  const saveFinalToLibrary = async (songId, format) => {
     setImportError(null);
     setStatusMsg("");
     setDetailAction("saving-library");
@@ -878,12 +873,12 @@ export default function Library({
       const rec = await getSongRecord(songId);
       if (!rec) throw new Error(t("This project is gone from the library."));
       const finalVersion = await ensureFinalVersionSaved(rec);
-      const result = await saveChartToCloneHeroLibrary(songId, finalVersion.id);
+      const result = await saveChartToGameLibrary(songId, finalVersion.id, format.id);
       setStatusMsg(result.message || t("Saved final chart to {path}", { path: result.path }));
       await loadLibrary();
     } catch (err) {
-      if (isMissingLibraryFolderError(err)) libraryFolderGate.request(() => saveFinalToLibrary(songId));
-      else setImportError(err.message || t("Could not save final chart to {library}.", { library: GAME_LIBRARY_NAME }));
+      if (isMissingLibraryFolderError(err)) libraryFolderGate.request(() => saveFinalToLibrary(songId, format), format.id);
+      else setImportError(err.message || t("Could not save final chart to {library}.", { library: format.libraryName }));
     } finally {
       setDetailAction("");
     }
@@ -893,12 +888,12 @@ export default function Library({
     setImportError(null);
     setStatusMsg("");
     const platform = isWebApp() ? "web" : "desktop";
-    const format = resolveFormat(formatId || defaultFormatId("library", platform), "library", platform);
+    const format = libraryFormat(formatId, platform);
     if (!isFormatReady(format, platform, "library")) {
       setStatusMsg(stubExportMessage(format));
       return Promise.resolve();
     }
-    return libraryFolderGate.run(() => saveFinalToLibrary(songId), trigger);
+    return libraryFolderGate.run(() => saveFinalToLibrary(songId, format), trigger, format.id);
   };
 
   return (

@@ -7,7 +7,9 @@ import { defaultFormatId, formatById, formatTitle, hasFormatChoice } from "../da
 import { isWebApp } from "../services/runtimeBridge.js";
 
 // One button shape, two hit areas: the action for the chosen format and a
-// narrow chevron segment that opens the format menu.
+// narrow chevron segment that opens the format menu. `label` and `ariaLabel`
+// may be functions of (default format, format last run): a Save names its
+// game, and while busy names the one it's saving to.
 export default function SplitButton({
   kind = "export",
   className = "",
@@ -26,10 +28,16 @@ export default function SplitButton({
   const [open, setOpen] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [defaultId, setDefault] = useExportFormatDefault(kind, platform);
+  const [ranId, setRanId] = useState(null);
   const wrapperRef = useRef(null);
   const mainRef = useRef(null);
   const toggleRef = useRef(null);
   const format = formatById(defaultId) || formatById(defaultFormatId(kind, platform));
+  const ran = formatById(ranId) || format;
+  const run = (formatId, event, picked = false) => {
+    setRanId(formatId);
+    ((picked && onPick) || onAction)?.(formatId, event);
+  };
   const formatTtl = formatTitle(format, kind);
   const title = disabled ? blockedTitle || formatTtl : formatTtl;
   const toggleLabel = kind === "library" ? t("Choose save format") : t("Choose export format");
@@ -51,14 +59,14 @@ export default function SplitButton({
         className={`split-main-btn${variantClass}`}
         onClick={(event) => {
           close();
-          onAction?.(format.id, event);
+          run(format.id, event);
         }}
         disabled={disabled}
         title={title}
-        aria-label={ariaLabel}
+        aria-label={typeof ariaLabel === "function" ? ariaLabel(format, ran) : ariaLabel}
       >
         {icon}
-        <span>{label}</span>
+        <span>{typeof label === "function" ? label(format, ran) : label}</span>
       </button>
       {choice && <button
         ref={toggleRef}
@@ -93,7 +101,7 @@ export default function SplitButton({
           anchorRef={wrapperRef}
           triggerRef={toggleRef}
           onDefault={setDefault}
-          onPick={(formatId) => (onPick || onAction)?.(formatId, { currentTarget: mainRef.current })}
+          onPick={(formatId) => run(formatId, { currentTarget: mainRef.current }, true)}
           onClose={close}
         />
       )}

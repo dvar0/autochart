@@ -14,6 +14,8 @@ const PATH_KEYS = new Set([
   "cacheParentFolder",
   "cacheFolder",
   "cloneHeroLibraryFolder",
+  "rb3XboxLibraryFolder",
+  "rb3Ps3LibraryFolder",
 ]);
 const INTERNAL_SETTINGS_KEYS = new Set([
   "cachePathVersion",
@@ -23,7 +25,7 @@ const INTERNAL_SETTINGS_KEYS = new Set([
 ]);
 const READ_ONLY_SETTINGS_KEYS = new Set(["settingsRecovery", "folderAccessNotice", "pathDefaults", "homeFolder"]);
 const EXPORT_FORMAT_IDS = new Set(["folder", "sng", "zip", "rb3-xbox360", "rb3-ps3", "rb4-ps4", "ghwtde"]);
-const LIBRARY_SAVE_FORMAT_IDS = new Set(["folder", "sng"]);
+const LIBRARY_SAVE_FORMAT_IDS = new Set(["folder", "sng", "rb3-xbox360", "rb3-ps3"]);
 
 const DEFAULT_SETTINGS = {
   setupComplete: false,
@@ -34,6 +36,10 @@ const DEFAULT_SETTINGS = {
   cachePathVersion: CACHE_PATH_VERSION,
   legacyCacheFolder: "",
   cloneHeroLibraryFolder: "",
+  // Save to Rock Band 3: Xenia's or the Xbox 360's songs folder, and RPCS3's
+  // (or a PS3's) Rock Band 3 USRDIR.
+  rb3XboxLibraryFolder: "",
+  rb3Ps3LibraryFolder: "",
   hardwareMode: "auto",
   updateChannel: "stable",
   theme: "system",

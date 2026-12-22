@@ -2,7 +2,6 @@ import { takeNumber } from "./takeNames.js";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import * as chartWriter from "@autochart/chart-writer";
 import { DIFF } from "../../data/difficultyMetadata.js";
-import { GAME_LIBRARY_NAME } from "../../data/gameLibrary.js";
 import { parseChart } from "../../lib/chart/parseChart.js";
 import { buildPlayablePartTrack } from "../../lib/chart/tempoMap.js";
 import {
@@ -38,7 +37,7 @@ import {
 import { updateAppSettings } from "../../services/appSettings.js";
 import { count, editFlush, editOp } from "../../services/usageCounts.js";
 import { isWebApp } from "../../services/runtimeBridge.js";
-import { defaultFormatId, isFormatReady, resolveFormat, stubExportMessage } from "../../data/exportFormats.js";
+import { defaultFormatId, isFormatReady, libraryFormat, resolveFormat, stubExportMessage } from "../../data/exportFormats.js";
 import { difficultyName as difficultyKey, guitarTakeCounts } from "../../../shared/usageFields.js";
 import { withStoredParts } from "../../../shared/takeMerge.js";
 import { activeModelInstalls, installAssets, subscribeModelInstallEvents, subscribeModelInstalls } from "../../services/modelSetup.js";
@@ -92,7 +91,7 @@ import {
   requiresPathBackedAudio,
   readEngineCacheFile,
   readEngineCacheUrl,
-  saveChartToCloneHeroLibrary,
+  saveChartToGameLibrary,
   subscribeGenerationEvents,
 } from "../../services/generation.js";
 import { isVideoMedia, makeVideoThumbnail, readMediaFileMetadata } from "../../services/mediaMetadata.js";
@@ -3049,39 +3048,39 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     }
   };
 
-  const saveFinalToLibrary = async () => {
+  const saveFinalToLibrary = async (format) => {
     setBusyAction("saving-library");
     setStatusMsg("");
     try {
       const finalVersion = await ensureFinalVersionSaved();
-      const result = await saveChartToCloneHeroLibrary(songId, finalVersion.id);
+      const result = await saveChartToGameLibrary(songId, finalVersion.id, format.id);
       if (!result?.canceled) markProjectExported(songId);
-      setStatusMsg(result.message || t("Saved final chart to {library}: {path}", { library: GAME_LIBRARY_NAME, path: result.path }));
+      setStatusMsg(result.message || t("Saved final chart to {library}: {path}", { library: format.libraryName, path: result.path }));
       setLibrarySavedAt(Date.now());
     } catch (err) {
-      if (isMissingLibraryFolderError(err)) libraryFolderGate.request(saveFinalToLibrary);
-      else setStatusMsg(err.message || t("Could not save final chart to {library}.", { library: GAME_LIBRARY_NAME }));
+      if (isMissingLibraryFolderError(err)) libraryFolderGate.request(() => saveFinalToLibrary(format), format.id);
+      else setStatusMsg(err.message || t("Could not save final chart to {library}.", { library: format.libraryName }));
     } finally {
       setBusyAction("");
     }
   };
 
   const handleSaveFinalToLibrary = async (formatId = null, event = null) => {
+    const platform = isWebApp() ? "web" : "desktop";
+    const format = libraryFormat(formatId, platform);
     if (!songId) {
-      setStatusMsg(t("Open or generate a saved song before saving to {library}.", { library: GAME_LIBRARY_NAME }));
+      setStatusMsg(t("Open or generate a saved song before saving to {library}.", { library: format.libraryName }));
       return;
     }
     if (finalTimingIssue) {
       setStatusMsg(finalTimingIssue);
       return;
     }
-    const platform = isWebApp() ? "web" : "desktop";
-    const format = resolveFormat(formatId || defaultFormatId("library", platform), "library", platform);
     if (!isFormatReady(format, platform, "library")) {
       setStatusMsg(stubExportMessage(format));
       return;
     }
-    await libraryFolderGate.run(saveFinalToLibrary, event?.currentTarget);
+    await libraryFolderGate.run(() => saveFinalToLibrary(format), event?.currentTarget, format.id);
   };
 
 

@@ -722,6 +722,15 @@ function registerIpcHandlers() {
     return chooseSettingsFolder("cloneHeroLibraryFolder", text.title, text.buttonLabel);
   });
 
+  // Rock Band 3 songs folders (Save to Rock Band 3), one per console.
+  const RB3_LIBRARY_FOLDER_KEYS = { "rb3-xbox360": "rb3XboxLibraryFolder", "rb3-ps3": "rb3Ps3LibraryFolder" };
+  ipcMain.handle("settings:chooseRb3LibraryFolder", async (_event, format, labels) => {
+    const key = RB3_LIBRARY_FOLDER_KEYS[format];
+    if (!key) throw new Error("Unknown Rock Band 3 library.");
+    const text = dialogLabels(labels, "Choose Rock Band 3 songs folder", "Use this folder");
+    return chooseSettingsFolder(key, text.title, text.buttonLabel);
+  });
+
   ipcMain.handle("settings:clearCloneHeroLibraryFolder", async () => {
     const settings = await updateAppSettings({
       cloneHeroLibraryFolder: "",
@@ -1099,7 +1108,8 @@ function registerIpcHandlers() {
       .catch(() => {});
   }
 
-  const isRb3ExportFormat = (format) => format === "rb3-con" || format === "rb3-xbox360";
+  const isRb3Ps3ExportFormat = (format) => format === "rb3-ps3";
+  const isRb3ExportFormat = (format) => format === "rb3-con" || format === "rb3-xbox360" || isRb3Ps3ExportFormat(format);
   const rb3ShortName = async (song) => {
     const { sanitizeRbShortName } = await import("../shared/rbSong.js");
     return sanitizeRbShortName(song.meta?.title || song.id, song.meta?.artist || "", song.id || "");
@@ -1108,7 +1118,57 @@ function registerIpcHandlers() {
     const { sanitizeRbSaveName } = await import("../shared/rbSong.js");
     return sanitizeRbSaveName(name);
   };
+  // A PS3 pack folder that is free in `parent` (and not already taken in
+  // this export run): an export never overwrites a pack folder.
+  const freePackFolderName = async (parent, base, taken = null) => {
+    let name = base;
+    for (let n = 2; ; n += 1) {
+      if (!taken?.has(name.toLowerCase())) {
+        try {
+          await fs.lstat(path.join(parent, name));
+        } catch (err) {
+          if (err?.code === "ENOENT") return name;
+          throw err;
+        }
+      }
+      name = `${base} (${n})`;
+    }
+  };
+  const exportSongRb3Ps3WithDialog = async (event, payload = {}) => {
+    const { songId, versionId, albumArt, fillMissing = false, labels } = normalizeExportPayload(payload);
+    if (!songId) throw new Error("No project selected to export.");
+    const win = BrowserWindow.fromWebContents(event.sender) ?? BrowserWindow.getFocusedWindow();
+    const context = await libraryContext();
+    const song = await libraryStore.getSong(context, songId);
+    const result = await dialog.showOpenDialog(win ?? undefined, {
+      ...dialogLabels(labels, "Choose folder for Rock Band 3 PS3 export", "Export here"),
+      properties: ["openDirectory", "createDirectory"],
+      defaultPath: app.getPath("documents"),
+    });
+    if (result.canceled || !result.filePaths[0]) return { canceled: true };
+    const selectedRoot = await fs.realpath(path.resolve(result.filePaths[0]));
+    const name = await freePackFolderName(selectedRoot, `${await rb3ShortName(song)}_rb3ps3`);
+    const dest = strictChildPath(selectedRoot, name);
+    let out;
+    try {
+      await assertWritableFolder(selectedRoot);
+      out = await rbExport.exportSongToRb3Ps3Folder(context, songId, dest, { versionId, albumArt, fillMissing });
+    } catch (err) {
+      throw await annotateWriteFailure(err, selectedRoot);
+    }
+    countSongExport(context, songId, "rb3-ps3");
+    return {
+      canceled: false,
+      path: out.path,
+      format: out.format,
+      filled: out.filled || [],
+      message: `Exported to ${out.path}`,
+    };
+  };
   const exportSongRb3WithDialog = async (event, payload = {}) => {
+    if (isRb3Ps3ExportFormat(normalizeExportPayload(payload).format)) {
+      return exportSongRb3Ps3WithDialog(event, payload);
+    }
     const { songId, versionId, albumArt, fillMissing = false, labels } = normalizeExportPayload(payload);
     if (!songId) throw new Error("No project selected to export.");
     const win = BrowserWindow.fromWebContents(event.sender) ?? BrowserWindow.getFocusedWindow();
@@ -1144,11 +1204,28 @@ function registerIpcHandlers() {
     if (!items.length) throw new Error("No songs selected to pack.");
     const win = BrowserWindow.fromWebContents(event.sender) ?? BrowserWindow.getFocusedWindow();
     const context = await libraryContext();
-    const result = await dialog.showSaveDialog(win ?? undefined, {
-      ...dialogLabels(payload.labels, "Save Rock Band 3 pack", "Save"),
-      defaultPath: path.join(app.getPath("documents"), await rb3SaveName("autochart_pack_rb3con")),
-    });
-    if (result.canceled || !result.filePath) return { canceled: true };
+    const isPs3 = isRb3Ps3ExportFormat(payload.format);
+    let destPath;
+    let chosenRoot;
+    if (isPs3) {
+      const picked = await dialog.showOpenDialog(win ?? undefined, {
+        ...dialogLabels(payload.labels, "Choose folder for Rock Band 3 PS3 export", "Export here"),
+        properties: ["openDirectory", "createDirectory"],
+        defaultPath: app.getPath("documents"),
+      });
+      if (picked.canceled || !picked.filePaths[0]) return { canceled: true };
+      chosenRoot = await fs.realpath(path.resolve(picked.filePaths[0]));
+      const name = await freePackFolderName(chosenRoot, "autochart_pack_rb3ps3");
+      destPath = strictChildPath(chosenRoot, name);
+    } else {
+      const result = await dialog.showSaveDialog(win ?? undefined, {
+        ...dialogLabels(payload.labels, "Save Rock Band 3 pack", "Save"),
+        defaultPath: path.join(app.getPath("documents"), await rb3SaveName("autochart_pack_rb3con")),
+      });
+      if (result.canceled || !result.filePath) return { canceled: true };
+      destPath = result.filePath;
+      chosenRoot = path.dirname(result.filePath);
+    }
     const previous = activeRb3Packs.get(event.sender.id);
     if (previous) previous.controller.abort();
     const controller = new AbortController();
@@ -1163,16 +1240,26 @@ function registerIpcHandlers() {
     try {
       let out;
       try {
-        await assertWritableFolder(path.dirname(result.filePath));
-        out = await rbExport.exportSongsToRb3Pack(context, items, result.filePath, {
-          fillMissing: payload.fillMissing === true,
-          signal: controller.signal,
-          onProgress,
-        });
+        await assertWritableFolder(chosenRoot);
+        out = isPs3
+          ? await rbExport.exportSongsToRb3Ps3Pack(context, items, destPath, {
+            fillMissing: payload.fillMissing === true,
+            signal: controller.signal,
+            onProgress,
+          })
+          : await rbExport.exportSongsToRb3Pack(context, items, destPath, {
+            fillMissing: payload.fillMissing === true,
+            signal: controller.signal,
+            onProgress,
+          });
       } catch (err) {
-        throw await annotateWriteFailure(err, path.dirname(result.filePath));
+        throw await annotateWriteFailure(err, chosenRoot);
       }
-      for (const song of out.exported) countSongExport(context, song.songId, "rb3-pack");
+      if (isPs3) {
+        for (const song of out.exported) countSongExport(context, song.songId, "rb3-ps3");
+      } else {
+        for (const song of out.exported) countSongExport(context, song.songId, "rb3-pack");
+      }
       return {
         canceled: false,
         path: out.path,
@@ -1258,6 +1345,20 @@ function registerIpcHandlers() {
     if (isRb3ExportFormat(format)) {
       const song = await libraryStore.getSong(context, songId);
       const shortName = await rb3ShortName(song);
+      if (isRb3Ps3ExportFormat(format)) {
+        const name = await freePackFolderName(exportGrant.folder, `${shortName}_rb3ps3`, exportGrant.taken);
+        exportGrant.taken.add(name.toLowerCase());
+        const dest = path.join(exportGrant.folder, name);
+        let out;
+        try {
+          await assertWritableFolder(exportGrant.folder);
+          out = await rbExport.exportSongToRb3Ps3Folder(context, songId, dest, { versionId, albumArt, fillMissing });
+        } catch (err) {
+          throw await annotateWriteFailure(err, exportGrant.folder);
+        }
+        countSongExport(context, songId, "rb3-ps3");
+        return { path: out.path, format: out.format, filled: out.filled || [] };
+      }
       let name = await rb3SaveName(`${shortName}_rb3con`);
       for (let n = 2; exportGrant.taken.has(name.toLowerCase()); n += 1) name = await rb3SaveName(`${shortName}_${n}_rb3con`);
       exportGrant.taken.add(name.toLowerCase());
@@ -1282,6 +1383,37 @@ function registerIpcHandlers() {
     }
     countSongExport(context, songId, "folder");
     return { path: out.path, format: out.format };
+  });
+
+  ipcMain.handle("library:saveSongToRb3Library", async (_event, payload = {}) => {
+    const { songId, versionId, albumArt, format } = normalizeExportPayload(payload);
+    if (!songId) throw new Error("No project selected to save.");
+    const key = RB3_LIBRARY_FOLDER_KEYS[format];
+    if (!key) throw new Error("Unknown Rock Band 3 library.");
+    const settings = await readAppSettings();
+    if (!settings[key]) {
+      throw Object.assign(new Error("Choose a Rock Band 3 library folder in Settings first."), { details: { format } });
+    }
+    const context = await libraryContext();
+    const song = await libraryStore.getSong(context, songId);
+    const folder = await rbExport.resolveRb3SongsFolder(format, settings[key]);
+    let out;
+    try {
+      // Checked before the mkdir, which never returns where Windows blocks it.
+      await assertWritableFolder(folder);
+      await fs.mkdir(folder, { recursive: true });
+      const options = { versionId, albumArt, fillMissing: true };
+      if (format === "rb3-ps3") {
+        out = await rbExport.saveSongToRb3Ps3Library(context, songId, folder, options);
+      } else {
+        const name = await rb3SaveName(`${await rb3ShortName(song)}_rb3con`);
+        out = await rbExport.exportSongToRb3Con(context, songId, path.join(folder, name), options);
+      }
+    } catch (err) {
+      throw await annotateWriteFailure(err, folder);
+    }
+    countSongExport(context, songId, format === "rb3-ps3" ? "rb3-ps3-library" : "rb3-con-library");
+    return { path: out.path, format: out.format, filled: out.filled || [] };
   });
 
   ipcMain.handle("library:saveSongToCloneHeroLibrary", async (_event, payload = {}) => {

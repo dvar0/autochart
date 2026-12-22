@@ -200,7 +200,7 @@ async function main() {
       await waitFor(async () => !(await promptOpen()), `${name}: prompt closed after save`);
       assert.equal(saves[0].songId, seed.id);
       assert.equal(saves[0].folder, folder);
-      await waitFor(() => evaluate('document.body.innerText.includes("Saved Autochart copy to Clone Hero / YARG library")'), `${name}: save result shown`);
+      await waitFor(() => evaluate('document.body.innerText.includes("Saved final chart to Clone Hero / YARG")'), `${name}: save result shown`);
       await waitFor(() => focusIs(saveSelector), `${name}: focus returned to Save after saving`);
 
       // If the main process still refuses (folder cleared elsewhere), the same

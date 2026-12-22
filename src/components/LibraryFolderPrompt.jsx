@@ -1,17 +1,17 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
-import { GAME_LIBRARY_NAME } from "../data/gameLibrary.js";
 import { I } from "../icons.jsx";
 import { t } from "../i18n/index.js";
 
 const FOCUSABLE = "button:not(:disabled), [href], input:not(:disabled), [tabindex]:not([tabindex='-1'])";
 
-// Blocking prompt for "Save to Clone Hero / YARG" when no songs folder is set.
+// Blocking prompt for a Save to Clone Hero / YARG or Rock Band 3 when that
+// library's songs folder isn't set.
 // A native modal <dialog> keeps the rest of the page inert; `gate` comes from
 // useLibraryFolderGate and owns the parked save.
 export default function LibraryFolderPrompt({ gate, onOpenSettings }) {
   const dialogRef = useRef(null);
   const primaryRef = useRef(null);
-  const { open, error, refocusToken, dismiss, chooseFolderAndSave, restoreFocus } = gate;
+  const { open, error, format, refocusToken, dismiss, chooseFolderAndSave, restoreFocus } = gate;
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
@@ -74,7 +74,8 @@ export default function LibraryFolderPrompt({ gate, onOpenSettings }) {
           <div className="lib-prompt-icon" aria-hidden="true"><I.folder /></div>
           <h2 id="lib-prompt-title" className="lib-prompt-title">{t("Set your songs folder")}</h2>
           <p id="lib-prompt-body" className="lib-prompt-body">
-            {t("Pick your {library} songs folder to save this chart. You only need to do this once.", { library: GAME_LIBRARY_NAME })}
+            {t("Pick your {library} songs folder to save this chart. You only need to do this once.", { library: format?.libraryName || "Clone Hero / YARG" })}
+            {format?.folderHint && <> {t(format.folderHint)}</>}
           </p>
           {error && <p className="lib-prompt-error" role="alert">{error}</p>}
           <div className="lib-prompt-actions">

@@ -22,6 +22,7 @@ import {
 } from "../shared/rbMogg.js";
 import {
   decodePngRgba,
+  decodeXboxTexRgba,
   encodeRgbaToPng,
   encodeRgbaToXboxTex,
 } from "../shared/rbTex.js";
@@ -1283,6 +1284,260 @@ async function testRbPackExport(root, context) {
   eq((await fs.readdir(packRoot)).filter((name) => name.includes(".tmp-") || name.includes(".autochart-rb3-pack-")), [], "policy abort cleans temp files");
 }
 
+async function listFilesRecursive(dir, base = dir) {
+  const entries = await fs.readdir(dir, { withFileTypes: true });
+  const files = [];
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) files.push(...await listFilesRecursive(full, base));
+    else files.push(path.relative(base, full).split(path.sep).join("/"));
+  }
+  return files;
+}
+
+function maxOggPageLength(moggBytes) {
+  const header = parseMoggHeader(moggBytes);
+  const pages = scanOggPages(moggBytes.subarray(header.oggOffset));
+  return Math.max(0, ...pages.map((page) => page.length));
+}
+
+function dtaScalar(rootNode, key) {
+  const node = propNode(rootNode, key);
+  return node ? node.items[1]?.value : undefined;
+}
+
+async function testRbPs3Export(root, context) {
+  const ps3Root = path.join(root, "ps3");
+  await fs.mkdir(ps3Root, { recursive: true });
+  const work = path.join(root, "ps3-inspect");
+  await fs.mkdir(work);
+  const con = await readConAudioAndMetadata(path.join(root, "rb_mogg_export_rb3con"), work);
+  const short = con.song.shortName;
+  const conMidi = await con.stfs.readFile(con.assets.midiEntry);
+  const conMilo = await con.stfs.readFile(con.assets.miloEntry);
+  const conTex = await con.stfs.readFile(con.assets.artEntry);
+
+  // Single-song PS3 folder: the plain MIDI under a .mid.edat name, the same
+  // MOGG and milo as the CON, and unswapped art.
+  const singleDest = path.join(ps3Root, "single_pack");
+  const single = await rbExport.exportSongToRb3Ps3Folder(context, "rb_mogg_project", singleDest, { versionId: "imported" });
+  same(single.format, "rb3-ps3", "PS3 single export format");
+  same(single.path, singleDest, "PS3 single export path");
+  same(single.shortName, short, "PS3 short name matches CON");
+  eq((await listFilesRecursive(singleDest)).sort(), [
+    "songs/songs.dta",
+    `songs/${short}/gen/${short}.milo_ps3`,
+    `songs/${short}/gen/${short}_keep.png_ps3`,
+    `songs/${short}/${short}.mogg`,
+    `songs/${short}/${short}.mid.edat`,
+  ].sort(), "PS3 folder layout (.mid.edat, milo_ps3, png_ps3)");
+  const singleDtaBytes = await fs.readFile(path.join(singleDest, "songs", "songs.dta"));
+  const singleDtaText = singleDtaBytes.toString("latin1");
+  ok(singleDtaText.includes("(rating 2)"), "PS3 songs.dta rating 2");
+  ok(!singleDtaText.includes("(rating 4)"), "PS3 songs.dta has no rating 4");
+  ok(singleDtaText.includes("(encoding latin1)"), "PS3 songs.dta declares latin1");
+  const singleRoots = parseDta(singleDtaBytes);
+  same(singleRoots.length, 1, "PS3 songs.dta parses to one song");
+  same(dtaScalar(singleRoots[0], "rating"), 2, "PS3 rating value is 2");
+  same(dtaScalar(singleRoots[0], "encoding"), "latin1", "PS3 encoding value is latin1");
+  same(dtaScalar(propNode(singleRoots[0], "song"), "name"), `songs/${short}/${short}`, "PS3 song path resolves inside the pack");
+  eq(extractRbSongs(singleDtaBytes).map((song) => song.encoding), ["latin1"], "PS3 dta reads back as latin1");
+
+  const ps3Midi = await fs.readFile(path.join(singleDest, "songs", short, `${short}.mid.edat`));
+  eq(ps3Midi, Buffer.from(conMidi), "PS3 MIDI bytes match the CON MIDI");
+  same(parseMidi(new Uint8Array(ps3Midi)).division, 480, "PS3 MIDI parses");
+  const ps3Milo = await fs.readFile(path.join(singleDest, "songs", short, "gen", `${short}.milo_ps3`));
+  eq(ps3Milo, Buffer.from(conMilo), "PS3 milo is byte-identical to the CON milo");
+  ok(parseRbMilo(new Uint8Array(ps3Milo)).parts.length === 3, "PS3 milo parses as lipsync");
+
+  const ps3Tex = await fs.readFile(path.join(singleDest, "songs", short, "gen", `${short}_keep.png_ps3`));
+  same(ps3Tex.length, conTex.length, "PS3 art has the CON art size");
+  eq(ps3Tex.subarray(0, 32), Buffer.from(conTex).subarray(0, 32), "PS3 art header matches the CON art header");
+  let unswapped = true;
+  for (let i = 32; i + 1 < ps3Tex.length; i += 2) {
+    if (conTex[i] !== ps3Tex[i + 1] || conTex[i + 1] !== ps3Tex[i]) { unswapped = false; break; }
+  }
+  ok(unswapped, "PS3 art is the CON art without the Xbox 16-bit swap");
+  eq(
+    decodeXboxTexRgba(new Uint8Array(ps3Tex), { swapXbox16: false }).rgba,
+    decodeXboxTexRgba(conTex, { swapXbox16: true }).rgba,
+    "PS3 art decodes to the CON art pixels",
+  );
+
+  const ps3Mogg = await fs.readFile(path.join(singleDest, "songs", short, `${short}.mogg`));
+  const ps3Header = parseMoggHeader(new Uint8Array(ps3Mogg));
+  same(ps3Header.version, 0x0a, "PS3 MOGG is 0x0A");
+  same(ps3Header.encrypted, false, "PS3 MOGG is unencrypted");
+  same(ps3Header.channels, con.header.channels, "PS3 MOGG channels match the CON");
+  ok(maxOggPageLength(new Uint8Array(ps3Mogg)) < 16384, "PS3 MOGG pages stay under 16 KB");
+  ok(maxOggPageLength(con.moggBytes) < 16384, "CON MOGG pages stay under 16 KB");
+
+  // An existing pack folder is never overwritten.
+  await assert.rejects(
+    () => rbExport.exportSongToRb3Ps3Folder(context, "rb_mogg_project", singleDest, { versionId: "imported" }),
+    (err) => err.code === "RB_PS3_PACK_EXISTS",
+    "existing PS3 pack folder refused",
+  );
+  eq(await fs.readFile(path.join(singleDest, "songs", "songs.dta")), singleDtaBytes, "refused export leaves the pack untouched");
+
+  // Latin-1 stamps non-ASCII titles as single bytes; the CON stays UTF-8.
+  const latinRecord = makeRecord({
+    id: "ps3_latin1",
+    title: "Café Song",
+    artist: "Björk",
+    chartText: fullChart({ offset: 0, parts: ["guitar"] }),
+    durationSec: 6,
+    extra: { otherTracks: null },
+  });
+  await libraryStore.saveSong(context, {
+    record: latinRecord,
+    assets: { audio: { name: "song.wav", mime: "audio/wav", data: pcmWavStereo({ freq: 440, seconds: 6, amp: 0.2 }) }, albumArt: null, background: null },
+  });
+  const latinDest = path.join(ps3Root, "latin1_pack");
+  const latin = await rbExport.exportSongToRb3Ps3Folder(context, "ps3_latin1", latinDest, { versionId: "imported" });
+  const latinDtaBytes = await fs.readFile(path.join(latinDest, "songs", "songs.dta"));
+  ok(Buffer.from(latinDtaBytes).includes(0xe9), "PS3 dta stores é as one Latin-1 byte");
+  ok(Buffer.from(latinDtaBytes).includes(0xf6), "PS3 dta stores ö as one Latin-1 byte");
+  ok(!Buffer.from(latinDtaBytes).includes(Buffer.from([0xc3, 0xa9])), "PS3 dta is not UTF-8");
+  same(extractRbSongs(latinDtaBytes)[0].name, "Café Song", "PS3 dta title survives Latin-1");
+  same(extractRbSongs(latinDtaBytes)[0].artist, "Björk", "PS3 dta artist survives Latin-1");
+  const latinConDest = path.join(ps3Root, "latin1con_rb3con");
+  await rbExport.exportSongToRb3Con(context, "ps3_latin1", latinConDest, { versionId: "imported" });
+  const latinCon = await readConAudioAndMetadata(latinConDest, work);
+  ok(Buffer.from(latinCon.dtaBytes).includes(Buffer.from([0xc3, 0xa9])), "CON dta stores é as UTF-8 (unchanged)");
+  const latinConText = Buffer.from(latinCon.dtaBytes).toString("utf8");
+  ok(latinConText.includes("(rating 4)"), "CON dta keeps rating 4");
+  ok(latinConText.includes("(encoding utf8)"), "CON dta keeps utf8");
+  same(latin.shortName, latinCon.song.shortName, "Latin-1 song keeps its short name on both targets");
+
+  // Multi-song PS3 pack: one folder, one songs.dta, same progress/cancel.
+  const packItems = [
+    { songId: "rb_mogg_project", versionId: "imported" },
+    { songId: "pack_dup_a", versionId: "imported" },
+    { songId: "pack_dup_b", versionId: "imported" },
+  ];
+  const packDest = path.join(ps3Root, "multi_pack");
+  const progress = [];
+  const pack = await rbExport.exportSongsToRb3Ps3Pack(context, packItems, packDest, {
+    onProgress: (event) => progress.push(event),
+  });
+  same(pack.format, "rb3-ps3-pack", "PS3 pack export format");
+  same(pack.path, packDest, "PS3 pack export path");
+  same(pack.exported.length, 3, "PS3 pack exports three songs");
+  same(pack.failed.length, 0, "PS3 pack has no failed songs");
+  ok(progress.some((event) => event.phase === "preparing" && event.total === 3), "PS3 pack emits preparing progress");
+  ok(progress.some((event) => event.phase === "packing" && event.total > 0), "PS3 pack emits packing progress");
+  ok(progress.filter((event) => event.phase === "packing").every((event) => event.done <= event.total), "PS3 packing progress within total");
+  same(pack.exported[1].shortName, "same_song", "PS3 pack first duplicate keeps base short name");
+  same(pack.exported[2].shortName, "same_song_2", "PS3 pack second duplicate gets _2 short name");
+  const packDtaBytes = await fs.readFile(path.join(packDest, "songs", "songs.dta"));
+  const packRoots = parseDta(packDtaBytes);
+  same(packRoots.length, 3, "PS3 pack songs.dta lists every song");
+  ok(packRoots.every((rootNode) => dtaScalar(rootNode, "rating") === 2), "every PS3 pack song is rating 2");
+  eq(extractRbSongs(packDtaBytes).map((song) => song.name), ["Synth Export", "same song", "Same Song"], "PS3 pack dta order matches the pack");
+  for (const song of pack.exported) {
+    const files = (await listFilesRecursive(path.join(packDest, "songs", song.shortName))).sort();
+    eq(files, [
+      `gen/${song.shortName}.milo_ps3`,
+      `gen/${song.shortName}_keep.png_ps3`,
+      `${song.shortName}.mogg`,
+      `${song.shortName}.mid.edat`,
+    ].sort(), `PS3 pack song ${song.shortName} layout`);
+  }
+  eq((await fs.readdir(ps3Root)).filter((name) => name.startsWith(".autochart-rb3-ps3")), [], "PS3 pack leaves no temp folders");
+
+  // A canceled pack leaves nothing behind.
+  const cancelDest = path.join(ps3Root, "cancel_pack");
+  const controller = new AbortController();
+  let canceled = null;
+  try {
+    await rbExport.exportSongsToRb3Ps3Pack(context, packItems, cancelDest, {
+      signal: controller.signal,
+      onProgress: (event) => { if (event.phase === "packing") controller.abort(); },
+    });
+  } catch (err) {
+    canceled = err;
+  }
+  ok(canceled && canceled.name === "AbortError", "PS3 pack abort rejects with AbortError");
+  await assert.rejects(fs.access(cancelDest), "aborted PS3 pack writes no folder");
+  eq((await fs.readdir(ps3Root)).filter((name) => name.startsWith(".autochart-rb3-ps3")), [], "aborted PS3 pack cleans temp folders");
+
+  // An all-failed pack refuses and writes nothing.
+  const emptyDest = path.join(ps3Root, "empty_pack");
+  await assert.rejects(
+    () => rbExport.exportSongsToRb3Ps3Pack(context, [{ songId: "pack_missing_audio" }], emptyDest),
+    (err) => err.code === "RB_PACK_EMPTY",
+    "all-failed PS3 pack refuses with RB_PACK_EMPTY",
+  );
+  await assert.rejects(fs.access(emptyDest), "all-failed PS3 pack writes no folder");
+}
+
+// Save to Rock Band 3 on PS3: songs gather in one "autochart" pack in the
+// game's USRDIR, and saving a song again replaces it instead of adding a copy.
+async function testRbPs3LibrarySave(root, context) {
+  const usrdir = path.join(root, "ps3-usrdir");
+  await fs.mkdir(path.join(usrdir, "other_pack", "songs"), { recursive: true });
+  await fs.writeFile(path.join(usrdir, "other_pack", "songs", "songs.dta"), "(someone_else (name \"Theirs\"))\n");
+  const songsDir = path.join(usrdir, rbExport.RB3_PS3_LIBRARY_PACK, "songs");
+  const first = await rbExport.saveSongToRb3Ps3Library(context, "rb_mogg_project", usrdir, { versionId: "imported" });
+  same(first.format, "rb3-ps3", "PS3 library save format");
+  same(first.path, path.join(songsDir, first.shortName), "PS3 library save writes the song folder in the autochart pack");
+  const [second, third] = await Promise.all([
+    rbExport.saveSongToRb3Ps3Library(context, "ps3_latin1", usrdir, { versionId: "imported" }),
+    rbExport.saveSongToRb3Ps3Library(context, "rb_mogg_project", usrdir, { versionId: "imported" }),
+  ]);
+  same(third.shortName, first.shortName, "saving a song again keeps its short name");
+  const dtaBytes = await fs.readFile(path.join(songsDir, "songs.dta"));
+  const songs = extractRbSongs(dtaBytes);
+  eq(songs.map((song) => song.shortName || song.id).sort(), [first.shortName, second.shortName].sort(), "PS3 library dta lists each song once");
+  ok(Buffer.from(dtaBytes).includes(0xe9), "PS3 library dta stays Latin-1 after a merge");
+  ok(parseDta(dtaBytes).every((rootNode) => dtaScalar(rootNode, "rating") === 2), "PS3 library songs stay rating 2");
+  eq((await fs.readdir(songsDir)).sort(), [first.shortName, second.shortName, "songs.dta"].sort(), "PS3 library leaves no temp or old folders");
+  eq((await listFilesRecursive(first.path)).sort(), [
+    `gen/${first.shortName}.milo_ps3`,
+    `gen/${first.shortName}_keep.png_ps3`,
+    `${first.shortName}.mogg`,
+    `${first.shortName}.mid.edat`,
+  ].sort(), "re-saved PS3 library song layout");
+  same(await fs.readFile(path.join(usrdir, "other_pack", "songs", "songs.dta"), "utf8"), "(someone_else (name \"Theirs\"))\n", "other packs are left alone");
+}
+
+// Save to Rock Band 3 finds the game's songs folder from a folder near it.
+async function testRb3SongsFolderResolve(root) {
+  const base = path.join(root, "resolve");
+  const resolve = rbExport.resolveRb3SongsFolder;
+  const rpcs3 = path.join(base, "rpcs3");
+  const usrdirUs = path.join(rpcs3, "dev_hdd0", "game", "BLUS30463", "USRDIR");
+  await fs.mkdir(usrdirUs, { recursive: true });
+  same(await resolve("rb3-ps3", rpcs3), usrdirUs, "PS3: emulator folder finds the US game's USRDIR");
+  same(await resolve("rb3-ps3", path.join(rpcs3, "dev_hdd0")), usrdirUs, "PS3: dev_hdd0 finds USRDIR");
+  same(await resolve("rb3-ps3", path.join(rpcs3, "dev_hdd0", "game")), usrdirUs, "PS3: dev_hdd0/game finds USRDIR");
+  same(await resolve("rb3-ps3", usrdirUs), usrdirUs, "PS3: USRDIR is used as picked");
+  const eu = path.join(base, "eu", "dev_hdd0");
+  const usrdirEu = path.join(eu, "game", "BLES00986", "USRDIR");
+  await fs.mkdir(usrdirEu, { recursive: true });
+  same(await resolve("rb3-ps3", eu), usrdirEu, "PS3: finds the European game too");
+  const empty = path.join(base, "empty", "dev_hdd0");
+  await fs.mkdir(empty, { recursive: true });
+  await assert.rejects(() => resolve("rb3-ps3", empty), /Couldn't find Rock Band 3/, "PS3: dev_hdd0 without the game is refused");
+  const drive = path.join(base, "usb");
+  await fs.mkdir(drive, { recursive: true });
+  same(await resolve("rb3-ps3", drive), drive, "PS3: any other folder is used as picked");
+
+  const xenia = path.join(base, "xenia");
+  const songs = path.join(xenia, "content", "0000000000000000", "45410914", "00000001");
+  await fs.mkdir(songs, { recursive: true });
+  await fs.mkdir(path.join(xenia, "content", "E000ABCDEF012345", "45410914"), { recursive: true });
+  same(await resolve("rb3-xbox360", xenia), songs, "Xbox: Xenia folder finds the default profile's songs folder");
+  same(await resolve("rb3-xbox360", path.join(xenia, "content")), songs, "Xbox: content folder finds the songs folder");
+  same(await resolve("rb3-xbox360", path.join(xenia, "content", "0000000000000000")), songs, "Xbox: profile folder finds the songs folder");
+  same(await resolve("rb3-xbox360", songs), songs, "Xbox: songs folder is used as picked");
+  const wine = path.join(base, "wine");
+  await fs.mkdir(path.join(wine, "Content"), { recursive: true });
+  same(await resolve("rb3-xbox360", wine), path.join(wine, "Content", "0000000000000000", "45410914", "00000001"), "Xbox: a capitalized Content folder is found");
+  same(await resolve("rb3-xbox360", drive), drive, "Xbox: any other folder is used as picked");
+}
+
 async function testErrorsAndAtomicity(root, context) {
   // Missing audio.
   const chartText = fullChart({ offset: 0, parts: ["guitar", "bass", "drums", "keys"] });
@@ -1433,6 +1688,9 @@ async function main() {
     await testBackingOnlyExport(root, context);
     await testSyncOffsetExport(root, context);
     await testRbPackExport(root, context);
+    await testRbPs3Export(root, context);
+    await testRbPs3LibrarySave(root, context);
+    await testRb3SongsFolderResolve(root);
     await testRbFillMissingExport(root, context);
     await testRbLipsyncOverrunExport(root, context);
     await testErrorsAndAtomicity(root, context);

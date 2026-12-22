@@ -1,6 +1,21 @@
 import { msg, t } from "../i18n/index.js";
 
-// Export targets offered by the Export and Save to Clone Hero / YARG buttons.
+// What a Save button says, and the songs folder it saves into (settings key).
+const CLONE_HERO_SAVE = {
+  libraryName: "Clone Hero / YARG",
+  saveLabel: msg("Save to Clone Hero / YARG"),
+  savingLabel: msg("Saving to Clone Hero / YARG…"),
+  savedLabel: msg("Saved to Clone Hero / YARG"),
+  folderKey: "cloneHeroLibraryFolder",
+};
+const ROCK_BAND_3_SAVE = {
+  libraryName: "Rock Band 3",
+  saveLabel: msg("Save to Rock Band 3"),
+  savingLabel: msg("Saving to Rock Band 3…"),
+  savedLabel: msg("Saved to Rock Band 3"),
+};
+
+// Export targets offered by the Export and Save buttons.
 // `ready` and `libraryReady` say which platform writes the format today; a
 // format shows only where it's ready, so the rest wait here, hidden, for
 // their implementation.
@@ -17,6 +32,7 @@ export const EXPORT_FORMATS = [
     web: true,
     exportTitle: msg("Export as a song folder"),
     saveTitle: msg("Save to Clone Hero / YARG as a song folder"),
+    ...CLONE_HERO_SAVE,
   },
   {
     id: "sng",
@@ -30,6 +46,7 @@ export const EXPORT_FORMATS = [
     web: true,
     exportTitle: msg("Export as a .sng file"),
     saveTitle: msg("Save to Clone Hero / YARG as a .sng file"),
+    ...CLONE_HERO_SAVE,
   },
   {
     id: "zip",
@@ -47,26 +64,35 @@ export const EXPORT_FORMATS = [
     id: "rb3-xbox360",
     label: msg("Rock Band 3 · Xbox 360"),
     note: msg("For Xenia and modded Xbox 360"),
-    ext: "",
+    ext: "CON",
     group: "rock-band",
     ready: { desktop: true, web: false },
-    libraryReady: { desktop: false, web: false },
+    libraryReady: { desktop: true, web: false },
     defaultable: true,
-    library: false,
+    library: true,
     web: false,
     exportTitle: msg("Export for Rock Band 3 on Xbox 360"),
+    saveTitle: msg("Save to Rock Band 3 on Xbox 360 as a CON file"),
+    ...ROCK_BAND_3_SAVE,
+    folderKey: "rb3XboxLibraryFolder",
+    folderHint: msg("For Xenia, you can pick Xenia's own folder."),
   },
   {
     id: "rb3-ps3",
     label: msg("Rock Band 3 · PS3"),
-    ext: ".pkg",
+    note: msg("For RPCS3 and modded PS3 with Rock Band 3 Deluxe"),
+    ext: "folder",
     group: "rock-band",
-    ready: { desktop: false, web: false },
-    libraryReady: { desktop: false, web: false },
+    ready: { desktop: true, web: false },
+    libraryReady: { desktop: true, web: false },
     defaultable: true,
-    library: false,
+    library: true,
     web: false,
     exportTitle: msg("Export for Rock Band 3 on PS3"),
+    saveTitle: msg("Save to Rock Band 3 on PS3 as a pack folder"),
+    ...ROCK_BAND_3_SAVE,
+    folderKey: "rb3Ps3LibraryFolder",
+    folderHint: msg("For RPCS3, you can pick its dev_hdd0 folder."),
   },
   {
     id: "rb4-ps4",
@@ -124,7 +150,7 @@ export const BATCH_FORMATS = [
     id: "rb3-pack",
     label: msg("Rock Band 3 · one pack"),
     note: msg("All songs in one package, for Xenia and modded Xbox 360"),
-    ext: "",
+    ext: "CON",
     group: "rock-band",
     ready: { desktop: true, web: false },
     web: false,
@@ -133,7 +159,16 @@ export const BATCH_FORMATS = [
     id: "rb3-con-each",
     label: msg("Rock Band 3 · one per song"),
     note: msg("One package per song, for Xenia and modded Xbox 360"),
-    ext: "",
+    ext: "CON",
+    group: "rock-band",
+    ready: { desktop: true, web: false },
+    web: false,
+  },
+  {
+    id: "rb3-ps3-pack",
+    label: msg("Rock Band 3 · PS3 pack"),
+    note: msg("All songs in one pack folder, for RPCS3 and modded PS3 with Rock Band 3 Deluxe"),
+    ext: "folder",
     group: "rock-band",
     ready: { desktop: true, web: false },
     web: false,
@@ -201,6 +236,11 @@ export function formatTitle(format, kind = "export") {
   if (!format) return "";
   const key = kind === "library" ? format.saveTitle : format.exportTitle;
   return key ? t(key) : "";
+}
+
+// The library format a Save runs: `id` when it can save here, else the default.
+export function libraryFormat(id, platform) {
+  return resolveFormat(id || defaultFormatId("library", platform), "library", platform);
 }
 
 export function stubExportMessage(format) {

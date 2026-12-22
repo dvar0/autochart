@@ -1,4 +1,5 @@
-import { GAME_LIBRARY_NAME } from "../data/gameLibrary.js";
+import { libraryFormat } from "../data/exportFormats.js";
+import { isMissingLibraryFolderError } from "../hooks/useLibraryFolderGate.js";
 import { t, tn } from "../i18n/index.js";
 import { exportCover } from "../lib/coverArt/exportCover.js";
 import { getSongRecord, loadCoverBlob, updateSongRecord } from "./songLibrary.js";
@@ -11,7 +12,9 @@ import {
   getAutochartBridge,
   hasElectronEngine,
   hasElectronLibrary,
+  isWebApp,
 } from "./runtimeBridge.js";
+import { getAppSettings } from "./appSettings.js";
 import { noteExportForFeedback } from "./feedbackAsk.js";
 import { routeFolderAccessError } from "./folderAccessHelp.js";
 import { RB_MISSING_DIFFICULTIES_CODE, rbMissingForRecord } from "./rbExportCheck.js";
@@ -377,11 +380,15 @@ export function rbFatxWarning(filePath) {
 }
 
 function isRb3Format(format) {
-  return format === "rb3-xbox360" || format === "rb3-con";
+  return format === "rb3-xbox360" || format === "rb3-con" || format === "rb3-ps3";
 }
 
 function exportRb3Labels() {
   return { title: t("Save Rock Band 3 package"), buttonLabel: t("Save") };
+}
+
+function exportRb3Ps3Labels() {
+  return { title: t("Choose folder for Rock Band 3 PS3 export"), buttonLabel: t("Export here") };
 }
 
 function exportRb3PackLabels() {
@@ -414,9 +421,10 @@ export async function exportRb3Pack(items = [], options = {}) {
     });
   }
   if (!prepared.length) throw new Error(t("No songs selected to pack."));
+  const isPs3Pack = options?.format === "rb3-ps3";
   let result;
   try {
-    result = await electronLibrary().exportSongsRb3Pack({ items: prepared, fillMissing: options?.fillMissing === true, labels: exportRb3PackLabels() });
+    result = await electronLibrary().exportSongsRb3Pack({ items: prepared, fillMissing: options?.fillMissing === true, ...(isPs3Pack ? { format: "rb3-ps3" } : {}), labels: isPs3Pack ? exportRb3Ps3Labels() : exportRb3PackLabels() });
   } catch (error) {
     throw routeFolderAccessError(error);
   }
@@ -457,14 +465,15 @@ export async function exportChart(songId, versionId = null, format = null, optio
           });
         }
       }
-      const result = await invokeLibraryExport("exportSongRb3", { songId, versionId, fillMissing, labels: exportRb3Labels() }, { forcePng: true });
+      const isPs3 = format === "rb3-ps3";
+      const result = await invokeLibraryExport("exportSongRb3", { songId, versionId, fillMissing, ...(isPs3 ? { format } : {}), labels: isPs3 ? exportRb3Ps3Labels() : exportRb3Labels() }, { forcePng: true });
       if (result.canceled) return { canceled: true, message: t("Export canceled.") };
       countExport(result);
       const filledCount = Array.isArray(result.filled) ? result.filled.length : 0;
       const filledMsg = filledCount
         ? ` · ${tn(filledCount, "Filled {count} difficulty by copying", "Filled {count} difficulties by copying", { count: filledCount })}`
         : "";
-      const nameWarning = rbFatxWarning(result.path);
+      const nameWarning = isPs3 ? "" : rbFatxWarning(result.path);
       const nameMsg = nameWarning ? ` · ${nameWarning}` : "";
       return result.path ? { ...result, message: `${t("Exported to {path}", { path: result.path })}${filledMsg}${nameMsg}` } : result;
     }
@@ -498,15 +507,33 @@ export async function exportChart(songId, versionId = null, format = null, optio
   };
 }
 
-export async function saveChartToCloneHeroLibrary(songId, versionId = null) {
+// Save to the game library a Save button names (`formatId`), or to the
+// default one: Clone Hero / YARG's songs folder or a Rock Band 3 one.
+export async function saveChartToGameLibrary(songId, versionId = null, formatId = null) {
   if (!songId) throw new Error("No project selected to save.");
+  const platform = isWebApp() ? "web" : "desktop";
+  const format = libraryFormat(formatId || (await getAppSettings().catch(() => null))?.librarySaveFormat, platform);
+  const library = format?.libraryName || "Clone Hero / YARG";
   if (webExport()) {
     return countExport(await webExport().saveToFolder(songId, versionId));
   }
-  if (!hasElectronLibrary() || !electronLibrary()?.saveSongToCloneHeroLibrary) {
-    throw new Error(`Saving to a ${GAME_LIBRARY_NAME} library folder requires the Electron app.`);
+  const action = isRb3Format(format?.id) ? "saveSongToRb3Library" : "saveSongToCloneHeroLibrary";
+  if (!hasElectronLibrary() || !electronLibrary()?.[action]) {
+    throw new Error(`Saving to a ${library} library folder requires the Electron app.`);
   }
-  return countExport(await invokeLibraryExport("saveSongToCloneHeroLibrary", { songId, versionId }));
+  let result;
+  try {
+    result = await invokeLibraryExport(action, { songId, versionId, format: format.id }, { forcePng: isRb3Format(format.id) });
+  } catch (error) {
+    if (isMissingLibraryFolderError(error)) error.format = format.id;
+    throw error;
+  }
+  countExport(result);
+  const filledCount = Array.isArray(result?.filled) ? result.filled.length : 0;
+  const filledMsg = filledCount
+    ? ` · ${tn(filledCount, "Filled {count} difficulty by copying", "Filled {count} difficulties by copying", { count: filledCount })}`
+    : "";
+  return { ...result, message: `${t("Saved final chart to {library}: {path}", { library, path: result?.path || "" })}${filledMsg}` };
 }
 
 // Export all: one folder picked once, then each song into it.

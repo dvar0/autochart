@@ -130,6 +130,7 @@ contextBridge.exposeInMainWorld("autochart", {
     exportSongToChosenFolder: (payload) => invoke("library:exportSongToChosenFolder", payload),
     saveSongToCloneHeroLibrary: (payload) =>
       invoke("library:saveSongToCloneHeroLibrary", payload),
+    saveSongToRb3Library: (payload) => invoke("library:saveSongToRb3Library", payload),
   },
   settings: {
     isAvailable: () => true,
@@ -142,6 +143,8 @@ contextBridge.exposeInMainWorld("autochart", {
     chooseCacheFolder: (labels) => invoke("settings:chooseCacheFolder", labels),
     chooseCloneHeroLibraryFolder: (labels) =>
       invoke("settings:chooseCloneHeroLibraryFolder", labels),
+    chooseRb3LibraryFolder: (format, labels) =>
+      invoke("settings:chooseRb3LibraryFolder", format, labels),
     clearCloneHeroLibraryFolder: () =>
       invoke("settings:clearCloneHeroLibraryFolder"),
     resetPath: (key) => invoke("settings:resetPath", key),

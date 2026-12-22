@@ -21,6 +21,7 @@ import { exportedVocals, keptMidiTracks } from "./vocalsExport.js";
 import { estimateRbTierFromDensity, rbRankToTier, tierToRbRank } from "./rbSong.js";
 import { convertFiveLaneToProDrums, isFiveLaneDrumChart } from "./fiveLaneDrums.js";
 import { isJapaneseText } from "./jaLyrics.js";
+import { generateRbVenue } from "./rbVenue.js";
 
 export class RbExportError extends Error {
   constructor(message, code = "RB_EXPORT_ERROR", details = null) {
@@ -1300,6 +1301,7 @@ function buildFiveFretPart(part, chart, timing, warnings) {
     intervals,
     timing,
     star,
+    solos,
     noteTicksByDifficulty,
   };
 }
@@ -1540,6 +1542,9 @@ function buildDrumsPart(chart, timing, warnings, sourceAnimation = []) {
     intervals,
     timing,
     star,
+    solos,
+    fills: keptFills,
+    expertGroups: expertGroupsForAnim,
     noteTicksByDifficulty,
   };
 }
@@ -1937,31 +1942,82 @@ function buildKeysAnimTrack(chart) {
   return track;
 }
 
-function buildVenueTrack(chart, { parts, sections, endTick, tsList }) {
+function buildVenueTrack(chart, { parts, sections, musicStart, musicEnd, endTick, tsList, tempos, partInfo }) {
   const track = new RbTrack("VENUE");
-  const cameras = ["[coop_all_far]", "[coop_front_near]"];
-  if (parts.guitar) cameras.push("[coop_g_near]");
-  if (parts.bass) cameras.push("[coop_b_near]");
-  if (parts.drums) cameras.push("[coop_d_near]");
-  if (parts.vocals) cameras.push("[coop_v_near]");
-  track.text(0, "[ProFilm_a.pp]");
-  track.text(0, "[lighting (intro)]");
-  track.text(0, "[coop_all_far]");
-  const measure = 1920;
-  let index = 1;
-  for (let tick = measure * 4; tick < endTick; tick += measure * 4) {
-    track.text(tick, cameras[index % cameras.length]);
-    index += 1;
+  const fiveData = (info) => info ? {
+    notes: info.noteTicksByDifficulty?.expert || info.intervals?.map((it) => it.tick) || [],
+    solos: info.solos || [],
+    star: info.star || [],
+  } : null;
+
+  let drumsData = null;
+  if (partInfo?.drums) {
+    const groups = partInfo.drums.expertGroups || [];
+    const kicks = [];
+    const snares = [];
+    const crashes = [];
+    const cymbals = [];
+    const toms = [];
+    const notes = [];
+    for (const at of groups) {
+      notes.push(at.tick);
+      if (at.lanes.has(0) || at.doubleKick > 0) kicks.push(at.tick);
+      if (at.lanes.has(1)) snares.push(at.tick);
+      for (const lane of [2, 3, 4]) {
+        if (!at.lanes.has(lane)) continue;
+        if (at.cymbals.has(lane)) {
+          cymbals.push(at.tick);
+          if (lane === 4) crashes.push(at.tick);
+        } else {
+          toms.push(at.tick);
+        }
+      }
+    }
+    drumsData = {
+      notes,
+      kicks,
+      snares,
+      crashes,
+      cymbals,
+      toms,
+      fills: partInfo.drums.fills || [],
+      solos: partInfo.drums.solos || [],
+      star: partInfo.drums.star || [],
+    };
   }
-  const lights = ["[lighting (verse)]", "[lighting (chorus)]", "[lighting (silhouettes_spot)]"];
-  let lightIndex = 0;
-  for (const section of sections) {
-    if (section.tick <= 0 || section.tick >= endTick) continue;
-    track.text(section.tick, lights[lightIndex % lights.length]);
-    lightIndex += 1;
+
+  let vocalsData = null;
+  if (partInfo?.vocals?.lead) {
+    const lead = partInfo.vocals.lead;
+    const harmonyLines = (partInfo.vocals.lines || []).filter((line) => line && line !== lead);
+    vocalsData = {
+      notes: (lead.notes || []).map((n) => [n.tick, n.length]),
+      phrases: lead.phrases || [],
+      star: lead.star || [],
+      hasHarmonies: harmonyLines.length > 0,
+      harmonyPhrases: harmonyLines.flatMap((line) => line.phrases || []),
+    };
   }
+
+  const venue = generateRbVenue({
+    parts,
+    sections,
+    musicStart,
+    musicEnd,
+    endTick,
+    tsList,
+    tempos,
+    partData: {
+      guitar: fiveData(partInfo?.guitar),
+      bass: fiveData(partInfo?.bass),
+      keys: fiveData(partInfo?.keys),
+      drums: drumsData,
+      vocals: vocalsData,
+    },
+  });
+  for (const event of venue.texts) track.text(event.tick, event.text);
+  for (const note of venue.notes) track.note(note.tick, note.length, note.key, VELOCITY);
   void chart;
-  void tsList;
   return track;
 }
 
@@ -2290,8 +2346,12 @@ export function buildRbMidi(chartText, options = {}) {
           vocals: Boolean(vocalsBuilt),
         },
         sections: eventsBuilt.sections,
+        musicStart: eventsBuilt.musicStart,
+        musicEnd: eventsBuilt.musicEnd,
         endTick,
         tsList: signatures,
+        tempos: tempoData.tempos,
+        partInfo,
       });
   const beatTrack = buildBeatTrack(finalChart, tempoData, endTick);
 

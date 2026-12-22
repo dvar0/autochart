@@ -32,7 +32,7 @@ import {
   keepAwake,
   listGenerators,
   projectRunsActive,
-  saveChartToCloneHeroLibrary,
+  saveChartToGameLibrary,
   subscribeGenerationEvents,
   subscribeRb3PackProgress,
   whenProjectsIdle,
@@ -1468,7 +1468,7 @@ async function saveItem(item) {
   const record = await getSongRecord(item.songId);
   if (!record) throw new Error(t("This project is gone from the library."));
   const finalVersion = await ensureFinalVersionSaved(record);
-  await saveChartToCloneHeroLibrary(item.songId, finalVersion.id);
+  await saveChartToGameLibrary(item.songId, finalVersion.id);
   item.saved = true;
   item.saveError = "";
 }
@@ -1595,7 +1595,11 @@ export async function saveQueueToGame() {
 }
 
 function rb3QueueFormat(formatId) {
-  return formatId === "rb3-pack" || formatId === "rb3-con-each";
+  return formatId === "rb3-pack" || formatId === "rb3-con-each" || formatId === "rb3-ps3-pack";
+}
+
+function rb3PackQueueFormat(formatId) {
+  return formatId === "rb3-pack" || formatId === "rb3-ps3-pack";
 }
 
 function gridDiffList(difficulties) {
@@ -1678,7 +1682,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
     }
   }
   let folder = null;
-  if (format !== "rb3-pack") {
+  if (!rb3PackQueueFormat(format)) {
     folder = await chooseExportFolder();
     if (folder?.canceled || !folder?.grant) return { canceled: true, exported: 0, failed: 0 };
   }
@@ -1689,10 +1693,10 @@ async function runExportQueue(formatId = "folder", options = {}) {
   let failed = 0;
   let filledTotal = 0;
   const total = targets.length;
-  state.saving = { kind: "export", mode: format === "rb3-pack" ? "pack" : "folder", done: 0, total };
+  state.saving = { kind: "export", mode: rb3PackQueueFormat(format) ? "pack" : "folder", done: 0, total };
   emit();
   let unsubscribeProgress = () => {};
-  if (format === "rb3-pack") {
+  if (rb3PackQueueFormat(format)) {
     unsubscribeProgress = subscribeRb3PackProgress((event) => {
       if (!state.saving) return;
       if (event.phase === "preparing") {
@@ -1705,10 +1709,10 @@ async function runExportQueue(formatId = "folder", options = {}) {
     });
   }
   try {
-    if (format === "rb3-pack") {
+    if (rb3PackQueueFormat(format)) {
       const result = await exportRb3Pack(
         targets.map((target) => ({ songId: target.item.songId, versionId: target.versionId })),
-        { fillMissing },
+        { fillMissing, format: format === "rb3-ps3-pack" ? "rb3-ps3" : undefined },
       );
       if (result?.canceled) {
         return { canceled: true, exported: 0, failed: 0 };
@@ -1730,7 +1734,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
         ? ` · ${tn(filledTotal, "Filled {count} difficulty by copying", "Filled {count} difficulties by copying", { count: filledTotal })}`
         : "";
       const failSuffix = failed ? ` · ${t("{count} skipped", { count: failed })}` : "";
-      const nameWarning = rbFatxWarning(result.path);
+      const nameWarning = format === "rb3-ps3-pack" ? "" : rbFatxWarning(result.path);
       const nameSuffix = nameWarning ? ` · ${nameWarning}` : "";
       state.note = `${base}${fillSuffix}${failSuffix}${nameSuffix}`;
       done = total;
@@ -1770,5 +1774,5 @@ async function runExportQueue(formatId = "folder", options = {}) {
     state.saving = null;
     changed();
   }
-  return { exported, failed, filled: filledTotal, path: format === "rb3-pack" ? "" : folder?.path || "" };
+  return { exported, failed, filled: filledTotal, path: rb3PackQueueFormat(format) ? "" : folder?.path || "" };
 }

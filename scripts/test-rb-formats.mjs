@@ -85,6 +85,14 @@ import {
   ALL_RB3_VISEMES, PEAK_MOUTH_WEIGHT, buildLipsyncPart, detectLipsyncLang, syllableToVisemes,
 } from "../shared/rbLipsync.js";
 import { rbPartDifficulties, missingRbDifficulties, buildRbMidi, fillMissingDifficulties, RbExportError, rbLatin1Text } from "../shared/rbMidi.js";
+import {
+  VENUE_COOP_SHOTS,
+  VENUE_DIRECTED_SHOTS,
+  VENUE_LIGHTING_PRESETS,
+  VENUE_POSTPROC_EFFECTS,
+  classifySectionType,
+  generateRbVenue,
+} from "../shared/rbVenue.js";
 import { convertFiveLaneToProDrums, isFiveLaneDrumChart } from "../shared/fiveLaneDrums.js";
 import { META, Track, retimeMidiTrack, trackEvents } from "../shared/chartMidi.js";
 import { parseMidi } from "../src/lib/chart/midiFile.js";
@@ -1345,6 +1353,19 @@ async function testRbExportPieces() {
     soloParts: ["guitar", "keys", "vocals"],
   });
   ok(dtaText.includes("(encoding utf8)"), "DTA declares utf8");
+  ok(dtaText.includes("(rating 4)"), "DTA defaults to rating 4");
+  const ps3DtaText = buildRbSongDta({
+    shortName: "ps3_song",
+    title: "PS3 Song",
+    artist: "Test Artist",
+    songId: 1700000456,
+    songLengthMs: 60000,
+    rating: 2,
+    encoding: "latin1",
+  });
+  ok(ps3DtaText.includes("(rating 2)"), "PS3 DTA declares rating 2");
+  ok(ps3DtaText.includes("(encoding latin1)"), "PS3 DTA declares latin1");
+  same(extractRbSongs(new TextEncoder().encode(ps3DtaText))[0].encoding, "latin1", "PS3 DTA encoding parsed from latin1 declaration");
   ok(dtaText.includes("solo") && dtaText.includes("(guitar keys vocal_percussion)"), "solo parts serialized");
   ok(dtaText.includes("(album_name \"Test Album\")"), "album name serialized");
   ok(dtaText.includes("(album_track_number 7)"), "album track serialized");
@@ -1679,12 +1700,15 @@ async function testRbMidi() {
   ok(readVocals.lines[0].notes.some((note) => Number(note[2]) === 78), "pitch 90 folded into range");
   ok(readVocals.lines[0].notes.every((note) => note[2] >= 36 && note[2] <= 84), "vocal pitches in 36..84");
 
-  // Generated VENUE: base events, filtered cameras, cuts every 4 measures, lighting at sections.
-  const venueTexts = midiTextEvents(midi, "VENUE").map(([, text]) => text);
+  // Generated VENUE: base events, charted-part cameras, section lighting, valid events before [end].
+  const venueEvents = midiTextEvents(midi, "VENUE");
+  const venueTexts = venueEvents.map(([, text]) => text);
   ok(venueTexts.includes("[ProFilm_a.pp]") && venueTexts.includes("[lighting (intro)]") && venueTexts.includes("[coop_all_far]"), "VENUE base events");
-  ok(venueTexts.includes("[coop_g_near]") && venueTexts.includes("[coop_d_near]"), "VENUE includes charted instrument cameras");
-  ok(venueTexts.includes("[lighting (verse)]") || venueTexts.includes("[lighting (chorus)]"), "VENUE has section lighting");
-  ok(midiTextEvents(midi, "VENUE").some(([tick, text]) => tick > 0 && tick % 7680 === 0 && text.startsWith("[coop_")), "VENUE cycles cameras every 4 measures");
+  ok(venueTexts.some((text) => /^\[(?:coop_g_|coop_gv_|directed_guitar|directed_duo_guitar)/.test(text)), "VENUE includes charted guitar cameras");
+  ok(venueTexts.some((text) => /^\[(?:coop_d_|directed_drums)/.test(text)), "VENUE includes charted drums cameras");
+  ok(!venueTexts.some((text) => /^\[(?:coop_k_|coop_gk_|coop_bk_|coop_kv_|directed_keys|directed_duo_k)/.test(text)), "VENUE omits keys cameras when keys absent");
+  ok(venueTexts.some((text) => /^\[lighting \((?!intro\))/.test(text)), "VENUE has section lighting beyond intro");
+  ok(venueEvents.some(([tick, text]) => tick > 0 && /^\[(?:coop_|directed_)/.test(text)), "VENUE adds musical camera cuts after tick 0");
 
   // Preserved VENUE when imported in otherTracks/keptTracks.
   const keptVenue = new Track("VENUE");
@@ -3800,6 +3824,7 @@ const main = async () => {
   await testRbExportPieces();
   await testRbMidi();
   await testRbMidiEdgeCases();
+  testRbVenueDirector();
   testRetimeKeepsTrackName();
   await testRba();
   await testDta();
@@ -3810,6 +3835,261 @@ const main = async () => {
   console.log(`rb formats: ${checks} checks passed`);
   if (process.env.RB_FORMATS_SAMPLE) await runSampleMode();
 };
+
+function testRbVenueDirector() {
+  const validCoop = new Set(VENUE_COOP_SHOTS.map((s) => `[${s.name}]`));
+  const validDir = new Set(VENUE_DIRECTED_SHOTS.map((s) => `[${s.name}]`));
+  const validLight = new Set([...VENUE_LIGHTING_PRESETS].map((l) => `[lighting (${l})]`));
+  const validPp = new Set([...VENUE_POSTPROC_EFFECTS].map((p) => `[${p}]`));
+  const validCtrl = new Set(["[first]", "[next]", "[prev]", "[bonusfx]", "[FogOn]", "[FogOff]"]);
+  const keyframedLights = new Set([
+    "[lighting (manual_warm)]", "[lighting (manual_cool)]", "[lighting (verse)]",
+    "[lighting (chorus)]", "[lighting (dischord)]", "[lighting (stomp)]",
+    "[lighting (silhouettes_spot)]", "[lighting (blackout_spot)]",
+  ]);
+
+  const assertVenueValid = (venue, endTick, label) => {
+    const camTicks = new Set();
+    const lightTicks = new Set();
+    const ppTicks = new Set();
+    for (const { tick, text } of venue.texts) {
+      ok(tick >= 0 && tick < endTick, `${label}: text tick ${tick} strictly < endTick ${endTick}`);
+      const isCam = validCoop.has(text) || validDir.has(text);
+      const isLight = validLight.has(text);
+      const isPp = validPp.has(text);
+      const isCtrl = validCtrl.has(text);
+      ok(isCam || isLight || isPp || isCtrl, `${label}: valid RB3 venue event ${text}`);
+      if (isCam) { ok(!camTicks.has(tick), `${label}: no duplicate camera at tick ${tick}`); camTicks.add(tick); }
+      if (isLight) { ok(!lightTicks.has(tick), `${label}: no duplicate lighting at tick ${tick}`); lightTicks.add(tick); }
+      if (isPp) { ok(!ppTicks.has(tick), `${label}: no duplicate postproc at tick ${tick}`); ppTicks.add(tick); }
+    }
+    const tick0 = venue.texts.filter((e) => e.tick === 0).map((e) => e.text);
+    ok(tick0.includes("[ProFilm_a.pp]") && tick0.includes("[lighting (intro)]") && tick0.includes("[coop_all_far]"), `${label}: tick 0 base events`);
+    for (const note of venue.notes) {
+      ok(note.tick >= 0 && note.length > 0 && note.tick + note.length < endTick, `${label}: note ${note.key} ends before endTick`);
+      ok((note.key >= 37 && note.key <= 41) || (note.key >= 85 && note.key <= 87), `${label}: valid spotlight/singalong key ${note.key}`);
+    }
+    // Verify [first]/[next]/[prev] only occur while a keyframed lighting preset is active.
+    const lightEvents = venue.texts.filter((e) => validLight.has(e.text));
+    const kfEvents = venue.texts.filter((e) => e.text === "[first]" || e.text === "[next]" || e.text === "[prev]");
+    for (const kf of kfEvents) {
+      let activeLight = "[lighting (intro)]";
+      for (const le of lightEvents) {
+        if (le.tick <= kf.tick) activeLight = le.text;
+        else break;
+      }
+      ok(keyframedLights.has(activeLight), `${label}: keyframe ${kf.text} at ${kf.tick} only inside keyframed light (got ${activeLight})`);
+    }
+  };
+
+  // Section classification checks
+  same(classifySectionType("[prc_intro_a]"), "intro", "classify intro");
+  same(classifySectionType("[section Build 1]"), "prechorus", "classify build as prechorus");
+  same(classifySectionType("[prc_chorus_2]"), "chorus", "classify chorus");
+  same(classifySectionType("[prc_gtr_solo_1]"), "gtr_solo", "classify gtr_solo");
+  same(classifySectionType("[section Breakdown]"), "breakdown", "classify breakdown");
+  same(classifySectionType("[prc_fade_out]"), "outro", "classify fade_out as outro");
+
+  // 1. Full 4-piece song (guitar + bass + drums + vocals + harmonies, no keys) with
+  //    intro (guitar only), verse (singing), fill+crash into chorus, breakdown, guitar solo, outro.
+  const endTick = 480 * 160; // 40 bars of 4/4 at 120 BPM (80 s)
+  const gNotes = [];
+  const bNotes = [];
+  const dNotes = [];
+  const dKicks = [];
+  const dSnares = [];
+  const dCrashes = [];
+  const dToms = [];
+  for (let bar = 1; bar < 38; bar += 1) {
+    const bt = bar * 1920;
+    // Guitar plays everywhere except breakdown (bars 20..23)
+    if (bar < 20 || bar >= 24) {
+      const step = (bar >= 24 && bar < 32) ? 240 : 480; // denser in solo
+      for (let t = bt; t < bt + 1920; t += step) gNotes.push(t);
+    }
+    // Bass & drums enter at bar 5 (after guitar-only intro), drop in breakdown
+    if (bar >= 5 && (bar < 20 || bar >= 24)) {
+      for (let t = bt; t < bt + 1920; t += 480) {
+        bNotes.push(t);
+        dNotes.push(t);
+      }
+      dKicks.push(bt, bt + 960);
+      dSnares.push(bt + 480, bt + 1440);
+    }
+    // Chorus downbeat crashes (bars 12..19) & solo crashes (bars 24..31)
+    if ((bar >= 12 && bar < 20 && bar % 2 === 0) || bar === 24 || bar === 28) {
+      dCrashes.push(bt);
+    }
+  }
+  // Tom fill right before Chorus 1 crash at bar 12 (tick 23040)
+  dToms.push(22080, 22320, 22560, 22800);
+  const vocNotes = [];
+  const vocPhrases = [];
+  const harmPhrases = [];
+  // Singing in verse (bars 6..11) and chorus (bars 12..19); silent during intro (0..5) and solo (24..31)
+  for (let bar = 6; bar < 20; bar += 2) {
+    const st = bar * 1920;
+    vocPhrases.push([st, 3360]);
+    for (let t = st; t < st + 2880; t += 480) vocNotes.push([t, 420]);
+    if (bar >= 12) harmPhrases.push([st, 3360]);
+  }
+  const fullInput = {
+    parts: { guitar: true, bass: true, drums: true, keys: false, vocals: true },
+    sections: [
+      { tick: 1920, text: "[prc_intro]" },
+      { tick: 9600, text: "[prc_verse_1]" },
+      { tick: 23040, text: "[prc_chorus_1]" },
+      { tick: 38400, text: "[prc_breakdown]" },
+      { tick: 46080, text: "[prc_gtr_solo]" },
+      { tick: 61440, text: "[prc_outro]" },
+    ],
+    musicStart: 1920,
+    musicEnd: 72960,
+    endTick,
+    tsList: [{ tick: 0, numerator: 4, exponent: 2 }],
+    tempos: [{ tick: 0, bpm: 120 }],
+    partData: {
+      guitar: { notes: gNotes, solos: [[46080, 15360]], star: [[23040, 3840]] },
+      bass: { notes: bNotes, solos: [], star: [[23040, 3840]] },
+      drums: {
+        notes: dNotes, kicks: dKicks, snares: dSnares, crashes: dCrashes,
+        cymbals: dCrashes, toms: dToms, fills: [[21120, 1920]], solos: [], star: [[23040, 3840]],
+      },
+      vocals: { notes: vocNotes, phrases: vocPhrases, star: [], hasHarmonies: true, harmonyPhrases: harmPhrases },
+    },
+  };
+  const v1 = generateRbVenue(fullInput);
+  const v2 = generateRbVenue(fullInput);
+  assertVenueValid(v1, endTick, "full 4-piece");
+  assert.deepStrictEqual(v1, v2, "venue director is 100% deterministic");
+
+  // No keys shots or keys spotlight when keys absent
+  ok(!v1.texts.some((e) => /_k_|_gk_|_bk_|_kv_|directed_keys|directed_duo_k/.test(e.text)), "no keys shots when keys absent");
+  ok(!v1.notes.some((n) => n.key === 41), "no keys spotlight when keys absent");
+  // Guitar spotlight (39) covers solo and singalong (85/87) covers harmonies
+  ok(v1.notes.some((n) => n.key === 39 && n.tick <= 46080 && n.tick + n.length >= 60000), "guitar spotlight on guitar solo");
+  ok(v1.notes.some((n) => n.key === 85) && v1.notes.some((n) => n.key === 87), "singalong notes for present backup parts during harmonies");
+  // Camera cuts land on major musical anchors: Chorus 1 crash after fill (23040) & guitar solo start (46080)
+  const cams = v1.texts.filter((e) => validCoop.has(e.text) || validDir.has(e.text));
+  ok(cams.some((e) => e.tick === 23040), "cut lands on chorus crash after drum fill");
+  ok(cams.some((e) => e.tick === 46080), "cut lands on guitar solo start");
+  // Vocal shots appear during singing, NEVER during guitar solo vocal rest (46080..61440)
+  const soloCams = cams.filter((e) => e.tick >= 46080 && e.tick < 61440);
+  const singingCams = cams.filter((e) => e.tick >= 11520 && e.tick < 38400);
+  ok(singingCams.some((e) => /_v_|_gv_|_bv_|directed_vocals|directed_duo_(?:guitar|bass|drums)/.test(e.text)), "vocal shots used while singing");
+  ok(!soloCams.some((e) => /_v_|_gv_|_bv_|directed_vocals|directed_duo_(?:guitar|bass|drums)/.test(e.text)), "no vocal shots during instrumental guitar solo");
+  ok(soloCams.some((e) => /_g_|directed_guitar/.test(e.text)), "guitar shots featured during guitar solo");
+  // Crash flash flare_fast appears in chorus/solo
+  ok(v1.texts.some((e) => e.text === "[lighting (flare_fast)]"), "drum crash triggers flare_fast lighting flash");
+  // Breakdown gets dark/silhouette lighting
+  const bdLight = v1.texts.find((e) => e.tick === 38400 && validLight.has(e.text));
+  ok(bdLight && /silhouettes|blackout/.test(bdLight.text), `breakdown uses silhouette/blackout lighting (got ${bdLight?.text})`);
+  // Directed cuts and bonusfx present
+  ok(cams.some((e) => validDir.has(e.text)), "directed cuts placed in full song");
+  ok(v1.texts.some((e) => e.text === "[bonusfx]"), "bonusfx placed on chorus crash climax");
+
+  // 2. Parts filtering: guitar + vocals only -> zero bass/drums/keys shots or spotlights
+  const gvVenue = generateRbVenue({
+    ...fullInput,
+    parts: { guitar: true, bass: false, drums: false, keys: false, vocals: true },
+    partData: { guitar: fullInput.partData.guitar, vocals: fullInput.partData.vocals },
+  });
+  assertVenueValid(gvVenue, endTick, "guitar+vocals only");
+  ok(!gvVenue.texts.some((e) => /_[bdk]_|_bg_|_bv_|_bk_|_gk_|_kv_|directed_(?:bass|drums|keys|duo_gb|duo_bass|duo_drums|duo_k)/.test(e.text)), "guitar+vocals emits no bass/drums/keys shots");
+  ok(!gvVenue.notes.some((n) => n.key === 37 || n.key === 38 || n.key === 41 || n.key === 86 || n.key === 87), "guitar+vocals emits no bass/drums/keys spotlights or singalong");
+
+  // 3. 5-piece song with keys + keys solo -> emits keys shots and keys spotlight (41)
+  const kNotes = [];
+  for (let t = 1920; t < 72000; t += 480) kNotes.push(t);
+  const fiveVenue = generateRbVenue({
+    ...fullInput,
+    parts: { guitar: true, bass: true, drums: true, keys: true, vocals: true },
+    partData: { ...fullInput.partData, keys: { notes: kNotes, solos: [[46080, 15360]], star: [] }, guitar: { ...fullInput.partData.guitar, solos: [] } },
+  });
+  assertVenueValid(fiveVenue, endTick, "5-piece with keys");
+  ok(fiveVenue.texts.some((e) => /_k_|_gk_|_bk_|_kv_|directed_keys|directed_duo_k/.test(e.text)), "5-piece emits keys shots");
+  ok(fiveVenue.notes.some((n) => n.key === 41), "keys solo emits keys spotlight 41");
+
+  // 4. Non-4/4 meter (3/4 -> 1440 ticks/measure): cuts align to 3/4 downbeats, not hardcoded 1920!
+  const waltzEnd = 1440 * 40;
+  const waltzNotes = [];
+  for (let t = 1440; t < waltzEnd - 1440; t += 480) waltzNotes.push(t);
+  const waltz = generateRbVenue({
+    parts: { guitar: true, bass: false, drums: false, keys: false, vocals: false },
+    sections: [{ tick: 1440, text: "[prc_intro]" }, { tick: 1440 * 16, text: "[prc_chorus]" }],
+    musicStart: 1440,
+    musicEnd: waltzEnd - 1440,
+    endTick: waltzEnd,
+    tsList: [{ tick: 0, numerator: 3, exponent: 2 }],
+    tempos: [{ tick: 0, bpm: 110 }],
+    partData: { guitar: { notes: waltzNotes, solos: [], star: [] } },
+  });
+  assertVenueValid(waltz, waltzEnd, "3/4 waltz");
+  const waltzCams = waltz.texts.filter((e) => e.tick > 0 && (validCoop.has(e.text) || validDir.has(e.text)));
+  ok(waltzCams.length >= 10, "3/4 waltz produces camera cuts");
+  ok(waltzCams.every((e) => e.tick % 1440 === 0), "3/4 waltz cuts land on true 3/4 barlines (1440 ticks), not 1920");
+
+  // 5. Tempo adaptation: fast (180 BPM) uses wider beat spacing than slow (70 BPM)
+  const makeTempoVenue = (bpm) => {
+    const totalTicks = Math.round((60 * bpm / 60) * 480); // 60 seconds
+    const notes = [];
+    for (let t = 1920; t < totalTicks - 1920; t += 480) notes.push(t);
+    const v = generateRbVenue({
+      parts: { guitar: true, bass: true, drums: false, keys: false, vocals: false },
+      sections: [{ tick: 1920, text: "[prc_verse]" }, { tick: Math.round(totalTicks / 2), text: "[prc_chorus]" }],
+      musicStart: 1920,
+      musicEnd: totalTicks - 1920,
+      endTick: totalTicks,
+      tsList: [{ tick: 0, numerator: 4, exponent: 2 }],
+      tempos: [{ tick: 0, bpm }],
+      partData: { guitar: { notes, solos: [], star: [] }, bass: { notes, solos: [], star: [] } },
+    });
+    assertVenueValid(v, totalTicks, `tempo ${bpm} BPM`);
+    const cutTicks = v.texts.filter((e) => validCoop.has(e.text) || validDir.has(e.text)).map((e) => e.tick);
+    const diffs = [];
+    for (let i = 1; i < cutTicks.length; i += 1) diffs.push((cutTicks[i] - cutTicks[i - 1]) / 480);
+    return diffs.reduce((a, b) => a + b, 0) / Math.max(1, diffs.length);
+  };
+  const avgBeatsSlow = makeTempoVenue(70);
+  const avgBeatsFast = makeTempoVenue(180);
+  ok(avgBeatsFast > avgBeatsSlow, `fast tempo uses more beats/cut (${avgBeatsFast.toFixed(2)}) than slow tempo (${avgBeatsSlow.toFixed(2)})`);
+
+  // 6. Whatever the song's seed picks, strong picture effects never cover a
+  //    section and flashing lights stay short hits.
+  const calmPp = new Set([
+    "[ProFilm_a.pp]", "[film_contrast.pp]", "[film_contrast_blue.pp]", "[film_contrast_red.pp]",
+    "[bloom.pp]", "[desat_blue.pp]", "[film_silvertone.pp]", "[film_16mm.pp]",
+  ]);
+  const burstBeats = {
+    "[lighting (strobe_fast)]": 4, "[lighting (strobe_slow)]": 4,
+    "[lighting (frenzy)]": 8, "[lighting (stomp)]": 8,
+  };
+  let burstsSeen = 0;
+  const longBursts = [];
+  const strongPp = new Set();
+  for (let seed = 0; seed < 200; seed += 1) {
+    const bpm = seed % 2 ? 80 : 150;
+    const venue = generateRbVenue({
+      ...fullInput,
+      musicEnd: 72960 - seed * 7,
+      tempos: [{ tick: 0, bpm }],
+      sections: [...fullInput.sections.slice(0, 3), { tick: 38400, text: "[prc_prechorus]" }, ...fullInput.sections.slice(4)],
+    });
+    if (seed < 4) assertVenueValid(venue, endTick, `seed ${seed}`);
+    for (const { text } of venue.texts) if (validPp.has(text) && !calmPp.has(text)) strongPp.add(text);
+    const lights = venue.texts.filter((e) => validLight.has(e.text));
+    lights.forEach((light, i) => {
+      const limit = burstBeats[light.text];
+      if (!limit) return;
+      burstsSeen += 1;
+      const beats = ((lights[i + 1]?.tick ?? endTick) - light.tick) / 480;
+      if (beats > (bpm < 100 ? limit / 2 : limit)) longBursts.push(`${light.text} ${beats} beats`);
+    });
+  }
+  ok(burstsSeen > 0, "flashing lights still used as accents");
+  same(longBursts.join(", "), "", "flashing lights stay short");
+  same([...strongPp].join(", "), "", "no strong picture effect held over a section");
+}
 
 function testRetimeKeepsTrackName() {
   const kept = new Track("PART REAL_KEYS_X");

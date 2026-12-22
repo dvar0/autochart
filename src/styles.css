@@ -9903,6 +9903,7 @@ html.is-dragging-take * { cursor: grabbing !important; }
   transition: background .12s, color .12s;
 }
 .export-select span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.export-select .export-select-ext { flex: none; color: var(--text-faint); font-family: var(--font-mono); font-size: var(--fs-xs); font-weight: 500; }
 .export-select svg { width: 12px; height: 12px; flex: none; color: var(--text-dim); transition: color .12s; }
 .export-select:hover:not(:disabled),
 .export-select[aria-expanded="true"] { background: var(--purple-bg); color: var(--purple); }
