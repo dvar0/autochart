@@ -15,6 +15,7 @@ const {
   WINDOWS_VC_RUNTIME_FAILURE,
   classifyEngineRuntimeError,
 } = require("../electron/runtimeDiagnostics.cjs");
+const { createGpuUse, isGpuError, isNativeCrash } = require("../electron/gpuFailure.cjs");
 const { createGenerationLifecycle } = require("../engine/lib/generationStages.cjs");
 
 async function main() {
@@ -28,6 +29,43 @@ async function main() {
   assert.equal(classifyEngineRuntimeError({ message: "Engine generation failed at audio: file is damaged" }), null);
   assert.equal(classifyEngineRuntimeError(null), null);
   assert.equal(classifyEngineRuntimeError({ message: "A dynamic link library (DLL) initialization routine failed." }, { stderr: "A dynamic link library (DLL) initialization routine failed.\n" })?.code, ENGINE_WINDOWS_VC_RUNTIME);
+
+  // --- which failures get a second try on the CPU ---
+  for (const code of [0xc0000005, 0xc0000409, 0x80000003, 0x887a0005, -1073741819, 3, 134]) {
+    assert.equal(isNativeCrash(code, null, "win32"), true, `Windows exit ${code} is a crash`);
+  }
+  for (const code of [0, 1, 0xc0000135, 0xc0000142, 0xc000013a]) {
+    assert.equal(isNativeCrash(code, null, "win32"), false, `Windows exit ${code} isn't a crash`);
+  }
+  for (const code of [134, 139]) assert.equal(isNativeCrash(code, null, "linux"), true);
+  for (const code of [0, 1, 3, 137, 143, null]) assert.equal(isNativeCrash(code, null, "linux"), false);
+  for (const signal of ["SIGSEGV", "SIGABRT", "SIGTRAP"]) assert.equal(isNativeCrash(null, signal, "darwin"), true);
+  for (const signal of ["SIGKILL", "SIGTERM", "SIGINT"]) assert.equal(isNativeCrash(null, signal, "linux"), false);
+  for (const message of [
+    "transcription failed: WebGPU device lost: out of memory",
+    "Device was lost.",
+    "failed to call OrtRun(). ERROR_CODE: 1, ERROR_MESSAGE: Non-zero status code returned while running MatMul node.",
+    "CUDA failed with error out of memory",
+  ]) assert.equal(isGpuError(message), true, message);
+  for (const message of [
+    "", "audio preparation failed: file is damaged", "The song is too short.",
+    "ENOENT: no such file, open 'webgpu failed.onnx'", "WebGPU model download failed",
+  ]) assert.equal(isGpuError(message), false, message);
+  {
+    const use = createGpuUse();
+    use.see({ type: "stage", stage: "timing", status: "running", device: "cpu" });
+    assert.equal(use.possible, false);
+    use.see({ type: "stage", stage: "transcription", status: "running" });
+    assert.equal(use.possible, true, "beat finding on the CPU hid a GPU charting step");
+    use.see({ type: "stage", stage: "transcription", status: "running", device: "webgpu" });
+    use.see({ type: "stage", stage: "transcription", status: "failed" });
+    assert.equal(use.possible, true);
+    use.see({ type: "runtime_fallback", from: "cuda", to: "cpu" });
+    assert.equal(use.possible, true, "charting on WebGPU after CUDA failed counted as a CPU run");
+    use.see({ type: "runtime_fallback", from: "webgpu", to: "cpu" });
+    assert.equal(use.possible, false, "a run already on the CPU got a second try");
+    assert.equal(createGpuUse({ cpuOnly: true }).possible, false);
+  }
 
   // Renderer localization works from the code or, if IPC drops custom props,
   // from the safe English message while still showing the engine log path.
@@ -95,7 +133,34 @@ if (mode === "unrelated") {
   process.stderr.write("The specified module could not be found.\\n");
   process.exit(1);
 }
-process.exit(1);
+if (mode.startsWith("gpu-")) {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const job = JSON.parse(fs.readFileSync(process.argv[process.argv.indexOf("--job") + 1], "utf8"));
+  const say = (event) => console.log(JSON.stringify(event));
+  fs.appendFileSync(process.env.AUTOCHART_TEST_ATTEMPTS, job.hardwareMode + "\\n");
+  const cpu = job.hardwareMode === "cpu";
+  say({ type: "stage", stage: "transcription", status: "running", device: cpu || mode === "gpu-auto-cpu" ? "cpu" : "webgpu" });
+  const finish = (result, code) => {
+    fs.writeFileSync(path.join(job.outputDir, "result.json"), JSON.stringify(result));
+    process.exitCode = code;
+  };
+  if (cpu && mode !== "gpu-both") {
+    finish({ status: "failed", failedStage: "chart", error: "reached the end on the CPU" }, 0);
+  } else if (mode === "gpu-error") {
+    say({ type: "error", message: "transcription failed: WebGPU device lost: out of memory" });
+    say({ type: "stage", stage: "transcription", status: "failed", message: "WebGPU device lost" });
+    finish({ status: "failed", failedStage: "transcription", error: "WebGPU device lost" }, 1);
+  } else if (mode === "gpu-plain-error") {
+    say({ type: "error", message: "transcription failed: the song is too short" });
+    finish({ status: "failed", failedStage: "transcription", error: "the song is too short" }, 1);
+  } else if (mode === "gpu-wait") {
+    fs.writeFileSync(process.env.AUTOCHART_TEST_ATTEMPTS + ".ready", "");
+    setInterval(() => {}, 1000);
+  } else {
+    process.abort();
+  }
+} else process.exit(1);
 `);
     const audioPath = path.join(root, "song.ogg");
     await fsp.writeFile(audioPath, "fake-audio-bytes");
@@ -121,11 +186,23 @@ process.exit(1);
       metadata: { title: "Runtime Test" },
       hardwareMode: "cpu",
     };
-    const run = (mode, cacheName) => {
+    const run = (mode, cacheName, hardwareMode = "cpu", extra = {}) => {
       process.env.AUTOCHART_TEST_RUNTIME_MODE = mode;
-      return engineManager.generateChart(context.userDataPath, sender, payload, {
-        settings: { cacheFolder: path.join(root, cacheName), hardwareMode: "cpu" },
+      return engineManager.generateChart(context.userDataPath, sender, { ...payload, hardwareMode, ...extra }, {
+        settings: { cacheFolder: path.join(root, cacheName), hardwareMode },
       });
+    };
+    // A run's error, its events and the hardware each engine start was given.
+    const attempt = async (mode, hardwareMode, extra) => {
+      const attemptsFile = path.join(root, `attempts-${mode}-${hardwareMode}`);
+      process.env.AUTOCHART_TEST_ATTEMPTS = attemptsFile;
+      eventsSeen.length = 0;
+      const error = await run(mode, `cache-${mode}-${hardwareMode}`, hardwareMode, extra).then(() => null, (err) => err);
+      return {
+        error,
+        events: [...eventsSeen],
+        attempts: (await fsp.readFile(attemptsFile, "utf8")).trim().split("\n"),
+      };
     };
 
     for (const mode of ["structured", "stderr-dll"]) {
@@ -161,11 +238,56 @@ process.exit(1);
     assert.ok(unrelatedEvent);
     assert.equal(unrelatedEvent.code, undefined);
 
-    console.log("engine runtime diagnostics: only DLL-specific native-load failures are classified, localized codes carry the log path, and unrelated exits stay untouched");
+    // A run the GPU brings down starts over once on the CPU, and what went
+    // wrong on the GPU isn't shown as the run's error.
+    for (const mode of ["gpu-crash", "gpu-error"]) {
+      const { error, events: seen, attempts } = await attempt(mode, "auto");
+      assert.deepEqual(attempts, ["auto", "cpu"], `${mode}: expected one more try, on the CPU`);
+      assert.match(error.message, /reached the end on the CPU/, `${mode}: the CPU run's result wasn't used`);
+      const fallbacks = seen.filter((event) => event.type === "runtime_fallback");
+      assert.equal(fallbacks.length, 1);
+      assert.equal(fallbacks[0].restarted, true);
+      assert.equal(fallbacks[0].to, "cpu");
+      const before = seen.slice(0, seen.indexOf(fallbacks[0]));
+      assert.ok(!before.some((event) => event.type === "error" || event.status === "failed"), `${mode}: the GPU's error was shown`);
+    }
+    {
+      const { error, events: seen, attempts } = await attempt("gpu-both", "auto");
+      assert.deepEqual(attempts, ["auto", "cpu"], "a run that crashes on the CPU too was tried again");
+      assert.match(error.message, /engine-process-cpu\.log/);
+      assert.equal(error.gpuFailure, undefined);
+      assert.equal(seen.filter((event) => event.type === "error").length, 1);
+      const cpuLog = error.message.slice(error.message.indexOf("See ") + 4);
+      const gpuLog = await fsp.readFile(path.join(path.dirname(cpuLog), "engine-process.log"), "utf8");
+      assert.match(gpuLog, /trying again on the CPU/, "the GPU run's log wasn't kept");
+    }
+    for (const [mode, hardwareMode] of [["gpu-both", "cpu"], ["gpu-auto-cpu", "auto"], ["gpu-plain-error", "auto"]]) {
+      const { error, events: seen, attempts } = await attempt(mode, hardwareMode);
+      assert.equal(attempts.length, 1, `${mode} on ${hardwareMode}: shouldn't be tried again`);
+      assert.ok(error);
+      assert.ok(seen.some((event) => event.type === "error"), `${mode} on ${hardwareMode}: its error wasn't shown`);
+      assert.ok(!seen.some((event) => event.type === "runtime_fallback"));
+    }
+    {
+      // Stopping the run ends it, even though its engine dies with it.
+      const jobId = "11111111-2222-4333-8444-555555555555";
+      const ready = path.join(root, "attempts-gpu-wait-auto.ready");
+      const running = attempt("gpu-wait", "auto", { jobId });
+      for (let i = 0; i < 200 && !(await fsp.stat(ready).catch(() => null)); i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      assert.equal(engineManager.cancelJob(jobId, sender).ok, true);
+      const { events: seen, attempts } = await running;
+      assert.deepEqual(attempts, ["auto"], "a stopped run was tried again");
+      assert.ok(!seen.some((event) => event.type === "runtime_fallback"));
+    }
+
+    console.log("engine runtime diagnostics: only DLL-specific native-load failures are classified, localized codes carry the log path, unrelated exits stay untouched, and a run the GPU brings down is tried once more on the CPU");
   } finally {
     if (previousEngine == null) delete process.env.AUTOCHART_ENGINE_PATH;
     else process.env.AUTOCHART_ENGINE_PATH = previousEngine;
     delete process.env.AUTOCHART_TEST_RUNTIME_MODE;
+    delete process.env.AUTOCHART_TEST_ATTEMPTS;
     await fsp.rm(root, { recursive: true, force: true });
   }
 }

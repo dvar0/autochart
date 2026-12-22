@@ -320,6 +320,14 @@ async function main() {
     send(jobs[0], { type: "partial_chart", committedBeats: 50, totalBeats: 100, noteLines: [] });
     await waitFor(async () => (await evaluate('document.querySelector(".rail-item[title=Library] .rail-count")?.textContent || ""')).endsWith("%"), "rail shows queue percent");
     await waitFor(() => evaluate('Boolean(document.querySelector(".q-row.is-run .q-pt.is-running .q-pt-ring"))'), "running part ring on the row");
+    // The GPU brings the run down: it starts over on the CPU, from its beginning.
+    const railPercent = async () => Number.parseInt(await evaluate('document.querySelector(".rail-item[title=Library] .rail-count")?.textContent || "0"'), 10);
+    const beforeRestart = await railPercent();
+    assert.ok(beforeRestart > 0, "no progress to lose");
+    send(jobs[0], { type: "runtime_fallback", from: "auto", to: "cpu", reason: "Engine exited with code 3221225477", restarted: true });
+    await waitFor(async () => (await railPercent()) < beforeRestart, "progress starts over with the run");
+    await waitFor(() => evaluate('/on CPU/.test(document.querySelector(".q-row.is-run")?.textContent || "")'), "the row says the run is on the CPU");
+    assert.equal(jobs.length, 1, "a run that starts over isn't a new job");
 
     // Finish all parts of song 1 (Guitar, Drums, Vocals -> 3 jobs for Alpha/Bravo, or 2 if Charlie is first).
     const expectedParts = firstSongId === "charlie" ? 2 : 3;

@@ -835,11 +835,18 @@ export function runAfterEvent(run, event) {
   if (event.type === "runtime_fallback") {
     // The ONNX session loader latched a failed GPU EP (webgpu/cuda)
     // to CPU for the rest of this run. Surface it once on the run so the
-    // progress panel can show a quiet inline notice.
-    return run.runtimeFallback ? run : {
-      ...run,
-      runtimeFallback: { from: event.from || "", reason: event.reason || "", outOfMemory: Boolean(event.outOfMemory) },
+    // progress panel can show a quiet inline notice. A run the GPU brought
+    // down starts over, so what it had shown so far goes too.
+    const fallback = {
+      from: event.from || "",
+      reason: event.reason || "",
+      outOfMemory: Boolean(event.outOfMemory),
+      restarted: Boolean(event.restarted),
     };
+    if (event.restarted) {
+      return { ...run, stages: {}, stageProgress: {}, download: null, live: null, score: null, runtimeFallback: fallback };
+    }
+    return run.runtimeFallback ? run : { ...run, runtimeFallback: fallback };
   }
   if (event.type === "log") {
     const logs = [...run.logs, { stream: event.stream || "stdout", message: event.message || "" }];

@@ -1259,6 +1259,14 @@ function handleEvent(event) {
     }
   } else if (event.type === "runtime_fallback") {
     item.onCpu = true;
+    // The GPU brought the run down and it starts over: only the song's own
+    // facts still hold.
+    if (event.restarted) {
+      for (const key of [...seen.keys()]) {
+        if (/^(?:stage|partial_chart|log):/.test(key)) seen.delete(key);
+      }
+      Object.assign(run, { sep: 0, beats: 0, chart: 0 });
+    }
   }
   if (before !== `${itemPercent(item)}:${runPercent(item, run)}:${item.stage}:${item.onCpu}`) emit();
 }

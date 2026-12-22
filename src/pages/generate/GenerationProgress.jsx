@@ -424,9 +424,11 @@ export default function GenerationProgress({ run, liteOffer = null, liteSwitch =
         <div className="gen-progress-notice" role="status" aria-live="polite">
           {run.runtimeFallback.outOfMemory
             ? t("Ran on CPU, the GPU ran out of memory.")
-            : run.runtimeFallback.reason
-              ? `${t("Ran on CPU, the GPU wasn't available.")} ${run.runtimeFallback.reason}`
-              : t("Ran on CPU, the GPU wasn't available.")}
+            : run.runtimeFallback.restarted
+              ? t("The GPU stopped working, so this run started over on the CPU. It takes longer.")
+              : run.runtimeFallback.reason
+                ? `${t("Ran on CPU, the GPU wasn't available.")} ${run.runtimeFallback.reason}`
+                : t("Ran on CPU, the GPU wasn't available.")}
         </div>
       )}
 

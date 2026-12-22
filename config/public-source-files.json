@@ -88,6 +88,7 @@
     "electron/fileSafety.cjs",
     "electron/folderAccess.cjs",
     "electron/generatedTake.cjs",
+    "electron/gpuFailure.cjs",
     "electron/hardwareProbe.cjs",
     "electron/hostContext.cjs",
     "electron/jaRomaji.cjs",

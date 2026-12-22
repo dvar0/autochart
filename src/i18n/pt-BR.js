@@ -325,6 +325,7 @@ export default {
   "Queue job": "Colocar na fila",
   "Ran on CPU, the GPU wasn't available.": "Rodou na CPU, a GPU não estava disponível.",
   "Ran on CPU, the GPU ran out of memory.": "Rodou na CPU, a memória da GPU acabou.",
+  "The GPU stopped working, so this run started over on the CPU. It takes longer.": "A GPU parou de funcionar, então tudo recomeçou na CPU. Demora mais.",
   "Raw beats": "Batidas sem suavizar",
   "Read audio": "Ler áudio",
   "Remove background": "Remover fundo",
