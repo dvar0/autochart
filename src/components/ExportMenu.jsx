@@ -150,9 +150,12 @@ export default function ExportMenu({
           onClick={(event) => choose(format, event)}
         >
           <span className="export-menu-copy">
-            <span className="export-menu-label">
-              {t(format.label)}
-              {format.ellipsis ? "…" : ""}
+            <span className="export-menu-head">
+              <span className="export-menu-label">
+                {t(format.label)}
+                {format.ellipsis ? "…" : ""}
+              </span>
+              {format.experimental && <span className="model-tag beta">{t("Experimental")}</span>}
             </span>
             {format.note && <span className="export-menu-note">{t(format.note)}</span>}
           </span>

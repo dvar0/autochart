@@ -9773,7 +9773,7 @@ html.is-dragging-take * { cursor: grabbing !important; }
 .export-menu {
   position: fixed;
   z-index: 60;
-  width: 292px;
+  width: 360px;
   padding: 6px;
   display: flex;
   flex-direction: column;
@@ -9834,6 +9834,13 @@ html.is-dragging-take * { cursor: grabbing !important; }
   gap: 1px;
   padding: 5px 0;
 }
+.export-menu-head {
+  max-width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 7px;
+}
 .export-menu-label {
   max-width: 100%;
   overflow: hidden;
@@ -9846,6 +9853,7 @@ html.is-dragging-take * { cursor: grabbing !important; }
   font-size: var(--fs-xs);
   font-weight: 500;
   line-height: 1.2;
+  text-wrap: balance;
 }
 .export-menu-ext {
   flex: none;
