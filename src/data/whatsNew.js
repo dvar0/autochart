@@ -15,6 +15,23 @@ import { msg } from "../i18n/index.js";
 
 export const WHATS_NEW = Object.freeze([
   {
+    version: "0.3.2",
+    headline: msg("Video and Rock Band 3 exports"),
+    sub: msg("Share a chart as a video, or play it in Rock Band 3."),
+    features: [
+      { icon: "film", title: msg("Export a video"), text: msg("Pick the parts and the section you want. There's a size made to fit on Discord.") },
+      { icon: "gamepad", title: msg("Rock Band 3 on PS3"), text: msg("For RPCS3 and modded PS3 with Rock Band 3 Deluxe. Xbox 360 is there too, but still experimental. Desktop only.") },
+      { icon: "folder", title: msg("Import Rock Band songs"), text: msg("Open a song file or a whole pack and pick what you want. Songs with locked audio can't be imported.") },
+      { icon: "star", title: msg("Choose your format"), text: msg("Click the arrow next to Export or Save, and star the format you use most.") },
+    ],
+    fixes: [
+      msg("Windows folder protection no longer stops Autochart from saving projects and exports."),
+      msg("If the GPU crashes while making a chart, Autochart starts that run over on the CPU."),
+      msg("Quitting on Mac now closes the app."),
+    ],
+    notesUrl: "https://github.com/dvar0/autochart/releases/tag/v0.3.2",
+  },
+  {
     version: "0.3.1",
     headline: msg("Multitrack imports and Windows fixes"),
     sub: msg("Import a chart folder and hear the whole band, even when each part has its own audio file."),

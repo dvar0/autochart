@@ -1,5 +1,25 @@
 # Release notes
 
+## 0.3.2
+
+- **Video export:** Export → Video saves the whole song or a section as an
+  MP4, with the parts and difficulties you pick. Choose Discord (20 MB at
+  most), Balanced (1080p) or High quality (1440p), in AV1 or H.264.
+- **Rock Band 3 export (desktop):** Export for RPCS3 and
+  modded PS3 with Rock Band 3 Deluxe. Camera cuts, lights and lip sync are
+  included. The queue can put a whole list of songs in one pack. Xbox 360
+  export, for Xenia and modded consoles, is **experimental**.
+- **Rock Band import:** Open or drop Rock Band song files and packs, and pick
+  the songs you want. Songs with locked audio can't be imported.
+- **Export formats:** The arrow next to Export and Save lists every format.
+  Star one to make it the default, or set it in Settings.
+- **Windows folder protection:** Controlled folder access could block saving
+  projects and exports. Autochart now works around it, and tells you if your
+  projects had to move to another folder.
+- **GPU crashes:** If the GPU crashes while making a chart, that run starts
+  over on the CPU. It takes longer, but it finishes.
+- **Mac:** Quitting could leave the app open. It now closes.
+
 ## 0.3.1
 
 - **Multitrack imports:** Import a Clone Hero or YARG folder with `notes.mid`,
