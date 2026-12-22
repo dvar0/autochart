@@ -15,6 +15,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const folderAccess = require("../electron/folderAccess.cjs");
+const { ffmpegOutput } = require("../electron/ffmpegOutput.cjs");
 const settingsStore = require("../electron/settingsStore.cjs");
 const { createHostContext } = require("../electron/hostContext.cjs");
 
@@ -598,6 +599,29 @@ async function testErrorMapping(root) {
   assert.equal(renderer.remapFolderAccessError(other), other, "remap wrapped an unrelated error");
 }
 
+// --- Part 7: FFmpeg writes to temp on Windows, Autochart puts the file in place ---
+
+async function testFfmpegOutput(root) {
+  await fsp.mkdir(root, { recursive: true });
+  const dest = path.join(root, "song.ogg");
+  const direct = ffmpegOutput(dest, { platform: "linux" });
+  assert.equal(direct.path, dest, "FFmpeg should write straight to the file off Windows");
+  assert.equal(await direct.finish(Promise.resolve(7)), 7);
+
+  const output = ffmpegOutput(dest, { platform: "win32" });
+  assert.notEqual(path.dirname(output.path), root, "FFmpeg would write into the picked folder");
+  assert.equal(path.extname(output.path), ".ogg", "FFmpeg needs the extension to pick the format");
+  await output.finish(fsp.writeFile(output.path, "sound"));
+  assert.equal(await fsp.readFile(dest, "utf8"), "sound", "the finished file never arrived");
+  assert.equal(fsSync.existsSync(path.dirname(output.path)), false, "temp files left behind");
+
+  const failed = ffmpegOutput(path.join(root, "bad.ogg"), { platform: "win32" });
+  await fsp.writeFile(failed.path, "half");
+  await assert.rejects(failed.finish(Promise.reject(new Error("encode failed"))), /encode failed/);
+  assert.equal(fsSync.existsSync(path.join(root, "bad.ogg")), false, "a failed encode left a file");
+  assert.equal(fsSync.existsSync(path.dirname(failed.path)), false, "temp files left behind");
+}
+
 async function main() {
   const root = await makeTempDir("autochart-folder-access-");
   try {
@@ -608,6 +632,7 @@ async function main() {
     await testRecovery(path.join(root, "recovery"));
     await testNoticeRecord(path.join(root, "notice"));
     await testErrorMapping(path.join(root, "mapping"));
+    await testFfmpegOutput(path.join(root, "ffmpeg-output"));
     console.log("controlled-folder-access tests passed");
   } finally {
     await fsp.rm(root, { recursive: true, force: true });

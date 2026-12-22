@@ -11,7 +11,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), "autochart-ffmpeg-audio-"));
 try {
   const license = run(["-L"]).toString();
   assert.match(license, /GNU General Public License/);
-  assert.match(license, /version 2 of the License, or\n\(at your option\) any later version/);
+  assert.match(license, /version 2 of the License, or\r?\n\(at your option\) any later version/);
   const configuration = run(["-buildconf"]).toString();
   assert.match(configuration, /--enable-gpl/);
   assert.doesNotMatch(configuration, /--enable-(?:nonfree|version3)/);

@@ -11,6 +11,7 @@ const fs = require("fs/promises");
 const path = require("path");
 const { spawn } = require("child_process");
 const { resolveFfmpegPath } = require("./ffmpegPath.cjs");
+const { ffmpegOutput } = require("./ffmpegOutput.cjs");
 
 function ffmpegUnavailable(err) {
   if (err?.code === "ENOENT") {
@@ -89,26 +90,27 @@ function frameReader(stream, channels) {
 }
 
 function startEncoder(dest, sampleRate, codec = "libvorbis") {
+  const output = ffmpegOutput(dest);
   const codecArgs = codec === "vorbis"
     ? ["-ac", "2", "-c:a", "vorbis", "-strict", "-2", "-q:a", "6"]
     : ["-c:a", "libvorbis", "-q:a", "6"];
   const child = spawn(resolveFfmpegPath(), [
     "-hide_banner", "-loglevel", "error", "-y",
     "-ignore_length", "1", "-f", "wav", "-i", "pipe:0",
-    ...codecArgs, dest,
+    ...codecArgs, output.path,
   ], { stdio: ["pipe", "ignore", "pipe"] });
   child.stdin.on("error", () => {});
   let stderr = "";
   child.stderr.on("data", (chunk) => {
     stderr = (stderr + chunk.toString()).slice(-8000);
   });
-  const done = new Promise((resolve, reject) => {
+  const done = output.finish(new Promise((resolve, reject) => {
     child.on("error", (err) => reject(ffmpegUnavailable(err)));
     child.on("close", (code, signal) => {
       if (code === 0) resolve();
       else reject(new Error(`Could not encode "${path.basename(dest)}" for Clone Hero / YARG. ${stderr.trim()}`));
     });
-  });
+  }));
   done.catch(() => {});
   async function writeBuffer(buffer) {
     if (child.stdin.write(buffer)) return;

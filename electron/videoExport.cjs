@@ -479,8 +479,11 @@ function estimateTempBytes({ intermediateBitrate = 50_000_000, duration = 0, max
   return intermediate + finalBytes + DISK_MARGIN_BYTES;
 }
 
-function stagingOutputPath(outputPath) {
-  return path.join(path.dirname(outputPath), `.autochart-video-${crypto.randomBytes(8).toString("hex")}.mp4`);
+// Where FFmpeg writes the finished video. On Windows that's the job's temp
+// folder: Controlled folder access can refuse FFmpeg where Autochart is allowed.
+function stagingOutputPath(job) {
+  const folder = process.platform === "win32" ? job.tempDir : path.dirname(job.outputPath);
+  return path.join(folder, `.autochart-video-${crypto.randomBytes(8).toString("hex")}.mp4`);
 }
 
 async function safeUnlink(filePath) {
@@ -493,6 +496,20 @@ async function safeUnlink(filePath) {
 }
 
 async function moveIntoPlace(from, to) {
+  if (path.dirname(from) !== path.dirname(to)) {
+    // Copied next to the video first, so a failed copy never leaves half a
+    // video there (and temp may be on another drive).
+    const staged = path.join(path.dirname(to), path.basename(from));
+    try {
+      await fs.copyFile(from, staged);
+      await moveIntoPlace(staged, to);
+    } catch (error) {
+      await safeUnlink(staged);
+      throw error;
+    }
+    await safeUnlink(from);
+    return;
+  }
   try {
     await fs.rename(from, to);
   } catch (error) {
@@ -973,7 +990,7 @@ function registerVideoExportIpc({ app, ipcMain, dialog, shell, BrowserWindow, re
         // to use it) runs after the intermediate is complete.
         job.stagingPath = null;
       } else {
-        job.stagingPath = stagingOutputPath(outputPath);
+        job.stagingPath = stagingOutputPath(job);
         startSingleFinal(job, { stdin: true, outputPath: job.stagingPath, rangeStart: 0 });
       }
       jobs.set(jobId, job);
@@ -1139,7 +1156,7 @@ function registerVideoExportIpc({ app, ipcMain, dialog, shell, BrowserWindow, re
         job.streamingProcess = null;
       }
       if (!job.stagingPath) {
-        job.stagingPath = stagingOutputPath(job.outputPath);
+        job.stagingPath = stagingOutputPath(job);
         let rangeStart = 0;
         const probed = Boolean(job.probeCrf);
         if (probed) {
@@ -1189,7 +1206,7 @@ function registerVideoExportIpc({ app, ipcMain, dialog, shell, BrowserWindow, re
         applyPlanToJob(job, next);
         job.attempt += 1;
         job.progress = 0;
-        job.stagingPath = stagingOutputPath(job.outputPath);
+        job.stagingPath = stagingOutputPath(job);
         if (job.format === "h264") {
           await runTwoPassFinal(job, { outputPath: job.stagingPath, rangeStart: 0 });
         } else {

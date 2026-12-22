@@ -5,6 +5,7 @@ const crypto = require("crypto");
 const { spawn } = require("child_process");
 const { pathToFileURL } = require("url");
 const { resolveFfmpegPath } = require("./ffmpegPath.cjs");
+const { ffmpegOutput } = require("./ffmpegOutput.cjs");
 const { isStrictChild, safeFolderName, strictFileName } = require("./pathSafety.cjs");
 const { fsyncDirectory: syncDirectory, fsyncHandle, promoteStagedFile, streamVerifiedToStaging } = require("./fileSafety.cjs");
 const { writeStemAudio } = require("./stemExport.cjs");
@@ -140,7 +141,8 @@ async function copyCachedOrTranscode({ cachePath, dest, args }) {
     const tmp = `${stem}.tmp-${process.pid}-${Date.now()}${ext}`;
     try {
       await fs.rm(tmp, { force: true });
-      await runFfmpeg([...args, tmp]);
+      const output = ffmpegOutput(tmp);
+      await output.finish(runFfmpeg([...args, output.path]));
       await fs.rename(tmp, cachePath);
     } catch (err) {
       await fs.rm(tmp, { force: true });

@@ -11,6 +11,7 @@ const path = require("path");
 const { spawn } = require("child_process");
 const { Worker } = require("worker_threads");
 const { resolveFfmpegPath } = require("./ffmpegPath.cjs");
+const { ffmpegOutput } = require("./ffmpegOutput.cjs");
 
 const RATE = 44100;
 
@@ -73,10 +74,11 @@ function floatWav(left, right) {
 
 // A float WAV (floatWav) encoded to dest with these encoder arguments.
 function encodeAudio(wav, dest, encoderArgs) {
-  return new Promise((resolve, reject) => {
+  const output = ffmpegOutput(dest);
+  return output.finish(new Promise((resolve, reject) => {
     const child = spawn(resolveFfmpegPath(), [
       "-hide_banner", "-loglevel", "error", "-y",
-      "-f", "wav", "-i", "pipe:0", ...encoderArgs, dest,
+      "-f", "wav", "-i", "pipe:0", ...encoderArgs, output.path,
     ], { stdio: ["pipe", "ignore", "pipe"] });
     let stderr = "";
     // A failed encode can close the pipe early; that error is the close code's to report.
@@ -95,7 +97,7 @@ function encodeAudio(wav, dest, encoderArgs) {
       else reject(new Error(`Could not encode "${path.basename(dest)}" for Clone Hero / YARG. ${stderr.trim()}`));
     });
     child.stdin.end(wav);
-  });
+  }));
 }
 
 // song.ogg's encode, as writeCloneHeroAudio does it (the bundled FFmpeg may

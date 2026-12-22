@@ -82,6 +82,7 @@
     "electron/demucsWorkspace.cjs",
     "electron/engineManager.cjs",
     "electron/feedback.cjs",
+    "electron/ffmpegOutput.cjs",
     "electron/ffmpegPath.cjs",
     "electron/fileCapabilities.cjs",
     "electron/fileSafety.cjs",
