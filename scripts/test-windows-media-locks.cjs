@@ -202,11 +202,15 @@ async function main() {
     await assert.rejects(response.body.getReader().read(), /aborted/i);
     assert.deepEqual(await openFdsFor(assetPath), []);
     const abortLater = new AbortController();
-    response = await handler(new Request(url, { signal: abortLater.signal }));
+    // Node only passes an abort on while the Request itself is alive, so hold it
+    // until the read is checked.
+    const abortRequest = new Request(url, { signal: abortLater.signal });
+    response = await handler(abortRequest);
     const abortReader = response.body.getReader();
     await readChunk(abortReader);
     abortLater.abort();
     await assert.rejects(abortReader.read(), /aborted/i);
+    assert.equal(abortRequest.signal.aborted, true);
     assert.deepEqual(await openFdsFor(assetPath), []);
 
     // --- Windows retry helper: bounded, verify-after-wait, original error preserved ---
