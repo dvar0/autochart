@@ -408,6 +408,9 @@ export async function runGenerate(job, emit, runtime) {
   const offset = beats.offset || 0;
   let transcriberProvider = null;
   const log = (message) => emit({ type: "log", stage: "transcription", stream: "stdout", message });
+  if (runtime?.webgpu && runtime.shaderF16 === false && transcriberDevice === "cpu") {
+    log("WebGPU skipped for the chart model: this GPU has no shader-f16 support; using the CPU");
+  }
   const transcription = await gpuOrCpu(transcriberDevice, "the chart model", (device) => transcribe({
     manifest,
     device,
