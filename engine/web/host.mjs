@@ -13,6 +13,10 @@ import { componentLabelOf, fetchModelFile, graphFileUrl, hasExternalData } from 
 export { loadModelManifest as loadManifest } from "./modelStore.mjs";
 
 let webgpuState = null; // null = not probed, "ok" | "unavailable"
+// Whether the adapter has "shader-f16". The vocals transcriber's graphs cast
+// to float16 (cast_in_inputs_embeds), and without it ONNX Runtime fails the
+// run with "Program Cast requires f16 but the device does not support it".
+let webgpuShaderF16 = false;
 let fallbackCallback = null;
 // The progress of a graph downloaded while the run is already going (the CPU
 // builds of a WebGPU fallback), reported the way the run's first download is.
@@ -46,6 +50,7 @@ async function probeWebgpu() {
   try {
     const adapter = globalThis.navigator?.gpu ? await navigator.gpu.requestAdapter() : null;
     ok = Boolean(adapter) && !adapter.info?.isFallbackAdapter && !adapter.isFallbackAdapter;
+    webgpuShaderF16 = ok && Boolean(adapter.features?.has?.("shader-f16"));
   } catch {
     ok = false;
   }
@@ -234,7 +239,12 @@ function latchCpu(reason, log, extra = {}) {
 // can't build some of ONNX Runtime's shaders). The worker then runs the job
 // again on the CPU (engine.worker.mjs).
 export function isWebgpuRunFailure(err) {
-  return webgpuState === "ok" && /webgpu|gpu/i.test(String(err?.message || err));
+  return webgpuState === "ok" && /webgpu|gpu|requires f16/i.test(String(err?.message || err));
+}
+
+// Whether WebGPU is usable and has "shader-f16" (false without WebGPU).
+export async function webgpuHasShaderF16() {
+  return (await probeWebgpu()) && webgpuShaderF16;
 }
 
 // extra { outOfMemory: true }: the GPU ran out of memory (the page says so
@@ -411,6 +421,7 @@ export async function installWebHost({ wasmPaths = null, threads = null } = {}) 
   trackDevices();
   rewriteShaders();
   const webgpu = await probeWebgpu();
+  const shaderF16 = webgpu ? webgpuShaderF16 : null;
   let readbackMs = await measureReadbackMs();
   let slowReadbackMs = null;
   if (readbackMs != null && readbackMs > SLOW_READBACK_MS) {
@@ -423,6 +434,7 @@ export async function installWebHost({ wasmPaths = null, threads = null } = {}) 
     webgpu,
     readbackMs,
     slowReadbackMs,
+    shaderF16,
     crossOriginIsolated: Boolean(globalThis.crossOriginIsolated),
   };
 }
@@ -432,9 +444,11 @@ export async function installWebHost({ wasmPaths = null, threads = null } = {}) 
 // back every token, and the pump only gets Firefox from 100 ms to a few: on
 // an M2, Zen decodes a 2:30 song in 101 s on WebGPU and 33 s on the CPU
 // (Chrome: 37 s). A run asking for "webgpu" explicitly keeps it.
+// Also CPU when the GPU lacks "shader-f16": the transcriber's graphs need it.
 export function transcriberDevice(requested, runtime) {
   const dev = normalizeDevice(requested);
   if (dev !== "auto") return dev;
+  if (runtime?.webgpu && runtime.shaderF16 === false) return "cpu";
   const slow = runtime.slowReadbackMs != null || (runtime.readbackMs != null && runtime.readbackMs > SLOW_READBACK_MS);
   return slow ? "cpu" : dev;
 }
