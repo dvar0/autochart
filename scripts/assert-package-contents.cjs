@@ -90,7 +90,7 @@ function walkFiles(root) {
 }
 
 const VITE_ASSET_PATTERN =
-  /^dist\/assets\/(?:index|note-cap|(?:baloo-2|inter|jetbrains-mono)-latin-(?:400|500|600|700|800)(?:-normal|-italic)?)-[A-Za-z0-9_-]{8,64}\.(?:js|css|woff2|woff|ttf|png|svg|webp|wasm)$/;
+  /^dist\/assets\/(?:index|note-cap|VideoExportSheet|(?:baloo-2|inter|jetbrains-mono)-latin-(?:400|500|600|700|800)(?:-normal|-italic)?)-[A-Za-z0-9_-]{8,64}\.(?:js|css|woff2|woff|ttf|png|svg|webp|wasm)$/;
 
 function isAllowedViteAsset(relative) {
   return VITE_ASSET_PATTERN.test(relative);
@@ -137,9 +137,9 @@ function collectPackagedDistAllowlist(appDir) {
       continue;
     }
     const references = new Set();
-    const referencePattern = /(?:src|href)\s*=\s*["']([^"']+)["']|url\(\s*["']?([^"')\s]+)|["'`](\/?(?:assets|app-icon\.)[^"'`]+)["'`]/gi;
+    const referencePattern = /(?:src|href)\s*=\s*["']([^"']+)["']|url\(\s*["']?([^"')\s]+)|["'`](\/?(?:assets|app-icon\.)[^"'`]+)["'`]|import\(\s*["'`](\.\/[^"'`]+)["'`]/gi;
     for (const match of source.matchAll(referencePattern)) {
-      const reference = match[1] || match[2] || match[3];
+      const reference = match[1] || match[2] || match[3] || match[4];
       const resolved = resolvePackagedDistReference(relative, reference, appDir);
       if (resolved && !isAllowedPackagedDistFile(resolved)) {
         throw new Error(`Unexpected packaged dist file: ${resolved}`);

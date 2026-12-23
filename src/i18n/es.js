@@ -1920,4 +1920,5 @@ export default {
   "Rock Band 3 · Xbox 360 songs": "Canciones de Rock Band 3 · Xbox 360",
   "Rock Band 3 · PS3 songs": "Canciones de Rock Band 3 · PS3",
   "Choose Rock Band 3 songs folder": "Elige la carpeta de canciones de Rock Band 3",
+  "Couldn't open the video export. Reload Autochart and try again.": "No se pudo abrir la exportación de vídeo. Recarga Autochart e inténtalo de nuevo.",
 };

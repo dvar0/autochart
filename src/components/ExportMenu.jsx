@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { I } from "../icons.jsx";
 import { t, useLanguage } from "../i18n/index.js";
+import { loadVideoExportSheet } from "./videoExportSheetLoader.js";
 import { EXPORT_GROUPS, defaultFormatId, formatsFor, hasFormatChoice } from "../data/exportFormats.js";
 
 // The export format picker: fixed popover under its button (flipped above
@@ -38,6 +39,12 @@ export default function ExportMenu({
     : byGame;
   const video = includeVideo && kind === "export" ? all.find((format) => format.group === "video") : null;
   const rows = [...groups.flatMap((group) => group.formats), ...(video ? [video] : [])];
+
+  // Fetched while the menu is open, so picking Video opens its sheet at once.
+  const offersVideo = Boolean(video) && mode === "run";
+  useEffect(() => {
+    if (offersVideo) loadVideoExportSheet().catch(() => {});
+  }, [offersVideo]);
 
   useLayoutEffect(() => {
     const menu = menuRef.current;

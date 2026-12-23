@@ -428,6 +428,7 @@
     "src/components/UpdateSheet.jsx",
     "src/components/UsageNoticeSheet.jsx",
     "src/components/VideoExportSheet.jsx",
+    "src/components/videoExportSheetLoader.js",
     "src/components/WhatsNewSheet.jsx",
     "src/components/index.jsx",
     "src/data/difficultyMetadata.js",

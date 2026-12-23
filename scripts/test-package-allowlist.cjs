@@ -49,7 +49,15 @@ const {
     assert.equal(isAllowedAppFile("engine/lib/chartTiming.mjs", "linux", "x64", allowlist), true);
     assert.equal(isAllowedAppFile("dist/assets/index-abcdef12.js.map", "linux", "x64", allowlist), false);
 
+    // A chunk loaded later is only named by the import() in the main script.
+    await fs.writeFile(path.join(assetsDir, "index-abcdef12.js"), "const load = () => import(`./VideoExportSheet-abcdef12.js`);");
+    await fs.writeFile(path.join(assetsDir, "VideoExportSheet-abcdef12.js"), "console.log('later');");
+    assert(collectPackagedDistAllowlist(appDir).has("dist/assets/VideoExportSheet-abcdef12.js"), "chunks loaded by import() are packaged");
+    await fs.writeFile(path.join(assetsDir, "index-abcdef12.js"), 'import("./evil.js");');
     await fs.writeFile(path.join(assetsDir, "evil.js"), "console.log('unexpected');");
+    assert.throws(() => collectPackagedDistAllowlist(appDir), /Unexpected packaged dist file/, "an unknown import() chunk must fail");
+    await fs.writeFile(path.join(assetsDir, "index-abcdef12.js"), "console.log('ok');");
+
     await fs.writeFile(path.join(appDir, "dist", "index.html"), '<script src="/assets/evil.js"></script>');
     assert.throws(() => collectPackagedDistAllowlist(appDir), /Unexpected packaged dist file/);
     await fs.writeFile(path.join(appDir, "dist", "evil.js"), "console.log('public diagnostic');");

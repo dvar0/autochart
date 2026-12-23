@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import useCoverAccent from "../../hooks/useCoverAccent.js";
 import { coverArtSeed } from "../../lib/coverArt/render.js";
 import useGenerateProject, { usePreviewAudio } from "./useGenerateProject.js";
@@ -24,13 +24,33 @@ import { LyricsSheet, VocalEditRail, VocalEditTimeline } from "./vocals/VocalEdi
 import useDrumEditor from "./drums/useDrumEditor.js";
 import { DrumEditRail, DrumEditTimeline } from "./drums/DrumEdit.jsx";
 import LibraryFolderPrompt from "../../components/LibraryFolderPrompt.jsx";
-import VideoExportSheet from "../../components/VideoExportSheet.jsx";
+import { loadVideoExportSheet, loadedVideoExportSheet } from "../../components/videoExportSheetLoader.js";
 import RbMissingSheet from "../../components/RbMissingSheet.jsx";
 
 import UnsupportedGenerationState from "./UnsupportedGenerationState.jsx";
 import { targetLabel } from "../../data/supportedTargets.js";
 import { t } from "../../i18n/index.js";
 import { isEditTab } from "./WorkTabs.jsx";
+
+// The video sheet, once its code is in (see videoExportSheetLoader).
+function VideoSheet({ project, parts }) {
+  const { closeVideoSheet, setStatusMsg } = project;
+  const [Sheet, setSheet] = useState(loadedVideoExportSheet);
+  useEffect(() => {
+    if (Sheet) return undefined;
+    let live = true;
+    loadVideoExportSheet().then(
+      (loaded) => { if (live) setSheet(() => loaded); },
+      () => {
+        if (!live) return;
+        closeVideoSheet();
+        setStatusMsg(t("Couldn't open the video export. Reload Autochart and try again."));
+      }
+    );
+    return () => { live = false; };
+  }, [Sheet, closeVideoSheet, setStatusMsg]);
+  return Sheet ? <Sheet project={project} parts={parts} onClose={closeVideoSheet} /> : null;
+}
 
 // Generate screen v3 — "Studio Deck". DAW mental model: monitor (stage) in the
 // middle, channel strip (console) on the right, takes at the bottom. This file
@@ -199,7 +219,7 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
         <LibraryFolderPrompt gate={project.libraryFolderGate} onOpenSettings={onOpenSettings} />
       </div>
       {project.videoSheetOpen && (
-        <VideoExportSheet project={project} parts={parts} onClose={project.closeVideoSheet} />
+        <VideoSheet project={project} parts={parts} />
       )}
       {project.rbMissingSheet && <RbMissingSheet {...project.rbMissingSheet} onClose={project.closeRbMissingSheet} />}
     </div>
