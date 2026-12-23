@@ -356,10 +356,6 @@ export async function fetchModelFile(url, { onProgress = null, retryPauses } = {
   return bytes;
 }
 
-export async function fetchModelJson(url) {
-  return JSON.parse(new TextDecoder().decode(await fetchModelFile(url)));
-}
-
 // One folder's manifest.json. A pinned one comes from the browser when it's
 // there (it can't have changed: its hash is pinned), else from the network.
 // Any other comes from the network when it can be reached (so a changed

@@ -15,7 +15,7 @@ import { loadEncoderSessions, loadDecoderSession, runEncoder, generate, generate
 import { generateWithForcedSolo } from "./forceSolo.mjs";
 import * as stream from "./chartEventStream.mjs";
 import { BEAT_DIFFUSION_ROLES, BeatDiffusionDecoder, beatDiffusionStage, encodeAudio, encodeAudioOutputs, generateWindowed, loadBeatDiffusion } from "./beatDiffusion.mjs";
-import { EV_SECTION, EV_SOLO_START, SECTION_ROLES, audioFeatures, eventCounts, loadSectionModel, sectionModelStage, sectionWindowParams, v2Lane, writeSections, writeSectionsWindowed } from "./sectionModel.mjs";
+import { EV_SECTION, EV_SOLO_START, SECTION_ROLES, audioFeatures, eventCounts, loadSectionModel, sectionModelStage, v2Lane, writeSections, writeSectionsWindowed } from "./sectionModel.mjs";
 import { LANE_VOCAB_KEYS, barStartBeats, beatNotes, decodeStarPower, joinStream, laneMarks, laneStarPhrases, mergeLanes, splitBeatStream, starPowerChartLines } from "./beatLanes.mjs";
 import { readBeatDiffusionStream, readChartStream, encodeStream, spliceTrackNotes } from "./chartTokens.mjs";
 import { loadFimDecoderSession, inpaint as runFimInpaint, fillEvents } from "./inpaint.mjs";
@@ -37,7 +37,7 @@ import {
 } from "./vocalTokens.mjs";
 import { isVocalLmModel, lmEvents, writeVocalTake } from "./vocalLm.mjs";
 import {
-  MAX_LONG_SONG_BEATS, barAlignDown, centeredWindow, groupHoles, sliceBeatMel, shiftBarStarts,
+  MAX_LONG_SONG_BEATS, centeredWindow, groupHoles, sliceBeatMel, shiftBarStarts,
   windowParams, windowSchedule,
 } from "./slidingWindow.mjs";
 

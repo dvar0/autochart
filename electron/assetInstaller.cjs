@@ -1474,7 +1474,6 @@ module.exports = {
   downloadText,
   installAssets,
   removeModelPack,
-  isInstalling: () => activeInstalls > 0,
   isRemoving: () => activeRemoval,
   whenRemovalDone: () => removalDone || Promise.resolve(),
   __test: {

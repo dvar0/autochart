@@ -78,7 +78,6 @@ function chunkPadded(mixFlat, B, C, totalLength, offset, chunkLength, targetLeng
   const correctStart = Math.max(0, start);
   const correctEnd = Math.min(totalLength, end);
   const padLeft = correctStart - start;
-  const padRight = end - correctEnd;
   const out = new Float32Array(B * C * targetLength);
   for (let r = 0; r < B * C; r += 1) {
     const srcOff = r * totalLength + correctStart;
@@ -87,16 +86,6 @@ function chunkPadded(mixFlat, B, C, totalLength, offset, chunkLength, targetLeng
     if (copyLen > 0) out.set(mixFlat.subarray(srcOff, srcOff + copyLen), dstOff);
   }
   return out;
-}
-
-// center_trim port
-function centerTrim(arr, length) {
-  const cur = arr.length;
-  const delta = cur - length;
-  if (delta < 0) throw new Error(`tensor smaller than reference: delta=${delta}`);
-  if (!delta) return arr;
-  const start = delta >> 1;
-  return arr.subarray(start, start + length);
 }
 
 // Triangular weight vector length N, peak in the middle, normalized to max 1, raised to transitionPower.
@@ -348,6 +337,5 @@ export {
   triangularWeights,
   runSegment,
   chunkPadded,
-  centerTrim,
   stftWorkerCount,
 };

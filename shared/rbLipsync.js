@@ -606,11 +606,9 @@ export function buildLipsyncPart(lines, { durationSec = 0, partIndex = 0, lang =
     ...MOUTH_VISEMES.filter((stem) => allNames.has(stem)).flatMap((stem) => [`${stem}_hi`, `${stem}_lo`]),
   ].sort();
   const namesFinal = visemeNames.length ? visemeNames : ["Blink"];
-  const nameIndex = new Map(namesFinal.map((name, index) => [name, index]));
   const state = new Map(namesFinal.map((name) => [name, 0]));
   const confirmZero = new Set();
   const events = [];
-  const frames = [];
   for (let f = 0; f < frameCount; f += 1) {
     const list = [];
     const desiredNames = desired[f] || {};

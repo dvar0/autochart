@@ -1,6 +1,5 @@
 "use strict";
 
-const fs = require("fs");
 const path = require("path");
 const { writeVerifiedAtomic } = require("../../../electron/fileSafety.cjs");
 const LITTLE_ENDIAN = require("os").endianness() === "LE";

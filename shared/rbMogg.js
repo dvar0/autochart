@@ -94,11 +94,6 @@ export const FFMPEG_VORBIS_CHANNEL_MAP = [
   [0, 2, 1, 7, 5, 6, 3, 4],
 ];
 
-function bitstreamChannel(channelCount, outputChannel) {
-  const map = FFMPEG_VORBIS_CHANNEL_MAP[channelCount];
-  return map && outputChannel < map.length ? map[outputChannel] : outputChannel;
-}
-
 // Equal-power stereo pan law, centre at -3 dB.
 function panGains(pan) {
   if (pan <= -1) return [1, 0];

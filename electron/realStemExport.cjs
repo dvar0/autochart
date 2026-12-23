@@ -106,7 +106,7 @@ function startEncoder(dest, sampleRate, codec = "libvorbis") {
   });
   const done = output.finish(new Promise((resolve, reject) => {
     child.on("error", (err) => reject(ffmpegUnavailable(err)));
-    child.on("close", (code, signal) => {
+    child.on("close", (code) => {
       if (code === 0) resolve();
       else reject(new Error(`Could not encode "${path.basename(dest)}" for Clone Hero / YARG. ${stderr.trim()}`));
     });
@@ -146,7 +146,7 @@ async function readOggInfo(filePath) {
   }
 }
 
-async function writeLeadIn(encoders, frames, sampleRate) {
+async function writeLeadIn(encoders, frames) {
   if (!frames) return;
   const chunkFrames = 8192;
   const silence = new Float32Array(chunkFrames * 2);
@@ -179,7 +179,7 @@ async function writeRbRealStemsInternal({ sourceOggPath, mixPath, stemMap, stage
     written.push("song.ogg");
     for (const encoder of encoders.values()) await encoder.writeHeader();
     const leadInFrames = Math.max(0, Math.round(((Number(leadInSilenceMs) || 0) / 1000) * sampleRate));
-    await writeLeadIn([...encoders.values()], leadInFrames, sampleRate);
+    await writeLeadIn([...encoders.values()], leadInFrames);
 
     mixDecoder = startDecoder([
       "-i", mixPath, "-map", "0:a:0", "-vn", "-ac", "2", "-ar", String(sampleRate), "-f", "f32le", "pipe:1",

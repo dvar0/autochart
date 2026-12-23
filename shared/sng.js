@@ -12,8 +12,6 @@ const MAGIC = "SNGPKG";
 const VERSION = 1;
 const HEADER_BYTES = 6 + 4 + 16;
 
-export const SNG_EXTENSION = ".sng";
-
 // Byte i of a file is masked with mask[i % 16] ^ (i & 0xff), which repeats
 // every 256 bytes. Masking twice gives the bytes back.
 function maskTable(mask) {

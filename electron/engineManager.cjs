@@ -946,7 +946,7 @@ function pushExistingDir(dirs, value) {
   if (!dirs.includes(resolved) && fsSync.existsSync(resolved)) dirs.push(resolved);
 }
 
-function engineLibraryPathDirs(job = {}) {
+function engineLibraryPathDirs() {
   if (CURRENT_PLATFORM !== "linux") return [];
   const dirs = [];
   pushExistingDir(dirs, process.env.AUTOCHART_CUDNN_LIB_DIR);
@@ -968,7 +968,7 @@ function engineProcessEnv(manifest, job, entryEnv) {
     const ffmpegBin = resolveFfmpegPath();
     if (ffmpegBin && ffmpegBin !== "ffmpeg") env.AUTOCHART_FFMPEG_PATH = ffmpegBin;
   }
-  const libraryDirs = engineLibraryPathDirs(job);
+  const libraryDirs = engineLibraryPathDirs();
   if (libraryDirs.length) {
     env.LD_LIBRARY_PATH = [...libraryDirs, env.LD_LIBRARY_PATH].filter(Boolean).join(path.delimiter);
   }

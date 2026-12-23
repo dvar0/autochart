@@ -999,7 +999,6 @@ export default function useVocalEditor(project, parts, highwayRef, active) {
     moveNotes,
     removeNotes,
     copy: copyPicked,
-    copyPicked,
     paste,
     duplicate,
     clipCount,

@@ -11,7 +11,6 @@ import {
 
 export const REAL_STEM_KEYS = ["guitar", "bass", "drums", "vocals", "keys", "rhythm", "backing", "other"];
 export const REAL_STEM_INSTRUMENT_KEYS = ["guitar", "bass", "drums", "vocals", "keys", "rhythm"];
-export const REAL_STEM_ORIGINS = ["rb-mogg", "folder-import", "user"];
 // A stem is treated as silent when its mixed stereo peak is below this
 // linear amplitude (-80 dBFS). Silent stems are dropped on import/export.
 export const STEM_SILENCE_PEAK = 1e-4;

@@ -1610,11 +1610,6 @@ function rb3PackQueueFormat(formatId) {
   return formatId === "rb3-pack" || formatId === "rb3-ps3-pack";
 }
 
-function gridDiffList(difficulties) {
-  const order = ["easy", "medium", "hard", "expert"];
-  return order.filter((difficulty) => difficulties.includes(difficulty));
-}
-
 let exportQueueLock = false;
 
 // Export all queued songs that aren't generating now and have a chart. RB3

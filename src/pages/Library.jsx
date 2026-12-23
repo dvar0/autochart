@@ -47,7 +47,6 @@ import {
   revokeCoverUrl,
   setSongFavorite,
 } from "../services/songLibrary.js";
-import { DEFAULT_DEMUCS_ID } from "../services/songSchema.js";
 import { formatDate, t, tn, useLanguage } from "../i18n/index.js";
 
 // Last loaded library. The page unmounts whenever another page opens, so a

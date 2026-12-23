@@ -43,7 +43,6 @@ function cloneRenderableNotes(track, starPhrases) {
     frets: Array.isArray(note.frets) ? [...note.frets] : [],
     judged: false,
     result: null,
-    ghosted: false,
     sustainDropped: false,
     sustainDropStartedAt: null,
     sustainHoldGraceUntil: 0,

@@ -47,7 +47,6 @@ async function testDefaults(root) {
     userDataPath: userData,
     documentsPath: documents,
     homePath: home,
-    appDataPath: path.join(root, "roaming"),
     localAppDataPath: localAppData,
     platform,
   });

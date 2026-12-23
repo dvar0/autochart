@@ -102,7 +102,6 @@ export function vocalGrid(beats) {
 // length in 48ths, kind (0 sung, 1 slide, 2 talky, 3 onset), phrase start (0 or
 // 1)]. Read like vocalGrid, but a beat on its own: a note's length stops at the
 // next note in the beat only, and a talky or onset note has no pitch (0).
-export const VOCAL_BOARD_KINDS = ["sung", "slide", "talky", "onset"];
 export function vocalBoardNotes(beat) {
   const out = [];
   let pos = null;

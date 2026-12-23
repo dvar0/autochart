@@ -91,7 +91,6 @@ function splitPiece(spect, N, orch) {
     const srcEnd = Math.min(start + chunkSize, N);
     const realLen = srcEnd - srcStart;
     const left = Math.max(0, -start);
-    const right = Math.max(0, Math.min(borderSize, start + chunkSize - N));
     // chunk = zeropad(spect[srcStart:srcEnd], left, right) to total length = chunkSize
     // The faithful padding guarantees length == chunkSize for every chunk when
     // N > step (avoid_short_end). For the contrived short-piece case the upstream
@@ -124,7 +123,6 @@ function aggregatePrediction(predChunks, starts, fullSize, orch) {
     order.reverse();
   }
   // Strip the border: pred chunk's [border_size : chunk_size - border_size] = [6:1494] (length 1488)
-  const stripLen = chunkSize - 2 * borderSize; // 1488
   for (const i of order) {
     const start = starts[i];
     const pchunk = predChunks[i];

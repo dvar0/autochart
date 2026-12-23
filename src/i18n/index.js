@@ -150,11 +150,7 @@ export function useLanguage() {
   return useSyncExternalStore(subscribe, currentLanguage, currentLanguage);
 }
 
-// Number and date formatting in the current language.
-export function formatNumber(value, options) {
-  return new Intl.NumberFormat(state.current === PSEUDO ? "en" : state.current, options).format(value);
-}
-
+// Date formatting in the current language.
 export function formatDate(value, options) {
   return new Date(value).toLocaleString(state.current === PSEUDO ? "en" : state.current, options);
 }

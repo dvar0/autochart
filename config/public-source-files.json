@@ -25,7 +25,6 @@
     "cloudflare/usage-counts/wrangler.toml",
     "cloudflare/web-app/worker.js",
     "cloudflare/web-app/wrangler.toml",
-    "config/human-labels.cjs",
     "config/human-labels.json",
     "config/public-source-files.json",
     "config/supported-targets.cjs",

@@ -442,7 +442,7 @@ export function LyricSetSheet({ lyrics, highwayRef = null }) {
   const tapAtRef = useRef(0);
   tapAtRef.current = tapAt;
   const parsed = useMemo(() => lrcRows(text), [text]);
-  const { headers, rows } = parsed;
+  const { rows } = parsed;
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
 

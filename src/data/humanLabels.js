@@ -1,7 +1,6 @@
 import labels from "../../config/human-labels.json" with { type: "json" };
 import { t } from "../i18n/index.js";
 
-export const COMPONENT_LABELS = Object.freeze({ ...(labels.components || {}) });
 export const GENERATOR_LABELS = Object.freeze({ ...(labels.generators || {}) });
 export const STATUS_LABELS = Object.freeze({ ...(labels.statuses || {}) });
 

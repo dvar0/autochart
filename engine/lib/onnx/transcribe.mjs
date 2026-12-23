@@ -539,7 +539,6 @@ async function generate({
   const nLayers = Number(modelConfig.nLayers || 10);
   const nHead = Number(modelConfig.nhead || 8);
   const headDim = Number(modelConfig.headDim || 64);
-  const dModel = Number(modelConfig.dModel || 512);
   const maxTokensLimit = maxTokens != null ? maxTokens : Number(modelConfig.maxTokens || 8192);
   const ctx0 = { nLayers, nHead, headDim };
   const guidanceEnabled = guidanceScale != null && guidanceScale !== 1.0

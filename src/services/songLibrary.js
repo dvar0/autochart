@@ -527,13 +527,6 @@ async function loadAudioBuffer(rec) {
   return blob.arrayBuffer();
 }
 
-// Raw encoded bytes of a project's audio, loaded on demand for the operations
-// that genuinely need them (waveform decode, stem rendering, generation
-// input). Streaming-mode playback never calls this.
-export async function loadRecordAudioBuffer(rec) {
-  return loadAudioBuffer(migrateRecord(rec));
-}
-
 function audioFileForProject(rec, audioBuffer, audioSource) {
   const blob = rec._blobs?.audio?.blob || rec._blobs?.audio;
   if (blob) return blob;
@@ -689,8 +682,7 @@ export async function recordToImported(rec, { audioBuffer: providedAudioBuffer =
   // playback. Reuse that buffer after reloading the persisted record instead
   // of retaining a second complete copy of a potentially large media file.
   // A song that streams (long or large) is not read into an ArrayBuffer at
-  // all — its playback goes through audioUrl, and raw bytes stay available
-  // on demand through loadRecordAudioBuffer.
+  // all — its playback goes through audioUrl.
   const audioBuffer = providedAudioBuffer || (streamAudio ? null : await loadAudioBuffer(r));
   const audioFile = audioFileForProject(r, audioBuffer, audioSource);
   const albumUrl =

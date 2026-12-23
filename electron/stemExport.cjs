@@ -129,7 +129,7 @@ function splitInWorker({ interleaved, padFrames, frames, tables, stems }) {
       worker.terminate().catch(() => {});
       resolve(value);
     };
-    worker.on("message", ({ id, stems: stemsOut, rest }) => {
+    worker.on("message", ({ stems: stemsOut, rest }) => {
       finish(stemsOut && rest ? { stems: stemsOut, rest } : null);
     });
     worker.on("error", (err) => {

@@ -92,6 +92,8 @@ export class VocalsRenderer {
     this.instrument = "vocals";
     this.zMax = options.zMax ?? 1;
     // A band: one of several vocals stacked across the top of a compare.
+    // Band mode is a compact stage: no room reserved for a stage label, karaoke
+    // scaled to the band's height.
     this.band = Boolean(options.band);
     this.reduceMotion = false;
     this.playMode = false;
@@ -138,16 +140,6 @@ export class VocalsRenderer {
     this._sparks.length = 0;
   }
   setInstrument() {}
-  // Band mode is a compact stage: no room reserved for a stage label, karaoke
-  // scaled to the band's height.
-  setBand(on) {
-    const next = Boolean(on);
-    if (next === this.band) return;
-    this.band = next;
-    this._layout();
-    this._clearTextCaches();
-    if (this._lastTime != null) this.draw(this._lastTime);
-  }
   // The lyrics editor's picked note, by its start time; drawn with a ring.
   setMarkedNote(time) {
     this._marked = Number.isFinite(time) ? time : null;

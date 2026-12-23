@@ -49,7 +49,6 @@ export const FL_NONE = FLANE_BASE;
 export const FL_ACT = FLANE_BASE + 1;
 export const DRUM_VOCAB_SIZE_V7 = FLANE_BASE + 2; // 338
 const DEFAULT_FILL_TICKS = 4 * TICKS_PER_BEAT; // a FACT written without its length
-export const DRUM_TOKEN_FORMATS = { drum_combo_v0: DRUM_VOCAB_SIZE, drum_combo_v3: DRUM_VOCAB_SIZE_V3, drum_combo_v7: DRUM_VOCAB_SIZE_V7 };
 export const DRUM_DIFFICULTIES = ["expert", "hard", "medium", "easy"];
 const SECTION_NAMES = { expert: "ExpertDrums", hard: "HardDrums", medium: "MediumDrums", easy: "EasyDrums" };
 
@@ -253,11 +252,6 @@ export function drumInstantsV7(beats) {
     acts.push([iAct, length]);
   }
   return placeFills(grid, acts);
-}
-
-// The fill lane of each beat (the notes' own tokens removed).
-export function drumFillLanes(beats) {
-  return beats.map((beat) => splitFillLane(beat)[1]);
 }
 
 // [red, yellow, blue, green] dynamics (0 normal, 1 ghost, 2 accent) -> DYN

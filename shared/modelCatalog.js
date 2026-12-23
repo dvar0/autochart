@@ -146,14 +146,6 @@ export function downloadPlan(catalog, ids, { has = () => false, devices = null }
   };
 }
 
-// Components no longer needed once `keepIds` (the components of the models
-// that stay) are kept: everything else the catalog knows. Never returns a
-// kept component or one a kept component requires.
-export function unneededComponentIds(catalog, keepIds) {
-  const keep = new Set(componentClosure(catalog, keepIds));
-  return [...componentsById(catalog).keys()].filter((id) => !keep.has(id));
-}
-
 // Components outside the legacy repo keep every downloaded file in a folder
 // named after them; the old models keep theirs in a folder of their own.
 export function componentHasOwnFolder(component) {

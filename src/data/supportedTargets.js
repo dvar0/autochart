@@ -11,10 +11,6 @@ export const SUPPORTED_TARGETS = Object.freeze(
   )
 );
 
-export function targetKey(platform, arch) {
-  return `${platform || ""}-${arch || ""}`;
-}
-
 export function supportedTarget(platform, arch) {
   return SUPPORTED_TARGETS.find(
     (target) => target.platform === platform && target.arch === arch

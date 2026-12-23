@@ -563,10 +563,6 @@ export function demucsAuditionKey(artifactId, stemSetId, stem) {
   return `${artifactId}:${stemSetId}:${stem}`;
 }
 
-export function separationStemsFor(artifact, generator = null) {
-  return separationStemSet(artifact, generatorStemSetId(generator));
-}
-
 // Whether a separation already has cached stems on disk for this generator's
 // separation model. When it does, a generation reuses them and never re-runs
 // Demucs, so the live card must not claim it's "separating stems" — that only
@@ -1091,7 +1087,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const previewModeRef = useRef("single");
   const [details, setDetails] = useState(EMPTY_DETAILS);
   const [pendingAudioFile, setPendingAudioFile] = useState(null);
-  const [pendingAlbumFile, setPendingAlbumFile] = useState(null);
   const [pendingAlbumUrl, setPendingAlbumUrl] = useState(null);
   // The saved cover was taken off (the generated one shows); the next save
   // removes it from the project.
@@ -1104,7 +1099,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const [videoSheetOpen, setVideoSheetOpen] = useState(false);
   const openVideoSheet = useCallback(() => setVideoSheetOpen(true), []);
   const closeVideoSheet = useCallback(() => setVideoSheetOpen(false), []);
-  const [pendingBgFile, setPendingBgFile] = useState(null);
   const [pendingBgFromAudio, setPendingBgFromAudio] = useState(false);
   const [previewMode, setPreviewMode] = useState("single");
   useEffect(() => {
@@ -1207,11 +1201,9 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
 
   const setPendingAlbum = (file) => {
     pendingAlbumFileRef.current = file;
-    setPendingAlbumFile(file);
   };
   const setPendingBg = (file) => {
     pendingBgFileRef.current = file;
-    setPendingBgFile(file);
   };
   const setPendingAudio = (file) => {
     pendingAudioFileRef.current = file;
@@ -2299,16 +2291,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     setGenerationControls((current) => controlsForGenerationPreset(presetId, current));
   };
 
-  const resetCurrentGenerationPreset = () => {
-    setGenerationControls((current) =>
-      controlsForGenerationPreset(current.presetId, {
-        ...DEFAULT_GENERATION_CONTROLS,
-        presetId: current.presetId,
-        timingDetector: projectDefaultTimingDetector,
-      })
-    );
-  };
-
   const handleSave = async () => {
     if (!songId) {
       setStatusMsg(t("Import a song from the Library before saving."));
@@ -2508,7 +2490,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
         name: artifact.name,
         stem,
         stemSet: stemSetId,
-        stemName: stemsDisplayName(stem, stemSetId),
         label: `${separationLeadInName(artifact)} · ${stemsDisplayName(stem, stemSetId)}`,
         url,
         data,
@@ -2548,7 +2529,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       name: artifact.name,
       stem,
       stemSet: stemSetId,
-      stemName,
       label: `${separationLeadInName(artifact)} · ${stemName}`,
       live: true,
     });
@@ -3135,7 +3115,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const noteCount = selectedSingleVersion?.noteCount ?? importedSong?.meta?.noteCount ?? track?.notes?.length ?? 0;
   const diff = generationControls.difficulty || "expert";
   const difficultyName = DIFF[diff]?.name || "Expert";
-  const difficultyTone = DIFF[diff]?.color || "red";
   const activeCompareVersionId = selectedCompareVersions[1]?.id || selectedCompareVersions[0]?.id;
   const activeVersionId = previewMode === "single" ? singleVersion : activeCompareVersionId;
   const selectedGenerator = effectiveGenerator(generators, generatorId, generatorPreferences);
@@ -3143,8 +3122,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
   const partGenerator = partGenerators[stemPart] || selectedGenerator;
   const partDemucsArtifact = partGenerator === selectedGenerator ? activeDemucsArtifact : partDemucsArtifactFor(stemPart);
   const selectableGenerators = selectableGeneratorsFrom(generators, generatorPreferences);
-  const generatorForStemSet = (stemSetId) =>
-    selectableGenerators.find((generator) => generatorStemSetId(generator) === stemSetId) || null;
   const selectGenerator = (id) => {
     if (!selectableGenerators.some((generator) => generator.id === id)) return;
     generatorChosenRef.current = true;
@@ -3356,9 +3333,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
       && reusedFrom.generatorId === generatorId
       && reusedFrom.controls === JSON.stringify(generationControls)
   );
-  const currentRunSettings = buildRunSettings();
-  const currentGeneration = currentRunSettings.generation;
-  const resolvedSettings = currentGeneration.resolved;
   const selectedGeneratorLabel = selectedGenerator?.label || TRANSCRIBER_MODEL.label;
   const selectedGeneratorSetup = selectedGenerator?.setup || null;
 
@@ -4215,7 +4189,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     selectedGenerator,
     selectableGenerators,
     selectGenerator,
-    generatorForStemSet,
     selectedGeneratorSetup,
     selectedGeneratorLabel,
     modelDownload,
@@ -4224,8 +4197,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     downloadSelectedModel,
     supportedDifficultyIds,
     selectedPreset,
-    currentGeneration,
-    resolvedSettings,
     generationControls,
     hasSourceChartSync,
     usesSourceChartSync,
@@ -4234,7 +4205,6 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     updateGenerationControl,
     updateAdvancedNumberControl,
     applyGenerationPreset,
-    resetCurrentGenerationPreset,
     advancedSettingsOpen,
     setAdvancedSettingsOpen,
     reuseVersionSettings,
@@ -4310,14 +4280,12 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     editor,
     startPartInpaint,
     applyEditorChange,
-    saveEditorDraft,
     workTab: activeWorkTab,
     hasEditorSession,
     openWorkTab,
     editBlockedReason,
     undoEditorChange,
     redoEditorChange,
-    demucsArtifacts,
     activeDemucsId,
     activeDemucsArtifact,
     currentSourceVariantKey: currentSourceTransform.key,
@@ -4344,12 +4312,10 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     audioDurationSeconds: importedSong?.audioDurationSeconds || 0,
     liveAnalysisAudioUrl,
     prepareDemucsSeparation,
-    selectDemucsSeparation,
     // versions
     baseTrack,
     track,
     noteCount,
-    decoratedVersions,
     candidateVersions,
     justGeneratedId,
     selectedSingleVersion,
@@ -4384,6 +4350,5 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
     // difficulty summary
     diff,
     difficultyName,
-    difficultyTone,
   };
 }

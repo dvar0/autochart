@@ -266,13 +266,11 @@ const hostContext = createHostContext({
   userDataPath: () => app.getPath("userData"),
   documentsPath: () => releaseSmokePaths?.documents || app.getPath("documents"),
   homePath: () => releaseSmokePaths?.home || app.getPath("home"),
-  appDataPath: () => releaseSmokePaths?.appData || app.getPath("appData"),
   localAppDataPath: () => releaseSmokePaths?.localAppData || "",
   xdgCachePath: () => releaseSmokePaths ? path.join(releaseSmokePaths.root, "xdg-cache") : "",
   xdgDataPath: () => releaseSmokePaths ? path.join(releaseSmokePaths.root, "xdg-data") : "",
 });
 const userDataPath = hostContext.userDataPath;
-const appDocumentsPath = hostContext.appDocumentsPath;
 const resolveDefaultSettings = hostContext.resolveDefaultSettings;
 const readStoredSettings = hostContext.readSettings;
 const updateAppSettings = hostContext.updateSettings;

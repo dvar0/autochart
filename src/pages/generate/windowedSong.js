@@ -116,7 +116,7 @@ export function createWindowedSong({
       hotFrom = from;
       hotTo = to;
       if (cancelWindows) cancelWindows([[from / rate, to / rate]]);
-      for (const [index, promise] of [...pending.entries()]) {
+      for (const index of [...pending.keys()]) {
         const start = index * chunkSamples;
         if (start >= to || start + chunkSamples <= from) pending.delete(index);
       }

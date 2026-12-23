@@ -864,7 +864,6 @@ a.brand-row, a.rail-item { text-decoration: none; }
   --detail-tonal: color-mix(in srgb, var(--art-accent) 12%, var(--surface));
   --detail-tonal-2: color-mix(in srgb, var(--art-accent) 8%, var(--surface-2));
   --detail-tonal-key: color-mix(in srgb, var(--art-accent) 18%, var(--surface-2));
-  --detail-tonal-primary: color-mix(in srgb, var(--art-accent) 14%, var(--surface-2));
   --detail-well: color-mix(in srgb, var(--art-accent) 5%, var(--surface));
   width: 332px;
   flex: none;
@@ -2827,16 +2826,6 @@ button.q-pt:hover { background: color-mix(in srgb, var(--text) 15%, transparent)
 .dropzone.is-ready { cursor: default; }
 .dropzone.is-ready:hover { border-color: var(--border); }
 .dropzone.hot { border-color: var(--purple); background: var(--purple-bg); }
-.dropzone.is-generating {
-  cursor: default;
-  border-color: var(--purple-bd);
-  background: color-mix(in srgb, var(--purple-bg) 20%, transparent);
-}
-.dropzone.is-generating .dz-sub {
-  font-family: var(--font-mono);
-  font-size: var(--fs-sm);
-  color: var(--purple);
-}
 /* Keep drag events on the label itself, not its children, so dragleave
    doesn't fire as the cursor moves across the inner illustration/text. */
 .dropzone > * { pointer-events: none; }
@@ -2888,7 +2877,7 @@ button.q-pt:hover { background: color-mix(in srgb, var(--text) 15%, transparent)
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .spark, .dz-illu, .progress-ring, .gen-cta.is-busy { animation: none !important; }
+  .spark, .dz-illu, .progress-ring { animation: none !important; }
   .tile:hover .tile-art .art { filter: none !important; }
   .tile:hover .tile-art, .tile.sel .tile-art, .tile:active .tile-art { transform: none !important; }
 }
@@ -6746,7 +6735,6 @@ button.take-card.placeholder:disabled { opacity: .55; cursor: not-allowed; }
   background: var(--purple-bri);
   transition: width .25s ease;
 }
-@keyframes insp-run { from { background-position: 0 0; } to { background-position: 300% 0; } }
 .edit-kbd {
   display: inline-grid; place-items: center;
   min-width: 20px; height: 20px; padding: 0 5px;
@@ -7055,12 +7043,6 @@ button.take-card.placeholder:disabled { opacity: .55; cursor: not-allowed; }
   letter-spacing: .1em;
   text-transform: uppercase;
   color: var(--text-faint);
-}
-.ms-group-note {
-  margin: 4px 0 2px;
-  font-size: var(--fs-xs);
-  line-height: 1.45;
-  color: var(--text-dim);
 }
 .ms-row {
   display: grid;
@@ -10484,16 +10466,6 @@ html.is-dragging-take * { cursor: grabbing !important; }
   font-size: var(--fs-sm);
   color: var(--text-dim);
   white-space: nowrap;
-}
-/* JetBrains Mono's ≈ reads as =; draw the "about" sign in the UI face. */
-.video-approx {
-  display: inline-block;
-  font-family: var(--font-ui);
-  font-size: 1.05em;
-  font-weight: 600;
-  line-height: 1;
-  vertical-align: -0.04em;
-  margin-right: 1px;
 }
 .video-quality-warn {
   min-height: 16px;

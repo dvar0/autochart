@@ -27,10 +27,6 @@ function assertSupportedTarget(platform = CURRENT_PLATFORM, arch = CURRENT_ARCH)
   return assertSharedSupportedTarget(platform, arch);
 }
 
-function plainObject(value) {
-  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
-}
-
 function listValue(value) {
   if (!Array.isArray(value)) return [];
   return value.map((item) => String(item || "").trim()).filter(Boolean);

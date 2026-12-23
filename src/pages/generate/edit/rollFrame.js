@@ -174,7 +174,6 @@ export function useRollFrame({ doc, unitFor, layoutFor, fit, apiRef, extraApi, o
     docRef,
     drawRef,
     scheduleDraw,
-    reportView,
     onScroll,
     toLocal,
   };

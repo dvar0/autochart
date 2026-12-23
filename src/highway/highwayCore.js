@@ -222,19 +222,10 @@ export class HighwayCore {
     if (this.reduceMotion) this.clearEffects();
   }
 
-  setEffectProfile(profile) {
-    this.effectProfile = EFFECT_PROFILES[profile] || EFFECT_PROFILES.lite;
-  }
-
   clearEffects() {
     this.hitFlash.clear();
     this._particles.length = 0;
     this._flames.length = 0;
-  }
-
-  setLookAhead(seconds) {
-    this.lookAhead = Math.max(0.4, seconds);
-    this.resize();
   }
 
   setPerspective(zMax) {

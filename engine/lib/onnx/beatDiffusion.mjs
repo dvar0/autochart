@@ -102,10 +102,6 @@ export async function loadBeatDiffusion(manifest, device = "cpu", log = null) {
   return { sessions, writerSessions, tables, config: stage.modelConfig };
 }
 
-function isTensorLike(v) {
-  return v != null && typeof v === "object" && typeof v.location === "string" && typeof v.getData === "function";
-}
-
 async function cpuData(t) {
   return t.location === "cpu" || !t.location ? t.data : t.getData(true);
 }
@@ -1148,7 +1144,6 @@ export async function generateWindowed(decoder, {
     topP: laneTopP == null ? topP : laneTopP,
     rng, guidance,
   };
-  const kw = { temperature, topP, rng, guidance };
   let before = structureUnits;
   for (let wi = 0; wi < windows.length; wi += 1) {
     const w = windows[wi];
@@ -1314,5 +1309,3 @@ export async function encodeAudioOutputs(sessions, beatMel, nBeats, channels) {
   });
   return { states: out.audio_states, encoded: out.audio_encoded || null };
 }
-
-export { isTensorLike };

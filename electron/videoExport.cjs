@@ -34,11 +34,8 @@ const SILENCE_CHANNELS = 2;
 const DISCORD_MAX_BYTES = 20_000_000;
 const DISCORD_TARGET_BYTES = 19_600_000;
 const DISCORD_AUDIO_BITRATES = Object.freeze([128_000, 96_000, 64_000]);
-const DISCORD_MIN_VIDEO_BITRATE = 64_000;
-const DISCORD_AUDIO_STEP_FLOOR = 780_000;
 const MAX_FINAL_ATTEMPTS = 3;
 const DISK_MARGIN_BYTES = 64_000_000;
-const SIZE_HEADROOM = 0.98;
 
 function toBuffer(data) {
   if (Buffer.isBuffer(data)) return data;

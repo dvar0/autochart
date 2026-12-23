@@ -9,9 +9,6 @@ import { readEngineCacheFile } from "../../services/generation.js";
 import { stemPowers } from "../../../shared/stemTables.js";
 import { stemLookStack } from "./stemLook.js";
 
-// The tables' frame rate: hop 512 at 22,050 Hz.
-export const MEL_FRAME_SECONDS = 512 / 22050;
-
 // rows: the stem set's rows (stemSets.js); one set per tables file.
 // Resolves to { seconds, channels, images: { [row id | "mix"]: url } }, drawn
 // off this thread; a row the tables lack (an older separation) has no image.

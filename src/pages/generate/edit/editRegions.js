@@ -126,10 +126,6 @@ export function loopSpanAt(spans, tick) {
   return spans.find((s) => tick >= s.startTick && tick < s.endTick) || spans.find((s) => s.startTick > tick) || spans[0] || null;
 }
 
-export function regionBarCount(bars, region) {
-  return barIndexAt(bars, region.endTick - 1) - barIndexAt(bars, region.startTick) + 1;
-}
-
 // Sorts and merges touching or overlapping regions.
 export function normalizeRegions(regions) {
   const sorted = regions
@@ -149,10 +145,6 @@ export function regionsOverlap(a, b) {
   return a.startTick < b.endTick && b.startTick < a.endTick;
 }
 
-export function tickInRegions(tick, regions) {
-  return regions.some((r) => tick >= r.startTick && tick < r.endTick);
-}
-
 // True when some region fully contains the span (merged neighbours count).
 export function regionsCover(regions, span) {
   return regions.some((r) => r.startTick <= span.startTick && r.endTick >= span.endTick);
@@ -170,11 +162,6 @@ export function subtractSpan(regions, span) {
     if (r.endTick > span.endTick) out.push({ startTick: span.endTick, endTick: r.endTick });
   }
   return out;
-}
-
-export function noteIdsInRegions(doc, regions) {
-  if (!doc || !regions.length) return [];
-  return doc.notes.filter((note) => tickInRegions(note.tick, regions)).map((note) => note.id);
 }
 
 // Section kinds get fret colors, so the song map reads like the highway.

@@ -34,7 +34,6 @@ const DESCRIPTOR_BIN_COUNT = 8; // 7 bins + auto (bin index 7)
 const DESC_BASE = INTENSITY_BASE + INTENSITY_NAMES.length; // 110..149
 const VOCAB_SIZE = DESC_BASE + N_DESCRIPTORS * DESCRIPTOR_BIN_COUNT; // 150
 const DESCRIPTOR_NAMES = ["speed", "chords", "technique", "movement", "repetition"];
-const DESC_PREFIX_SCAN = 8;
 const DESC_AUTO_BIN = DESCRIPTOR_BIN_COUNT - 1;
 
 // Chart format v2 (models whose modelConfig.chartFormat is "v2"), appended
@@ -107,12 +106,6 @@ function difficultyToken(name) {
   const idx = DIFFICULTY_NAMES.indexOf(String(name).toLowerCase());
   if (idx < 0) throw new Error(`difficulty_token: unknown difficulty ${name}`);
   return DIFF_BASE + idx;
-}
-
-function intensityToken(name) {
-  const idx = INTENSITY_NAMES.indexOf(String(name).toLowerCase());
-  if (idx < 0) throw new Error(`intensity_token: unknown intensity ${name}`);
-  return INTENSITY_BASE + idx;
 }
 
 function descriptorToken(knobIndex, binIndex) {
@@ -416,7 +409,6 @@ export {
   DESC_BASE,
   VOCAB_SIZE,
   DESCRIPTOR_NAMES,
-  DESC_PREFIX_SCAN,
   DESC_AUTO_BIN,
   KIND_HOPO_TOKEN,
   SUS_NEXT_BASE,
@@ -428,7 +420,6 @@ export {
   naturalHopo,
   resolveEventsV2,
   difficultyToken,
-  intensityToken,
   descriptorToken,
   decodeTokens,
   eventsToChartNotes,

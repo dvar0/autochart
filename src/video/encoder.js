@@ -208,10 +208,6 @@ export class VideoEncoderSession {
       : "Video encoding isn't available on this device.");
   }
 
-  get queueSize() {
-    return this.encoder?.encodeQueueSize || 0;
-  }
-
   encodeFrame(canvas, index) {
     if (this.error) throw this.error;
     const timestamp = Math.round((index * 1_000_000) / this.fps);

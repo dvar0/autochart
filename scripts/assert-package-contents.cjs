@@ -178,7 +178,6 @@ function isAllowedAppFile(relative, platform, arch, distAllowlist = new Set()) {
     "engine/catalog.json",
     "engine/manifest.json",
     "config/human-labels.json",
-    "config/human-labels.cjs",
     "shared/chartWriter.js",
     "shared/generatedVersion.js",
     "shared/chartProvenance.js",

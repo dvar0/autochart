@@ -5,7 +5,7 @@ import JoinedHighwayCompare from "../../highway/JoinedHighwayCompare.jsx";
 import DensityStrip from "../../highway/DensityStrip.jsx";
 import { activeLyricPhrase, resolveLyricPhrases } from "../../highway/noteFlags.js";
 import { isSongMedia } from "../../services/mediaMetadata.js";
-import { dragHasFiles, readDrop, songFoldersFromFolderPick, songFoldersFromFileList, songFoldersFromPickedFiles } from "../../services/droppedItems.js";
+import { dragHasFiles, readDrop, songFoldersFromFolderPick, songFoldersFromPickedFiles } from "../../services/droppedItems.js";
 import { SongArchiveError } from "../../services/songArchives.js";
 import { isRbImportError, sniffRbContainer } from "../../services/rbImport.js";
 import RbPackSheet from "../../components/RbPackSheet.jsx";
@@ -23,7 +23,7 @@ import {
   separationLeadInSeconds,
 } from "./useGenerateProject.js";
 import { useOwnedFullscreen } from "../../hooks/useOwnedFullscreen.js";
-import { msg, t } from "../../i18n/index.js";
+import { t } from "../../i18n/index.js";
 import { modelLabel } from "../../data/humanLabels.js";
 import { separationLeadInName } from "./separationNames.js";
 import StemMelStack from "./StemMelStack.jsx";
@@ -906,14 +906,12 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
     busyAction,
     reportPreviewPlaying,
     showingLiveStage,
-    setLiveStageFocused,
     selectedSingleVersion,
     selectedCompareVersions,
     previewMode,
     exitCompare,
     deckTab,
     demucsAudition,
-    activeDemucsArtifact,
     workTab,
   } = project;
   // Inpaint and Edit keep this stage, and its highway, mounted: the take

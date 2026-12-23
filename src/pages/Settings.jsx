@@ -1074,7 +1074,7 @@ export default function Settings() {
             <div className="settings-card-head">
               <h2 className="settings-card-title" id="settings-perf-title">{t("Performance")}</h2>
               {!isWebApp() && (
-                <span className="settings-card-hint" title={hardwareModeCaveat(settings.hardwareMode, targetPlatform)}>
+                <span className="settings-card-hint" title={hardwareModeCaveat(settings.hardwareMode)}>
                   {performanceSummary(hardware, unsupported)}
                 </span>
               )}

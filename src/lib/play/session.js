@@ -181,7 +181,7 @@ import { YargDrumsEngine } from "./yarg/engine/drums/engines/yargDrumsEngine.js"
 import { DrumMode } from "./yarg/engine/drums/drumsEngineParameters.js";
 import { GuitarEngine } from "./yarg/engine/guitar/guitarEngine.js";
 import { FiveFretGuitarFret, GuitarNoteType } from "./yarg/chart/notes/guitarNote.js";
-import { FourLaneDrumPad, DrumNoteType } from "./yarg/chart/notes/drumNote.js";
+import { FourLaneDrumPad } from "./yarg/chart/notes/drumNote.js";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Constants (the game's, see docs: SPEC "How the game drives the engine")

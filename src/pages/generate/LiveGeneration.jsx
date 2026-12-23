@@ -7,7 +7,6 @@ import LiveScore, { LyricsMatchLayer } from "./LiveScore.jsx";
 import { StageSignal } from "./StageAnimations.jsx";
 import { scoreStatus } from "./liveDiffusion.js";
 import { describeRunStage, downloadHeadline, downloadSizeText, runDownload, runHeadline, runShownPercent, runIsStreaming, runIsSeparating } from "./GenerationProgress.jsx";
-import { BETA_MODELS, MODEL_FAMILIES } from "../../data/modelFamilies.js";
 import { I } from "../../icons.jsx";
 import { StageStemChips, useStageStems } from "./StageStems.jsx";
 import StageSpeed, { useStageSpeed } from "./StageSpeed.jsx";
@@ -93,7 +92,6 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
   const live = project.liveGeneration;
   const phase = liveBoardPhase(project);
   const pct = livePercent(project);
-  const separating = phase === "separating";
   const download = phase === "downloading" ? runDownload(project.genRun) : null;
   const hasSelectedTrack = Boolean(project.track);
   const setLiveStageFocused = project.setLiveStageFocused;

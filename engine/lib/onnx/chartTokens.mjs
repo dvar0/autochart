@@ -504,82 +504,6 @@ function readBeatDiffusionStream(chartText, difficulty, { nBeats, prefix = [], s
   return { tokens, notes, lanes, lost: { starSkipsClipped } };
 }
 
-// ---- descriptors (v2): the three Regenerate's style picks move ----
-
-const DESCRIPTOR_BIN_EDGES_V2 = {
-  speed: [5.5, 7.0, 8.5, 9.5, 11.5, 13.5],
-  chords: [0.0281, 0.0808, 0.1397, 0.2114, 0.3103, 0.4662],
-  movement: [0.6107, 0.7881, 0.9297, 1.047, 1.1511, 1.2711],
-};
-
-function eventSeconds(event, beatTimes) {
-  const pos = event.beat + event.tick / TICKS_PER_BEAT;
-  const last = beatTimes.length - 1;
-  if (pos <= 0) return beatTimes[0];
-  if (pos >= last) return beatTimes[last];
-  const i = Math.floor(pos);
-  return beatTimes[i] + (pos - i) * (beatTimes[i + 1] - beatTimes[i]);
-}
-
-// numpy percentile, linear interpolation.
-function percentile(sorted, q) {
-  if (!sorted.length) return 0;
-  const rank = (q / 100) * (sorted.length - 1);
-  const lo = Math.floor(rank);
-  const hi = Math.min(sorted.length - 1, lo + 1);
-  return sorted[lo] + (rank - lo) * (sorted[hi] - sorted[lo]);
-}
-
-function isChord(event) {
-  if (event.is_open) return false;
-  let n = 0;
-  for (let b = event.bitmap; b; b &= b - 1) n += 1;
-  return n >= 2;
-}
-
-function bitmapCenter(bitmap) {
-  let sum = 0;
-  let n = 0;
-  for (let fret = 0; fret < 5; fret += 1) if (bitmap & (1 << fret)) { sum += fret; n += 1; }
-  return sum / n;
-}
-
-// Raw speed / chords / movement of a run of events (time order).
-function computeDescriptors(events, beatTimes) {
-  if (!events.length) return { speed: 0, chords: 0, movement: 0 };
-  const times = events.map((event) => eventSeconds(event, beatTimes));
-  const ordered = times.slice().sort((a, b) => a - b);
-  const rates = [];
-  let start = 0;
-  for (let i = 0; i < ordered.length; i += 1) {
-    while (ordered[start] < ordered[i] - 2.0) start += 1;
-    rates.push((i - start + 1) / 2.0);
-  }
-  rates.sort((a, b) => a - b);
-  const deltas = [];
-  let prevCenter = null;
-  let prevTime = null;
-  events.forEach((event, i) => {
-    if (event.is_open || event.bitmap === 0) return;
-    const center = bitmapCenter(event.bitmap);
-    if (prevCenter !== null && times[i] - prevTime <= 2.0) deltas.push(Math.abs(center - prevCenter));
-    prevCenter = center;
-    prevTime = times[i];
-  });
-  return {
-    speed: percentile(rates, 90),
-    chords: events.filter(isChord).length / events.length,
-    movement: deltas.length ? deltas.reduce((a, b) => a + b, 0) / deltas.length : 0,
-  };
-}
-
-function descriptorBin(name, value) {
-  const edges = DESCRIPTOR_BIN_EDGES_V2[name];
-  let bin = 0;
-  while (bin < edges.length && edges[bin] <= value) bin += 1;
-  return bin;
-}
-
 // ---- writing fills back ----
 
 const LINE = /^\s*(\d+)\s*=\s*(\S+)\s*(.*?)\s*$/;
@@ -623,6 +547,4 @@ export {
   encodeStream,
   readBeatDiffusionStream,
   normalizeSectionName,
-  computeDescriptors,
-  descriptorBin,
 };

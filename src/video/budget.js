@@ -39,7 +39,6 @@ export const DISCORD_AUDIO_BITRATES = Object.freeze([128_000, 96_000, 64_000]);
 export const DISCORD_MIN_VIDEO_BITRATE = 64_000;
 export const DISCORD_AV1_PRESET = 8;
 export const DISCORD_INTERMEDIATE_BITRATE = 50_000_000;
-export const DISCORD_INTERMEDIATE_BITRATE_MODE = "variable";
 
 export const INTERMEDIATE_WIDTH = 2560;
 export const INTERMEDIATE_HEIGHT = 1440;
@@ -77,8 +76,6 @@ export const INTERMEDIATE_BITRATE_MODE = "variable";
 // Keep a little room in the encoder rate limit for the MP4 container and the
 // audio track so a normal capped-CRF encode lands under the file budget.
 const SIZE_HEADROOM = 0.98;
-
-export const HIGH_VIDEO_BITRATE = HIGH_MAX_TOTAL_BITRATE;
 
 export const DISCORD_TIERS = Object.freeze([
   Object.freeze({ width: 1920, height: 1080, label: "1080p", minBitrate: 700_000, maxBitrate: 8_000_000 }),

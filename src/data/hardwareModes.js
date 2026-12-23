@@ -28,7 +28,7 @@ export function hardwareModesForPlatform(platform) {
   return HARDWARE_MODES.filter((mode) => !mode.platforms || mode.platforms.includes(platform));
 }
 
-export function hardwareModeCaveat(mode, platform) {
+export function hardwareModeCaveat(mode) {
   const normalized = normalizeHardwareMode(mode);
   if (normalized === "auto") return t("Tries WebGPU, then uses CPU if the provider cannot initialize.");
   if (normalized === "webgpu") return t("Provider availability is verified when generation starts; CPU is the fallback.");

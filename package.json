@@ -144,7 +144,6 @@
       "dist/**/*",
       "config/supported-targets.json",
       "config/human-labels.json",
-      "config/human-labels.cjs",
       "config/supported-targets.cjs",
       "electron/**/*",
       "engine/manifest.json",

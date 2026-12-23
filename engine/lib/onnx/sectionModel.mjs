@@ -34,8 +34,7 @@ export const SECTION_ROLES = {
   pointer: "section-pointer",
 };
 
-// Event tokens (structure_events.py).
-export const EV_PAD = 0;
+// Event tokens (structure_events.py); 0 is padding.
 export const EV_BOS = 1;
 export const EV_EOS = 2;
 export const EV_SECTION = 3; // 3..13, the section types in order

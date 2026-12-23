@@ -7,7 +7,6 @@ import {
   KEY,
   META,
   Track,
-  VOCALS_TRACK,
   fileBytes,
   midiTrackEnd,
   readChart,
@@ -18,7 +17,7 @@ import {
 import { delayChart } from "./chartDelay.js";
 import { chartTiming, msToTick, tickToMs } from "./partTracks.js";
 import { exportedVocals, keptMidiTracks } from "./vocalsExport.js";
-import { estimateRbTierFromDensity, rbRankToTier, tierToRbRank } from "./rbSong.js";
+import { estimateRbTierFromDensity, tierToRbRank } from "./rbSong.js";
 import { convertFiveLaneToProDrums, isFiveLaneDrumChart } from "./fiveLaneDrums.js";
 import { isJapaneseText } from "./jaLyrics.js";
 import { generateRbVenue } from "./rbVenue.js";
@@ -35,7 +34,6 @@ export class RbExportError extends Error {
 export const RB_NO_PARTS_MESSAGE = "Add at least one guitar, bass, drums, keys, or vocals part before exporting to Rock Band 3.";
 export const RB_BAD_DURATION_MESSAGE = "This song is too short or too long to export for Rock Band 3.";
 export const RB_MISSING_DIFFICULTIES_MESSAGE = "Rock Band 3 needs Easy, Medium, Hard, and Expert for each part. Generate the missing difficulties first.";
-export const RB_MISSING_LIBVORBIS_MESSAGE = "FFmpeg needs libvorbis to build Rock Band 3 multichannel audio. Repair the Autochart installation.";
 
 // Rock Band 3 reads MIDI text as Latin-1. Write every string as Latin-1
 // bytes after common typographic punctuation is folded and rich-text tags
@@ -122,7 +120,6 @@ const FIVE_FRET_PARTS = {
   keys: { trackName: "PART KEYS", suffix: "Keyboard", markers: false },
 };
 const DRUM_SECTION_SUFFIX = "Drums";
-const RANK_KEYS = ["drum", "guitar", "bass", "vocals", "keys", "real_guitar", "real_bass", "real_keys", "band"];
 
 function cap(difficulty) {
   return difficulty[0].toUpperCase() + difficulty.slice(1);
@@ -1796,7 +1793,7 @@ function practiceSectionToken(name) {
   return STOCK_PRACTICE_SECTION.test(norm) ? `[prc_${norm}]` : null;
 }
 
-function buildEventsTrack(chart, { firstNoteTick, lastNoteEndTick, audioEndTick, minEndTick = 0, tsList, warnings }) {
+function buildEventsTrack(chart, { firstNoteTick, lastNoteEndTick, audioEndTick, minEndTick = 0, tsList }) {
   const track = new RbTrack("EVENTS");
   const allEvents = [];
   const seen = new Set();
@@ -2320,7 +2317,6 @@ export function buildRbMidi(chartText, options = {}) {
     audioEndTick,
     minEndTick: Math.max(min30Tick, keptEndTick + 1),
     tsList: tsMap(finalChart),
-    warnings,
   });
   const endTick = eventsBuilt.endTick;
   const tempoData = buildTempoTrack(finalChart, warnings, endTick);

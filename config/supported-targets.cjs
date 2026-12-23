@@ -19,10 +19,6 @@ function platformLabel(platform) {
   return String(platform || "Unknown OS");
 }
 
-function targetKey(platform, arch) {
-  return `${platform || ""}-${arch || ""}`;
-}
-
 function supportedTarget(platform, arch) {
   return SUPPORTED_TARGETS.find(
     (target) => target.platform === platform && target.arch === arch
@@ -52,7 +48,6 @@ module.exports = {
   isSupportedTarget,
   platformLabel,
   supportedTarget,
-  targetKey,
   targetLabel,
   unsupportedTargetMessage,
 };

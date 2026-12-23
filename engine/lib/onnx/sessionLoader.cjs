@@ -21,15 +21,6 @@ async function releaseSession(session) {
   } catch { /* ignore */ }
 }
 
-function defaultThreads() {
-  try {
-    const observed = (os.availableParallelism && os.availableParallelism()) || (os.cpus().length || 2);
-    return Math.max(1, Math.floor(observed / 2));
-  } catch {
-    return 2;
-  }
-}
-
 const KNOWN_DEVICES = new Set(["cpu", "webgpu", "cuda", "auto"]);
 
 function normalizeDevice(value) {
@@ -386,13 +377,6 @@ async function readModelBytes(manifest, file, offset = 0, length = null) {
   return out;
 }
 
-function clearSessionCache() {
-  sessionCache.clear();
-  rawSessions.clear();
-  notifySessionReset();
-  resetAutoDeviceResolution();
-}
-
 // Release every live ONNX session (cached and raw) and close open model file
 // handles. Dropping the last WebGPU session tears down the Dawn/Vulkan device
 // cleanly before process exit, so driver background compiler threads finish
@@ -429,7 +413,6 @@ module.exports = {
   createSession,
   tensor,
   runSession,
-  clearSessionCache,
   releaseAllSessions,
   normalizeDevice,
   resolveDevice,

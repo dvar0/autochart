@@ -185,10 +185,6 @@ export async function hasMelTables(key) {
   }
 }
 
-export async function hasStems(key) {
-  return Boolean(await storedStemNames(key));
-}
-
 // The stem names stored under a key, or null when nothing is stored there.
 export async function storedStemNames(key) {
   const dir = await folder(key);
@@ -256,10 +252,6 @@ export async function saveAnalysisAudio(name, audio) {
   } catch {
     return null;
   }
-}
-
-export function isStoredAudioPath(path) {
-  return isStemPath(path) || String(path || "").startsWith(AUDIO_PREFIX);
 }
 
 // A stem or analysis audio path, as WAV bytes.

@@ -12,7 +12,6 @@ function createHostContext({
   userDataPath,
   documentsPath,
   homePath,
-  appDataPath,
   localAppDataPath,
   xdgCachePath,
   xdgDataPath,
@@ -60,7 +59,6 @@ function createHostContext({
   function resolveDefaultSettings() {
     const home = resolveValue(homePath);
     const localAppData = localAppDataRoot();
-    const roamingAppData = process.env.APPDATA || resolveValue(appDataPath);
     if (platform === "win32") {
       const cacheParentFolder = path.join(localAppData, "Autochart", "Cache");
       return {

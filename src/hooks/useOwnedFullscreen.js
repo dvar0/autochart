@@ -219,5 +219,5 @@ export function useOwnedFullscreen({ targetRef, onResize, label = "preview" } = 
     }
   }, [label, targetRef]);
 
-  return { fullscreen, fullscreenRef, toggleFullscreen };
+  return { fullscreen, toggleFullscreen };
 }

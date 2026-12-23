@@ -49,7 +49,6 @@ export function rearmVisualNotes(notes, chartTime, renderer = null) {
     const note = notes[i];
     note.judged = false;
     note.result = null;
-    note.ghosted = false;
     note.sustainDropped = false;
     note.sustainDropStartedAt = null;
     note.sustainHoldGraceUntil = 0;
@@ -383,7 +382,7 @@ export class GameEngine {
   }
 
   _freshNote(note, index) {
-    return { ...note, index, judged: false, result: null, ghosted: false, sustainDropped: false, sustainDropStartedAt: null, sustainHoldGraceUntil: 0, visualHeld: false };
+    return { ...note, index, judged: false, result: null, sustainDropped: false, sustainDropStartedAt: null, sustainHoldGraceUntil: 0, visualHeld: false };
   }
   reset() {
     this.pausedSongTime = 0;
@@ -862,7 +861,6 @@ export class GameEngine {
     this.renderer.draw(this.chartTime);
     this._emitProgress(true);
   }
-  togglePause() { if (this.running) this.pause(); else this.play(); }
 
   seek(globalTime) {
     const t = Math.min(Math.max(0, Number(globalTime) || 0), this.duration);

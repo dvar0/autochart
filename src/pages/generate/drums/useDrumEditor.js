@@ -127,7 +127,6 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
   const [confirm, setConfirm] = useState(null);
   const [compareMarks, setCompareMarks] = useState([]);
   const [compareOn, setCompareOn] = useState(false);
-  const [playing, setPlaying] = useState(false);
   const jobRef = useRef(null);
 
   // A take picked in the deck (or another difficulty or song) starts a new
@@ -1109,8 +1108,6 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     snap,
     setSnap,
     snapTick,
-    newHit,
-    setNewHit,
     kindAt,
     add,
     remove,
@@ -1180,6 +1177,5 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     compareCharts,
     toggleCompare,
     onProgress,
-    setPlaying,
   };
 }
