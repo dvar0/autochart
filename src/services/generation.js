@@ -17,6 +17,7 @@ import {
 import { getAppSettings } from "./appSettings.js";
 import { noteExportForFeedback } from "./feedbackAsk.js";
 import { routeFolderAccessError } from "./folderAccessHelp.js";
+import { exportTiers } from "./ratings.js";
 import { RB_MISSING_DIFFICULTIES_CODE, rbMissingForRecord } from "./rbExportCheck.js";
 import { RB_MISSING_DIFFICULTIES_MESSAGE } from "../../shared/rbMidi.js";
 import { rbFatxNameProblems } from "../../shared/rbSong.js";
@@ -360,7 +361,8 @@ async function exportAlbumArt(songId, { forcePng = false } = {}) {
 
 async function invokeLibraryExport(action, payload, { forcePng = false } = {}) {
   const albumArt = await exportAlbumArt(payload.songId, { forcePng });
-  if (albumArt) payload = { ...payload, albumArt };
+  const tiers = await exportTiers(payload.songId, payload.versionId);
+  payload = { ...payload, tiers, ...(albumArt ? { albumArt } : {}) };
   try {
     return await electronLibrary()[action](payload);
   } catch (error) {
@@ -421,6 +423,7 @@ export async function exportRb3Pack(items = [], options = {}) {
     prepared.push({
       songId: item.songId,
       versionId: item.versionId ?? null,
+      tiers: await exportTiers(item.songId, item.versionId),
       ...(albumArt ? { albumArt } : {}),
     });
   }

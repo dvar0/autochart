@@ -1177,7 +1177,7 @@ function registerIpcHandlers() {
     }
   };
   const exportSongRb3Ps3WithDialog = async (event, payload = {}) => {
-    const { songId, versionId, albumArt, fillMissing = false, labels } = normalizeExportPayload(payload);
+    const { songId, versionId, albumArt, tiers, fillMissing = false, labels } = normalizeExportPayload(payload);
     if (!songId) throw new Error("No project selected to export.");
     const win = BrowserWindow.fromWebContents(event.sender) ?? BrowserWindow.getFocusedWindow();
     const context = await libraryContext();
@@ -1194,7 +1194,7 @@ function registerIpcHandlers() {
     let out;
     try {
       await assertWritableFolder(selectedRoot);
-      out = await rbExport.exportSongToRb3Ps3Folder(context, songId, dest, { versionId, albumArt, fillMissing });
+      out = await rbExport.exportSongToRb3Ps3Folder(context, songId, dest, { versionId, albumArt, tiers, fillMissing });
     } catch (err) {
       throw await annotateWriteFailure(err, selectedRoot);
     }
@@ -1211,7 +1211,7 @@ function registerIpcHandlers() {
     if (isRb3Ps3ExportFormat(normalizeExportPayload(payload).format)) {
       return exportSongRb3Ps3WithDialog(event, payload);
     }
-    const { songId, versionId, albumArt, fillMissing = false, labels } = normalizeExportPayload(payload);
+    const { songId, versionId, albumArt, tiers, fillMissing = false, labels } = normalizeExportPayload(payload);
     if (!songId) throw new Error("No project selected to export.");
     const win = BrowserWindow.fromWebContents(event.sender) ?? BrowserWindow.getFocusedWindow();
     const context = await libraryContext();
@@ -1225,7 +1225,7 @@ function registerIpcHandlers() {
     let out;
     try {
       await assertWritableFolder(path.dirname(result.filePath));
-      out = await rbExport.exportSongToRb3Con(context, songId, result.filePath, { versionId, albumArt, fillMissing });
+      out = await rbExport.exportSongToRb3Con(context, songId, result.filePath, { versionId, albumArt, tiers, fillMissing });
     } catch (err) {
       throw await annotateWriteFailure(err, path.dirname(result.filePath));
     }
@@ -1324,7 +1324,7 @@ function registerIpcHandlers() {
   });
 
   // Export as one .sng, saved where the user says.
-  const exportSongSngWithDialog = async (event, { songId, versionId, albumArt, labels }) => {
+  const exportSongSngWithDialog = async (event, { songId, versionId, albumArt, tiers, labels }) => {
     if (!songId) throw new Error("No project selected to export.");
     const win = BrowserWindow.fromWebContents(event.sender) ?? BrowserWindow.getFocusedWindow();
     const context = await libraryContext();
@@ -1344,7 +1344,7 @@ function registerIpcHandlers() {
     let out;
     try {
       await assertWritableFolder(path.dirname(dest));
-      out = await libraryStore.exportSongToSng(context, songId, dest, { versionId, albumArt, exportStems: settings.exportStems === true, replace: named });
+      out = await libraryStore.exportSongToSng(context, songId, dest, { versionId, albumArt, tiers, exportStems: settings.exportStems === true, replace: named });
     } catch (err) {
       throw await annotateWriteFailure(err, path.dirname(dest));
     }
@@ -1356,7 +1356,7 @@ function registerIpcHandlers() {
     const normalized = normalizeExportPayload(payload);
     if (isRb3ExportFormat(normalized.format)) return exportSongRb3WithDialog(event, normalized);
     if (normalized.format === "sng") return exportSongSngWithDialog(event, normalized);
-    const { songId, versionId, albumArt, labels } = normalized;
+    const { songId, versionId, albumArt, tiers, labels } = normalized;
     if (!songId) throw new Error("No project selected to export.");
     const win = BrowserWindow.getFocusedWindow();
     const context = await libraryContext();
@@ -1379,7 +1379,7 @@ function registerIpcHandlers() {
     let out;
     try {
       await assertWritableFolder(selectedRoot);
-      out = await libraryStore.exportSongToFolder(context, songId, dest, { versionId, albumArt, exportStems: settings.exportStems === true });
+      out = await libraryStore.exportSongToFolder(context, songId, dest, { versionId, albumArt, tiers, exportStems: settings.exportStems === true });
     } catch (err) {
       throw await annotateWriteFailure(err, dest);
     }
@@ -1408,7 +1408,7 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle("library:exportSongToChosenFolder", async (event, payload = {}) => {
-    const { songId, versionId, albumArt, fillMissing = false, grant, format } = normalizeExportPayload(payload);
+    const { songId, versionId, albumArt, tiers, fillMissing = false, grant, format } = normalizeExportPayload(payload);
     if (!songId) throw new Error("No project selected to export.");
     if (!exportGrant || exportGrant.id !== grant || exportGrant.sender !== event.sender) {
       throw new Error("Choose the export folder again.");
@@ -1424,7 +1424,7 @@ function registerIpcHandlers() {
         let out;
         try {
           await assertWritableFolder(exportGrant.folder);
-          out = await rbExport.exportSongToRb3Ps3Folder(context, songId, dest, { versionId, albumArt, fillMissing });
+          out = await rbExport.exportSongToRb3Ps3Folder(context, songId, dest, { versionId, albumArt, tiers, fillMissing });
         } catch (err) {
           throw await annotateWriteFailure(err, exportGrant.folder);
         }
@@ -1438,7 +1438,7 @@ function registerIpcHandlers() {
       let out;
       try {
         await assertWritableFolder(exportGrant.folder);
-        out = await rbExport.exportSongToRb3Con(context, songId, dest, { versionId, albumArt, fillMissing });
+        out = await rbExport.exportSongToRb3Con(context, songId, dest, { versionId, albumArt, tiers, fillMissing });
       } catch (err) {
         throw await annotateWriteFailure(err, exportGrant.folder);
       }
@@ -1450,7 +1450,7 @@ function registerIpcHandlers() {
     try {
       await assertWritableFolder(exportGrant.folder);
       out = await libraryStore.exportSongIntoFolder(context, songId, exportGrant.folder, exportGrant.taken, {
-        versionId, albumArt, exportStems: settings.exportStems === true, format: format === "sng" ? "sng" : "folder",
+        versionId, albumArt, tiers, exportStems: settings.exportStems === true, format: format === "sng" ? "sng" : "folder",
       });
     } catch (err) {
       throw await annotateWriteFailure(err, exportGrant.folder);
@@ -1460,7 +1460,7 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle("library:saveSongToRb3Library", async (_event, payload = {}) => {
-    const { songId, versionId, albumArt, format } = normalizeExportPayload(payload);
+    const { songId, versionId, albumArt, tiers, format } = normalizeExportPayload(payload);
     if (!songId) throw new Error("No project selected to save.");
     const key = RB3_LIBRARY_FOLDER_KEYS[format];
     if (!key) throw new Error("Unknown Rock Band 3 library.");
@@ -1476,7 +1476,7 @@ function registerIpcHandlers() {
       // Checked before the mkdir, which never returns where Windows blocks it.
       await assertWritableFolder(folder);
       await fs.mkdir(folder, { recursive: true });
-      const options = { versionId, albumArt, fillMissing: true };
+      const options = { versionId, albumArt, tiers, fillMissing: true };
       if (format === "rb3-ps3") {
         out = await rbExport.saveSongToRb3Ps3Library(context, songId, folder, options);
       } else {
@@ -1491,7 +1491,7 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle("library:saveSongToCloneHeroLibrary", async (_event, payload = {}) => {
-    const { songId, versionId, albumArt, format } = normalizeExportPayload(payload);
+    const { songId, versionId, albumArt, tiers, format } = normalizeExportPayload(payload);
     if (!songId) throw new Error("No project selected to save.");
 
     const settings = await readAppSettings();
@@ -1506,7 +1506,7 @@ function registerIpcHandlers() {
         await libraryContext(),
         songId,
         settings.cloneHeroLibraryFolder,
-        { versionId, albumArt, exportStems: settings.exportStems === true, format: format === "sng" ? "sng" : "folder" }
+        { versionId, albumArt, tiers, exportStems: settings.exportStems === true, format: format === "sng" ? "sng" : "folder" }
       );
     } catch (err) {
       throw await annotateWriteFailure(err, settings.cloneHeroLibraryFolder);

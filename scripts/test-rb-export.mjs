@@ -1665,6 +1665,15 @@ async function testErrorsAndAtomicity(root, context) {
     same(rankValue(noProRanks, key), 0, `no-Pro absent ${key} rank is 0`);
   }
   same(rankValue(noProRanks, "band"), tierToRbRank("band", 2), "no-Pro band rank uses present guitar only, not stale band tier");
+  // A part that came without a tier gets the app's; the charter's stays.
+  noProRecord.meta.partTiers = { diff_bass: 5 };
+  await libraryStore.saveSong(context, { record: noProRecord });
+  const ratedDest = path.join(root, "rated_rb3con");
+  await rbExport.exportSongToRb3Con(context, "rb_no_pro", ratedDest, { albumArt: { name: "album.png", data: png }, tiers: { guitar: 4, drums: 6 } });
+  const ratedRanks = (await readConDtaProps(ratedDest)).rank;
+  same(rankValue(ratedRanks, "guitar"), tierToRbRank("guitar", 4), "guitar rank from the app's tier");
+  same(rankValue(ratedRanks, "drum"), 0, "still nothing for absent drums");
+  same(rankValue(ratedRanks, "band"), tierToRbRank("band", 4), "band rank follows it");
   validateSongsDtaShape(await (async () => {
     const conBuf = await fs.readFile(noProDest);
     const src = { size: conBuf.length, async read(o, l) { return new Uint8Array(conBuf.buffer, conBuf.byteOffset + o, l); } };

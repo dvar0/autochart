@@ -108,6 +108,9 @@ async function main() {
     assert.match(await ini(), /^song_length = 30000$/m);
     assert.match(await ini(), /^background = background.jpg$/m);
     assert.doesNotMatch(await ini(), /^diff_guitar|^video/m);
+    await library.exportSongToFolder(context, record.id, dest, { tiers: { guitar: 4, drums: 2 } });
+    assert.match(await ini(), /^diff_guitar = 4$/m);
+    assert.doesNotMatch(await ini(), /^diff_drums/m, "no tier for a part that isn't there");
     await jpeg("album.jpg");
     await jpeg("background.jpg");
     const ogg = await fs.readFile(path.join(dest, "song.ogg"));

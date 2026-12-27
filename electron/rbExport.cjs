@@ -38,8 +38,9 @@ function sharedModules() {
       import("../shared/projectFile.js"),
       import("../shared/realStems.js"),
       import("../shared/rbDta.js"),
-    ]).then(([stfs, mogg, tex, milo, song, midi, vocals, split, projectFile, realStems, dta]) => ({
-      ...stfs, ...mogg, ...tex, ...milo, ...song, ...midi, ...vocals, ...split, ...projectFile, ...realStems, ...dta,
+      import("../shared/songIni.js"),
+    ]).then(([stfs, mogg, tex, milo, song, midi, vocals, split, projectFile, realStems, dta, songIni]) => ({
+      ...stfs, ...mogg, ...tex, ...milo, ...song, ...midi, ...vocals, ...split, ...projectFile, ...realStems, ...dta, ...songIni,
     }));
   }
   return sharedPromise;
@@ -622,7 +623,7 @@ function firstBpmFromChart(text) {
   return Number.isFinite(value) && value > 0 ? value / 1000 : 120;
 }
 
-function buildRanksForSong(song, midiResult, shared) {
+function buildRanksForSong(partTiers, midiResult, shared) {
   const ranks = {};
   const hints = midiResult.ranksHint || {};
   const parts = midiResult.parts || {};
@@ -635,8 +636,7 @@ function buildRanksForSong(song, midiResult, shared) {
     keys: Boolean(parts.keys?.present),
   };
   const tiers = {};
-  const rawTiers = song.meta?.partTiers && typeof song.meta.partTiers === "object" ? song.meta.partTiers : {};
-  for (const [rawKey, rawTier] of Object.entries(rawTiers)) {
+  for (const [rawKey, rawTier] of Object.entries(partTiers)) {
     const key = String(rawKey).replace(/^diff_/, "").toLowerCase();
     if (!/^[a-z_]+$/.test(key)) continue;
     const tier = Number(rawTier);
@@ -644,7 +644,8 @@ function buildRanksForSong(song, midiResult, shared) {
   }
   const tierFor = (instrument) => {
     const candidates = [instrument];
-    if (instrument === "drum") candidates.push("drums");
+    if (instrument === "drum") candidates.push("drums", "drums_real", "drums_real_ps");
+    if (instrument === "vocals") candidates.push("vocals_harm");
     if (instrument === "drums") candidates.push("drum");
     for (const key of candidates) {
       if (tiers[key] !== undefined) return tiers[key];
@@ -973,7 +974,7 @@ async function prepareRbSongPayload({ context, songId, snapshot, workDir, option
     const charter = String(song.meta?.charter || exportChart.meta?.charter || exportChart.songMeta?.charter || "");
     const shortName = options.shortName || shared.sanitizeRbShortName(title, artist, song.id || "");
     const songIdValue = options.songIdValue ?? shared.generateRbSongId({ projectId: song.id || shortName, title, artist, charter });
-    const ranks = buildRanksForSong(song, midi, shared);
+    const ranks = buildRanksForSong(shared.exportedTiers(exportChart.songMeta, { ...exportChart, tiers: options.tiers }).tiers, midi, shared);
     const songLengthMs = Math.max(Math.round(midi.endMs), Math.round(outputDurationSec * 1000));
     const dtaText = shared.buildRbSongDta({
       shortName,

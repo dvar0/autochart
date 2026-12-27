@@ -7,6 +7,7 @@ import {
 // media path-backed until the main process copies it into project storage.
 
 import { parseChart } from "../lib/chart/parseChart.js";
+import { charterTiers } from "../../shared/songIni.js";
 import { midiToChart } from "../lib/chart/midiChart.js";
 import { VOCALS_TRACK, bytesToBase64 } from "../../shared/chartMidi.js";
 import { chartTiming } from "../../shared/partTracks.js";
@@ -339,12 +340,7 @@ export function importedIniDetails(ini) {
   if (Number.isFinite(preview) && preview > 0) details.previewStartMs = Math.round(preview);
   const albumTrack = Number(ini.album_track ?? ini.track);
   if (Number.isInteger(albumTrack) && albumTrack > 0) details.albumTrack = albumTrack;
-  const tiers = {};
-  for (const [key, value] of Object.entries(ini)) {
-    if (!/^diff_[a-z_]+$/.test(key)) continue;
-    const tier = Number(value);
-    if (Number.isInteger(tier) && tier >= 0 && tier <= 6) tiers[key] = tier;
-  }
+  const tiers = charterTiers(ini);
   if (Object.keys(tiers).length) details.partTiers = tiers;
   return details;
 }

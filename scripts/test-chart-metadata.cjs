@@ -499,7 +499,8 @@ const library = require("../electron/libraryStore.cjs");
         }
         // An imported song's own song.ini details go back out: the preview
         // moved by the lead-in, the album track, and each charted part's tier
-        // only while the export carries that part as its charter made it.
+        // only while the export carries that part as its charter made it. The
+        // other parts get the app's own, marked so.
         {
           const { importedIniDetails } = await import("../src/services/songImport.js");
           const details = importedIniDetails({ preview_start_time: "30000", album_track: "9", diff_guitar: "5", diff_drums: "3", diff_bass: "-1", diff_keys: "4", diff_band: "4", diff_vocals: "x" });
@@ -517,6 +518,19 @@ const library = require("../electron/libraryStore.cjs");
           );
           for (const key of ["diff_guitar", "diff_drums", "diff_band"]) assert.ok(!generated.includes(`\n${key} =`), `no tier for a generated part: ${key}`);
           assert.match(generated, /^diff_keys = 4$/m, "a kept track keeps its tier");
+          const tiers = { guitar: 3, drums: 2, bass: 6, vocals: 9 };
+          const rated = buildSongIni(
+            { title: "T", ...details, autochart_ai_generated: "true", autochart_generated_difficulties: "expert" },
+            { chartText: guitarChart, tiers, parts: { drums: human, bass: none, vocals: human } },
+          );
+          assert.match(rated, /^diff_guitar = 3$/m, "a generated part gets the app's tier");
+          assert.match(rated, /^diff_drums = 3$/m, "the charter's own drums keep theirs");
+          assert.match(rated, /^autochart_rated = guitar$/m);
+          for (const key of ["diff_bass", "diff_vocals", "diff_band"]) assert.ok(!rated.includes(`\n${key} =`), `not there, not a tier, or not the band's: ${key}`);
+          assert.match(buildSongIni({ title: "T" }, { chartText: guitarChart, tiers }), /^diff_guitar = 3$/m, "an imported part without a tier gets one too");
+          const { parseSongIni } = await import("../src/services/songImport.js");
+          assert.deepEqual(importedIniDetails(parseSongIni(rated)).partTiers, { diff_drums: 3, diff_keys: 4 }, "opened again, only the charter's come back");
+          assert.equal(importedIniDetails({ diff_guitar: "", diff_keys: " " }).partTiers, undefined, "a blank tier is no tier");
           const noDrums = buildSongIni({ title: "T", ...details }, { chartText: guitarChart, parts: { drums: none, bass: none, vocals: none } });
           assert.ok(!noDrums.includes("\ndiff_drums ="), "no tier for a part the export leaves out");
           assert.ok(!buildSongIni({ title: "T" }).includes("preview_start_time"), "no preview without one");

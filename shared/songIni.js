@@ -36,32 +36,55 @@ const TIER_PART = {
   diff_vocals: "vocals",
   diff_vocals_harm: "vocals",
 };
+const RATED_PARTS = ["guitar", "bass", "drums", "vocals"];
+const isTier = (tier) => Number.isInteger(tier) && tier >= 0 && tier <= 6;
 
-// An imported song's own tiers (meta.partTiers), for the parts the export
-// still carries as their charter made them. A generated part, or one the
-// export leaves out, gets none: there is no honest tier for it, and the games
-// read a tier as the part being there. Tracks the app keeps as they came
-// (keys, pro guitar...) keep theirs; the band tier only when nothing is
-// generated. `parts`: withPartTracks' parts; the guitar's come from the
-// exported chart and the export's own guitar list.
-function importedTiers(meta, { parts = {}, chartText = "" } = {}) {
-  const tiers = meta.partTiers && typeof meta.partTiers === "object" ? meta.partTiers : {};
+/**
+ * The difficulty tiers an export carries, only for parts it has: the games
+ * read a tier as the part being there. A part its charter made keeps the
+ * charter's own (meta.partTiers); a generated part, or one that came without a
+ * tier, gets the app's (`tiers`, src/services/ratings.js). Tracks the app keeps
+ * as they came (keys, pro guitar...) keep theirs; the band's stays only when
+ * nothing is generated.
+ *
+ * @param {object} meta the exported song's
+ * @param {object} resources `parts`: withPartTracks' (the guitar's come from
+ *   `chartText` and the meta); `tiers`: { guitar: 3, ... }
+ * @returns {{ tiers: Record<string, number>, rated: string[] }} by song.ini key, and the parts with the app's
+ */
+export function exportedTiers(meta, { parts = {}, chartText = "", tiers: ours = {} } = {}) {
+  const own = meta.partTiers && typeof meta.partTiers === "object" ? meta.partTiers : {};
   const guitar = {
     difficulties: chartDifficulties(chartText),
     generatedDifficulties: String(meta.autochart_generated_difficulties || "").split(",").filter(Boolean),
   };
   const all = { ...parts, guitar };
-  return Object.entries(tiers).filter(([key, tier]) => {
-    if (!/^diff_[a-z_]+$/.test(key) || !Number.isInteger(tier) || tier < 0 || tier > 6) return false;
+  const tiers = Object.fromEntries(Object.entries(own).filter(([key, tier]) => {
+    if (!/^diff_[a-z_]+$/.test(key) || !isTier(tier)) return false;
     if (key === "diff_band") return meta.autochart_ai_generated !== "true";
     const part = TIER_PART[key];
     if (!part) return true;
     const info = all[part];
     return Boolean(info?.difficulties?.length) && !info.generatedDifficulties?.length;
-  });
+  }));
+  const rated = RATED_PARTS.filter((part) => all[part]?.difficulties?.length && isTier(ours?.[part])
+    && !Object.keys(tiers).some((key) => TIER_PART[key] === part));
+  for (const part of rated) tiers[`diff_${part}`] = ours[part];
+  return { tiers, rated };
+}
+
+/** A song.ini's tiers without the ones an export wrote itself (`autochart_rated`). */
+export function charterTiers(ini) {
+  const rated = String(ini.autochart_rated || "").split(",").map((part) => part.trim());
+  const tiers = {};
+  for (const [key, value] of Object.entries(ini)) {
+    if (/^diff_[a-z_]+$/.test(key) && /^\s*\d+\s*$/.test(value) && isTier(Number(value)) && !rated.includes(TIER_PART[key])) tiers[key] = Number(value);
+  }
+  return tiers;
 }
 
 export function buildSongIni(meta, resources = {}) {
+  const { tiers, rated } = exportedTiers(meta, resources);
   const lines = ["[song]"];
   const iniValue = (value) => String(value ?? "").replace(/\r\n?|[\n\u2028\u2029]/g, " ").trim();
   const fields = [
@@ -89,10 +112,10 @@ export function buildSongIni(meta, resources = {}) {
     ["song_length", meta.durationSec ? Math.round(meta.durationSec * 1000) : ""],
     // An imported song's preview, moved by the lead-in silence the audio got.
     ["preview_start_time", meta.previewStartMs > 0 ? Math.round(meta.previewStartMs + (resources.leadInMs || 0)) : ""],
-    // YARG and Clone Hero parse diff_* as integer star tiers (0-6). A generated
-    // chart has no honest tier, so only an imported song's own go out, and the
-    // games fall back to their "unset" display for the rest.
-    ...importedTiers(meta, resources),
+    // YARG and Clone Hero parse diff_* as whole tiers (0-6). The parts with the
+    // app's own are named, so opening the folder doesn't take them for a charter's.
+    ...Object.entries(tiers),
+    ["autochart_rated", rated.join(",")],
     // A notes.mid is read as its notes.chart was: the chart's Offset, and no
     // sustain cut but the one-tick notes (shared/chartMidi.js).
     ["delay", resources.delay || ""],

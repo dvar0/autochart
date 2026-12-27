@@ -23,6 +23,7 @@ import { exportCover } from "../lib/coverArt/exportCover.js";
 import { count } from "./usageCounts.js";
 import { exportCounts } from "../../shared/usageFields.js";
 import { getAppSettings } from "../services/appSettings.js";
+import { exportTiers } from "../services/ratings.js";
 import { getSongRecord } from "../services/songLibrary.js";
 
 const GAME_AUDIO = new Set(["ogg", "mp3", "opus", "wav"]);
@@ -351,6 +352,7 @@ export async function cloneHeroFiles(songId, versionId = null) {
     leadInMs,
     parts: merged.parts,
     chartText: exported.chartText,
+    tiers: await exportTiers(songId, versionId),
     ...notesFile.ini,
   };
   const bg = record._blobs?.background;

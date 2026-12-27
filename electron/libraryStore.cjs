@@ -2328,6 +2328,7 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
     leadInMs: leadInSilenceMs,
     parts: exportChart.parts,
     chartText: exportChart.chartText,
+    tiers: options.tiers,
     ...notesFile.ini,
   };
   const exportedDurationSec = Number(exportChart.meta?.durationSec) > 0
