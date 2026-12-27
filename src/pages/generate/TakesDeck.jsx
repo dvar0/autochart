@@ -1,5 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import DensityStrip from "../../highway/DensityStrip.jsx";
+import DifficultyRing, { ratingTitle } from "../../components/DifficultyRing.jsx";
+import { DifficultyLine } from "../../components/DifficultyLine.jsx";
+import { useRatings } from "../../services/ratings.js";
+import DifficultyPanel from "./DifficultyPanel.jsx";
 import SplitButton from "../../components/SplitButton.jsx";
 import { DIFF } from "../../data/difficultyMetadata.js";
 import {
@@ -222,6 +226,26 @@ function takeRecipe(version, generators = []) {
   ];
 }
 
+// The card's rows: the recipe, with what the take came out as beside it. The
+// lead-in goes with the audio, and only when there is one.
+function cardRows(recipe, noteCount, nps) {
+  const rows = Object.fromEntries((recipe || []).map((row) => [row.key, row]));
+  const notes = { key: "notes", label: t("Notes"), value: noteCount ?? "–", faint: noteCount == null };
+  const rate = {
+    key: "nps", label: "NPS", value: nps != null ? formatNps(nps) : "–", faint: nps == null,
+    title: t("Average notes per second, first note to last, chords count once"),
+  };
+  if (!recipe) return [notes, rate];
+  const audio = {
+    ...rows.audio,
+    value: rows.lead.faint ? rows.audio.value : `${rows.audio.value} +${rows.lead.value}`,
+    title: `${rows.audio.title}. ${rows.lead.title}`,
+    diffKeys: ["audio", "lead"],
+  };
+  const made = rows.sampling ? [{ ...rows.sampling, full: false }, notes] : [{ ...notes, full: true }];
+  return [rows.seed, rate, rows.timing, audio, ...made, rows.style];
+}
+
 function RecipeValue({ row }) {
   if (!row.chips?.length) return row.value;
   return (
@@ -433,7 +457,7 @@ function DemucsPanel({ project, showing }) {
   );
 }
 
-export default function TakesDeck({ project, parts = null }) {
+export default function TakesDeck({ project, parts = null, highwayRef = null }) {
   const {
     importedSong,
     busy,
@@ -684,6 +708,25 @@ export default function TakesDeck({ project, parts = null }) {
   // picked: the viewed take (else the newest) scrolls into view, then its
   // E M H X pips and the Final strip pulse.
   const rowRef = useRef(null);
+  // The take whose difficulty is open: its card stays and the rest of the row
+  // gives way to the breakdown.
+  const [detail, setDetail] = useState({ songId, id: "" }); // imported takes have the same ids in every song
+  const detailId = detail.songId === songId ? detail.id : "";
+  const comparedTakes = previewMode === "compare" ? project.selectedCompareVersions || [] : [];
+  const ratingOf = useRatings([...takesNewestFirst, ...comparedTakes], songId);
+  const detailTake = takesNewestFirst.find((v) => v.id === detailId && ratingOf(v)) || null;
+  const detailScroll = useRef(0);
+  const openDetail = (id) => {
+    detailScroll.current = rowRef.current?.scrollLeft || 0;
+    setDetail({ songId, id });
+    // The breakdown follows the stage, so its take goes there.
+    if (previewMode !== "compare" && selectedTakeId !== id) previewTake(id);
+  };
+  const closeDetail = () => setDetail({ songId, id: "" });
+  const detailOpen = Boolean(detailTake);
+  useLayoutEffect(() => {
+    if (!detailOpen && rowRef.current) rowRef.current.scrollLeft = detailScroll.current;
+  }, [detailOpen]);
   const cardRefs = useRef(new Map());
   const [nudgedId, setNudgedId] = useState("");
   const nudgeRun = useRef(0);
@@ -764,6 +807,7 @@ export default function TakesDeck({ project, parts = null }) {
     const sparkDuration = v.meta?.durationSec || fallbackDuration
       || (sparkNotes.length ? sparkNotes[sparkNotes.length - 1].endTime || sparkNotes[sparkNotes.length - 1].time : 0);
     const recipe = recipesById.get(v.id);
+    const rating = ratingOf(v);
     const model = takeModel(v, project.generators || [], badgedGeneratorIds);
     const difficulty = getVersionDifficulty(v, project.diff);
     const reusable = v.source === "generated" && Boolean(v.settings?.generation) && !onPart;
@@ -894,7 +938,9 @@ export default function TakesDeck({ project, parts = null }) {
         </div>
         {sparkNotes.length > 0 && sparkDuration > 0 && (
           <div className="take-spark" aria-hidden="true">
-            <DensityStrip lanes={[{ notes: sparkNotes, solos: v.track?.solos }]} duration={sparkDuration} />
+            {rating
+              ? <DifficultyLine items={[{ take: v, rating }]} duration={sparkDuration} barWidth={5} top={Math.max(3, ...rating.line)} solos={v.track?.solos} />
+              : <DensityStrip lanes={[{ notes: sparkNotes, solos: v.track?.solos }]} duration={sparkDuration} />}
           </div>
         )}
         <div className="take-meta-line">
@@ -906,23 +952,30 @@ export default function TakesDeck({ project, parts = null }) {
               {model.text}
             </span>
           )}
-          <span className="take-notes">
-            <span>{v.noteCount ? tn(v.noteCount, "{count} note", "{count} notes") : t("-- notes")}</span>
-            {nps != null && (
-              <span className="take-nps" title={t("Average notes per second, first note to last, chords count once")}>
-                {t("{value} NPS", { value: formatNps(nps) })}
-              </span>
-            )}
-          </span>
+          <button
+            type="button"
+            className="take-difficulty"
+            title={rating ? `${ratingTitle(rating)} · ${detailId === v.id ? t("click to close") : t("click for details")}` : ratingTitle(null)}
+            aria-expanded={detailId === v.id}
+            disabled={!rating}
+            tabIndex={showingDemucs ? -1 : 0}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (detailId === v.id) closeDetail();
+              else openDetail(v.id);
+            }}
+          >
+            <DifficultyRing rating={rating} />
+          </button>
         </div>
         <dl className="take-recipe">
-          {recipe?.map((row) => (
+          {cardRows(recipe, v.noteCount || v.track ? v.noteCount || 0 : null, nps).map((row) => (
             <div
               key={row.key}
               className={
                 `recipe-row recipe-${row.key}` +
                 (row.full ? " full" : "") +
-                (differingKeys.has(row.key) ? " is-diff" : "") +
+                ((row.diffKeys || [row.key]).some((key) => differingKeys.has(key)) ? " is-diff" : "") +
                 (row.mod ? " mod" : "") +
                 (row.faint ? " faint" : "") +
                 (row.chips?.length ? " has-chips" : "") +
@@ -1181,7 +1234,15 @@ export default function TakesDeck({ project, parts = null }) {
       </div>
 
       <div className="deck-body">
-        <div className={"deck-pane" + (deckTab === "takes" ? " active" : "")} aria-hidden={showingDemucs}>
+        <div className={"deck-pane" + (!showingDemucs ? " active" : "") + (detailTake ? " has-detail" : "")}
+          aria-hidden={showingDemucs}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && detailTake) {
+              e.stopPropagation();
+              closeDetail();
+            }
+          }}
+        >
           <div
             className="takes-row"
             ref={rowRef}
@@ -1191,7 +1252,9 @@ export default function TakesDeck({ project, parts = null }) {
               e.preventDefault();
             }}
           >
-            {liveCardShown && (
+            {detailTake && renderCard(detailTake)}
+
+            {!detailTake && liveCardShown && (
               <LiveGenerationTakeCard
                 project={project}
                 selected={showingLiveStage}
@@ -1199,7 +1262,7 @@ export default function TakesDeck({ project, parts = null }) {
               />
             )}
 
-            {orderedStacks.map(renderStack)}
+            {!detailTake && orderedStacks.map(renderStack)}
 
             {!takesNewestFirst.length && !runOnThisPart && (
               <div className="take-card placeholder">
@@ -1211,6 +1274,19 @@ export default function TakesDeck({ project, parts = null }) {
               </div>
             )}
           </div>
+          {detailTake && (
+            <DifficultyPanel
+              key={detailTake.id}
+              take={detailTake}
+              compared={comparedTakes}
+              ratingOf={ratingOf}
+              tiers={importedSong?.meta?.partTiers}
+              duration={Math.max(fallbackDuration, detailTake.meta?.durationSec || 0)}
+              highwayRef={highwayRef}
+              showing={!showingDemucs}
+              onClose={closeDetail}
+            />
+          )}
         </div>
 
         <div className={"deck-pane" + (showingDemucs ? " active" : "")} aria-hidden={!showingDemucs}>

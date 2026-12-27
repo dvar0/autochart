@@ -4,7 +4,7 @@
 // process; projects are read in full when opened, exported or saved.
 
 import { difficultySectionsWithNotes } from "./finalSlots.js";
-import { exportsWithoutGuitar, partFinalSlots, partTakeCount } from "./partTracks.js";
+import { exportsWithoutGuitar, partFinalSlots, partSlotIds, partTakeCount } from "./partTracks.js";
 
 const pickKeys = (from, keys) => Object.fromEntries(keys.filter((key) => from[key] !== undefined).map((key) => [key, from[key]]));
 
@@ -83,6 +83,34 @@ function versionSummary({ chart, provenance, editHistory, metrics, ...version },
   return summary;
 }
 
+const OTHER_PARTS = ["drums", "bass", "vocals"];
+const DIFFICULTIES = ["easy", "medium", "hard", "expert"];
+
+/**
+ * The takes in the other parts' final slots: each slot's take id, and what the
+ * Library shows of the ones the song has saved (imported tracks aren't).
+ *
+ * @param {object} record the project as saved
+ * @returns {{ slotIds: Record<string, Record<string, string>>, slotTakes: Record<string, object> }}
+ */
+export function finalPartTakes(record) {
+  const filled = partFinalSlots(record).vocals || {};
+  const slots = record.parts?.vocals?.slots;
+  const slotIds = Object.fromEntries(OTHER_PARTS.map((part) => [part, part === "vocals"
+    // Imported vocals fill every slot until the song saves its own.
+    ? Object.fromEntries(DIFFICULTIES.map((difficulty) => [difficulty, filled[difficulty] ? slots?.[difficulty] || "vocals_imported" : ""]))
+    : partSlotIds(record, part)]));
+  const slotTakes = Object.fromEntries(OTHER_PARTS.flatMap((part) => {
+    const used = new Set(Object.values(slotIds[part]));
+    return (record.parts?.[part]?.takes || []).filter((take) => used.has(take.id)).map((take) => [take.id, {
+      id: take.id, name: take.name, source: take.source,
+      settings: { ...pickKeys(take.settings || {}, ["model"]), generation: Boolean(take.settings?.generation) },
+      meta: pickKeys(take.meta || {}, ["noteCount", "customName", "generatorId"]),
+    }]);
+  }));
+  return { slotIds, slotTakes };
+}
+
 /**
  * A project's Library listing.
  *
@@ -106,6 +134,7 @@ export function librarySummary(record, chartTimingKey) {
       // Each part's filled difficulties.
       finalSlots: Object.fromEntries(Object.entries(partFinalSlots(record))
         .map(([part, slots]) => [part, Object.keys(slots).filter((difficulty) => slots[difficulty])])),
+      ...finalPartTakes(record),
       takeCount: partTakeCount(record),
       exportsWithoutGuitar: exportsWithoutGuitar(record),
     },

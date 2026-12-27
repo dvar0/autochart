@@ -4,14 +4,13 @@ import LibraryFolderPrompt from "../components/LibraryFolderPrompt.jsx";
 import ProgressRing from "../components/ProgressRing.jsx";
 import SongCover from "../components/SongCover.jsx";
 import SplitButton from "../components/SplitButton.jsx";
-import { DIFF } from "../data/difficultyMetadata.js";
 import { defaultFormatId, isFormatReady, libraryFormat, resolveFormat, stubExportMessage } from "../data/exportFormats.js";
 import { isWebApp } from "../services/runtimeBridge.js";
 import { I } from "../icons.jsx";
-import { PartIcon, PartSlotDots, partSlotTitle } from "./generate/parts.jsx";
-import { takeTitle } from "./generate/takeNames.js";
 import { PARTS } from "../data/modelFamilies.js";
 import { plainText } from "../lib/richText.js";
+import FinalChart from "./FinalChart.jsx";
+import { finalPartTakes } from "../../shared/librarySummary.js";
 import { isGuitarTake, withImportedGuitarTakes } from "../../shared/finalSlots.js";
 import { exportsWithoutGuitar, partFinalSlots, partTakeCount } from "../../shared/partTracks.js";
 import useCoverAccent from "../hooks/useCoverAccent.js";
@@ -53,8 +52,6 @@ import { formatDate, t, tn, useLanguage } from "../i18n/index.js";
 // revisit renders this immediately and refreshes it from disk underneath.
 let libraryCache = null;
 
-const SLOT_LETTERS = { easy: "E", medium: "M", hard: "H", expert: "X" };
-
 function fmtProjectDate(value) {
   if (!value) return "-";
   const date = new Date(value);
@@ -75,9 +72,15 @@ function latestVersion(versions) {
   return versions.reduce((latest, version) => (versionDate(version) > versionDate(latest) ? version : latest), null);
 }
 
-function versionNoteLabel(version) {
-  const count = Number(version?.meta?.noteCount ?? version?.noteCount);
-  return Number.isFinite(count) && count > 0 ? tn(Math.round(count), "{count} note", "{count} notes") : "-";
+// The take in each of the final chart's slots, by part.
+function finalTakes(record, guitarSlots) {
+  // The browser lists whole songs, the desktop app their summaries.
+  const { slotIds = {}, slotTakes = {} } = record?.partSummary || (record ? finalPartTakes(record) : {});
+  const own = (part) => Object.fromEntries(FINAL_SLOT_DISPLAY_ORDER
+    .map((difficulty) => [difficulty, slotIds[part]?.[difficulty]])
+    .filter(([, id]) => id)
+    .map(([difficulty, id]) => [difficulty, slotTakes[id] || { id, name: t("From the imported chart") }]));
+  return Object.fromEntries(PARTS.map(({ id }) => [id, id === "guitar" ? guitarSlots  : own(id)]));
 }
 
 function buildProjectSummary(record) {
@@ -98,6 +101,7 @@ function buildProjectSummary(record) {
     updated: fmtProjectDate(record?.updatedAt || record?.createdAt),
     finalSlots,
     finalSlotVersions,
+    partTakes: finalTakes(record, finalSlotVersions),
     partSlots,
     finalAssignedCount,
     // An imported chart with no guitar difficulties is the song's chart, not a take.
@@ -265,48 +269,7 @@ function DetailPanel({
       </div>
 
       <div className="detail-scroll">
-        <section className="project-snapshot-final">
-          <div className="snapshot-final-top">
-            <div>
-              <span>{t("Final chart")}</span>
-              <b>{t("{count} of {total}", { count: summary.finalAssignedCount, total: FINAL_SLOT_DISPLAY_ORDER.length })}</b>
-            </div>
-          </div>
-          <div className="part-switch compact snapshot-parts">
-            {PARTS.map((part) => (
-              <span key={part.id} className="part-pill static" title={partSlotTitle(t(part.label), summary.partSlots[part.id])}>
-                <PartIcon part={part.id} />
-                <PartSlotDots filled={summary.partSlots[part.id]} />
-              </span>
-            ))}
-          </div>
-          <div className="snapshot-diff-list">
-            {FINAL_SLOT_DISPLAY_ORDER.map((difficulty) => {
-              const assigned = summary.finalSlotVersions[difficulty];
-              const diff = DIFF[difficulty];
-              return (
-                <div
-                  key={difficulty}
-                  className={`snapshot-diff tone-${diff?.color || "green"}` + (assigned ? " filled" : "")}
-                  title={assigned?.name || t("Empty")}
-                >
-                  <span className="snapshot-diff-key">{SLOT_LETTERS[difficulty]}</span>
-                  <span className="snapshot-diff-main">
-                    <span className="snapshot-diff-name">{diff?.name || difficulty}</span>
-                    {assigned && <span className="snapshot-diff-version">{takeTitle(assigned)}</span>}
-                  </span>
-                  <span className="snapshot-diff-value">
-                    {assigned ? (
-                      <span>{versionNoteLabel(assigned)}</span>
-                    ) : (
-                      <span>{t("Empty")}</span>
-                    )}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </section>
+        <FinalChart record={record} slots={summary.partTakes} />
 
         <p className="snapshot-takes">
           {summary.totalTakes

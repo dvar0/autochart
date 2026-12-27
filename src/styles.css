@@ -938,103 +938,6 @@ a.brand-row, a.rail-item { text-decoration: none; }
   letter-spacing: .02em;
 }
 
-.project-snapshot-final {
-  padding: 0;
-}
-.snapshot-final-top {
-  display: flex;
-  align-items: flex-start;
-  margin-bottom: 13px;
-}
-.snapshot-final-top div {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.snapshot-final-top span:first-child {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  font-weight: 700;
-  letter-spacing: .1em;
-  text-transform: uppercase;
-  color: var(--text-faint);
-}
-.snapshot-final-top b {
-  font-size: var(--fs-md);
-  font-weight: 600;
-  color: var(--text-dim);
-}
-.snapshot-diff-list {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-.snapshot-diff {
-  min-width: 0;
-  display: grid;
-  grid-template-columns: 28px minmax(0, 1fr) minmax(0, 82px);
-  align-items: center;
-  gap: 8px;
-  min-height: 44px;
-  padding: 6px 8px;
-  border-radius: var(--r-box);
-  background: var(--detail-well);
-  color: var(--text-dim);
-}
-.snapshot-diff.filled { background: var(--detail-tonal); color: var(--text); }
-.snapshot-diff-key {
-  width: 24px;
-  height: 22px;
-  display: inline-grid;
-  place-items: center;
-  border-radius: var(--r-box);
-  background: var(--detail-tonal-key);
-  color: var(--text-faint);
-  font: 800 var(--fs-xs) var(--font-mono);
-}
-.snapshot-diff.filled.tone-green .snapshot-diff-key { background: var(--green-solid); color: #fff; }
-.snapshot-diff.filled.tone-amber .snapshot-diff-key { background: var(--amber-solid); color: #fff; }
-.snapshot-diff.filled.tone-peach .snapshot-diff-key { background: var(--peach-solid); color: #fff; }
-.snapshot-diff.filled.tone-red .snapshot-diff-key { background: var(--red-solid); color: #fff; }
-.snapshot-diff-main {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.snapshot-diff-name {
-  min-width: 0;
-  font-size: var(--fs-sm);
-  font-weight: 700;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.snapshot-diff-version {
-  min-width: 0;
-  color: var(--text-faint);
-  font: 700 var(--fs-xs) var(--font-mono);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.snapshot-diff-value {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 2px;
-  color: var(--text-faint);
-  font: 700 var(--fs-xs) var(--font-mono);
-  text-align: right;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.snapshot-diff.filled .snapshot-diff-value { color: var(--text); }
-
-/* keep a long/garbage value (e.g. a malformed charter) inside the panel */
-
 .detail-actions {
   flex: none;
   padding: 16px 22px 18px;
@@ -5887,13 +5790,6 @@ button.take-card.placeholder:disabled { opacity: .55; cursor: not-allowed; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.take-notes {
-  padding: 2px 4px 2px 0;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--text-dim);
-  white-space: nowrap;
-}
 .take-tags {
   display: flex;
   flex-wrap: wrap;
@@ -7894,7 +7790,6 @@ a.release-link svg { width: 12px; height: 12px; }
 .release-close:hover { color: #fff; background: rgba(10, 12, 24, .7); }
 
 /* One eyebrow: a small label over a group. */
-.snapshot-final-top span:first-child,
 .rail-label,
 .ms-group h3,
 .insp-eyebrow,
@@ -7908,9 +7803,6 @@ a.release-link svg { width: 12px; height: 12px; }
 }
 
 /* Library panel */
-.snapshot-final-top div { flex-direction: row; align-items: baseline; justify-content: space-between; }
-.snapshot-final-top { width: 100%; }
-.snapshot-final-top > div { flex: 1; }
 .snapshot-takes { margin: 0; color: var(--text-dim); font-size: var(--fs-md); }
 
 /* The confirm dialog */
@@ -7951,20 +7843,6 @@ a.release-link svg { width: 12px; height: 12px; }
 .ms-segmented { display: inline-flex; }
 .ms-segmented button { padding: 0 10px; font-size: var(--fs-xs); font-weight: 700; }
 .ms-row.is-off .ms-segmented { opacity: .7; }
-/* take card: note count and notes per second side by side, the NPS brighter. */
-.take-meta-line .take-notes {
-  padding: 0;
-  flex: none;
-  margin-left: auto;
-  display: inline-flex;
-  align-items: baseline;
-  gap: 5px;
-}
-.take-nps {
-  color: var(--text);
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
 
 /* Separation stage: every stem's mel graph stacked, the heard one grown.
    The plate stays dark in both themes, like the highway, so the graphs read. */
@@ -8154,10 +8032,6 @@ a.release-link svg { width: 12px; height: 12px; }
 @media (prefers-reduced-motion: reduce) {
   .part-pill .part-glyph .part-icon { transition: none; }
 }
-/* A pill that only shows (the Library panel's parts). */
-.part-pill.static:hover:not(.active):not(:disabled) { color: var(--text-dim); background: transparent; }
-.snapshot-parts { display: flex; justify-content: space-between; width: 100%; margin-bottom: 10px; }
-.part-switch.compact.snapshot-parts .part-pill { gap: 5px; padding: 0 4px; }
 .part-dots {
   display: inline-grid;
   grid-template-columns: repeat(4, 6px);
@@ -10611,3 +10485,95 @@ html.is-dragging-take * { cursor: grabbing !important; }
 .rb-missing-foot > button { justify-content: center; }
 .rb-missing-copy-note { margin: 0; color: var(--text-dim); font-size: var(--fs-xs); line-height: 1.35; }
 .queue-export-caret { margin-left: 3px; font-size: 10px; opacity: .75; }
+
+/* ---- how hard a chart is to play ---- */
+/* A ring that fills with a chart's difficulty, the score inside. */
+.diff-ring { position: relative; flex: none; width: 34px; height: 34px; display: grid; place-items: center; color: var(--text); }
+.diff-ring > svg { grid-area: 1 / 1; }
+.diff-ring > svg:first-child { width: 100%; height: 100%; }
+.diff-ring > svg:first-child path { fill: none; stroke: color-mix(in srgb, var(--text) 18%, transparent); stroke-width: 4.5; stroke-linecap: round; }
+.diff-ring > svg:first-child path.on { stroke: var(--purple); }
+.diff-ring > svg:first-child path.over { stroke: var(--fret-r); }
+.diff-ring.is-empty { color: var(--text-faint); }
+.diff-ring > b { grid-area: 1 / 1; font: 700 var(--fs-sm) / 1 var(--font-display); font-variant-numeric: tabular-nums; }
+
+/* On a take card it ends the line of tags; the margins keep it from making that line taller. */
+.take-difficulty { flex: none; margin: -7px 0 -11px auto; padding: 0; display: grid; border: none; border-radius: 50%; background: transparent; cursor: pointer; }
+.take-difficulty:disabled { cursor: default; }
+.take-difficulty .diff-ring { transition: transform .16s cubic-bezier(.34, 1.56, .64, 1); }
+.take-difficulty:hover:not(:disabled) .diff-ring { transform: scale(1.1); }
+.recipe-row.recipe-notes dd, .recipe-row.recipe-nps dd { font-variant-numeric: tabular-nums; }
+
+.diff-line { position: absolute; inset: 0; display: block; }
+.diff-line svg { display: block; }
+.diff-line polyline { fill: none; stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
+.diff-peak { fill: color-mix(in srgb, var(--purple) 26%, transparent); }
+.diff-solo { fill: var(--solo); }
+.take-spark .diff-line { inset: 2px 3px 0; }
+
+/* A take's difficulty opens beside its card, in the row's place. */
+.deck-pane.has-detail { flex-direction: row; gap: 20px; }
+.has-detail .takes-row { flex: none; overflow: visible; margin-right: 0; }
+.diff-panel {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) 190px;
+  gap: 8px 20px;
+  animation: diff-open .24s cubic-bezier(.2, .8, .3, 1);
+}
+@keyframes diff-open { from { opacity: 0; clip-path: inset(0 100% 0 0); transform: translateX(-16px); } to { clip-path: inset(0 0 0 0); } }
+.diff-head { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; min-height: 30px; font-size: var(--fs-sm); }
+.diff-head strong { font-size: var(--fs-base); font-weight: 700; }
+.diff-why { color: var(--text-dim); font-weight: 600; }
+.diff-head .help-dot { margin-left: 0; }
+/* The hardest passage's flag, on the graph over its band. */
+.diff-hardest { position: absolute; z-index: 1; top: 0; height: 24px; padding: 0 8px 0 6px; display: inline-flex; align-items: center; gap: 4px; border: none; border-radius: 0 0 var(--r-box) 0; background: color-mix(in srgb, var(--purple) 34%, var(--surface-2)); color: var(--text); font: 700 var(--fs-xs) var(--font-ui); white-space: nowrap; cursor: pointer; transition: .12s; }
+.diff-hardest.is-left { border-radius: 0 0 0 var(--r-box); }
+.diff-hardest:hover { background: var(--purple); color: var(--purple-fg); }
+.diff-hardest svg { width: 11px; height: 11px; }
+.diff-close { margin-left: auto; width: 30px; height: 30px; display: grid; place-items: center; border: none; border-radius: var(--r-box); background: transparent; color: var(--text-dim); cursor: pointer; }
+.diff-read + .diff-close { margin-left: 4px; }
+.diff-close:hover { background: var(--surface-2); color: var(--text); }
+.diff-close svg { width: 14px; height: 14px; }
+.diff-takes { display: inline-flex; gap: 12px; }
+.diff-takes > span { display: inline-flex; align-items: center; gap: 5px; }
+.diff-takes i { min-width: 20px; height: 20px; display: grid; place-items: center; border-radius: 5px; background: var(--lane); color: #fff; font: 800 var(--fs-xs) var(--font-mono); }
+.diff-takes b { font: 700 var(--fs-base) / 1 var(--font-display); font-variant-numeric: tabular-nums; }
+.diff-over { position: relative; min-width: 0; min-height: 0; display: flex; border-radius: var(--r-box); overflow: hidden; }
+.diff-plot { position: relative; flex: 1; border-radius: var(--r-box); background: var(--surface-2); overflow: hidden; cursor: pointer; }
+.diff-read { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-weight: 600; white-space: nowrap; }
+.diff-read em { font: 500 var(--fs-xs) var(--font-mono); color: var(--text-dim); }
+.diff-read b { font: 700 var(--fs-md) / 1 var(--font-display); font-variant-numeric: tabular-nums; }
+.diff-read i { width: 9px; height: 9px; margin-right: -2px; border-radius: 3px; background: var(--skill); }
+.diff-playhead { position: absolute; top: 0; bottom: 0; width: 4px; margin-left: -2px; border-radius: var(--r-pill); background: var(--purple); box-shadow: 0 0 0 1px var(--surface); pointer-events: none; }
+.diff-skills { min-width: 0; display: flex; flex-direction: column; justify-content: space-evenly; }
+.diff-skill { display: grid; grid-template-columns: 78px minmax(0, 1fr) 24px; align-items: center; gap: 8px; font-size: var(--fs-sm); font-weight: 600; }
+.diff-skill > b { text-align: right; font: 700 var(--fs-md) / 1 var(--font-display); font-variant-numeric: tabular-nums; }
+.diff-bars { display: flex; flex-direction: column; gap: 3px; }
+.diff-bars i { display: block; height: 14px; border-radius: 5px; background: var(--surface-2); overflow: hidden; }
+.diff-bars i:not(:only-child) { height: 7px; border-radius: 3px; }
+.diff-bars u { display: block; height: 100%; min-width: 4px; border-radius: inherit; background: var(--skill); transition: width .25s cubic-bezier(.34, 1.3, .64, 1); }
+@media (prefers-reduced-motion: reduce) { .diff-bars u { transition: none; } .diff-panel { animation: none; } }
+
+.timeline-hardest { position: absolute; z-index: 1; top: 0; bottom: 0; min-width: 10px; margin-left: -3px; border-radius: 3px; background: color-mix(in srgb, var(--purple) 30%, transparent); pointer-events: none; }
+
+/* The Library's final chart: instruments by difficulties. */
+.final-grid { display: flex; flex-direction: column; gap: 4px; }
+.final-grid-head, .final-row { display: grid; grid-template-columns: 18px minmax(0, 1fr) repeat(4, 38px); align-items: center; padding: 0 4px 0 9px; }
+.final-grid-head { margin-bottom: 4px; }
+.final-grid-head .rail-label { grid-column: 1 / 3; margin: 0 0 0 -9px; padding: 0; white-space: nowrap; }
+/* A difficulty nothing fills is its letter alone: a box would fight the cover's tint. */
+.final-key { justify-self: center; width: 24px; height: 20px; display: grid; place-items: center; border-radius: var(--r-box); color: var(--text-faint); font: 800 var(--fs-xs) var(--font-mono); }
+.final-key.on { color: #fff; }
+.final-key.on.tone-green { background: var(--green-solid); }
+.final-key.on.tone-amber { background: var(--amber-solid); }
+.final-key.on.tone-peach { background: var(--peach-solid); }
+.final-key.on.tone-red { background: var(--red-solid); }
+.final-row { min-height: 44px; border-radius: var(--r-box); background: var(--detail-well); color: var(--text-faint); }
+.final-row.filled { background: var(--detail-tonal); color: var(--text); }
+.final-row > .part-icon { width: 18px; height: 18px; }
+.final-name { padding-left: 7px; font-size: var(--fs-sm); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.final-cell { display: grid; place-items: center; }
+.final-cell > i { width: 6px; height: 6px; border-radius: 50%; background: color-mix(in srgb, var(--text) 18%, transparent); }

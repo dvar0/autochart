@@ -87,7 +87,7 @@ function liveCompareOffset(project, liveAudioLead) {
 // highway so switching parts swaps the notes without rebuilding the board or
 // decoding the song again. It plays on the active take's own audio (padded
 // when the take was charted with lead-in silence), the same as guitar.
-export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, editTrack = null, partTrack = null, editing: editingProp, onEditorPlaying, resume = null, onProgress, stemSlot = null, lyricTrack = null }) {
+export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, editTrack = null, partTrack = null, editing: editingProp, onEditorPlaying, resume = null, onProgress, stemSlot = null, lyricTrack = null, hardest = null }) {
   const isLive = project.showingLiveStage && !partTrack;
   const live = project.liveGeneration;
   const phase = liveBoardPhase(project);
@@ -267,6 +267,7 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
               compareOffset={isLive && livePlaying ? liveCompareOffset(project, liveAudioLead) : 0}
               onPlayingChange={handlePlayingChange}
               onProgress={onProgress}
+              hardest={isLive ? null : hardest}
               hideTransport={editing || (isLive && !livePlaying)}
               hideControls={isLive}
               canPlay={!isLive && !editTrack}

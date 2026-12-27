@@ -202,7 +202,7 @@ export default function GeneratePage({ importedSong, initialFile = null, onOpenS
             </>
           ) : (
             <>
-              {project.hasMedia && <TakesDeck project={project} parts={parts} />}
+              {project.hasMedia && <TakesDeck project={project} parts={parts} highwayRef={highwayRef} />}
               {project.workTab === "lyrics" && editor === "vocals"
                 ? <LyricsTakeRail project={project} parts={parts} />
                 : <Console project={project} parts={parts} />}

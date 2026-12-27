@@ -8,7 +8,8 @@ import { missingRbDifficulties, rbPartDifficulties } from "../../shared/rbMidi.j
 
 export const RB_MISSING_DIFFICULTIES_CODE = "RB_MISSING_DIFFICULTIES";
 
-function selectVersion(record, versionId) {
+// The chart version an export takes.
+export function selectVersion(record, versionId) {
   const versions = Array.isArray(record?.versions) ? record.versions : [];
   const hasVersionCharts = versions.some((version) => version?.chart?.text);
   const requested = versionId ? versions.find((version) => version.id === versionId) : null;

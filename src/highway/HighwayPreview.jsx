@@ -88,6 +88,8 @@ function HighwayPreview(
     followTime = null,
     smoothFollow = true,
     playOnReady = false,
+    // [from, to] in seconds: the hardest passage, marked on the timeline.
+    hardest = null,
     showLyrics = true,
     // The song's vocals (a vocals track, see buildVocalTrack): their words
     // go over the highway in place of the chart's own lyric events.
@@ -1077,7 +1079,7 @@ function HighwayPreview(
         <button className="transport-btn" onClick={playing ? pausePreview : playPreview} disabled={!ready}>{playing ? <><I.pause aria-hidden="true" /> {t("Pause")}</> : <><I.play aria-hidden="true" /> {t("Play")}</>}</button>
         <button className="transport-btn ghost icon-only" onClick={restartPreview} disabled={!ready} title={t("Restart from the beginning")} aria-label={t("Restart from the beginning")}><I.restart aria-hidden="true" /></button>
         <span className="transport-time">{fmtTime(progress.time)}</span>
-        <div className="timeline"><DensityStrip lanes={track ? [{ notes: track.notes, solos: track.solos }] : []} duration={progress.duration || 0} /><input className="seekbar" type="range" min={0} max={progress.duration || 0} step={0.05} value={Math.min(progress.time, progress.duration || 0)} onChange={(event) => seekPreview(Number(event.target.value))} disabled={!ready} aria-label={t("Preview position")} /></div>
+        <div className="timeline"><DensityStrip lanes={track ? [{ notes: track.notes, solos: track.solos }] : []} duration={progress.duration || 0} />{hardest && progress.duration > 0 && <span className="timeline-hardest" style={{ left: `${(hardest[0] / progress.duration) * 100}%`, width: `${((hardest[1] - hardest[0]) / progress.duration) * 100}%` }} title={t("Hardest part")} />}<input className="seekbar" type="range" min={0} max={progress.duration || 0} step={0.05} value={Math.min(progress.time, progress.duration || 0)} onChange={(event) => seekPreview(Number(event.target.value))} disabled={!ready} aria-label={t("Preview position")} /></div>
         <span className="transport-time">{fmtTime(progress.duration)}</span>
         {volumeProp === undefined && <div className={"volume-control" + (mutedState ? " is-muted" : "")}><button className="volume-mute-btn" type="button" onClick={handleMuteToggle} title={mutedState ? t("Unmute chart audio") : t("Mute chart audio")} aria-label={mutedState ? t("Unmute chart audio") : t("Mute chart audio")} aria-pressed={mutedState}>{mutedState ? <I.volumeMute aria-hidden="true" /> : <I.volume aria-hidden="true" />}</button><input className="volume-slider" type="range" min={0} max={1} step={0.01} value={volume} onChange={handleVolumeChange} aria-label={t("Volume")} /></div>}
         {!hideControls && <HighwaySettingsMenu open={highwayPanel} onOpenChange={setHighwayPanel} activeStem={stemGraph?.ids?.[0]} onControls={track?.part ? openControls : null} />}

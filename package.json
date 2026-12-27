@@ -73,6 +73,7 @@
     "test:vocal-lyrics": "node scripts/test-vocal-lyrics.mjs",
     "test:midi-export": "node scripts/test-midi-export.mjs",
     "test:midi-import": "node scripts/test-midi-import.mjs",
+    "test:difficulty": "node scripts/test-difficulty.mjs",
     "test:drum-edit": "node scripts/test-drum-edit.mjs",
     "test:star-power-rules": "node scripts/test-star-power-rules.mjs",
     "test:rb-formats": "node scripts/test-rb-formats.mjs",
