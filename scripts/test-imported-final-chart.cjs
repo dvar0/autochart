@@ -188,6 +188,103 @@ const { persistGeneratedTake } = require("../electron/generatedTake.cjs");
       const sung = await persistGeneratedTake(context, "vocals", vocalsRun("vocals_sung", [[0, 96, 60, "la"]]), { difficulty: "expert", part: "vocals" });
       saved = await library.getSong(context, "vocals");
       assert.deepEqual(Object.values(saved.parts.vocals.slots), Array(4).fill(sung.savedVersion.id), "a take with notes fills every slot");
+
+      // Imported .chart lyrics (no sung notes): a generated vocals take with
+      // notes takes over the slots and ships as notes.mid; a silent run leaves
+      // the imported lyrics alone; real imported vocals keep their slots.
+      const { initialPartSlots } = await import("../src/services/runInput.js");
+      const { exportedVocalsTake } = await import("../shared/partTracks.js");
+      const { exportNotesFile } = await import("../shared/vocalsExport.js");
+      const { readMidiVocals } = await import("../src/lib/chart/vocals.js");
+      const lyricChart = expert.replace(
+        "[Events]\n{\n}",
+        '[Events]\n{\n  192 = E "phrase_start"\n  192 = E "lyric Hello"\n  384 = E "phrase_end"\n}',
+      );
+      const lyricVersion = { id: "original", source: "imported-chart", chart: { text: lyricChart }, settings: { difficulty: "expert" } };
+      const allImported = { easy: "vocals_imported", medium: "vocals_imported", hard: "vocals_imported", expert: "vocals_imported" };
+
+      // 1a. Lyrics-only .chart import (no parts.vocals.imported), seeded as
+      // the project page and Library queue seed slots before a run.
+      const lyricBase = { id: "vocals_lyrics_only", source: "imported-chart", meta: {}, settings: {}, chart: { text: lyricChart }, versions: [lyricVersion] };
+      const seededLyrics = initialPartSlots(lyricBase, "vocals");
+      assert.deepEqual(seededLyrics, allImported, "lyrics-only import seeds vocals_imported");
+      await library.saveSong(context, { record: { ...lyricBase, parts: { vocals: { slots: seededLyrics } } } });
+      const lyricsSung = await persistGeneratedTake(
+        context, "vocals_lyrics_only", vocalsRun("vocals_lyrics_sung", [[192, 96, 60, "la"]]), { difficulty: "expert", part: "vocals" },
+      );
+      let afterLyrics = await library.getSong(context, "vocals_lyrics_only");
+      assert.deepEqual(Object.values(afterLyrics.parts.vocals.slots), Array(4).fill(lyricsSung.savedVersion.id), "sung take replaces lyrics-only slots");
+      assert.equal(exportedVocalsTake(afterLyrics)?.id, lyricsSung.savedVersion.id, "export picks the generated vocals take");
+      const exportedSung = exportNotesFile(lyricChart, afterLyrics, 0);
+      assert.equal(exportedSung.name, "notes.mid", "generated vocals export as notes.mid");
+      assert.equal(exportedSung.sungVocals, true, "exported notes.mid carries sung vocals");
+      assert.equal(readMidiVocals(exportedSung.data)?.lines?.[0]?.notes?.[0]?.[3], "la", "exported notes.mid contains the generated lyric");
+
+      // Another generated vocals run leaves the first generated take in place.
+      await persistGeneratedTake(
+        context, "vocals_lyrics_only", vocalsRun("vocals_lyrics_second", [[192, 96, 62, "do"]]), { difficulty: "expert", part: "vocals" },
+      );
+      afterLyrics = await library.getSong(context, "vocals_lyrics_only");
+      assert.deepEqual(Object.values(afterLyrics.parts.vocals.slots), Array(4).fill(lyricsSung.savedVersion.id), "a later run leaves a slotted generated take alone");
+
+      // A song saved with a sung take but the imported lyrics still in its
+      // slots gets its vocals into the final chart on the next run.
+      await library.updateSong(context, "vocals_lyrics_only", (record) => ({
+        record: { ...record, parts: { ...record.parts, vocals: { ...record.parts.vocals, slots: { ...allImported } } } },
+      }));
+      const lyricsThird = await persistGeneratedTake(
+        context, "vocals_lyrics_only", vocalsRun("vocals_lyrics_third", [[192, 96, 64, "mi"]]), { difficulty: "expert", part: "vocals" },
+      );
+      afterLyrics = await library.getSong(context, "vocals_lyrics_only");
+      assert.deepEqual(Object.values(afterLyrics.parts.vocals.slots), Array(4).fill(lyricsThird.savedVersion.id), "a new sung take replaces lyrics left in the slots");
+
+      // 1b. Lyrics-only import with an empty parts.vocals.imported (no notes).
+      const emptyImported = { format: 1, resolution: 192, offset: 0, sync: { bpms: [{ tick: 0, bpm: 120 }] }, lines: lines([]) };
+      await library.saveSong(context, { record: {
+        ...lyricBase, id: "vocals_empty_imported",
+        parts: { vocals: { imported: emptyImported, slots: { ...allImported } } },
+      } });
+      const emptyTake = await persistGeneratedTake(
+        context, "vocals_empty_imported", vocalsRun("vocals_empty_sung", [[192, 96, 60, "la"]]), { difficulty: "expert", part: "vocals" },
+      );
+      const afterEmpty = await library.getSong(context, "vocals_empty_imported");
+      assert.deepEqual(Object.values(afterEmpty.parts.vocals.slots), Array(4).fill(emptyTake.savedVersion.id), "sung take replaces empty imported vocals");
+      assert.equal(exportNotesFile(lyricChart, afterEmpty, 0).sungVocals, true, "export carries generated sung vocals");
+
+      // 2. Imported vocals with real notes keep their slots unless replaceFinal.
+      const realImported = { format: 1, resolution: 192, offset: 0, sync: { bpms: [{ tick: 0, bpm: 120 }] }, lines: lines([[192, 96, 65, "hi"]]) };
+      const realBase = { id: "vocals_real_imported", source: "imported-chart", meta: {}, settings: {}, chart: { text: expert }, versions: [{ id: "original", source: "imported-chart", chart: { text: expert }, settings: { difficulty: "expert" } }], parts: { vocals: { imported: realImported } } };
+      await library.saveSong(context, { record: { ...realBase, parts: { vocals: { imported: realImported, slots: initialPartSlots(realBase, "vocals") } } } });
+      await persistGeneratedTake(
+        context, "vocals_real_imported", vocalsRun("vocals_real_gen", [[192, 96, 60, "la"]]), { difficulty: "expert", part: "vocals" },
+      );
+      let afterReal = await library.getSong(context, "vocals_real_imported");
+      assert.deepEqual(afterReal.parts.vocals.slots, allImported, "imported vocals with real notes keep their slots");
+      assert.equal(exportedVocalsTake(afterReal)?.id, "vocals_imported", "export still uses imported vocals");
+      assert.equal(readMidiVocals(exportNotesFile(expert, afterReal, 0).data)?.lines?.[0]?.notes?.[0]?.[3], "hi", "exported notes.mid keeps imported vocals");
+      const replaced = await persistGeneratedTake(
+        context, "vocals_real_imported", vocalsRun("vocals_real_replace", [[192, 96, 60, "new"]]), { difficulty: "expert", part: "vocals", replaceFinal: true },
+      );
+      afterReal = await library.getSong(context, "vocals_real_imported");
+      assert.deepEqual(Object.values(afterReal.parts.vocals.slots), Array(4).fill(replaced.savedVersion.id), "replaceFinal overrides real imported vocals");
+
+      // 3. A vocals run that heard no singing leaves lyrics-only slots intact,
+      // and a later sung run still takes them over.
+      await library.saveSong(context, { record: { ...lyricBase, id: "vocals_lyrics_silent", parts: { vocals: { slots: { ...allImported } } } } });
+      await persistGeneratedTake(
+        context, "vocals_lyrics_silent", vocalsRun("vocals_lyrics_none", []), { difficulty: "expert", part: "vocals" },
+      );
+      let afterSilent = await library.getSong(context, "vocals_lyrics_silent");
+      assert.deepEqual(afterSilent.parts.vocals.slots, allImported, "silent run leaves imported lyrics in their slots");
+      const exportedSilent = exportNotesFile(lyricChart, afterSilent, 0);
+      assert.equal(exportedSilent.name, "notes.chart", "silent run keeps notes.chart export");
+      assert.equal(exportedSilent.sungVocals, false);
+      assert.match(exportedSilent.data, /lyric Hello/, "imported lyrics remain in exported chart");
+      const recovered = await persistGeneratedTake(
+        context, "vocals_lyrics_silent", vocalsRun("vocals_lyrics_after_silent", [[192, 96, 60, "la"]]), { difficulty: "expert", part: "vocals" },
+      );
+      afterSilent = await library.getSong(context, "vocals_lyrics_silent");
+      assert.deepEqual(Object.values(afterSilent.parts.vocals.slots), Array(4).fill(recovered.savedVersion.id), "a sung run after a silent run still replaces lyrics-only slots");
     }
     // The final chart lists each track's lines in tick order (some charts put
     // solo markers before the notes, and YARG refuses those).

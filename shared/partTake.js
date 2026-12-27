@@ -82,8 +82,12 @@ export function partTakeUpdate(record, result, input = {}) {
     : { easy: "", medium: "", hard: "", expert: "", ...(part.slots || {}) };
   // A vocals run that heard no singing keeps its take but fills no slot.
   const fills = partName !== "vocals" || hasVocalNotes(savedVersion.vocals);
+  // Imported lyrics with no sung notes don't hold a slot against one that has
+  // them, or the new vocals would be left out of the export.
+  const onlyLyrics = partName === "vocals" && !hasVocalNotes(part.imported);
   for (const slot of !fills ? [] : PART_INFO[partName].allSlots ? Object.keys(slots) : [difficulty]) {
-    slots[slot] = (input.replaceFinal ? "" : slots[slot]) || savedVersion.id;
+    const free = input.replaceFinal || (onlyLyrics && slots[slot] === "vocals_imported");
+    slots[slot] = (free ? "" : slots[slot]) || savedVersion.id;
   }
   const now = Date.now();
   return {
