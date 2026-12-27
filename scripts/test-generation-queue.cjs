@@ -79,14 +79,14 @@ async function main() {
       const source = await library.getMediaAssetSource(context, songId, fileName);
       return pathToFileURL(source.path).href;
     });
-    ipcMain.handle("library:saveSongToCloneHeroLibrary", (_event, { songId, versionId }) =>
-      library.saveSongToCloneHeroLibrary(context, songId, songsFolder, { versionId }));
+    ipcMain.handle("library:saveSongToCloneHeroLibrary", (_event, { songId, versionId, format }) =>
+      library.saveSongToCloneHeroLibrary(context, songId, songsFolder, { versionId, format }));
     ipcMain.handle("library:chooseExportFolder", () => {
       exportTaken = new Set();
       return { canceled: false, grant: "grant", path: exportFolder };
     });
-    ipcMain.handle("library:exportSongToChosenFolder", (_event, { songId, versionId }) =>
-      library.exportSongIntoFolder(context, songId, exportFolder, exportTaken, { versionId }));
+    ipcMain.handle("library:exportSongToChosenFolder", (_event, { songId, versionId, format }) =>
+      library.exportSongIntoFolder(context, songId, exportFolder, exportTaken, { versionId, format }));
 
     // Deterministic LRCLIB fixture responses.
     ipcMain.handle("lyrics:request", (_event, name, params) => {
@@ -356,6 +356,16 @@ async function main() {
     const savedFiles = await fs.readdir(songsFolder);
     assert.equal(savedFiles.length, 1, "first song was not auto-saved after its last part");
     console.log("song-by-song, pause-after-song, parts and auto-save passed");
+
+    // Export all as one .sng per song, every chart in the queue at once.
+    await evaluate('document.querySelector(".queue-export-btn").click()');
+    await waitFor(() => evaluate('Boolean(document.querySelector(".export-menu"))'), "Export all menu");
+    await evaluate('[...document.querySelectorAll(".export-menu-pick")].find(b => b.textContent.includes(".sng")).click()');
+    await waitFor(async () => /Exported \d songs? to/.test(await pageText()), "Export all as .sng files");
+    const exportedFiles = await fs.readdir(exportFolder);
+    assert.ok(exportedFiles.length >= 1 && exportedFiles.every((name) => /^Test - \w+\.sng$/.test(name)), `exported ${exportedFiles}`);
+    assert.doesNotMatch(await pageText(), /failed/i, "a .sng export failed");
+    console.log("export all as .sng files passed");
 
     // 6. Failure on one part doesn't stop the song/batch; Retry on CPU works.
     await click("Start");

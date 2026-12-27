@@ -28,7 +28,7 @@ async function main() {
     execFileSync(executable, ["-hide_banner", "-loglevel", "error", "-i", path.join(__dirname, "..", "fixtures", "demo", "autochart-demo-30s.wav"), "-c:a", "libvorbis", source]);
     const expected = [];
     const difficulties = ["easy", "medium", "hard", "expert"];
-    for (const id of [...difficulties, "final", "offset", "padded", "sng"]) {
+    for (const id of [...difficulties, "final", "offset", "padded", "sng", "desktop-sng"]) {
       const resolution = id === "offset" ? 480 : 192;
       const offset = id === "offset" ? -0.25 : 0;
       const versions = difficulties.map(difficulty => ({
@@ -68,7 +68,12 @@ async function main() {
       await fs.writeFile(path.join(dest, "NOTES.MID"), "stale MIDI from an older export");
       await fs.writeFile(path.join(dest, "notes.midi"), "another stale MIDI");
       await fs.writeFile(path.join(dest, "song.ini"), "[song]\nautochart_export = 1\n");
-      await library.exportSongToFolder(context, id, dest);
+      if (id === "desktop-sng") {
+        await fs.rm(dest, { recursive: true });
+        await library.exportSongToSng(context, id, `${dest}.sng`);
+      } else {
+        await library.exportSongToFolder(context, id, dest);
+      }
       if (id === "sng") {
         // The browser's one-file export: the same folder as a .sng, with an
         // extra file the games don't know.

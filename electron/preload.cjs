@@ -63,6 +63,12 @@ contextBridge.exposeInMainWorld("autochart", {
         ? invoke("files:registerLibraryAsset", source)
         : null;
     },
+    registerSongPackage: async (file) => {
+      const source = selectedFileMetadata(file);
+      return source
+        ? invoke("files:registerSongPackage", source)
+        : null;
+    },
     registerRbContainer: async (file) => {
       const source = selectedFileMetadata(file);
       return source
@@ -107,6 +113,7 @@ contextBridge.exposeInMainWorld("autochart", {
     mixSongStems: (payload) => invoke("library:mixSongStems", payload),
     inspectRbContainer: (payload) => invoke("library:inspectRbContainer", payload),
     extractRbSong: (payload) => invoke("library:extractRbSong", payload),
+    extractSongPackageFile: (payload) => invoke("library:extractSongPackageFile", payload),
     listSongs: () => invoke("library:listSongs"),
     getSong: (id) => invoke("library:getSong", id),
     getProjectDeletionDetails: (id) =>

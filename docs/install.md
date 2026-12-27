@@ -91,8 +91,8 @@ and [Apple's supported override instructions](https://support.apple.com/102445).
    CPU. No Python installation is needed.
 5. Import audio or an existing `.chart` / `notes.mid` folder. Pick a part and
    difficulty, generate a take, play or edit it, assign final slots, and
-   export a song folder for Clone Hero or YARG. Parts can also run through
-   the Library queue on desktop.
+   export a song folder or a `.sng` file for Clone Hero or YARG. Parts can
+   also run through the Library queue on desktop.
 
 To add missing parts or difficulties to an existing chart or adjust speed and
 lead-in silence, see [generation tips](generation-tips.md).

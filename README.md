@@ -110,7 +110,7 @@ Each release includes `SHA256SUMS.txt`. Compare it against `sha256sum` (Linux),
 1. **Import** an audio file, or a song folder with a `notes.chart` or `notes.mid`.
 2. **Pick a part and difficulty** and click **Generate chart** (or download the part's model right there if it isn't installed yet; older guitar models download in Settings first). Watch notes draft live on the board.
 3. **Play and edit.** Play the take on the playable highway, slow down tricky spots, compare takes side by side, and clean up notes, drums, or vocals syllables in the Edit tab.
-4. **Export** the song folder (or save straight to your YARG / Clone Hero songs folder) and play it in-game.
+4. **Export** a song folder or one `.sng` file (or save straight to your YARG / Clone Hero songs folder) and play it in-game.
 
 ## Tips
 

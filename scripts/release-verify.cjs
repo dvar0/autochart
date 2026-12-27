@@ -579,6 +579,7 @@ async function main() {
     await runNode("Final-container readiness harness", "scripts/test-release-smoke.cjs");
     await runNode("Smoke deletion-boundary harness", "scripts/test-smoke-path-safety.cjs");
     await runNode("Transactional export harness", "scripts/test-transactional-export.cjs");
+    await runNode(".sng song file export", "scripts/test-sng-export.cjs");
     await runNode("Clone Hero export compatibility", "scripts/test-clone-hero-export.cjs");
     await runNode("Reopening an export with stems", "scripts/test-export-stems-reopen.cjs");
     await runNode("Standard multitrack folder import", "scripts/test-multitrack-import.cjs");

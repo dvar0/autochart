@@ -12,6 +12,7 @@ or playthrough is recorded in this update.
 | Area | Autochart behavior | Reference |
 | --- | --- | --- |
 | Song folder | Writes `notes.chart` (or `notes.mid` when sung vocals ship, or MIDI tracks the app keeps), `song.ini`, and `song.ogg`; rejects missing audio. Importing a plain folder with standard Clone Hero / YARG stems mixes them into one full song. Library save creates a song subfolder. An export with no guitar final can build its chart on a bass, drums or vocals take. | [Adding Custom Songs](https://wiki.clonehero.net/books/clone-hero-manual/page/adding-custom-songs) |
+| Song file | **Song file** `.sng` in the Export and Save menus writes one file with the same contents as the song folder, `song.ini` values as its metadata. | [SngFileFormat](https://github.com/mdsitton/SngFileFormat) |
 | Part stems | With **Mute a part on a miss** in Settings (off by default), each charted part also gets its own audio file (`guitar.ogg`, `bass.ogg`, `drums.ogg`, `vocals.ogg` on desktop; `.wav` names in the browser) and `song.ogg` holds the rest of the song. The game can mute a part's file on a miss. When the separation tables do not line up with the audio, the export writes the single song track instead of stems. Reopening a stem export mixes the part files back into the song audio. | [Adding Custom Songs](https://wiki.clonehero.net/books/clone-hero-manual/page/adding-custom-songs) |
 | Metadata | Writes `[song]` and a nonempty `name`, flattens line breaks in values, uses milliseconds for duration, and omits optional difficulty intensity ratings. | [song.ini Guide](https://wiki.clonehero.net/books/guides-and-tutorials/page/songini-guide) |
 | Chart | Uses `EasySingle` through `ExpertSingle`, resolution, BPM × 1000, integer note ticks/sustains, and conventional force/tap/open markers. Final-chart assembly retains the shared timing map. | [Chart File Format Specifications](https://docs.google.com/document/d/1v2v0U-9HQ5qHeccpExDOLJ5CMPZZ3QytPmAG5WF0Kzs/mobilebasic) |
@@ -61,7 +62,9 @@ roles, Vorbis bytes and decoded duration, VP9/AV1-to-VP8 conversion (8-bit WebM
 and 10-bit MP4 AV1 inputs), decoding every exported frame, cache reuse, and padded
 audio/video timing. `npm run test:export-stems-reopen` and
 `npm run test:multitrack-import` cover reopening a stem export and standard
-multitrack import/mixing. `npm run test:midi-export` and `npm run test:midi-import`
+multitrack import/mixing. `npm run test:sng-export` checks that a desktop `.sng`
+holds the same files as the folder export, reopens as the same project, and
+is replaced safely. `npm run test:midi-export` and `npm run test:midi-import`
 cover `notes.mid` export and import. All run in `npm run release:verify`,
 the MIDI checks inside its YARG.Core gates.
 
@@ -96,8 +99,8 @@ an imported song. The generated-chart checks do not certify those cases.
 
 ## Project file
 
-Every export (desktop folder, Clone Hero / YARG library save, browser
-`.sng`, ZIP or folder) also writes `autochart.json` and the exported
+Every export (desktop folder or `.sng`, Clone Hero / YARG library save,
+browser `.sng`, ZIP or folder) also writes `autochart.json` and the exported
 take's separation as mel tables, `autochart-tables-<stem set>.bin`
 (`shared/projectFile.js`; tables are described in
 `docs/engine-integration.md`). The games ignore these files.
@@ -128,7 +131,11 @@ falling back to ordinary copies when the filesystem cannot clone. Export staging
 skips managed files that will be replaced while retaining custom files and the
 existing rollback protection. Export only replaces managed files in a folder whose
 `song.ini` marks it as a previous Autochart export; a same-named folder holding
-any other song is refused and left untouched. Refreshing saved takes parses chart data without
+any other song is refused and left untouched. A `.sng` in the songs folder is
+replaced only when it is an Autochart export of the same song with no files
+added to it, and one saved through the Export dialog when the dialog's own
+replace question was answered. A song saved both as a folder and as a `.sng`
+keeps both, and the save says the song may show twice. Refreshing saved takes parses chart data without
 reloading the audio. Export cache timestamps are rounded consistently with
 project copies, preventing fractional-millisecond changes from causing needless
 re-encoding. The export harness verifies cache reuse with the encoder unavailable,

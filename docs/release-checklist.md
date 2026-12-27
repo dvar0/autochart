@@ -214,6 +214,9 @@ Expected result:
   song that is being charted is refused.
 - Assign at least one final difficulty and export a Clone Hero folder.
 - Configure a Clone Hero/YARG library folder and save an Autochart copy.
+- Export and save the same song as **Song file** `.sng`: it plays in Clone Hero
+  and YARG, saving it again replaces it, and dropping it on Autochart opens
+  the project.
 - Play back the exported folder in Clone Hero or YARG.
 - A song with sung vocals exports a `notes.mid`; it loads in YARG and Clone
   Hero with every part, and the lyrics show.
@@ -272,7 +275,7 @@ It runs, in order (`scripts/release-verify.cjs`):
   blocked saves, interrupted project-save recovery, imported audio/video
   metadata, final-container readiness, and smoke deletion boundaries.
 - Behavioral and contract harnesses: transactional export, Clone Hero
-  export compatibility, reopening an export with stems, Rock Band formats,
+  export compatibility, the `.sng` export, reopening an export with stems, Rock Band formats,
   import and export, video export planning, path-based generation IPC, engine process exit and event draining, the v0.1.0
   frontend and backend contracts, highway playback and streaming, window
   auto-fit, chart interoperability, imported chart sync timing and its

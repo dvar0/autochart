@@ -5,6 +5,7 @@
 
 import { SngHeadTooShort, readSngIndex, sngMetadataToIni, unmaskSngFile } from "../../shared/sng.js";
 import { mimeFromFile } from "./songLibrary.js";
+import { markPackedFile, songPackageOnDisk } from "./packedFiles.js";
 import { t } from "../i18n/index.js";
 
 const SONG_FILES = new Set(["notes.chart", "notes.mid", "notes.midi", "song.ini"]);
@@ -56,10 +57,18 @@ async function sngFolder(file) {
     }
   }
   const files = [new File([sngMetadataToIni(index.metadata)], "song.ini", { type: "text/plain" })];
+  const onDisk = await songPackageOnDisk(file);
   for (const entry of index.files) {
     if (entry.offset + entry.size > file.size) throw new SongArchiveError(t("{name} is cut short.", { name: file.name }));
+    const type = mimeFromFile(entry.name, "");
+    if (onDisk && type.startsWith("video/")) {
+      // Never read here: the project's save takes it straight from the .sng.
+      files.push(markPackedFile({ name: baseName(entry.name), type, size: entry.size }, file, entry.name));
+      continue;
+    }
     const bytes = unmaskSngFile(await bytesOf(file.slice(entry.offset, entry.offset + entry.size)), index.mask);
-    files.push(songFile(bytes, entry.name));
+    const packed = songFile(bytes, entry.name);
+    files.push(onDisk ? markPackedFile(packed, file, entry.name) : packed);
   }
   return [{ name: stem(file.name), files }];
 }

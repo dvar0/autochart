@@ -76,7 +76,7 @@ function assert(condition, message) {
     if (browserWindow === undefined) delete global.window;
     else global.window = browserWindow;
     const exportFormats = await bundle("src/data/exportFormats.js", temp);
-    assert(JSON.stringify(exportFormats.batchFormatsFor("desktop").map((format) => format.id)) === JSON.stringify(["folder", "rb3-pack", "rb3-con-each", "rb3-ps3-pack"]), "desktop batch formats missing");
+    assert(JSON.stringify(exportFormats.batchFormatsFor("desktop").map((format) => format.id)) === JSON.stringify(["folder", "sng", "rb3-pack", "rb3-con-each", "rb3-ps3-pack"]), "desktop batch formats missing");
     assert(JSON.stringify(exportFormats.batchFormatsFor("web").map((format) => format.id)) === JSON.stringify(["folder"]), "Rock Band batch formats must stay hidden on web");
     assert(exportFormats.defaultFormatId("batch", "desktop") === "folder", "desktop batch default");
     assert(exportFormats.defaultFormatId("batch", "web") === "folder", "web batch default");

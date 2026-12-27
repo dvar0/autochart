@@ -18,6 +18,7 @@ import {
   hasElectronLibrary,
   isWebApp,
 } from "./runtimeBridge.js";
+import { packedFileCapability } from "./packedFiles.js";
 import { probeAudioUrlDuration, shouldStreamAudio } from "./audioStreamPolicy.js";
 import { routeFolderAccessError } from "./folderAccessHelp.js";
 
@@ -42,7 +43,10 @@ async function blobToPayload(blob, fallbackName, fallbackMime, role) {
       source: { kind: "selected-file", token: blob.selectedFileToken },
     };
   }
-  const capability = await electronFiles()?.registerLibraryAsset?.(blob, role);
+  const limit = INLINE_ASSET_LIMITS[role];
+  const size = Number(blob.size);
+  const capability = await electronFiles()?.registerLibraryAsset?.(blob, role)
+    || (size > limit || !(blob instanceof Blob) ? await packedFileCapability(blob, role) : null);
   if (capability?.token) {
     return {
       name: blob.name || fallbackName,
@@ -50,8 +54,6 @@ async function blobToPayload(blob, fallbackName, fallbackMime, role) {
       source: { kind: "selected-file", token: capability.token },
     };
   }
-  const limit = INLINE_ASSET_LIMITS[role];
-  const size = Number(blob.size);
   if (!Number.isFinite(size) || size < 0 || size > limit) {
     throw new Error(
       `${role} media must be selected from disk or be smaller than ${Math.floor(limit / 1024 / 1024)} MB.`

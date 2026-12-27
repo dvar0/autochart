@@ -9,7 +9,7 @@ recorded here.
 
 | Area | Recorded evidence | Limits |
 | --- | --- | --- |
-| YARG v0.15.0 loader | Eight guitar `.chart` export cases passed on Linux x64 against the release's actual scanner and chart loader: Easy/Medium/Hard/Expert, a combined final chart, 480-PPQ timing with a negative offset, padded audio with a delayed video, and a `.sng` export | Loader integration only. It does not exercise Unity gameplay or platform media decoders, and this harness covers guitar `.chart` cases |
+| YARG v0.15.0 loader | Nine guitar `.chart` export cases passed on Linux x64 against the release's actual scanner and chart loader: Easy/Medium/Hard/Expert, a combined final chart, 480-PPQ timing with a negative offset, padded audio with a delayed video, and the browser's and the desktop's `.sng` exports | Loader integration only. It does not exercise Unity gameplay or platform media decoders, and this harness covers guitar `.chart` cases |
 | YARG on Linux | The maintainer reports repeated export and in-game playtesting over several months, with satisfactory playback and synchronization | Reported hands-on experience, not a versioned matrix of every difficulty, device and media combination |
 | Clone Hero | Automated chart-format, audio and video conversion, and export checks passed in the recorded audit | No in-game Clone Hero playtest is recorded. YARG results are useful evidence, not a guarantee of identical behavior |
 

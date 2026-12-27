@@ -64,10 +64,11 @@ default location; see `scripts/yarg-engine/FORMAT.md`).
 
 The test uses Autochart's real exporter and final-chart assembler, then runs
 YARG's `CacheHandler.RunScan` and each entry's `LoadChart`. This harness
-covers guitar `.chart` exports only. All eight cases passed on Linux x64:
+covers guitar `.chart` exports only. All nine cases passed on Linux x64:
 Easy/Medium/Hard/Expert, a combined final chart, 480-PPQ
-timing with a negative offset, padded audio with a delayed video, and an export
-packed as a `.sng` (the browser version's default) with an extra unknown file. Assertions
+timing with a negative offset, padded audio with a delayed video, an export
+packed as a `.sng` the way the browser version does, with an extra unknown
+file, and the desktop's own `.sng` export. Assertions
 cover metadata with Unicode/quotes/backslashes, durations, offsets, note types,
 chord frets, sustain ticks, tempo-map times, and video selection. Every case
 starts with conflicting MIDI files in the destination.

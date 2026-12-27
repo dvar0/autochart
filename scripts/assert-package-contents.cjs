@@ -212,6 +212,7 @@ function isAllowedAppFile(relative, platform, arch, distAllowlist = new Set()) {
     "shared/rbTex.js",
     "shared/rbSong.js",
     "shared/realStems.js",
+    "shared/sng.js",
     "engine/lib/generationStages.cjs",
     "engine/lib/chartTiming.mjs",
     "engine/lib/transcriberSettings.mjs",

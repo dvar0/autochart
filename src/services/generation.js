@@ -383,6 +383,10 @@ function isRb3Format(format) {
   return format === "rb3-xbox360" || format === "rb3-con" || format === "rb3-ps3";
 }
 
+function exportSngLabels() {
+  return { title: t("Save song file"), buttonLabel: t("Save") };
+}
+
 function exportRb3Labels() {
   return { title: t("Save Rock Band 3 package"), buttonLabel: t("Save") };
 }
@@ -433,7 +437,7 @@ export async function exportRb3Pack(items = [], options = {}) {
 }
 
 /**
- * Export a saved song to a Clone Hero folder in Electron, or download an
+ * Export a saved song to a Clone Hero folder or .sng in Electron, or download an
  * existing notes.chart file in browser preview mode.
  * @param {string} songId
  * @param {string=} versionId
@@ -477,7 +481,8 @@ export async function exportChart(songId, versionId = null, format = null, optio
       const nameMsg = nameWarning ? ` · ${nameWarning}` : "";
       return result.path ? { ...result, message: `${t("Exported to {path}", { path: result.path })}${filledMsg}${nameMsg}` } : result;
     }
-    const result = await invokeLibraryExport("exportSong", { songId, versionId, format, labels: exportFolderLabels() });
+    const labels = format === "sng" ? exportSngLabels() : exportFolderLabels();
+    const result = await invokeLibraryExport("exportSong", { songId, versionId, format, labels });
     if (result.canceled) {
       return { canceled: true, message: t("Export canceled.") };
     }
@@ -533,7 +538,11 @@ export async function saveChartToGameLibrary(songId, versionId = null, formatId 
   const filledMsg = filledCount
     ? ` · ${tn(filledCount, "Filled {count} difficulty by copying", "Filled {count} difficulties by copying", { count: filledCount })}`
     : "";
-  return { ...result, message: `${t("Saved final chart to {library}: {path}", { library, path: result?.path || "" })}${filledMsg}` };
+  // The song is also there from a save in the other format, which stays.
+  const otherCopyMsg = !result?.otherCopy ? "" : ` · ${format.id === "sng"
+    ? t("The song folder you saved before is still there, so the song may show twice.")
+    : t("The .sng file you saved before is still there, so the song may show twice.")}`;
+  return { ...result, message: `${t("Saved final chart to {library}: {path}", { library, path: result?.path || "" })}${filledMsg}${otherCopyMsg}` };
 }
 
 // Export all: one folder picked once, then each song into it.

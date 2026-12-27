@@ -1627,7 +1627,7 @@ export async function exportQueue(formatId = "folder", options = {}) {
 }
 
 async function runExportQueue(formatId = "folder", options = {}) {
-  const format = rb3QueueFormat(formatId) ? formatId : "folder";
+  const format = rb3QueueFormat(formatId) || formatId === "sng" ? formatId : "folder";
   const fillMissing = options.fillMissing === true;
   const targets = [];
   for (const item of getQueue().items) {
@@ -1753,7 +1753,7 @@ async function runExportQueue(formatId = "folder", options = {}) {
             const out = await exportChartToChosenFolder(target.item.songId, target.versionId, folder.grant, "rb3-con", { fillMissing });
             filledTotal += Array.isArray(out?.filled) ? out.filled.length : 0;
           } else {
-            await exportChartToChosenFolder(target.item.songId, target.versionId, folder.grant);
+            await exportChartToChosenFolder(target.item.songId, target.versionId, folder.grant, format);
           }
           target.item.saveError = "";
           exported += 1;
