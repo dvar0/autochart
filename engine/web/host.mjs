@@ -7,6 +7,7 @@
 import * as ort from "onnxruntime-web/webgpu";
 import { installHost } from "../lib/onnx/runtime.mjs";
 import { graphEntry, graphFile } from "../lib/onnx/manifest.mjs";
+import { isVocalLmModel } from "../lib/onnx/vocalLm.mjs";
 import { parseNpz } from "../lib/onnx/prefixTables.mjs";
 import { componentLabelOf, fetchModelFile, graphFileUrl, hasExternalData } from "./modelStore.mjs";
 
@@ -444,13 +445,24 @@ export async function installWebHost({ wasmPaths = null, threads = null } = {}) 
 // back every token, and the pump only gets Firefox from 100 ms to a few: on
 // an M2, Zen decodes a 2:30 song in 101 s on WebGPU and 33 s on the CPU
 // (Chrome: 37 s). A run asking for "webgpu" explicitly keeps it.
-// Also CPU when the GPU lacks "shader-f16": the transcriber's graphs need it.
-export function transcriberDevice(requested, runtime) {
+// Also CPU for the vocals models when the GPU lacks "shader-f16" (see
+// skipsWebgpuForF16); guitar, bass and drums stay on WebGPU.
+function slowReadback(runtime) {
+  return runtime?.slowReadbackMs != null || (runtime?.readbackMs != null && runtime.readbackMs > SLOW_READBACK_MS);
+}
+
+export function transcriberDevice(requested, runtime, manifest = null) {
   const dev = normalizeDevice(requested);
   if (dev !== "auto") return dev;
-  if (runtime?.webgpu && runtime.shaderF16 === false) return "cpu";
-  const slow = runtime.slowReadbackMs != null || (runtime.readbackMs != null && runtime.readbackMs > SLOW_READBACK_MS);
-  return slow ? "cpu" : dev;
+  if (slowReadback(runtime) || skipsWebgpuForF16(requested, runtime, manifest)) return "cpu";
+  return dev;
+}
+
+// Whether auto mode keeps this model off WebGPU only because the GPU has no
+// "shader-f16": the vocals models' graphs cast to float16, the others don't.
+export function skipsWebgpuForF16(requested, runtime, manifest) {
+  return normalizeDevice(requested) === "auto" && Boolean(runtime?.webgpu) && runtime.shaderF16 === false
+    && !slowReadback(runtime) && isVocalLmModel(manifest);
 }
 
 export { resolveDevice };
