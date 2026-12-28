@@ -18,6 +18,7 @@ import {
   importedPartTakes,
   importedVocalTakes,
   listedPartTakes,
+  partSlotsAfterRemoval,
   patchMeta,
   withFinalPhrases,
 } from "./partTakes.js";
@@ -260,7 +261,7 @@ function usePartTakes(project, part, imported, importedLeadInMs = 0) {
       save({
         takes: generated.filter((take) => !ids.has(take.id)),
         removed: [...removed],
-        slots: Object.fromEntries(Object.entries(slots).map(([key, id]) => [key, ids.has(id) ? "" : id])),
+        slots: partSlotsAfterRemoval(slots, ids, takes, part),
       });
     },
   };

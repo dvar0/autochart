@@ -170,6 +170,40 @@ const { persistGeneratedTake } = require("../electron/generatedTake.cjs");
       assert.equal(finalSlotsFromRecord({ arrangements: [{ id: "arr_final", slots: { expert: "gone" } }] }, [original]).expert, "guitar_imported_expert",
         "slots whose takes are all gone are picked again");
     }
+    // Removing a drums, bass or vocals take hands its slots to another take of
+    // the part, as on guitar, so the part doesn't drop out of the export.
+    {
+      const { partSlotsAfterRemoval } = await import("../src/pages/generate/partTakes.js");
+      const emptied = { easy: "", medium: "", hard: "", expert: "" };
+      const all = (id) => ({ easy: id, medium: id, hard: id, expert: id });
+      const sung = { lines: [{ notes: [[0, 96, 60, "la"]] }] };
+      const vocalsTake = (id, extra = {}) => ({ id, source: "generated", settings: { difficulty: "expert" }, vocals: sung, ...extra });
+      const silent = vocalsTake("silent", { vocals: { lines: [{ notes: [] }] } });
+      const after = (slots, ids, takes, part) => partSlotsAfterRemoval(slots, new Set(ids), takes, part);
+
+      assert.deepEqual(after(all("v1"), ["v1"], [vocalsTake("v1"), silent, vocalsTake("v2")], "vocals"), all("v2"), "the other sung vocals take fills every slot");
+      assert.deepEqual(after(all("v1"), ["v1"], [vocalsTake("v1"), silent], "vocals"), emptied, "a take with no sung notes fills none");
+      const lyrics = { ...silent, id: "vocals_imported", source: "imported-chart" };
+      assert.deepEqual(after(all("v1"), ["v1"], [lyrics, vocalsTake("v1"), silent, vocalsTake("v2")], "vocals"), all("v2"), "a sung take comes before the imported lyrics");
+      assert.deepEqual(after(all("v1"), ["v1"], [lyrics, vocalsTake("v1"), silent], "vocals"), all("vocals_imported"), "else they fill the slots again");
+      assert.deepEqual(after(all("v2"), ["v1"], [vocalsTake("v1"), vocalsTake("v2")], "vocals"), all("v2"), "removing a take outside the final chart changes nothing");
+      assert.deepEqual(after(emptied, ["v1"], [vocalsTake("v1"), vocalsTake("v2")], "vocals"), emptied, "slots the user emptied stay empty");
+      const editOf = (id, parent, updatedAt) => vocalsTake(id, { parentId: parent, updatedAt, meta: { edited: true, editedFromId: parent } });
+      const edited = [vocalsTake("v0"), vocalsTake("v1"), editOf("old", "v1", 1), editOf("new", "v1", 2)];
+      assert.deepEqual(after(all("v1"), ["v1"], edited, "vocals"), all("new"), "the newest edit of the take comes first");
+      assert.deepEqual(after(all("new"), ["new"], edited, "vocals"), all("v1"), "a removed edit hands back to the take it came from");
+      assert.deepEqual(after(all("v1"), ["v1", "new"], edited, "vocals"), all("old"), "a take removed with it can't fill the slot");
+
+      const partTake = (id, difficulty, source = "generated") => ({ id, source, settings: { difficulty }, chart: { text: expert } });
+      const drums = [partTake("drums_imported_hard", "hard", "imported-chart"), partTake("drums_imported_expert", "expert", "imported-chart"),
+        partTake("d1", "expert"), partTake("d2", "expert"), partTake("d3", "easy")];
+      const held = { easy: "", medium: "", hard: "drums_imported_hard", expert: "d1" };
+      assert.deepEqual(after(held, ["d1"], drums, "drums"), { ...held, expert: "d2" }, "a drums slot goes to a take of its difficulty");
+      assert.deepEqual(after(held, ["d1", "d2"], drums, "drums"), { ...held, expert: "drums_imported_expert" }, "else to the imported take");
+      assert.deepEqual(after(held, ["drums_imported_hard"], drums, "drums"), { ...held, hard: "" }, "a take of another difficulty doesn't fill it");
+      const moved = { easy: "", medium: "", hard: "d2", expert: "d1" };
+      assert.deepEqual(after(moved, ["d1", "drums_imported_expert"], drums, "bass"), { ...moved, expert: "" }, "a take holds one slot at most");
+    }
     // A vocals run that hears nothing keeps its take out of the slots; one
     // that hears singing fills them. A take's length is the audio the run heard.
     {

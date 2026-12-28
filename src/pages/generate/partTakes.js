@@ -2,7 +2,7 @@
 // slots all read this list, so a removed import or a generated take is the
 // same take everywhere.
 
-import { chartWithPhrasesOf, PART_INFO, phraseSourceDifficulty } from "../../../shared/partTracks.js";
+import { chartWithPhrasesOf, hasVocalNotes, PART_INFO, phraseSourceDifficulty } from "../../../shared/partTracks.js";
 import { versionLeadInMs } from "../../../shared/projectFile.js";
 import { isGuitarTake, withImportedGuitarTakes } from "../../../shared/finalSlots.js";
 import { parseChart } from "../../lib/chart/parseChart.js";
@@ -158,6 +158,40 @@ export function listedPartTakes(imported, saved, part) {
     ...shown,
     ...generated.map((version, index) => generatedPartTake(version, part, String.fromCharCode(65 + (imported || []).length + index))),
   ];
+}
+
+// A part's final slots after its takes `removed` (a Set of ids) are deleted.
+// `takes`: the part's takes before that. As on guitar (slotsAfterRemoval in
+// services/finalChart.js), each slot a removed take held goes to the newest
+// edit made from it, else the take it was edited from, else a take the model
+// made, an edit or an imported take, in that order. A drums or bass take fills
+// only its own difficulty, once. A vocals take fills every slot: one with sung
+// notes first, else the imported lyrics.
+export function partSlotsAfterRemoval(slots, removed, takes, part) {
+  const everySlot = PART_INFO[part].allSlots === true;
+  const left = takes.filter((take) => !removed.has(take.id));
+  const next = Object.fromEntries(Object.entries(slots).map(([slot, id]) => [slot, removed.has(id) ? "" : id]));
+  const isEdit = (take) => take.meta?.edited === true;
+  const others = [
+    ...left.filter((take) => take.source === "generated" && !isEdit(take)),
+    ...left.filter((take) => take.source === "generated" && isEdit(take)),
+    ...left.filter((take) => take.source !== "generated"),
+  ];
+  for (const slot of FINAL_SLOT_ORDER) {
+    const gone = removed.has(slots[slot]) ? takes.find((take) => take.id === slots[slot]) : null;
+    if (!gone) continue;
+    const edits = left
+      .filter((take) => take.parentId === gone.id || take.meta?.editedFromId === gone.id)
+      .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+    const parentId = gone.meta?.editedFromId || gone.parentId;
+    const parent = left.filter((take) => take.id === parentId);
+    const candidates = [...edits, ...parent, ...others];
+    const pick = everySlot
+      ? candidates.find((take) => hasVocalNotes(take.vocals)) || candidates.find((take) => take.source === "imported-chart")
+      : candidates.find((take) => getVersionDifficulty(take) === slot && !Object.values(next).includes(take.id));
+    next[slot] = pick?.id || "";
+  }
+  return next;
 }
 
 // The tracks a part's takes in its final slots show: each with the star
