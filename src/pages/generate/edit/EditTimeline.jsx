@@ -2,7 +2,7 @@ import { I } from "../../../icons.jsx";
 import EditOverview from "./EditOverview.jsx";
 import PianoRollEditor from "./PianoRollEditor.jsx";
 import { MIN_COMPARE_CHARTS } from "../useGenerateProject.js";
-import { EditToolbar } from "./editFrame.jsx";
+import { ClapControl, EditToolbar } from "./editFrame.jsx";
 import { usePlayhead } from "./useEditWorkspace.js";
 import { t } from "../../../i18n/index.js";
 
@@ -34,6 +34,7 @@ export default function EditTimeline({ project, ws, empty = null, phrasesFrom = 
             : ws.loopMarks.length ? t("Loop the marked bars (L)") : t("Loop the area the playhead is in (L)"),
           label: t("Loop"),
         }}
+        afterLoop={<ClapControl clap={ws.clap} />}
         time={playhead.time}
         duration={playhead.duration || doc.durationSec}
         map={(

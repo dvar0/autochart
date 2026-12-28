@@ -11,6 +11,8 @@
 const SEQUENCE_SECONDS = 0.07;
 const OVERLAP_SECONDS = 0.012;
 const SEEK_SECONDS = 0.018;
+// About 15 seconds of output.
+const PIECES_KEPT = 256;
 
 // The loaded song as a stream (both channels the same for a mono file).
 export function bufferStream(buffer) {
@@ -50,7 +52,9 @@ export function stretchLead(tempo, rate) {
 
 // `opened` (a source already opened at sample `start`, running to `total`)
 // heard at `tempo` (0.5 is half speed). Returns how many output samples there
-// are and a render of them.
+// are, a render of them, and `heardAt(sample)`: the output sample an input
+// sample is first heard at, or null while that isn't made yet. Pieces make it
+// wander around sample / tempo.
 export function stretchOpened(opened, start, tempo, rate) {
   const seq = Math.max(64, Math.round(rate * SEQUENCE_SECONDS));
   const overlap = Math.max(16, Math.round(rate * OVERLAP_SECONDS));
@@ -101,6 +105,10 @@ export function stretchOpened(opened, start, tempo, rate) {
   const midMono = new Float32Array(overlap);
   let first = true;
   let skipCarry = 0;
+  // The latest pieces: the input sample each starts at, and where it went.
+  const pieces = [];
+  let dropped = start;
+  let made = 0;
 
   // Where in [0, seek) the input best continues the last piece's tail.
   const bestOffset = () => {
@@ -142,6 +150,9 @@ export function stretchOpened(opened, start, tempo, rate) {
   const piece = () => {
     pull(window);
     const offset = first ? 0 : bestOffset();
+    pieces.push({ from: dropped + offset, at: made });
+    if (pieces.length > PIECES_KEPT) pieces.shift();
+    made += step;
     if (outFilled + step > outL.length) {
       const grow = (array) => {
         const next = new Float32Array((outFilled + step) * 2);
@@ -171,12 +182,18 @@ export function stretchOpened(opened, start, tempo, rate) {
     const advance = Math.floor(skipCarry);
     skipCarry -= advance;
     drop(advance);
+    dropped += advance;
   };
 
   const total = Math.floor(Math.max(0, opened.total - start) / tempo);
   return {
     total,
     get misses() { return opened.misses || 0; },
+    heardAt(sample) {
+      const half = overlap / 2;
+      const piece = pieces.find(({ from }) => sample < from + step + half);
+      return piece ? piece.at + Math.max(half, sample - piece.from) : null;
+    },
     render(count) {
       while (outFilled < count) piece();
       const l = outL.slice(0, count);

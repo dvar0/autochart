@@ -5,6 +5,7 @@ import { handEditedRegions, noteKinds } from "./editorReducer.js";
 import { fitGrid, editShortcut, usePastePlacement } from "./editFrame.jsx";
 import useStagePlacing from "../useStagePlacing.js";
 import { loopMarkIndexAt } from "./rollFrame.js";
+import useHitClap from "./useHitClap.js";
 import {
   barEndTick,
   barIndexAt,
@@ -240,6 +241,8 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
       endTick: barEndTick(bars, Math.min(bars.length - 1, barIndexAt(bars, area.endTick - 1) + 1)),
     }));
   }, [loopOn, tab, loopMarks, loopAnchor, selectedNotes, regions, redos, bars]);
+  // Another part's editor (drums) claps its own hits.
+  const clap = useHitClap({ active: active && keysOn, tempoMap: doc?.tempoMap || null, notes: doc?.notes, loops, blocked: comparing });
   const loopsRef = useRef(loops);
   loopsRef.current = loops;
   const [activeLoop, setActiveLoop] = useState(-1);
@@ -797,7 +800,7 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
 
   // ---- keyboard ----
   const keyActions = useRef({});
-  keyActions.current = { tab, canInpaint, togglePlay, noteAction, editKey, redoSelection, regions, pending, canLoop, clearSelection, loopMarks, setLoopMarks, toggleLoop, jumpSection, confirm, confirmOverwrite, cancelOverwrite, openWorkTab, pasting, commitPaste, cancelPaste };
+  keyActions.current = { tab, canInpaint, togglePlay, noteAction, editKey, redoSelection, regions, pending, canLoop, clearSelection, loopMarks, setLoopMarks, toggleLoop, clap, jumpSection, confirm, confirmOverwrite, cancelOverwrite, openWorkTab, pasting, commitPaste, cancelPaste };
   useEffect(() => {
     // Another part's editor (drums) has its own keys on the same tabs.
     if (!active || !keysOn) return undefined;
@@ -852,6 +855,7 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
         e.preventDefault();
         a.jumpSection(e.key === "]" ? 1 : -1);
       } else if (key === "l" && a.canLoop) a.toggleLoop();
+      else if (key === "m" && !a.clap.disabled) a.clap.toggle();
       else if (a.tab === "regen") {
         if (key === "r" && a.regions.length && !a.pending) a.redoSelection();
       } else if (e.key === "Delete" || e.key === "Backspace") {
@@ -913,6 +917,7 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
     loopMarks,
     setLoopMarks,
     toggleLoop,
+    clap,
     compareMarks: liveMarks,
     toggleCompareMark,
     comparing,

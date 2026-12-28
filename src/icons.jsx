@@ -621,6 +621,12 @@ export const I = {
       <path d="M16.5 4.5L20 8l-3.5 3.5" />
     </svg>
   ),
+  clap: (p) => (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" {...p}>
+      <circle cx="12" cy="13" r="4" />
+      <path d="M12 3v3M4.5 6.5l2.2 2.2M19.5 6.5l-2.2 2.2M2.5 14h3M18.5 14h3" />
+    </svg>
+  ),
   loop: (p) => (
     <svg
       viewBox="0 0 24 24"

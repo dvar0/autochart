@@ -140,6 +140,8 @@ export class GameEngine {
     // consumed on its own, and `onFrame(chartTime)` runs just before each draw.
     this.playMode = false;
     this.onFrame = null;
+    // Claps on the hits (see hitClap.js), told of every start, jump and stop.
+    this.clapper = null;
     this._lastProgressEmit = -1;
     this.pacer = new FramePacer();
     this._tick = this._tick.bind(this);
@@ -192,6 +194,8 @@ export class GameEngine {
     if (!/^blob:/i.test(String(url))) media.crossOrigin = "anonymous";
     media.preservesPitch = true;
     try { media.mozPreservesPitch = true; media.webkitPreservesPitch = true; } catch { /* vendor flags */ }
+    // Loading puts the rate back to the default one.
+    media.defaultPlaybackRate = this.speed;
     media.playbackRate = this.speed;
     media.muted = this._mediaMutedByVoice;
     media.addEventListener("loadedmetadata", () => this._resyncMediaClock(nowSec(), true), { signal });
@@ -501,7 +505,7 @@ export class GameEngine {
   _startSource(offset) {
     if (!this.buffer || !this.audioCtx) return;
     this._leadIn = Math.max(0, -offset) / this.speed;
-    const startAt = this.audioCtx.currentTime + 0.1 + this._leadIn;
+    const startAt = this.audioCtx.currentTime + Math.max(0.1, this.clapper?.headStart || 0) + this._leadIn;
     this._startVoice(startAt, Math.max(0, offset));
     this.startCtxTime = startAt;
     this.playOffset = Math.max(0, offset);
@@ -752,6 +756,7 @@ export class GameEngine {
           // If its window isn't decoded yet, the element is heard meanwhile.
           this._swapStreamVoice();
         }
+        this.clapper?.retime();
       }
       return;
     }
@@ -778,6 +783,7 @@ export class GameEngine {
     this.playOffset = offset;
     this._leadIn = 0;
     this._clockOffset = null;
+    this.clapper?.retime();
     if (!this._startVoice(at, offset)) return;
     this.sourceFade.gain.setValueAtTime(0, at);
     this.sourceFade.gain.linearRampToValueAtTime(1, at + SWAP_FADE_SECONDS);
@@ -795,6 +801,7 @@ export class GameEngine {
     this.paused = false;
     this.running = true;
     this.pacer.restart();
+    this.clapper?.restart();
     this.rafId = requestAnimationFrame(this._tick);
   }
   // Streaming transport: the clock is anchored at the paused playhead and
@@ -848,6 +855,7 @@ export class GameEngine {
     this.paused = false;
     this.running = true;
     this.pacer.restart();
+    this.clapper?.restart();
     this.rafId = requestAnimationFrame(this._tick);
   }
   pause() {
@@ -897,6 +905,7 @@ export class GameEngine {
       this._startSource(Math.min(Math.max(0, t - this._sync), this.duration));
       this.pacer.restart();
     } else this.renderer.draw(t - this.chartTimeOffset);
+    if (this.running) this.clapper?.restart();
     this._emitProgress(true);
   }
 
@@ -939,6 +948,7 @@ export class GameEngine {
     if (this.rafId) cancelAnimationFrame(this.rafId);
     this.rafId = null;
     this._stopSource();
+    this.clapper?.halt();
   }
   _emitProgress(force) {
     if (!this.onProgress) return;
@@ -975,6 +985,7 @@ export class GameEngine {
   dispose() {
     this.stop();
     this._detachMedia();
+    this.clapper?.dispose();
     this.gainNode?.disconnect();
     this.audioCtx?.close().catch(() => {});
   }

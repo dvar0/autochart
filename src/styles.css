@@ -6379,6 +6379,8 @@ button.take-card.placeholder:disabled { opacity: .55; cursor: not-allowed; }
   font: 600 var(--fs-sm) var(--font-mono);
 }
 .edit-transport .edit-loop.on { background: var(--orange-bg); color: var(--text); box-shadow: inset 0 0 0 var(--bw) var(--orange); }
+.edit-clap { display: flex; align-items: center; gap: 8px; }
+.edit-clap .volume-slider { width: 64px; }
 .edit-map { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
 .edit-view-controls .edit-icon-btn { width: 34px; height: 34px; border-radius: 50%; }
 .edit-zoom { display: inline-flex; gap: 3px; padding: 3px; border-radius: var(--r-box); background: var(--surface-2); }
