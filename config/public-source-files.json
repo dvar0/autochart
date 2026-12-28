@@ -253,6 +253,7 @@
     "scripts/test-chart-metadata.cjs",
     "scripts/test-clone-hero-export.cjs",
     "scripts/test-controlled-folder-access.cjs",
+    "scripts/test-drum-cymbal-swap.mjs",
     "scripts/test-drum-edit.mjs",
     "scripts/test-engine-process-exit.cjs",
     "scripts/test-engine-runtime-diagnostics.cjs",

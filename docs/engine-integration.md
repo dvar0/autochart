@@ -385,6 +385,12 @@ reads: knobs, NPS, guidance, solos, lyrics), `demucsWorkspace`,
 A `prepare-demucs` job adds `command` and `needStems`. An `align-lyrics`
 job adds `alignLyrics` (see "Vocals generator").
 
+`generation.resolved.swapCymbals` (drums) writes blue cymbals on green and
+green ones on blue. Only the chart and the live events change; the model's
+tokens stay in the usual layout. An `inpaint` request on a take made that way
+sets `inpaint.swapCymbals`, so the engine swaps the chart back for the model
+and swaps the new notes to match.
+
 The engine writes `result.json`, `chart/notes.chart` and
 `chart/full_song_report.json` to the output directory (an `align-lyrics`
 result carries `alignLyrics.lines` instead of a chart). A completed
