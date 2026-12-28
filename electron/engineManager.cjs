@@ -1441,6 +1441,8 @@ function inpaintRequest(value, generator, plainObject) {
     difficulty: INPAINT_DIFFICULTIES.has(request.difficulty) ? request.difficulty : "expert",
     regions,
     knobs,
+    // the take was written with its cymbals swapped
+    ...(request.swapCymbals === true ? { swapCymbals: true } : {}),
     tries: Number.isSafeInteger(tries) ? Math.max(1, Math.min(8, tries)) : 1,
     ...(Number.isSafeInteger(seed) && seed >= 0 ? { seed: seed % (2 ** 31 - 1) } : {}),
   };

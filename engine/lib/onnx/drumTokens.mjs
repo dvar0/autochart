@@ -312,6 +312,17 @@ export function splitDrumStream(tokens) {
   return beats;
 }
 
+// One hit with its blue and green cymbals swapped, for kits with the ride on
+// the right: [hit, dyn], dynamics following their pads. Toms stay, except one
+// a swapped cymbal lands on, which takes the pad the cymbal left (a pad can't
+// be a tom and a cymbal at once). Swapping twice gives the hit back. This is
+// for written notes only; the model always reads and writes the usual layout.
+export function swapHitCymbals(hit, dyn = null) {
+  const [k, r, y, b, g] = hit;
+  if (b !== 2 && g !== 2) return [hit, dyn];
+  return [[k, r, y, g, b], dyn && [dyn[0], dyn[1], dyn[3], dyn[2]]];
+}
+
 // .chart note numbers of one hit: 0 kick, 32 2x kick, 1 red, 2-4 yellow/blue/
 // green, 66-68 the cymbal marker of that pad.
 export function hitNoteNumbers([k, r, y, b, g]) {
@@ -407,12 +418,12 @@ export function drumLaneSpansV3(instants) {
 }
 
 // The drum part's note lines [tick, note number, 0] at the chart's resolution.
-export function drumNoteLines(beats, resolution) {
+export function drumNoteLines(beats, resolution, { swapCymbals = false } = {}) {
   const lines = [];
   beats.forEach((beat, b) => {
     for (const [pos, hit] of drumBeatHits(beat)) {
       const tick = Math.round(((b * TICKS_PER_BEAT + pos) * resolution) / TICKS_PER_BEAT);
-      for (const n of hitNoteNumbers(hit)) lines.push([tick, n, 0]);
+      for (const n of hitNoteNumbers(swapCymbals ? swapHitCymbals(hit)[0] : hit)) lines.push([tick, n, 0]);
     }
   });
   return lines;
@@ -421,12 +432,14 @@ export function drumNoteLines(beats, resolution) {
 // A v3 beat's extra .chart lines: accents (N 34..37) and ghosts (N 40..43)
 // per pad, and the lanes as special phrases (S 64 fill, S 65 roll, S 66
 // swell). Returned as track events [tick, order, text], sorted after the
-// tick's notes like the reference writer does.
-function drumV3TrackEvents(instants, resolution) {
+// tick's notes like the reference writer does. The lanes are read from the
+// instants as the model wrote them, whether or not the cymbals are swapped.
+function drumV3TrackEvents(instants, resolution, swapCymbals = false) {
   const scale = resolution / TICKS_PER_BEAT;
   const events = [];
-  for (const [beat, pos, , dyn] of instants) {
+  for (const [beat, pos, hit, written] of instants) {
     const tick = Math.round((beat * TICKS_PER_BEAT + pos) * scale);
+    const dyn = swapCymbals ? swapHitCymbals(hit, written)[1] : written;
     for (let i = 0; i < 4; i += 1) {
       if (dyn[i]) events.push({ tick, order: 2, text: `N ${(dyn[i] === 2 ? 34 : 40) + i} 0` });
     }
@@ -490,15 +503,16 @@ export function drumStarPowerEvents(noteLines, trackEvents, syncLines, resolutio
 // A playable pro drums .chart: [Song], the tempo map, and the one drum part.
 // Token format v3 also writes the instants' accents and ghosts (N 34..43)
 // and their lanes (S 64/65/66); every format gets the part's star power (S 2).
-export function drumChartText(beats, { difficulty = "expert", resolution = 192, syncLines = [], offset = 0, title, artist, charter, tokenFormat = "drum_combo_v0" } = {}) {
-  const lines = drumNoteLines(beats, resolution);
+// swapCymbals writes blue cymbals on green and green ones on blue.
+export function drumChartText(beats, { difficulty = "expert", resolution = 192, syncLines = [], offset = 0, title, artist, charter, tokenFormat = "drum_combo_v0", swapCymbals = false } = {}) {
+  const lines = drumNoteLines(beats, resolution, { swapCymbals });
   const track = SECTION_NAMES[difficulty] || SECTION_NAMES.expert;
   let trackEvents = null;
   if (tokenFormat === "drum_combo_v3") {
     const instants = beats.flatMap((beat, b) => drumBeatInstantsV3(beat).map(([pos, hit, dyn, lane]) => [b, pos, hit, dyn, lane]));
-    trackEvents = drumV3TrackEvents(instants, resolution);
+    trackEvents = drumV3TrackEvents(instants, resolution, swapCymbals);
   } else if (tokenFormat === "drum_combo_v7") {
-    trackEvents = drumV3TrackEvents(drumInstantsV7(beats), resolution);
+    trackEvents = drumV3TrackEvents(drumInstantsV7(beats), resolution, swapCymbals);
   }
   trackEvents = trackEvents ? [...trackEvents] : [];
   trackEvents.push(...drumStarPowerEvents(lines, trackEvents, syncLines, resolution));
@@ -509,8 +523,9 @@ export function drumChartText(beats, { difficulty = "expert", resolution = 192, 
 // One beat's hits for the live board's drum mode: [position, pads, 0, flags].
 // Pads: bit 0 red, 1 yellow, 2 blue, 3 green, 4 kick. Flags: 1 yellow cymbal,
 // 2 blue cymbal, 4 green cymbal, 8 2x kick.
-export function drumBoardNotes(beat) {
-  return drumBeatHits(beat).map(([pos, [k, r, y, b, g]]) => {
+export function drumBoardNotes(beat, { swapCymbals = false } = {}) {
+  return drumBeatHits(beat).map(([pos, hit]) => {
+    const [k, r, y, b, g] = swapCymbals ? swapHitCymbals(hit)[0] : hit;
     const pads = (r ? 1 : 0) | (y ? 2 : 0) | (b ? 4 : 0) | (g ? 8 : 0) | (k ? 16 : 0);
     const flags = (y === 2 ? 1 : 0) | (b === 2 ? 2 : 0) | (g === 2 ? 4 : 0) | (k === 2 ? 8 : 0);
     return [pos, pads, 0, flags];
@@ -529,8 +544,9 @@ export function drumBoardNotes(beat) {
 // pad isn't hit there, as drumEdit.js reads them; N 5 (5-lane orange) folds
 // into green. Rolls (S 65) and swells (S 66) flag their instants' LANE token;
 // for v3, fills (S 64) flag theirs too, while for v7 each fill's activation
-// (tick + length) becomes its beat's FL_ACT lane.
-export function readDrumBeatDiffusionStream(chartText, difficulty, { nBeats, prefix = [], tokenFormat = "drum_combo_v7" } = {}) {
+// (tick + length) becomes its beat's FL_ACT lane. swapCymbals: the chart was
+// written with its cymbals swapped, so the model gets them swapped back.
+export function readDrumBeatDiffusionStream(chartText, difficulty, { nBeats, prefix = [], tokenFormat = "drum_combo_v7", swapCymbals = false } = {}) {
   const sections = parseChartSections(chartText);
   const resolution = chartResolution(sections.Song);
   const track = sections[SECTION_NAMES[difficulty] || SECTION_NAMES.expert] || [];
@@ -596,7 +612,8 @@ export function readDrumBeatDiffusionStream(chartText, difficulty, { nBeats, pre
     occupied.add(gridTick);
     const beat = Math.floor(gridTick / TICKS_PER_BEAT);
     if (beat >= n) continue;
-    const { hit, dyn } = byTick.get(tick);
+    const entry = byTick.get(tick);
+    const [hit, dyn] = swapCymbals ? swapHitCymbals(entry.hit, entry.dyn) : [entry.hit, entry.dyn];
     const tokens = notes[beat];
     tokens.push(POS_BASE + (gridTick % TICKS_PER_BEAT), DRUM_BASE + comboId(hit));
     if (drumHasMarks(tokenFormat)) {
@@ -629,8 +646,9 @@ export function readDrumBeatDiffusionStream(chartText, difficulty, { nBeats, pre
 // note lines [tick, note number, 0] (hits, accents N 34..37 and ghosts
 // N 40..43 alike), and for v3/v7 its roll and swell spans as phrase lines
 // [tick, code, length] (65 roll, 66 swell) starting inside the hole, with the
-// end clamped to endTick - 1 so the phrase stays inside it.
-export function drumRegionLines(beats, startBeat, endBeat, resolution, tokenFormat = "drum_combo_v7") {
+// end clamped to endTick - 1 so the phrase stays inside it. swapCymbals as in
+// drumChartText.
+export function drumRegionLines(beats, startBeat, endBeat, resolution, tokenFormat = "drum_combo_v7", { swapCymbals = false } = {}) {
   let instants;
   if (tokenFormat === "drum_combo_v7") {
     instants = drumInstantsV7(beats);
@@ -644,8 +662,9 @@ export function drumRegionLines(beats, startBeat, endBeat, resolution, tokenForm
   const startTick = startBeat * res;
   const endTick = endBeat * res;
   const noteLines = [];
-  for (const [beat, pos, hit, dyn] of instants) {
+  for (const [beat, pos, writtenHit, writtenDyn] of instants) {
     if (beat < startBeat || beat >= endBeat) continue;
+    const [hit, dyn] = swapCymbals ? swapHitCymbals(writtenHit, writtenDyn) : [writtenHit, writtenDyn];
     const tick = Math.round((beat * TICKS_PER_BEAT + pos) * scale);
     for (const n of hitNoteNumbers(hit)) noteLines.push([tick, n, 0]);
     if (dyn) {
