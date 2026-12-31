@@ -295,6 +295,10 @@ export function normalizeTranscriberSettings(job, generator) {
     // re-charts from the likeliest solo start when none was sampled.
     solos: booleanValue(resolved.solos ?? controls.solos ?? job.solos, true),
     forceSolo: booleanValue(resolved.forceSolo ?? controls.forceSolo ?? job.forceSolo, false),
+    // Drums: blue and green cymbals trade places in the written chart. The
+    // model's own output doesn't change. Read from the resolved settings only:
+    // the controls keep the drums' choice in every part's run.
+    swapCymbals: booleanValue(resolved.swapCymbals ?? job.swapCymbals, false),
     // Vocals models that read lyrics: the pasted text (none: they're written
     // from the singing) and its language ("" lets the model guess).
     lyrics: lyricsText(resolved.lyrics ?? controls.lyrics ?? job.lyrics),
@@ -348,6 +352,7 @@ export function effectiveTranscriberGeneration(job, settings) {
       ...(hasNps ? { nps: settings.nps } : {}),
       ...(hasStyle ? { guidanceScale: settings.guidanceScale } : {}),
       ...(settings.drumFlags ? { drumFlags: settings.drumFlags } : {}),
+      ...(settings.swapCymbals ? { swapCymbals: true } : {}),
     },
     resolved: {
       ...restResolved,
@@ -363,6 +368,7 @@ export function effectiveTranscriberGeneration(job, settings) {
       ...(hasNps ? { nps: settings.nps } : {}),
       ...(hasStyle ? { guidanceScale: settings.guidanceScale } : {}),
       ...(settings.drumFlags ? { drumFlags: settings.drumFlags } : {}),
+      ...(settings.swapCymbals ? { swapCymbals: true } : {}),
     },
   };
 }

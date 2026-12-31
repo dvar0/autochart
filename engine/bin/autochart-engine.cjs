@@ -1428,6 +1428,7 @@ async function generateOnnx(job, jobPath, { lifecycle = createGenerationLifecycl
       chartFormat: onnxLib.chartFormatOf(manifest),
       instrument: onnxLib.instrumentOf(manifest),
       tokenFormat: onnxLib.drumTokenFormatOf(manifest),
+      swapCymbals: settings.swapCymbals,
       vocalTake: transcription.vocalTake || null,
     });
     const { text: chartText, noteLineCount, events, issues, vocals } = chart;
@@ -1681,6 +1682,7 @@ async function inpaintOnnx(job, jobPath, { lifecycle = createGenerationLifecycle
         difficulty,
         regions: Array.isArray(request.regions) ? request.regions : [],
         tries: request.tries ?? 1,
+        swapCymbals: request.swapCymbals === true,
         fullMono,
         melTables: demucsStage.melTables || null,
         label: generator.label,

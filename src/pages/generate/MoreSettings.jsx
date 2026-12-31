@@ -29,6 +29,10 @@ const forceSoloInfo = () => t(
   "Only acts when the model places no solo on its own. It then starts one where it came closest to starting one and charts the rest of the song again from there, so generation takes longer for those songs. A forced solo can be less convincing than one the model found itself.",
 );
 
+const swapCymbalsInfo = () => t(
+  "Writes blue cymbals on green and green ones on blue in the next charts. Toms stay, except one hit together with a swapped cymbal of its color, which takes the other color.",
+);
+
 function sameNumber(value, target) {
   const number = Number(value);
   return !Number.isFinite(number) || Math.abs(number - target) < 0.000001;
@@ -160,6 +164,7 @@ export function changedSettingsSummary(project) {
     if (c.solos === false) items.push(t("No solos"));
     else if (c.forceSolo) items.push(t("Forced solo"));
   }
+  if (stemPart === "drums" && c.swapCymbals) items.push(t("Cymbals swapped"));
   // NPS is the guitar's control: a target counts here only on the guitar.
   const npsTarget = (!stemPart || stemPart === "guitar") && generatorHasNps(selectedGenerator)
     ? resolveNpsControl(c.nps)
@@ -318,6 +323,8 @@ export default function MoreSettings({ project }) {
       nps: DEFAULT_GENERATION_CONTROLS.nps,
       solos: DEFAULT_GENERATION_CONTROLS.solos,
       forceSolo: DEFAULT_GENERATION_CONTROLS.forceSolo,
+      // only shown, and so only reset, on drums
+      ...(stemPart === "drums" ? { swapCymbals: DEFAULT_GENERATION_CONTROLS.swapCymbals } : {}),
     }));
   };
 
@@ -419,6 +426,23 @@ export default function MoreSettings({ project }) {
                 on={marksSolos && c.solos !== false && Boolean(c.forceSolo)}
                 onClick={() => updateGenerationControl("forceSolo", !c.forceSolo)}
                 disabled={lock || !marksSolos || c.solos === false}
+              />
+            </Row>
+          </div>
+        )}
+
+        {stemPart === "drums" && (
+          <div className="ms-group">
+            <h3>{t("Cymbals")}</h3>
+            <Row
+              label={t("Swap blue and green")}
+              hint={t("For a kit with the ride on the right")}
+              info={swapCymbalsInfo()}
+            >
+              <Toggle
+                on={Boolean(c.swapCymbals)}
+                onClick={() => updateGenerationControl("swapCymbals", !c.swapCymbals)}
+                disabled={lock}
               />
             </Row>
           </div>

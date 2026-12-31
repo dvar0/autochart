@@ -453,6 +453,7 @@ export async function runGenerate(job, emit, runtime) {
     chartFormat: chartFormatOf(manifest),
     instrument: instrumentOf(manifest),
     tokenFormat: drumTokenFormatOf(manifest),
+    swapCymbals: settings.swapCymbals,
     vocalTake: transcription.vocalTake || null,
   });
   emit({ type: "stage", stage: "chart", status: "completed", backend: BACKEND, noteLineCount: chart.noteLineCount, eventCount: chart.events.length });
@@ -621,6 +622,7 @@ export async function runInpaint(job, emit, runtime) {
       difficulty,
       regions: Array.isArray(request.regions) ? request.regions : [],
       tries,
+      swapCymbals: request.swapCymbals === true,
       fullMono: fullMonoOf(audio),
       melTables: stems.melTables,
       label: generator.label,

@@ -305,6 +305,8 @@ export const DEFAULT_GENERATION_CONTROLS = {
   guidanceScale: "auto",
   solos: true,
   forceSolo: false,
+  // Drums: write blue cymbals on green and green ones on blue.
+  swapCymbals: false,
 };
 
 export function getTimingDetectorOption(optionId = DEFAULT_TIMING_DETECTOR_ID) {
@@ -479,6 +481,9 @@ export function controlsFromSavedGeneration(
     knobTaps: knobValue("taps", "knobTaps"),
     solos: allowsSolos ? booleanValue(controls.solos ?? resolved.solos, DEFAULT_GENERATION_CONTROLS.solos) : DEFAULT_GENERATION_CONTROLS.solos,
     forceSolo: allowsSolos ? booleanValue(controls.forceSolo ?? resolved.forceSolo, DEFAULT_GENERATION_CONTROLS.forceSolo) : DEFAULT_GENERATION_CONTROLS.forceSolo,
+    // Kept with every part's settings, so a guitar run or save doesn't turn
+    // the drums' setting off.
+    swapCymbals: booleanValue(controls.swapCymbals ?? resolved.swapCymbals, DEFAULT_GENERATION_CONTROLS.swapCymbals),
     guidanceScale:
       savedGuidance != null && Number(savedGuidance) === autoGuidance
         ? "auto"
@@ -573,7 +578,14 @@ export function resolveGenerationSettings(controls = DEFAULT_GENERATION_CONTROLS
     ...(generatorHasDrumFlags(generator) ? { drumFlags: drumFlagControls(controls) } : {}),
     // Only models that mark solos (capabilities.structureMarkers) get these.
     ...resolveSoloSettings(controls, generator),
+    ...(part === "drums" && controls.swapCymbals === true ? { swapCymbals: true } : {}),
   };
+}
+
+// Whether a drum take's chart was written with its blue and green cymbals
+// swapped. Edited copies keep their source's settings, so they answer the same.
+export function takeSwapsCymbals(take) {
+  return take?.source === "generated" && take?.settings?.generation?.resolved?.swapCymbals === true;
 }
 
 // A saved run's drum flag control ("auto" unless it stored one), from its
@@ -625,7 +637,8 @@ export function isGenerationModified(
     resolved.nps != null ||
     resolved.drumFlags && DRUM_FLAG_NAMES.some((name) => resolved.drumFlags[name] !== "auto") ||
     resolved.solos === false ||
-    resolved.forceSolo === true
+    resolved.forceSolo === true ||
+    resolved.swapCymbals === true
   );
 }
 
@@ -664,6 +677,7 @@ export function buildGenerationSettings({
         ...(resolved.drumFlags ? { drumFlags: resolved.drumFlags } : {}),
         ...(resolved.guidanceScale != null ? { guidanceScale: resolved.guidanceScale } : {}),
         ...(resolved.solos != null ? { solos: resolved.solos, forceSolo: resolved.forceSolo } : {}),
+        ...(controls.swapCymbals === true ? { swapCymbals: true } : {}),
       },
       resolved,
     },
@@ -741,6 +755,7 @@ function generationDisplayParts(generation, { compact = false, generator = null 
       if (state === "on" || state === "off") parts.push(compact ? field.compact[state] : t(field[state]));
     }
   }
+  if (part === "drums" && resolved.swapCymbals === true) parts.push(compact ? "SwapCym" : t("Cymbals swapped"));
   const knobsActiveHere = allowedKnobs.some((knob) => knobValues[knob.id] != null) || npsTarget != null;
   const knobGuidance =
     resolved.guidanceScale != null ? Number(resolved.guidanceScale) : Number(controls.guidanceScale);

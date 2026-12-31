@@ -51,6 +51,7 @@ import {
   buildGenerationSettings,
   controlsForGenerationPreset,
   controlsFromSavedGeneration,
+  takeSwapsCymbals,
   descriptorKnobsForGenerator,
   getGenerationPreset,
   generationVersionName,
@@ -3925,6 +3926,7 @@ export default function useGenerateProject({ importedSong, onSaved, onGeneratedS
           knobs,
           tries,
           seed,
+          ...(takeSwapsCymbals(source) ? { swapCymbals: true } : {}),
         },
       });
       if (canceled || result.status === "canceled") throw new DOMException("Inpaint canceled", "AbortError");

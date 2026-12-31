@@ -29,7 +29,7 @@ import { NPS_BIN_COUNT, SOURCE_CHART_DETECTOR, npsBin } from "../transcriberSett
 import {
   DRUM_INSTRUMENT, drumVocabKeys, drumBeatHits, drumBoardNotes, drumChartText, drumHitCount,
   drumNoteLines, drumPrefixTokens, drumRegionLines, readDrumBeatDiffusionStream, spliceDrumTrackNotes,
-  mergeFillLane, splitDrumStream, splitFillLane,
+  mergeFillLane, splitDrumStream, splitFillLane, swapHitCymbals,
 } from "./drumTokens.mjs";
 import {
   VOCAL_INSTRUMENT, VOCAL_VOCAB_KEYS, splitVocalStream, vocalBoardNotes, vocalChartText, vocalGrid, vocalNoteCount,
@@ -1037,7 +1037,7 @@ async function transcribeBeatDiffusion({
 // return the spliced chart alongside every region's tries and scores.
 export async function inpaintChart({
   manifest, device, settings, knobs = {}, knobNames, seed = settings.seed,
-  chartText, difficulty, regions, tries = 1,
+  chartText, difficulty, regions, tries = 1, swapCymbals = false,
   fullMono, melTables = null, label = null,
   log = null, onDevice = null, onProgress = null,
 }) {
@@ -1122,7 +1122,7 @@ export async function inpaintChart({
       validateVocab(vocab, SINGLE_LANE_PARTS[DRUM_INSTRUMENT].vocabKeysFor(stage), DRUM_INSTRUMENT);
       tokenFormat = drumTokenFormatOf(manifest);
       prefixTokens = SINGLE_LANE_PARTS[DRUM_INSTRUMENT].prefixTokens({ ...settings, difficulty }, stage);
-      read = readDrumBeatDiffusionStream(chartText, difficulty, { nBeats, prefix: prefixTokens, tokenFormat });
+      read = readDrumBeatDiffusionStream(chartText, difficulty, { nBeats, prefix: prefixTokens, tokenFormat, swapCymbals });
       condLanes = read.lanes;
     } else {
       const npsBase = vocab.NPS_BASE != null ? Number(vocab.NPS_BASE) : null;
@@ -1152,7 +1152,7 @@ export async function inpaintChart({
     const linesOf = instrument === DRUM_INSTRUMENT
       ? (tokens) => {
           const beats = splitDrumStream(tokens);
-          return holes.map(([start, end]) => drumRegionLines(beats, start, end, resolution, tokenFormat));
+          return holes.map(([start, end]) => drumRegionLines(beats, start, end, resolution, tokenFormat, { swapCymbals }));
         }
       : (tokens) => {
           const { events } = stream.decodeTokens(tokens, { chartFormat });
@@ -1194,7 +1194,7 @@ export async function inpaintChart({
     const windowLinesOf = instrument === DRUM_INSTRUMENT
       ? (tokens, win, lo, hi) => drumRegionLines(
           new Array(win.offset).fill([]).concat(splitDrumStream(tokens)),
-          win.offset + lo, win.offset + hi, resolution, tokenFormat,
+          win.offset + lo, win.offset + hi, resolution, tokenFormat, { swapCymbals },
         )
       : (tokens, win, lo, hi) => {
           const { events } = stream.decodeTokens(tokens, { chartFormat });
@@ -1541,17 +1541,18 @@ const SINGLE_LANE_PARTS = {
         fixed ? fixed.fillRate || "auto" : "auto",
       );
     },
-    chart({ tokens, metadata, difficulty, resolution, syncLines, offset, stage, tokenFormat }) {
+    chart({ tokens, metadata, difficulty, resolution, syncLines, offset, stage, tokenFormat, swapCymbals }) {
       const beats = splitDrumStream(tokens);
       const { text, noteLineCount } = drumChartText(beats, {
         ...metadata, difficulty, resolution, syncLines, offset,
         tokenFormat: tokenFormat || stage?.modelConfig?.tokenFormat,
+        swapCymbals,
       });
       return {
         text,
         noteLineCount,
         // [beat, position, [kick, red, yellow, blue, green]] per hit
-        events: beats.flatMap((beat, b) => drumBeatHits(beat).map(([pos, hit]) => [b, pos, hit])),
+        events: beats.flatMap((beat, b) => drumBeatHits(beat).map(([pos, hit]) => [b, pos, swapCymbals ? swapHitCymbals(hit)[0] : hit])),
         issues: NO_ISSUES,
         structureMarks: { solos: [], sections: [] },
       };
@@ -1624,7 +1625,9 @@ async function transcribeSingleLane({
   });
   const beatMelShape = [1, nBeats, channelOrder.length, 80, 32];
   const barStarts = barStartBeats(finalSyncLines, resolution, nBeats);
-  const live = diffusionEvents(onDiffusion, null, part.boardNotes, instrument);
+  // only what is shown and written has its cymbals swapped, never the tokens
+  const written = { swapCymbals: Boolean(settings.swapCymbals) };
+  const live = diffusionEvents(onDiffusion, null, (beat) => part.boardNotes(beat, written), instrument);
   live.plan(nBeats, beatTimes, barStarts);
   const prefixTokens = part.prefixTokens(settings, stage);
 
@@ -1663,7 +1666,7 @@ async function transcribeSingleLane({
     const shown = beats ? beats.map((b) => b || []) : [];
     return {
       eventCount: part.count(shown),
-      noteLines: part.noteLines(shown, resolution),
+      noteLines: part.noteLines(shown, resolution, written),
     };
   });
 
@@ -1946,7 +1949,7 @@ export function chartLengthWarnings({ manifest, tokens, nBeats, beatTimes, audio
 // (shared/starPowerRules.js). Vocals also return the take's pitched vocals
 // (vocalTokens.mjs vocalsFromGrid), which a .chart can't hold; events are its
 // notes. vocalTake: the vocal language model's notes and syllables (it writes
-// no tokens).
+// no tokens). swapCymbals: a drum chart's blue and green cymbals trade places.
 export function drumTokenFormatOf(manifest) {
   return String(transcriberStageOf(manifest).modelConfig?.tokenFormat || "drum_combo_v0");
 }
@@ -1965,9 +1968,9 @@ function chartChords(rows) {
   return [...sustains.entries()].sort((a, b) => a[0] - b[0]);
 }
 
-export function chartFromTokens({ tokens, structure, nBeats, resolution, syncLines, offset = 0, metadata, difficulty, chartFormat = "v1", instrument = GUITAR_INSTRUMENT, vocalTake = null, tokenFormat = "drum_combo_v0" }) {
+export function chartFromTokens({ tokens, structure, nBeats, resolution, syncLines, offset = 0, metadata, difficulty, chartFormat = "v1", instrument = GUITAR_INSTRUMENT, vocalTake = null, tokenFormat = "drum_combo_v0", swapCymbals = false }) {
   const single = SINGLE_LANE_PARTS[instrument];
-  if (single) return single.chart({ tokens, metadata, difficulty, resolution, syncLines, offset, vocalTake, tokenFormat });
+  if (single) return single.chart({ tokens, metadata, difficulty, resolution, syncLines, offset, vocalTake, tokenFormat, swapCymbals });
   const lane = GUITAR_LANE_PARTS[instrument];
   const { events, issues } = stream.decodeTokens(tokens, { chartFormat });
   const rows = stream.eventsToChartNotes(events, resolution);

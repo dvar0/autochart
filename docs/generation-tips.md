@@ -12,7 +12,7 @@ only the settings that part's model reads.
 | --- | --- | --- |
 | Guitar | Easy, Medium, Hard, Expert | Style faders. Notes per second in **More settings** |
 | Bass | Easy, Medium, Hard, Expert | Style faders |
-| Drums | Easy, Medium, Hard, Expert | No style faders |
+| Drums | Easy, Medium, Hard, Expert | No style faders. Cymbal swap in **More settings** |
 | Vocals | Expert only | Pasted or found lyrics, and a language |
 
 Style faders guide the model. They do not force exact counts. Leaving
@@ -52,6 +52,16 @@ change the beat grid. Switching beat finder does.
 On the guitar tab, **More settings → Notes per second** sets a target
 density. Auto leaves the target to the model. A set target guides note
 count. It does not guarantee an exact count in every passage.
+
+## Swap blue and green cymbals
+
+Charts usually put the ride on blue and the crash on green. If your kit has
+them the other way round, turn on **More settings → Swap blue and green** on
+the drums tab before generating. The model charts the song as usual, and the
+cymbals trade places when the chart is written. Toms stay, except one hit
+together with a swapped cymbal of its color, which takes the other color.
+Inpaint keeps the layout of the take it works on. The setting does not change
+takes you already have.
 
 ## Lead-in silence
 

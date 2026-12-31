@@ -607,6 +607,7 @@ async function main() {
     await runNode("Windows VC runtime packaging contract", "scripts/test-vc-runtime.cjs");
     await runNode("Translations", "scripts/test-i18n.cjs");
     await runNode("Drums Edit data", "scripts/test-drum-edit.mjs");
+    await runNode("Drum cymbal swap", "scripts/test-drum-cymbal-swap.mjs");
     await runNode("Vocals lyrics and editing", "scripts/test-vocal-lyrics.mjs");
     await runNode("Live score song map", "scripts/test-live-score.cjs");
     // Its fixtures need a full FFmpeg with Vorbis, Opus and MP3 encoders. CI
