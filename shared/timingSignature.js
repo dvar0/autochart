@@ -18,7 +18,8 @@ function songTimingValues(lines) {
   for (const line of sectionBody(lines, "Song") || []) {
     const match = line.trim().match(/^(Resolution|Offset)\s*=\s*(.+)$/i);
     if (!match) continue;
-    const value = Number(match[2]);
+    // Some charting tools quote every value here.
+    const value = Number(match[2].replace(/^"(.*)"$/, "$1"));
     const key = match[1].toLowerCase();
     if (Number.isFinite(value) && (key !== "resolution" || value > 0)) values[key] = value;
   }

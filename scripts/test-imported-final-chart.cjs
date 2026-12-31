@@ -72,6 +72,12 @@ const { persistGeneratedTake } = require("../electron/generatedTake.cjs");
       assert.throws(() => buildFinalChartVersion({ versions: [imported, {
         ...generated, chart: { text: generatedText.replace("Offset = -0.25", "Offset = 0") },
       }], slots }), /one shared beatmap/);
+      // An imported chart with every [Song] value in quotes is on the same beat map.
+      const quoted = original.replace(/^(\s*(?:Resolution|Offset) = )(.+)$/gm, '$1"$2"');
+      assert.match(quoted, /Offset = "-0\.25"/);
+      const quotedFinal = buildFinalChartVersion({ versions: [{ ...imported, chart: { text: quoted } }, generated], slots }).finalVersion;
+      assert.equal(parseChart(quotedFinal.chart.text).song.offset, -0.25);
+      assert.equal(parseChart(quotedFinal.chart.text).song.resolution, resolution);
       const smoothed = (method) => ({ generation: { resolved: { timingSmoothing: { enabled: true, ...(method ? { method } : {}) } } } });
       assert.equal(finalTimingMismatchMessage({
         expert: { ...generated, source: "generated", settings: smoothed("") },

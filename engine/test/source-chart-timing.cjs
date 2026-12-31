@@ -70,6 +70,17 @@ assert.equal(rescaled.sourceResolution, 480);
 close(rescaled.beatTimes[8], 8 * 0.6, 1e-9, "eighth beat at 100 BPM");
 assert.deepEqual(rescaled.syncLines, ["0 = TS 4", "0 = B 100000", "1536 = B 200000"]);
 
+// Some charting tools quote every [Song] value. They read the same.
+{
+  const sync = ["0 = TS 4", "0 = B 100000", "3840 = B 200000"];
+  const options = { resolution: RESOLUTION, audioDuration: 8 };
+  assert.deepEqual(
+    sourceChartBeatGrid(chart({ resolution: '"480"', offset: '"-0.25"', sync }), options),
+    sourceChartBeatGrid(chart({ resolution: 480, offset: -0.25, sync }), options)
+  );
+  assert.throws(() => sourceChartBeatGrid(chart({ offset: '"soon"', sync }), options), /invalid Offset/);
+}
+
 // Time signatures survive, including non-4 denominators, and downbeats follow
 // the measure length each signature implies.
 const meters = sourceChartBeatGrid(

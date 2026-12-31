@@ -28,9 +28,11 @@ function parseChartSections(text) {
 function chartKeyValue(line) {
   const eq = String(line || "").indexOf("=");
   if (eq === -1) return null;
+  const value = String(line).slice(eq + 1).trim();
   return {
     key: String(line).slice(0, eq).trim(),
-    value: String(line).slice(eq + 1).trim(),
+    // Some charting tools quote every [Song] value: Offset = "0".
+    value: value.match(/^"(.*)"$/)?.[1].trim() ?? value,
   };
 }
 
