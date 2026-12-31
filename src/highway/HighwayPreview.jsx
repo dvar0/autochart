@@ -12,6 +12,7 @@ import { computeBeatGrid } from "./beatGrid.js";
 import { useStageWheelSeek } from "./stageWheel.js";
 import { t } from "../i18n/index.js";
 import { GameEngine } from "./GameEngine.js";
+import { attachHitClap } from "./hitClap.js";
 import {
   activeLyricPhrase,
   annotateNotes,
@@ -253,6 +254,7 @@ function HighwayPreview(
     const renderer = createHighwayRenderer(canvasRef.current, { zMax: highwayTilt(), effectProfile: inElectron ? "rich" : "lite", kind: lookRef.current });
     renderer.setKickDip?.(highwayKickDip());
     const engine = new GameEngine(renderer);
+    attachHitClap(engine);
     loadedAudioRef.current = null;
     const motionMq = window.matchMedia("(prefers-reduced-motion: reduce)");
     renderer.setReduceMotion(motionMq.matches);

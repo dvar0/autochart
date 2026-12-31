@@ -10,7 +10,7 @@ import { loopMarkIndexAt } from "../edit/rollFrame.js";
 import { MIN_COMPARE_CHARTS } from "../useGenerateProject.js";
 import WorkTabs from "../WorkTabs.jsx";
 import DrumRoll from "./DrumRoll.jsx";
-import { EditToolbar, HelpButton, RailSegments, useHighwayClock } from "../edit/editFrame.jsx";
+import { ClapControl, EditToolbar, HelpButton, RailSegments, useHighwayClock } from "../edit/editFrame.jsx";
 
 // The drums editor's tabs: Edit (change single hits) and, when the drums
 // model can redo bars, Inpaint (pick bars, make new takes of them) — the same
@@ -53,6 +53,7 @@ export function DrumEditTimeline({ project, ed, highwayRef, active, phrasesFrom 
             : ed.loopMarks.length ? t("Loop the marked bars (L)") : ed.selectedHits.length ? t("Loop the bars you picked (L)") : t("Loop the section the playhead is in (L)"),
           label: t("Loop"),
         }}
+        afterLoop={<ClapControl clap={ed.clap} />}
         time={clock.time}
         duration={clock.duration || ed.take?.meta?.durationSec}
         map={doc ? (
@@ -149,6 +150,7 @@ function DrumHelp() {
         <dt><Kbd>{t("Space")}</Kbd></dt><dd>{t("Play / pause")}</dd>
         <dt><Kbd>[</Kbd> <Kbd>]</Kbd></dt><dd>{t("Previous / next section")}</dd>
         <dt><Kbd>L</Kbd></dt><dd>{t("Loop")}</dd>
+        <dt><Kbd>M</Kbd></dt><dd>{t("Clap on every note. A slowed song over 15 minutes or 32 MB claps only with a stem picked.")}</dd>
         <dt><Kbd>C</Kbd> <Kbd>K</Kbd></dt><dd>{t("Tom or cymbal, 1x or 2x kick: the picked hits, or new ones")}</dd>
         <dt><Kbd>N</Kbd> <Kbd>G</Kbd> <Kbd>A</Kbd></dt><dd>{t("Normal, ghost note, accent")}</dd>
         <dt><Kbd>S</Kbd> <Kbd>F</Kbd> <Kbd>R</Kbd> <Kbd>W</Kbd></dt><dd>{t("Star power, fill, roll, swell")}</dd>

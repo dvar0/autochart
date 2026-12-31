@@ -65,6 +65,7 @@ export default function EditHelp({ tab, canInpaint = true, part = "guitar" }) {
         <dt><Kbd>{t("Space")}</Kbd></dt><dd>{t("Play / pause")}</dd>
         <dt><Kbd>[</Kbd> <Kbd>]</Kbd></dt><dd>{t("Previous / next section")}</dd>
         <dt><Kbd>L</Kbd></dt><dd>{t("Loop")}</dd>
+        <dt><Kbd>M</Kbd></dt><dd>{t("Clap on every note. A slowed song over 15 minutes or 32 MB claps only with a stem picked.")}</dd>
         {tab === "regen" ? (
           <><dt><Kbd>R</Kbd></dt><dd>{t("Inpaint the selection")}</dd></>
         ) : (

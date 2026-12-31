@@ -43,6 +43,7 @@
     "test:game-engine-stream": "node scripts/test-game-engine-stream.cjs",
     "test:i18n": "node scripts/test-i18n.cjs",
     "test:v010:frontend": "node scripts/test-v010-frontend.cjs",
+    "test:hit-clap": "electron scripts/test-hit-clap-electron.cjs",
     "test:highway": "node scripts/test-highway.cjs",
     "test:highway-playback": "electron scripts/test-highway-playback-electron.cjs",
     "test:preview-lead-in": "electron scripts/test-preview-lead-in-electron.cjs",

@@ -29,6 +29,7 @@ import { tn } from "../../../i18n/index.js";
 import { duplicateOffset, snapTicks } from "../edit/chartEditor.js";
 import { TRIES_OPTIONS } from "../edit/useEditWorkspace.js";
 import useStagePlacing from "../useStagePlacing.js";
+import useHitClap from "../edit/useHitClap.js";
 import { editFlush, editOp } from "../../../services/usageCounts.js";
 import { registerPendingSave } from "../../../services/pendingSaves.js";
 import { difficultyName, partTakeCounts } from "../../../../shared/usageFields.js";
@@ -838,6 +839,8 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);
   }, [active, loopOn, doc, highwayRef]);
+  // On both tabs.
+  const clap = useHitClap({ active, tempoMap: doc?.tempoMap || null, notes: hits, loops, blocked: comparing });
   const canLoop = Boolean(doc && bars.length && (tab === "edit" || regions.length || redos.length));
   // Spans dragged on the ruler become the mark; Loop comes on with fresh
   // bars, and while it loops a playhead outside them goes to the span that
@@ -1027,6 +1030,8 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
       jumpSection(e.key === "]" ? 1 : -1);
     } else if (key === "l") {
       if (canLoop) toggleLoop();
+    } else if (key === "m") {
+      if (!clap.disabled) clap.toggle();
     } else if (e.key === "=" || e.key === "+") {
       rollApiRef.current?.zoom(1.25);
     } else if (e.key === "-") {
@@ -1143,6 +1148,7 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     setLoopMarks,
     canLoop,
     toggleLoop,
+    clap,
     rollApiRef,
     view,
     setView,
