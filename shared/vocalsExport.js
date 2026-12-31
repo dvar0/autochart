@@ -245,6 +245,8 @@ export function keptMidiTracks(record, chartText, leadInMs = 0, withVocals = fal
  */
 export function exportNotesFile(chartText, record, leadInMs = 0, { midi = true } = {}) {
   let text = cleanStarPower(sortTrackLines(chartText), { dropEmpty: true });
+  // YARG doesn't read these two in quotes, as some charting tools write them.
+  text = text.replace(/^([ \t]*(?:Resolution|Offset)[ \t]*=[ \t]*)"[ \t]*([+-]?(?:\d+\.?\d*|\.\d+))[ \t]*"[ \t]*$/gim, "$1$2");
   const vocals = text ? exportedVocals(record, text, leadInMs) : null;
   // The lyrics an imported chart came with go when its take leaves the slots.
   if (text && !vocals && !importedVocalsSlotted(record)) text = stripLyrics(text);

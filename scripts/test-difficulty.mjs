@@ -27,6 +27,12 @@ const burst = [...notes(40, 192, [0, 1]), ...Array.from({ length: 64 }, (_, i) =
 const [from, to] = rate({ part: "guitar", difficulty: "expert", text: chart("ExpertSingle", burst) }).peakSpan;
 assert.ok(from >= 20 && to <= 28, `hardest at ${from}-${to}`);
 
+// Some charting tools quote every [Song] value.
+const plain = chart("ExpertSingle", notes(80, 96, [0, 1, 2]));
+const quoted = plain.replace(/Resolution = (\d+)/, 'Offset = "0"\n  Resolution = "$1"');
+assert.match(quoted, /Resolution = "192"/);
+assert.deepEqual(rate({ part: "guitar", difficulty: "expert", text: quoted }), rate({ part: "guitar", difficulty: "expert", text: plain }));
+
 // Too little to rate, or a difficulty that isn't there.
 assert.equal(guitar(1, 192), null);
 assert.equal(rate({ part: "guitar", difficulty: "easy", text: chart("ExpertSingle", notes(20, 96, [0])) }), null);

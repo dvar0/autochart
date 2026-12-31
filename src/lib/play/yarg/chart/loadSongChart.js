@@ -8,8 +8,8 @@
 //    the hopo/sustain thresholds and the drums type (scanChart).
 // 2. Load: SongChart.FromDotChart with those ParseSettings.
 // chartBytes are decoded the way a .NET StreamReader does (BOM detection, UTF-8 by default, invalid bytes
-// become U+FFFD). chartText is used as given (a leading BOM character is dropped). If the scan fails the
-// loader throws, as YARG rejects the song.
+// become U+FFFD). chartText is used as given (a leading BOM character is dropped), except that a Resolution
+// in quotes is read too: YARG's scan rejects it. If the scan fails the loader throws, as YARG rejects the song.
 // parseSettings is the settings object passed to the loader; drumsType is the type after the reader resolved it.
 
 import { SongChart } from "./songChart.js";
@@ -63,6 +63,7 @@ export function loadSongChart({ chartText = null, chartBytes = null, iniText = n
     if (chartText === null && chartBytes === null) throw new Error("loadSongChart needs chartText or chartBytes");
 
     const encoder = new TextEncoder();
+    chartText = chartText?.replace(/^([ \t]*Resolution[ \t]*=[ \t]*)"[ \t]*(\d+)[ \t]*"[ \t]*$/im, "$1$2") ?? null;
     const bytes = chartBytes ?? encoder.encode(chartText);
     let text = chartText ?? decodeChartBytes(chartBytes);
     if (chartText !== null && text.charCodeAt(0) === 0xFEFF) text = text.substring(1);

@@ -78,6 +78,9 @@ const { persistGeneratedTake } = require("../electron/generatedTake.cjs");
       const quotedFinal = buildFinalChartVersion({ versions: [{ ...imported, chart: { text: quoted } }, generated], slots }).finalVersion;
       assert.equal(parseChart(quotedFinal.chart.text).song.offset, -0.25);
       assert.equal(parseChart(quotedFinal.chart.text).song.resolution, resolution);
+      const { exportNotesFile: writeNotes } = await import("../shared/vocalsExport.js");
+      const written = (text) => writeNotes(text, {}, 0, { midi: false }).data.match(/^\s*(?:Resolution|Offset) = .+$/gm);
+      assert.deepEqual(written(quotedFinal.chart.text), written(final.chart.text), "the export writes them plain");
       const smoothed = (method) => ({ generation: { resolved: { timingSmoothing: { enabled: true, ...(method ? { method } : {}) } } } });
       assert.equal(finalTimingMismatchMessage({
         expert: { ...generated, source: "generated", settings: smoothed("") },
