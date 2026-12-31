@@ -13,8 +13,9 @@ import { t } from "../i18n/index.js";
 import { decodeAudioFile, stereoAt } from "../../engine/web/audio.mjs";
 import { loadMelTables } from "../../engine/web/stemStore.mjs";
 import {
-  audioLeadInMs, buildProjectFile, delayChart, exportableTables, isProjectFileName, PROJECT_FILE, separationForVersion, tablesFileName, versionLeadInMs,
+  audioLeadInMs, buildProjectFile, delayChart, exportableTables, PROJECT_FILE, separationForVersion, tablesFileName, versionLeadInMs,
 } from "../../shared/projectFile.js";
+import { writeSongFolder } from "./songsFolderSave.js";
 import { SPLIT_RATE, chartedStems, separationLeadInMs } from "../../shared/stemSplit.js";
 import { mixMoggAudioBufferMulti, parseMoggHeader, rbStemMapMixPlan } from "../../shared/rbMogg.js";
 import StemSplitWorker from "./stemSplit.worker.js?worker&inline";
@@ -35,11 +36,7 @@ function countExport(record, format) {
   count("exported", counts.exported);
   for (const take of counts.takes) count("take_exported", take);
 }
-// The files an export writes under one of their names (as the desktop
-// export's CLONE_HERO_ASSET_NAMES). Saving again replaces them all, so a
-// file from an earlier save (song.ogg next to a new song.wav, or a part stem
-// from a "Mute a part on a miss" save) can't linger.
-const MANAGED_FILE = /^(?:notes\.(?:chart|mid|midi)|song\.(?:ini|ogg|mp3|opus|wav|flac|m4a|aac|aiff?|mp4)|(?:guitar|bass|drums|vocals|keys|rhythm)(?:_\d+)?\.(?:ogg|wav)|album\.(?:png|jpe?g)|background\.(?:png|jpe?g|webp|mp4)|video\.(?:mp4|webm|ogv))$/i;
+
 const VIDEO = new Set(["webm", "mp4"]);
 
 function extOf(name = "", mime = "") {
@@ -549,25 +546,6 @@ async function songsFolder({ pick = false } = {}) {
   return handle;
 }
 
-// An earlier save's files this one doesn't write again. Only in a folder an
-// Autochart export made (its song.ini says so), never another song's.
-async function removeEarlierSave(dir, files) {
-  const writing = new Set(files.map((file) => file.name.toLowerCase()));
-  let ini = "";
-  try {
-    ini = await (await (await dir.getFileHandle("song.ini")).getFile()).text();
-  } catch {
-    return;
-  }
-  if (!/^\s*autochart_(?:export|provenance_version)\s*=\s*1\s*$/im.test(ini)) return;
-  const stale = [];
-  for await (const [name, handle] of dir.entries()) {
-    if (handle.kind !== "file" || writing.has(name.toLowerCase())) continue;
-    if (MANAGED_FILE.test(name) || isProjectFileName(name)) stale.push(name);
-  }
-  for (const name of stale) await dir.removeEntry(name).catch(() => {});
-}
-
 export async function saveToSongsFolder(songId, versionId = null) {
   if (!canSaveToFolder()) throw new Error(t("This browser can't save into folders. Use Export to download the song instead."));
   const { record, versionId: exportedId, files } = await cloneHeroFiles(songId, versionId);
@@ -578,15 +556,7 @@ export async function saveToSongsFolder(songId, versionId = null) {
     if (err?.name === "AbortError") return { canceled: true, message: t("Save canceled.") };
     throw err;
   }
-  const folder = cloneHeroFolderName(record.meta, { copy: true });
-  const dir = await root.getDirectoryHandle(folder, { create: true });
-  await removeEarlierSave(dir, files);
-  for (const file of files) {
-    const handle = await dir.getFileHandle(file.name, { create: true });
-    const writable = await handle.createWritable();
-    await writable.write(file.data);
-    await writable.close();
-  }
+  const folder = await writeSongFolder(root, record, cloneHeroFolderName(record.meta, { copy: true }), files);
   countExport(record, "folder");
   return {
     path: `${root.name}/${folder}`,

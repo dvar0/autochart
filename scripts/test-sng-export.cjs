@@ -120,15 +120,16 @@ async function main() {
     const chartFor = (title, difficulty) => writeChartText([[0, 0, 0], [192, 1, 96], [384, 2, 0]], {
       title, difficulty, resolution: 192, syncLines: ["0 = TS 4", "0 = B 120000"],
     }).text;
-    const seed = (id, title, artist = "Test", { withStems = false } = {}) => {
+    let created = 0;
+    const seed = (id, title, artist = "Test", { withStems = false, createdAt = ++created, album = "Semi; colon" } = {}) => {
       const versions = ["hard", "expert"].map((difficulty) => ({
         id: `take_${difficulty}`, name: `Take ${difficulty}`, source: "generated", status: "charted",
         settings: { difficulty }, chart: { text: chartFor(title, difficulty) },
       }));
       return library.saveSong(context, {
         record: {
-          id, schemaVersion: 2, source: "generated", status: "charted", createdAt: 1, updatedAt: 1,
-          meta: { title, artist, album: "Semi; colon", durationSec: 30 },
+          id, schemaVersion: 2, source: "generated", status: "charted", createdAt, updatedAt: 1,
+          meta: { title, artist, album, durationSec: 30 },
           settings: { difficulty: "expert", activeVersionId: "take_expert" },
           chart: versions[1].chart, versions,
           assets: { ...(withStems ? { stems: { origin: "folder-import", stems: { backing: [{ name: "song.ogg" }], guitar: [{ name: "guitar.ogg" }] } } } : {}) },
@@ -173,6 +174,7 @@ async function main() {
 
     await testReopen({ context, root, out });
     await testReplacing({ context, root, songs, seed });
+    await testProjects({ context, root, seed });
     console.log(".sng export checks passed");
   } finally {
     await fs.rm(root, { recursive: true, force: true });
@@ -318,21 +320,31 @@ async function testReplacing({ context, root, songs, seed }) {
   await fs.rm(folder.path, { recursive: true });
 
   // Never over a file that isn't this song's export.
-  const ini = [["name", "One: Song?"], ["artist", "Test"], ["autochart_export", "1"]];
+  const ini = [["name", "One: Song?"], ["artist", "Test"], ["album", "Second pressing"], ["autochart_export", "1"]];
   const chart = () => ({ name: "notes.chart", bytes: pattern(100) });
-  const blocked = {
+  // Someone else's file is left alone: the save takes the next name, and an
+  // explicit path onto it is refused.
+  const next = path.join(songs, "Test - One_ Song_ (Autochart) (2).sng");
+  const others = {
     "someone else's chart": [Buffer.concat(buildSng([["name", "One: Song?"], ["artist", "Test"]], [chart()])), /not exported by Autochart/],
     "another song's export": [Buffer.concat(buildSng([["name", "One_ Song_"], ["artist", "Test"], ["autochart_export", "1"]], [chart()])), /holds a different song/],
-    "files the user added": [Buffer.concat(buildSng(ini, [chart(), { name: "highway.png", bytes: pattern(9) }])), /didn't add \(highway\.png\)/],
     "not a .sng": [Buffer.from("notes"), /not exported by Autochart/],
     "a cut .sng": [Buffer.concat(buildSng(ini, [chart()])).subarray(0, 60), /not exported by Autochart/],
   };
-  for (const [label, [bytes, message]] of Object.entries(blocked)) {
+  for (const [label, [bytes, message]] of Object.entries(others)) {
     await fs.writeFile(own, bytes);
-    await assert.rejects(save("one", "sng"), message, label);
+    await assert.rejects(library.exportSongToSng(context, "one", own), message, label);
+    assert.equal((await save("one", "sng")).path, next, label);
     assert(bytes.equals(await fs.readFile(own)), `${label}: left as it was`);
-    assert.deepEqual(await names(), [path.basename(own)], `${label}: nothing left behind`);
+    assert.deepEqual(await names(), [path.basename(next), path.basename(own)], `${label}: nothing left behind`);
+    await fs.rm(next);
   }
+  // This song's own file with files added to it is neither replaced nor doubled.
+  const added = Buffer.concat(buildSng(ini, [chart(), { name: "highway.png", bytes: pattern(9) }]));
+  await fs.writeFile(own, added);
+  await assert.rejects(save("one", "sng"), /didn't add \(highway\.png\)/);
+  assert(added.equals(await fs.readFile(own)), "the added files are left as they were");
+  assert.deepEqual(await names(), [path.basename(own)]);
   // The save dialog asked first.
   await library.exportSongToSng(context, "one", own, { replace: true });
   assert((await sngFiles(own)).has("autochart.json"));
@@ -409,6 +421,137 @@ async function testReplacing({ context, root, songs, seed }) {
   const takenNames = new Set();
   for (const id of ["one", "twin"]) await library.exportSongIntoFolder(context, id, batch, takenNames, { format: "sng" });
   assert.deepEqual((await fs.readdir(batch)).sort(), ["Test - One_ Song_ (2).sng", "Test - One_ Song_.sng"]);
+}
+
+// Projects with the same artist and title never replace each other's export.
+async function testProjects({ context, root, seed }) {
+  const { buildSng } = await import("../shared/sng.js");
+  const base = "Band - Song (Autochart)";
+  const make = (id, album, createdAt, artist = "Band") => seed(id, "Song", artist, { album, createdAt });
+  await make("studio", "Studio", 1001);
+  await make("live", "Live 1999", 1002);
+  const list = async (dir) => (await fs.readdir(dir)).sort();
+  const albumOf = async (file) => {
+    const ini = file.endsWith(".sng")
+      ? (await sngFiles(file)).get("song.ini").toString()
+      : await fs.readFile(path.join(file, "song.ini"), "utf8");
+    return /^album = (.*)$/m.exec(ini)?.[1];
+  };
+  const albums = async (dir) => Object.fromEntries(await Promise.all(
+    (await list(dir)).map(async (name) => [name, await albumOf(path.join(dir, name))])));
+
+  for (const format of ["folder", "sng"]) {
+    const ext = format === "sng" ? ".sng" : "";
+    const first = `${base}${ext}`;
+    const second = `${base} (2)${ext}`;
+    const third = `${base} (3)${ext}`;
+    for (const order of [["studio", "live"], ["live", "studio"]]) {
+      const dir = path.join(root, `both-${format}-${order[0]}`);
+      const save = (id) => library.saveSongToCloneHeroLibrary(context, id, dir, { format });
+      const album = { studio: "Studio", live: "Live 1999" };
+      for (const id of order) await save(id);
+      const expected = { [first]: album[order[0]], [second]: album[order[1]] };
+      assert.deepEqual(await albums(dir), expected, `${format}: both kept`);
+      if (format === "folder") await fs.writeFile(path.join(dir, second, "highway.png"), "mine");
+      for (const id of [...order].reverse()) await save(id);
+      assert.deepEqual(await albums(dir), expected, `${format}: each updates its own`);
+      if (format === "folder") assert.equal(await fs.readFile(path.join(dir, second, "highway.png"), "utf8"), "mine");
+    }
+
+    // A gap in the numbering, an edited album and a reopened project.
+    const dir = path.join(root, `gap-${format}`);
+    const save = (id) => library.saveSongToCloneHeroLibrary(context, id, dir, { format });
+    await make(`c-${format}`, "Third", format === "sng" ? 2003 : 2002);
+    for (const id of ["studio", "live", `c-${format}`]) await save(id);
+    await fs.rm(path.join(dir, second), { recursive: true });
+    assert.equal(path.basename((await save(`c-${format}`)).path), third, `${format}: stays past a gap`);
+    await library.patchSong(context, { record: { id: `c-${format}`, meta: { album: "Third, remastered" } }, assets: {} });
+    assert.equal(path.basename((await save(`c-${format}`)).path), third, `${format}: edited album`);
+    await make(`reopened-${format}`, "Third again", format === "sng" ? 2003 : 2002);
+    assert.equal(path.basename((await save(`reopened-${format}`)).path), third, `${format}: reopened project`);
+    assert.equal(path.basename((await save("live")).path), second, `${format}: the lowest free number`);
+    assert.deepEqual(await list(dir), [first, second, third].sort());
+
+    // Exports without autochart.json go by name, artist and album.
+    const old = path.join(root, `old-${format}`);
+    const oldSave = (id) => library.saveSongToCloneHeroLibrary(context, id, old, { format });
+    await oldSave("studio");
+    if (format === "folder") {
+      await fs.rm(path.join(old, first, "autochart.json"));
+    } else {
+      const files = await sngFiles(path.join(old, first));
+      const pairs = files.get("song.ini").toString().split("\n").slice(1).filter(Boolean).map((line) => line.split(" = "));
+      const kept = [...files].filter(([name]) => name !== "song.ini" && name !== "autochart.json");
+      await fs.writeFile(path.join(old, first), Buffer.concat(buildSng(pairs, kept.map(([name, bytes]) => ({ name, bytes })))));
+    }
+    await oldSave("live");
+    assert.deepEqual(await albums(old), { [first]: "Studio", [second]: "Live 1999" }, `${format}: another album is kept`);
+    await fs.rm(path.join(old, second), { recursive: true });
+    assert.equal(path.basename((await oldSave("studio")).path), first, `${format}: same name, artist and album`);
+    assert.deepEqual(await list(old), [first]);
+
+    // One whose autochart.json is damaged is no one's, even with every detail alike.
+    const damaged = path.join(root, `damaged-${format}`);
+    const damagedSave = (id) => library.saveSongToCloneHeroLibrary(context, id, damaged, { format });
+    await damagedSave("studio");
+    if (format === "folder") {
+      await fs.writeFile(path.join(damaged, first, "autochart.json"), "{cut");
+    } else {
+      const files = await sngFiles(path.join(damaged, first));
+      const pairs = files.get("song.ini").toString().split("\n").slice(1).filter(Boolean).map((line) => line.split(" = "));
+      const kept = [...files].filter(([name]) => name !== "song.ini")
+        .map(([name, bytes]) => ({ name, bytes: name === "autochart.json" ? Buffer.from("{cut") : bytes }));
+      await fs.writeFile(path.join(damaged, first), Buffer.concat(buildSng(pairs, kept)));
+    }
+    await make("twin", "Studio", 1004);
+    assert.equal(path.basename((await damagedSave("twin")).path), second, `${format}: a damaged project file`);
+    assert.equal(path.basename((await damagedSave("twin")).path), second, `${format}: and no third copy`);
+
+    // Two saves at once.
+    const race = path.join(root, `race-${format}`);
+    await Promise.all(["studio", "live"].map((id) => library.saveSongToCloneHeroLibrary(context, id, race, { format })));
+    assert.deepEqual(await albums(race), { [first]: "Studio", [second]: "Live 1999" }, `${format}: two at once`);
+
+    // Export all, again, and then part of it in another order.
+    const batch = path.join(root, `all-${format}`);
+    const exportAll = async (ids) => {
+      const taken = new Set();
+      for (const id of ids) await library.exportSongIntoFolder(context, id, batch, taken, { format });
+      return albums(batch);
+    };
+    const expected = { [`Band - Song${ext}`]: "Studio", [`Band - Song (2)${ext}`]: "Live 1999" };
+    assert.deepEqual(await exportAll(["studio", "live"]), expected);
+    assert.deepEqual(await exportAll(["studio", "live"]), expected, `${format}: Export all twice`);
+    assert.deepEqual(await exportAll(["live"]), expected, `${format}: a subset`);
+    assert.deepEqual(await exportAll(["live", "studio"]), expected, `${format}: another order`);
+  }
+
+  // A folder Autochart didn't make is left alone.
+  const foreign = path.join(root, "foreign");
+  await fs.mkdir(path.join(foreign, base), { recursive: true });
+  await fs.writeFile(path.join(foreign, base, "song.ini"), "[song]\nname = Song\nartist = Band\nalbum = Studio\n");
+  const saved = await library.saveSongToCloneHeroLibrary(context, "studio", foreign);
+  assert.equal(path.basename(saved.path), `${base} (2)`);
+  assert.deepEqual(await list(path.join(foreign, base)), ["song.ini"]);
+
+  // The other copy is this project's, numbered or not.
+  const other = path.join(root, "other-copy");
+  const save = (id, format) => library.saveSongToCloneHeroLibrary(context, id, other, { format });
+  await save("studio", "sng");
+  assert.equal((await save("live", "folder")).otherCopy, undefined, "another project's file isn't a copy");
+  assert.equal((await save("live", "sng")).otherCopy, path.join(other, base), "live's folder");
+  assert.equal((await save("studio", "folder")).otherCopy, path.join(other, `${base}.sng`));
+  assert.equal((await save("live", "folder")).otherCopy, path.join(other, `${base} (2).sng`));
+
+  // Export here: two artists, and an earlier folder named from the title.
+  const here = path.join(root, "here");
+  const exportHere = (id) => library.exportSongIntoFolder(context, id, here, new Set(), { legacyName: "Song" });
+  await make("cover", "Covers", 1003, "Someone Else");
+  await library.exportSongToFolder(context, "studio", path.join(here, "Song"));
+  assert.equal(path.basename((await exportHere("cover")).path), "Someone Else - Song");
+  assert.equal(path.basename((await exportHere("studio")).path), "Song", "its earlier title-only folder");
+  assert.equal(path.basename((await exportHere("live")).path), "Band - Song");
+  assert.deepEqual(await albums(here), { "Band - Song": "Live 1999", Song: "Studio", "Someone Else - Song": "Covers" });
 }
 
 main().catch((error) => {

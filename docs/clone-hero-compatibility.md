@@ -97,6 +97,16 @@ for the parts the app opens. Tracks the app does not open are kept for
 export and the import warns about them. These limitations also matter when re-exporting
 an imported song. The generated-chart checks do not certify those cases.
 
+## Rock Band 3 saves
+
+The Xbox 360 library save, the PS3 library save and **Export all** to CON keep
+the same rule. A project's package or `songs.dta` entry is known by its
+`song_id`, seeded from the project's `createdAt`, and is replaced in place under
+the file and short name it has. Another project with the same title gets a free
+short name (`song_2`); a package or entry Autochart didn't save is never
+replaced. Saves made before that seeding are known only while the title, artist
+and charter they were saved with are unchanged.
+
 ## Project file
 
 Every export (desktop folder or `.sng`, Clone Hero / YARG library save,
@@ -129,12 +139,20 @@ not reproduce the original take exactly.
 Project staging and exported media now request independent copy-on-write clones,
 falling back to ordinary copies when the filesystem cannot clone. Export staging
 skips managed files that will be replaced while retaining custom files and the
-existing rollback protection. Export only replaces managed files in a folder whose
-`song.ini` marks it as a previous Autochart export; a same-named folder holding
-any other song is refused and left untouched. A `.sng` in the songs folder is
-replaced only when it is an Autochart export of the same song with no files
-added to it, and one saved through the Export dialog when the dialog's own
-replace question was answered. A song saved both as a folder and as a `.sng`
+existing rollback protection.
+
+Saves are named from the song's details, so two projects can want the same name.
+Saving a project again updates that project's own export; another project's is
+never replaced and the save takes the next free name: `Band - Song (Autochart)
+(2)` (or `….sng`) in the songs folder, `Band - Song (2)` from **Export here** and
+**Export all**. An export is a project's own when its `song.ini` marks it as an
+Autochart export and `autochart.json` has the project's `createdAt`, which stays
+when an export is opened again; an export without `autochart.json` has to match
+by name, artist and album. Folders and files Autochart didn't make are never
+touched, and a project's own `.sng` with files added to it is refused rather than
+replaced. A `.sng` saved through the Export dialog is replaced when the dialog's
+own replace question was answered. The browser's songs-folder save follows the
+same rules. A project saved both as a folder and as a `.sng`
 keeps both, and the save says the song may show twice. Refreshing saved takes parses chart data without
 reloading the audio. Export cache timestamps are rounded consistently with
 project copies, preventing fractional-millisecond changes from causing needless

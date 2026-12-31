@@ -21,6 +21,7 @@ const RATE = 44100;
 const NO_AUDIO_MESSAGE = "Add song audio before exporting to Rock Band 3.";
 const BAD_DESTINATION_MESSAGE = "Choose a regular file path for the Rock Band 3 package.";
 const PACK_FOLDER_EXISTS_MESSAGE = "That Rock Band 3 pack folder already exists. Choose another folder or name.";
+const MAX_OWN_DTA_BYTES = 1024 * 1024;
 const MISSING_LIBVORBIS_MESSAGE = "FFmpeg needs libvorbis to build Rock Band 3 multichannel audio. Repair the Autochart installation.";
 
 let sharedPromise = null;
@@ -39,8 +40,9 @@ function sharedModules() {
       import("../shared/realStems.js"),
       import("../shared/rbDta.js"),
       import("../shared/songIni.js"),
-    ]).then(([stfs, mogg, tex, milo, song, midi, vocals, split, projectFile, realStems, dta, songIni]) => ({
-      ...stfs, ...mogg, ...tex, ...milo, ...song, ...midi, ...vocals, ...split, ...projectFile, ...realStems, ...dta, ...songIni,
+      import("../shared/exportIdentity.js"),
+    ]).then(([stfs, mogg, tex, milo, song, midi, vocals, split, projectFile, realStems, dta, songIni, identity]) => ({
+      ...stfs, ...mogg, ...tex, ...milo, ...song, ...midi, ...vocals, ...split, ...projectFile, ...realStems, ...dta, ...songIni, ...identity,
     }));
   }
   return sharedPromise;
@@ -835,6 +837,59 @@ function humanizePackDisplayName(destPath) {
   return Array.from(base || "Autochart Pack").slice(0, 127).join("");
 }
 
+// How a project's Rock Band 3 saves are told apart: by song_id. New ones are
+// seeded from createdAt alone, which stays when an export is opened again and
+// when details are edited. Saves made before that seeded it from the project id
+// and details, and are known by those.
+function rbIdentity(song, { title, artist, charter }, shared) {
+  const base = shared.sanitizeRbShortName(title, artist, song.id || "");
+  const oldId = (name) => shared.generateRbSongId({ projectId: song.id || base, title, artist, charter: name });
+  const songId = !song.createdAt ? oldId(charter) : shared.generateRbSongId({ projectId: `created:${song.createdAt}` });
+  const charters = [charter, song.meta?.charter, "", "Autochart", ...(song.versions || []).map((version) => version.meta?.charter)];
+  const ids = new Set([songId, ...charters.map((name) => oldId(String(name || "")))]);
+  return { base, songId, isOwn: (id) => ids.has(id) };
+}
+
+// The { songId, shortName } of a CON at `file` that Autochart saved for this
+// one project; null for anything else. Reads its header and songs.dta only.
+async function readOwnCon(file, isOwn, shared) {
+  let handle = null;
+  try {
+    if (!(await fs.lstat(file)).isFile()) return null;
+    handle = await fs.open(file, "r");
+    const { size } = await handle.stat();
+    const read = async (offset, length) => {
+      const buffer = Buffer.alloc(length);
+      for (let done = 0; done < length;) {
+        const { bytesRead } = await handle.read(buffer, done, length - done, offset + done);
+        if (!bytesRead) throw new Error("Unexpected end of Rock Band container.");
+        done += bytesRead;
+      }
+      return new Uint8Array(buffer.buffer, buffer.byteOffset, length);
+    };
+    // The description, UTF-16BE at 0x0d11.
+    const description = Buffer.from(await read(0x0d11, 254)).swap16().toString("utf16le").split("\0")[0];
+    if (!description.endsWith("Exported from Autochart")) return null;
+    const container = await shared.openStfs({ size, read });
+    const entry = container.findFile("songs/songs.dta");
+    if (!entry || entry.size > MAX_OWN_DTA_BYTES) return null;
+    const nodes = shared.parseDta(await container.readFile(entry)).filter((node) => node?.type === "list");
+    if (nodes.length !== 1 || !isOwn(dtaSongId(nodes[0]))) return null;
+    return { songId: dtaSongId(nodes[0]), shortName: dtaEntryName(nodes[0]) };
+  } catch {
+    return null;
+  } finally {
+    await handle?.close();
+  }
+}
+
+// Saves that pick their own name or rewrite songs.dta run one at a time.
+let librarySaveQueue = null;
+function queueLibrarySave(shared, run) {
+  librarySaveQueue ||= shared.createSaveQueue();
+  return librarySaveQueue(run);
+}
+
 async function prepareRbSongPayload({ context, songId, snapshot, workDir, options = {}, shared }) {
   // One pipeline builds every song piece; `target` only changes how the
   // pieces are named and stamped for their platform (PS3: unswapped art,
@@ -972,8 +1027,10 @@ async function prepareRbSongPayload({ context, songId, snapshot, workDir, option
     const title = String(song.meta?.title || "Untitled");
     const artist = String(song.meta?.artist || "Unknown");
     const charter = String(song.meta?.charter || exportChart.meta?.charter || exportChart.songMeta?.charter || "");
-    const shortName = options.shortName || shared.sanitizeRbShortName(title, artist, song.id || "");
-    const songIdValue = options.songIdValue ?? shared.generateRbSongId({ projectId: song.id || shortName, title, artist, charter });
+    const identity = rbIdentity(song, { title, artist, charter }, shared);
+    const picked = await options.pickIdentity?.(identity);
+    const shortName = picked?.shortName || options.shortName || shared.sanitizeRbShortName(title, artist, song.id || "");
+    const songIdValue = picked?.songIdValue ?? options.songIdValue ?? identity.songId;
     const ranks = buildRanksForSong(shared.exportedTiers(exportChart.songMeta, { ...exportChart, tiers: options.tiers }).tiers, midi, shared);
     const songLengthMs = Math.max(Math.round(midi.endMs), Math.round(outputDurationSec * 1000));
     const dtaText = shared.buildRbSongDta({
@@ -1034,14 +1091,21 @@ async function prepareRbSongPayload({ context, songId, snapshot, workDir, option
   }
 }
 
-async function exportSnapshotToRb3Con(context, songId, snapshot, destPath, options, shared) {
-  const resolvedDest = path.resolve(destPath);
-  await checkDestination(resolvedDest);
-  const workDir = path.join(path.dirname(resolvedDest), `.autochart-rb3-pack-${process.pid}-${crypto.randomUUID()}`);
+// `target.folder` is where the package goes; `target.pick(identity)` gives its
+// { dest, shortName, songIdValue } once the song's details are known.
+async function exportSnapshotToRb3Con(context, songId, snapshot, target, options, shared) {
+  let resolvedDest = "";
+  const pickIdentity = async (identity) => {
+    const picked = await target.pick(identity);
+    resolvedDest = picked.dest;
+    await checkDestination(resolvedDest);
+    return picked;
+  };
+  const workDir = path.join(target.folder, `.autochart-rb3-pack-${process.pid}-${crypto.randomUUID()}`);
   let tempDest = null;
   await fs.mkdir(workDir, { recursive: true });
   try {
-    const payload = await prepareRbSongPayload({ context, songId, snapshot, workDir, options, shared });
+    const payload = await prepareRbSongPayload({ context, songId, snapshot, workDir, options: { ...options, pickIdentity }, shared });
     const files = [
       { path: "songs/songs.dta", data: new TextEncoder().encode(payload.dtaText) },
       ...payload.files.map(diskStreamFile),
@@ -1064,6 +1128,7 @@ async function exportSnapshotToRb3Con(context, songId, snapshot, destPath, optio
       shared,
     });
     await checkDestination(resolvedDest);
+    await target.confirm?.(resolvedDest);
     await fs.rename(tempDest, resolvedDest);
     tempDest = null;
     return {
@@ -1097,7 +1162,60 @@ async function exportSongToRb3Con(context, songId, destFilePath, options = {}) {
   if (!songId) throw new Error("No project selected to export.");
   if (!destFilePath) throw new Error("Choose a destination for the Rock Band 3 package.");
   const shared = await sharedModules();
-  return withExportSnapshot(context, songId, (snapshot) => exportSnapshotToRb3Con(context, songId, snapshot, destFilePath, options, shared));
+  const dest = path.resolve(destFilePath);
+  await checkDestination(dest);
+  // Replacing this project's own package keeps its song_id, and the scores with it.
+  const target = {
+    folder: path.dirname(dest),
+    pick: async ({ isOwn }) => ({ dest, songIdValue: (await readOwnCon(dest, isOwn, shared))?.songId }),
+  };
+  return withExportSnapshot(context, songId, (snapshot) => exportSnapshotToRb3Con(context, songId, snapshot, target, options, shared));
+}
+
+// Save to Rock Band 3 and Export all: this project's package in `folder` is
+// replaced, otherwise the song gets a free file and short name. `taken` holds
+// the file names already used in this run.
+async function saveSongToRb3ConFolder(context, songId, folder, options = {}, taken = new Set()) {
+  if (!songId) throw new Error("No project selected to save.");
+  const shared = await sharedModules();
+  const root = path.resolve(folder);
+  return queueLibrarySave(shared, () => withExportSnapshot(context, songId, (snapshot) => {
+    let isOwnId = () => false;
+    const target = {
+      folder: root,
+      pick: async ({ base, songId: newId, isOwn }) => {
+        isOwnId = isOwn;
+        const entries = await fs.readdir(root);
+        const used = new Set([...taken].map(shared.nameKey));
+        // This project's package, whatever it was named when it was saved.
+        for (const name of [...entries].sort()) {
+          if (name.startsWith(".") || name.includes(".tmp-") || used.has(shared.nameKey(name))) continue;
+          const own = await readOwnCon(path.join(root, name), isOwn, shared);
+          if (!own) continue;
+          taken.add(name.toLowerCase());
+          return { dest: path.join(root, name), shortName: own.shortName, songIdValue: own.songId };
+        }
+        // A new one: the file and the short name inside are numbered alike.
+        const shortNames = new Map();
+        const nameFor = (n) => {
+          const shortName = shared.rbShortNameAt(base, n);
+          const name = shared.sanitizeRbSaveName(`${shortName}_rb3con`);
+          shortNames.set(name, shortName);
+          return name;
+        };
+        const { name } = await shared.pickExportName({ entries, nameFors: [nameFor], isOwn: () => false, taken });
+        taken.add(name.toLowerCase());
+        return { dest: path.join(root, name), shortName: shortNames.get(name), songIdValue: newId };
+      },
+      confirm: async (dest) => {
+        const there = await fs.lstat(dest).catch((err) => { if (err?.code !== "ENOENT") throw err; });
+        if (there && !await readOwnCon(dest, isOwnId, shared)) {
+          throw new Error(`"${path.basename(dest)}" holds a different song. Try saving again.`);
+        }
+      },
+    };
+    return exportSnapshotToRb3Con(context, songId, snapshot, target, options, shared);
+  }));
 }
 
 async function exportSnapshotToRb3Ps3Folder(context, songId, snapshot, destDir, options, shared) {
@@ -1173,18 +1291,16 @@ async function preparePackPayloads(context, items, workRoot, options, shared, ta
       const song = snapshot.song;
       const title = String(song.meta?.title || "Untitled");
       const artist = String(song.meta?.artist || "Unknown");
-      const charter = String(song.meta?.charter || "");
       const baseShort = shared.sanitizeRbShortName(title, artist, song.id || "");
       const shortName = shared.uniqueRbShortName(baseShort, usedShortNames);
-      const candidateSongId = shared.generateRbSongId({ projectId: song.id || shortName, title, artist, charter });
-      const songIdValue = shared.uniqueRbSongId(candidateSongId, usedSongIds);
+      const pickIdentity = ({ songId }) => ({ shortName, songIdValue: shared.uniqueRbSongId(songId, usedSongIds) });
       songWorkDir = path.join(workRoot, `song-${index}-${shortName}`);
       const payload = await prepareRbSongPayload({
         context,
         songId: item.songId,
         snapshot,
         workDir: songWorkDir,
-        options: { ...item, fillMissing: options.fillMissing === true, shortName, songIdValue, target },
+        options: { ...item, fillMissing: options.fillMissing === true, pickIdentity, target },
         shared,
       });
       prepared.push({ ...payload, projectSongId: item.songId });
@@ -1329,15 +1445,19 @@ async function exportSongsToRb3Ps3Pack(context, items, destDirPath, options = {}
 }
 
 // Save to Rock Band 3 on PS3: every saved song lives in one "autochart" pack
-// inside the game's USRDIR, and saving a song again replaces its folder and
+// inside the game's USRDIR, and saving a project again replaces its folder and
 // its songs.dta entry. Saves run one at a time so the shared songs.dta never
 // loses an entry to a parallel save.
 const RB3_PS3_LIBRARY_PACK = "autochart";
-let ps3LibraryQueue = Promise.resolve();
 
 function dtaEntryName(node) {
   const head = node?.type === "list" ? node.items?.[0] : null;
   return head && (head.type === "symbol" || head.type === "string") ? String(head.value) : "";
+}
+
+function dtaSongId(node) {
+  const prop = node.items.find((item) => item?.type === "list" && item.items[0]?.value === "song_id");
+  return prop?.items[1]?.value;
 }
 
 async function readPackDtaEntries(dtaPath, shared) {
@@ -1383,19 +1503,42 @@ async function saveSnapshotToRb3Ps3Library(context, songId, snapshot, usrdir, op
   await fs.mkdir(songsDir, { recursive: true });
   const workDir = path.join(songsDir, `.autochart-work-${process.pid}-${crypto.randomUUID()}`);
   const stageDir = path.join(songsDir, `.autochart-stage-${process.pid}-${crypto.randomUUID()}`);
+  const dtaPath = path.join(songsDir, "songs.dta");
   let tempDta = null;
+  let isOwnId = () => false;
+  // This project's entry is found by song_id under any short name; a new one
+  // takes a short name no entry or folder has.
+  const pickIdentity = async ({ base, songId: newId, isOwn }) => {
+    isOwnId = isOwn;
+    const entries = await readPackDtaEntries(dtaPath, shared);
+    const own = entries.find((node) => isOwn(dtaSongId(node)) && /^[a-z0-9_]+$/i.test(dtaEntryName(node)));
+    if (own) return { shortName: dtaEntryName(own), songIdValue: dtaSongId(own) };
+    const used = new Set([...entries.map(dtaEntryName), ...await fs.readdir(songsDir)].map((name) => name.toLowerCase()));
+    return {
+      shortName: shared.uniqueRbShortName(base, used),
+      songIdValue: shared.uniqueRbSongId(newId, new Set(entries.map(dtaSongId))),
+    };
+  };
   try {
     const payload = await prepareRbSongPayload({
       context,
       songId,
       snapshot,
       workDir,
-      options: { ...options, target: "ps3" },
+      options: { ...options, target: "ps3", pickIdentity },
       shared,
     });
     const { size } = await copySongPayloadFiles([payload], stageDir);
-    const dtaPath = path.join(songsDir, "songs.dta");
-    const kept = (await readPackDtaEntries(dtaPath, shared)).filter((node) => dtaEntryName(node) !== payload.shortName);
+    // songs.dta may have changed while the song was built, so it's read again
+    // and the short name has to be this project's still, or free.
+    const current = await readPackDtaEntries(dtaPath, shared);
+    const lower = payload.shortName.toLowerCase();
+    const named = current.filter((node) => dtaEntryName(node).toLowerCase() === lower);
+    const free = named.length || !(await fs.readdir(songsDir)).some((name) => name.toLowerCase() === lower);
+    if (!free || named.some((node) => !isOwnId(dtaSongId(node)))) {
+      throw new Error(`"${payload.shortName}" holds a different song. Try saving again.`);
+    }
+    const kept = current.filter((node) => dtaEntryName(node).toLowerCase() !== lower);
     const dtaText = shared.mergeRbSongsDta([...kept.map((node) => shared.serializeDta([node])), payload.dtaText]);
     const dtaBytes = encodeRbDtaBytes(dtaText, shared);
     tempDta = `${dtaPath}.tmp-${process.pid}-${crypto.randomUUID()}`;
@@ -1429,9 +1572,7 @@ async function saveSongToRb3Ps3Library(context, songId, usrdir, options = {}) {
   if (!songId) throw new Error("No project selected to save.");
   if (!usrdir) throw new Error("Choose a Rock Band 3 PS3 library folder in Settings first.");
   const shared = await sharedModules();
-  const run = ps3LibraryQueue.then(() => withExportSnapshot(context, songId, (snapshot) => saveSnapshotToRb3Ps3Library(context, songId, snapshot, usrdir, options, shared)));
-  ps3LibraryQueue = run.catch(() => {});
-  return run;
+  return queueLibrarySave(shared, () => withExportSnapshot(context, songId, (snapshot) => saveSnapshotToRb3Ps3Library(context, songId, snapshot, usrdir, options, shared)));
 }
 
 async function isDir(dir) {
@@ -1500,6 +1641,7 @@ async function resolveRb3SongsFolder(format, picked) {
 
 module.exports = {
   saveSongToRb3Ps3Library,
+  saveSongToRb3ConFolder,
   resolveRb3SongsFolder,
   RB3_PS3_LIBRARY_PACK,
   exportSongToRb3Con,

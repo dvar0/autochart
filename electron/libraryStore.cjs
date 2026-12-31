@@ -1988,52 +1988,11 @@ async function exportDestinationState(destDir) {
   };
 }
 
-// Exact loading phrase buildSongIni has written since the first release; exports
-// made before `autochart_export` existed are recognised by it or by provenance.
-const LEGACY_EXPORT_LOADING_PHRASE_RE =
-  /^Contains AI-generated guitar difficulties: (?:easy|medium|hard|expert)(?:,(?:easy|medium|hard|expert))*\. Generated with Autochart(?: \(Fretformer 2 Lite\))?\.$/;
-
-// Values of every key in the [song] section(s), ignoring comments and any
-// other section, so a marker only counts where the games read metadata.
-function songIniFields(text) {
-  const fields = new Map();
-  let inSong = false;
-  for (const rawLine of text.replace(/^\uFEFF/, "").split(/\r\n?|\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith(";") || line.startsWith("#")) continue;
-    const section = /^\[(.*)\]$/.exec(line);
-    if (section) {
-      inSong = section[1].trim().toLowerCase() === "song";
-      continue;
-    }
-    const separator = line.indexOf("=");
-    if (!inSong || separator < 0) continue;
-    const key = line.slice(0, separator).trim().toLowerCase();
-    const values = fields.get(key) || [];
-    values.push(line.slice(separator + 1).trim());
-    fields.set(key, values);
-  }
-  return fields;
-}
-
-function isAutochartExportIni(text) {
-  const fields = songIniFields(text);
-  // Every occurrence must agree, so a later override cannot disown the marker.
-  const affirmed = (key, accept) => {
-    const values = fields.get(key);
-    return Boolean(values?.length) && values.every(accept);
-  };
-  return (
-    affirmed("autochart_export", (value) => value === "1") ||
-    affirmed("autochart_provenance_version", (value) => value === "1") ||
-    affirmed("loading_phrase", (value) => LEGACY_EXPORT_LOADING_PHRASE_RE.test(value))
-  );
-}
-
 // Re-exporting replaces managed chart/audio/art files, which is only safe when
 // the folder is a previous Autochart export. Refuse to clobber any other song.
 async function assertReplaceableExportDestination(destDir) {
   const entries = await fs.readdir(destDir);
+  const { isAutochartExportIni } = await import("../shared/exportIdentity.js");
   const managed = entries.filter((name) => isCloneHeroManagedAsset(name));
   if (managed.length === 0) return;
   const iniNames = managed.filter((name) => name.toLowerCase() === "song.ini");
@@ -2073,28 +2032,73 @@ async function isAutochartSongFolder(folder) {
 // Audio names an export writes that a folder export may leave in place.
 const EXPORTED_TRACK_RE = /^(?:song|crowd)(?:_\d+)?\.ogg$/i;
 
-// A .sng is replaced whole, so it has to be this song, exported by Autochart,
-// with nothing added to it since.
-async function assertOwnSng(file, song) {
-  const { iniToSngMetadata, sngMetadataToIni } = await import("../shared/sng.js");
-  const { isProjectFileName } = await import("../shared/projectFile.js");
-  const { buildSongIni } = await import("../shared/songIni.js");
+// An export's autochart.json is read only up to this size.
+const MAX_PROJECT_FILE_BYTES = 64 * 1024 * 1024;
+
+// Whether a song folder is this project's own Autochart export.
+async function isProjectFolder(folder, song) {
+  try {
+    if (!await isAutochartSongFolder(folder)) return false;
+    const { isProjectExport } = await import("../shared/exportIdentity.js");
+    const { PROJECT_FILE } = await import("../shared/projectFile.js");
+    const entries = await fs.readdir(folder);
+    // null: not there; "": there, but not readable as one.
+    const read = async (wanted) => {
+      const name = entries.find((entry) => entry.toLowerCase() === wanted);
+      if (!name) return null;
+      const file = path.join(folder, name);
+      const stat = await fs.lstat(file);
+      return stat.isFile() && stat.size <= MAX_PROJECT_FILE_BYTES ? fs.readFile(file, "utf8") : "";
+    };
+    return isProjectExport(song, { ini: await read("song.ini") ?? "", projectJson: await read(PROJECT_FILE) });
+  } catch {
+    return false;
+  }
+}
+
+// A .sng's index, its metadata as song.ini text and whether this project
+// exported it. Only its autochart.json is read, never the audio.
+async function readProjectSng(file, song) {
+  const { sngMetadataToIni, unmaskSngFile } = await import("../shared/sng.js");
+  const { isAutochartExportIni, isProjectExport } = await import("../shared/exportIdentity.js");
+  const { PROJECT_FILE } = await import("../shared/projectFile.js");
   let index = null;
   try {
     index = await readSngFileIndex(file);
   } catch (err) {
     if (err?.code) throw err;
   }
-  const label = `"${path.basename(file)}"`;
   const ini = index ? sngMetadataToIni(index.metadata) : "";
-  if (!isAutochartExportIni(ini)) {
+  if (!isAutochartExportIni(ini)) return { index, exported: false, own: false };
+  const entry = index.files.find(({ name }) => name.toLowerCase() === PROJECT_FILE);
+  let projectJson = entry ? "" : null;
+  if (entry && entry.size <= MAX_PROJECT_FILE_BYTES) {
+    const bytes = Buffer.alloc(entry.size);
+    const handle = await fs.open(file, "r");
+    try {
+      for (let done = 0; done < bytes.length;) {
+        const { bytesRead } = await handle.read(bytes, done, bytes.length - done, entry.offset + done);
+        if (!bytesRead) throw new Error("Unexpected end of .sng file.");
+        done += bytesRead;
+      }
+    } finally {
+      await handle.close();
+    }
+    projectJson = unmaskSngFile(bytes, index.mask).toString("utf8");
+  }
+  return { index, exported: true, own: isProjectExport(song, { ini, projectJson }) };
+}
+
+// A .sng is replaced whole, so it has to be this project's export, with nothing
+// added to it since.
+async function assertOwnSng(file, song) {
+  const { isProjectFileName } = await import("../shared/projectFile.js");
+  const { index, exported, own } = await readProjectSng(file, song);
+  const label = `"${path.basename(file)}"`;
+  if (!exported) {
     throw new Error(`${label} is already there and was not exported by Autochart. Move or rename it, then try again.`);
   }
-  const identity = (text) => {
-    const fields = songIniFields(text);
-    return ["name", "artist"].map((key) => String(fields.get(key)?.at(-1) || "").toLowerCase()).join("\n");
-  };
-  if (identity(ini) !== identity(sngMetadataToIni(iniToSngMetadata(buildSongIni(song.meta || {}))))) {
+  if (!own) {
     throw new Error(`${label} is already there and holds a different song. Move or rename it, then try again.`);
   }
   const added = index.files.filter(({ name }) =>
@@ -2104,14 +2108,45 @@ async function assertOwnSng(file, song) {
   }
 }
 
-async function isOwnSng(file, song) {
+// This project's export, whether or not files were added to it.
+async function isProjectSng(file, song) {
   try {
-    if (!await sngFileState(file)) return false;
-    await assertOwnSng(file, song);
-    return true;
+    return Boolean(await sngFileState(file)) && (await readProjectSng(file, song)).own;
   } catch {
     return false;
   }
+}
+
+async function isEmptyFolder(folder) {
+  try {
+    return (await fs.lstat(folder)).isDirectory() && (await fs.readdir(folder)).length === 0;
+  } catch {
+    return false;
+  }
+}
+
+// The path in `parent` a save of this project goes to (shared/exportIdentity.js).
+// `legacyName`: an older unnumbered folder name, updated if this project's.
+async function exportTarget(parent, song, { format, copy = false, taken, legacyName = "" }) {
+  const { numberedName, pickExportName } = await import("../shared/exportIdentity.js");
+  let entries = [];
+  try {
+    entries = await fs.readdir(parent);
+  } catch (err) {
+    if (err?.code !== "ENOENT") throw err;
+  }
+  const sng = format === "sng";
+  const nameFor = sng
+    ? (n) => sngFileName(song, { copy, suffix: n > 1 ? ` (${n})` : "" })
+    : (n) => numberedName(cloneHeroSongFolderName(song, { copy }), n);
+  const picked = await pickExportName({
+    entries,
+    nameFors: [nameFor, ...(legacyName && !sng ? [(n) => (n === 1 ? legacyName : "")] : [])],
+    isOwn: (name) => (sng ? isProjectSng : isProjectFolder)(path.join(parent, name), song),
+    isFree: (name) => !sng && isEmptyFolder(path.join(parent, name)),
+    taken,
+  });
+  return { ...picked, path: path.join(parent, picked.name) };
 }
 
 function sameDestinationState(expected, current) {
@@ -2353,7 +2388,14 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
   await fs.mkdir(parentDir, { recursive: true });
   const parentState = await folderState(parentDir);
   const destinationState = await exportDestinationState(resolvedDestDir);
-  if (destinationState) await assertReplaceableExportDestination(resolvedDestDir);
+  // `ownOnly`: the save picked this folder as the project's own or a free one.
+  const assertDestination = async () => {
+    await assertReplaceableExportDestination(resolvedDestDir);
+    if (options.ownOnly && !await isEmptyFolder(resolvedDestDir) && !await isProjectFolder(resolvedDestDir, song)) {
+      throw new Error(`"${path.basename(resolvedDestDir)}" holds a different song. Try saving again.`);
+    }
+  };
+  if (destinationState) await assertDestination();
 
   let stageState = null;
   let songStems = [];
@@ -2446,6 +2488,7 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
     }
 
     await syncStagedExport(stageDir);
+    if (destinationState) await assertDestination();
     await promoteStagedExport(stageState, resolvedDestDir, destinationState, parentState);
     stageState = null;
   } finally {
@@ -2472,35 +2515,41 @@ async function exportSnapshotToFolder(userDataPath, songId, snapshot, destDir, o
   return { path: resolvedDestDir, format: "clone-hero", songId, versionId: exportChart.versionId };
 }
 
+// Saves that pick their own name run one at a time.
+let saveQueue = null;
+async function queueSave(run) {
+  const { createSaveQueue } = await import("../shared/exportIdentity.js");
+  saveQueue ||= createSaveQueue();
+  return saveQueue(run);
+}
+
 async function saveSongToCloneHeroLibrary(userDataPath, songId, cloneHeroLibraryFolder, { format = "folder", ...options } = {}) {
   const libraryFolder = folderPathValue(cloneHeroLibraryFolder);
   if (!libraryFolder) throw new Error("Choose a Clone Hero / YARG library folder in Settings first.");
-  const song = await getSong(userDataPath, songId);
-  const folder = path.join(libraryFolder, cloneHeroSongFolderName(song, { copy: true }));
-  const file = path.join(libraryFolder, sngFileName(song, { copy: true }));
-  const out = format === "sng"
-    ? await exportSongToSng(userDataPath, songId, file, options)
-    : await exportSongToFolder(userDataPath, songId, folder, options);
-  // The same song saved here before the other way: the games list both.
-  const otherCopy = format === "sng"
-    ? await isAutochartSongFolder(folder) && folder
-    : await isOwnSng(file, song) && file;
-  return { ...out, ...(otherCopy ? { otherCopy } : {}) };
+  return queueSave(async () => {
+    const song = await getSong(userDataPath, songId);
+    const sng = format === "sng";
+    const target = await exportTarget(libraryFolder, song, { format, copy: true });
+    const out = sng
+      ? await exportSongToSng(userDataPath, songId, target.path, options)
+      : await exportSongToFolder(userDataPath, songId, target.path, { ...options, ownOnly: true });
+    // The same project saved here before the other way: the games list both.
+    const other = await exportTarget(libraryFolder, song, { format: sng ? "folder" : "sng", copy: true });
+    return { ...out, ...(other.own ? { otherCopy: other.path } : {}) };
+  });
 }
 
-// Export all: a song folder (or a .sng) inside the picked folder. `taken`
-// holds the names already used, so two projects with the same name both come
-// out.
-async function exportSongIntoFolder(userDataPath, songId, folder, taken, { format = "folder", ...options } = {}) {
-  const song = await getSong(userDataPath, songId);
-  const nameFor = (suffix) => format === "sng" ? sngFileName(song, { suffix }) : `${cloneHeroSongFolderName(song)}${suffix}`;
-  let name = nameFor("");
-  for (let n = 2; taken.has(name.toLowerCase()); n += 1) name = nameFor(` (${n})`);
-  taken.add(name.toLowerCase());
-  const dest = path.join(folder, name);
-  return format === "sng"
-    ? exportSongToSng(userDataPath, songId, dest, options)
-    : exportSongToFolder(userDataPath, songId, dest, options);
+// Export all and Export here: a song folder (or a .sng) inside the picked
+// folder. `taken` holds the names already used in this run.
+async function exportSongIntoFolder(userDataPath, songId, folder, taken, { format = "folder", legacyName = "", ...options } = {}) {
+  return queueSave(async () => {
+    const song = await getSong(userDataPath, songId);
+    const target = await exportTarget(folder, song, { format, taken, legacyName });
+    taken.add(target.name.toLowerCase());
+    return format === "sng"
+      ? exportSongToSng(userDataPath, songId, target.path, options)
+      : exportSongToFolder(userDataPath, songId, target.path, { ...options, ownOnly: true });
+  });
 }
 
 module.exports = {

@@ -26,7 +26,7 @@ import {
   encodeRgbaToPng,
   encodeRgbaToXboxTex,
 } from "../shared/rbTex.js";
-import { buildRbSongDta, resolveStfsSongAssets, tierToRbRank } from "../shared/rbSong.js";
+import { buildRbSongDta, generateRbSongId, resolveStfsSongAssets, tierToRbRank } from "../shared/rbSong.js";
 import { extractRbSongs, parseDta } from "../shared/rbDta.js";
 import { parseRbMilo } from "../shared/rbMilo.js";
 import { ALL_RB3_VISEMES } from "../shared/rbLipsync.js";
@@ -1502,6 +1502,127 @@ async function testRbPs3LibrarySave(root, context) {
   same(await fs.readFile(path.join(usrdir, "other_pack", "songs", "songs.dta"), "utf8"), "(someone_else (name \"Theirs\"))\n", "other packs are left alone");
 }
 
+// Two projects with one title never replace each other's Rock Band 3 save.
+async function testRbSaveIdentity(root, context) {
+  const chartText = fullChart({ offset: 0, parts: ["guitar"] });
+  const seed = async (id, createdAt, album, title = "Twice Told") => {
+    const record = makeRecord({ id, title, artist: "Band", chartText, durationSec: 6 });
+    record.createdAt = createdAt;
+    record.meta.album = album;
+    await libraryStore.saveSong(context, {
+      record,
+      assets: { audio: { name: "song.wav", mime: "audio/wav", data: pcmWavStereo({ freq: 440, seconds: 6, amp: 0.2 }) }, albumArt: null, background: null },
+    });
+  };
+  await seed("rb_studio", 5001, "Studio");
+  await seed("rb_live", 5002, "Live");
+  const folder = path.join(root, "con-library");
+  await fs.mkdir(folder);
+  const songOf = async (file) => {
+    const bytes = await fs.readFile(file);
+    const container = await openStfs({ size: bytes.length, read: async (at, length) => bytes.subarray(at, at + length) });
+    const [dta] = extractRbSongs(await container.readFile(container.findFile("songs/songs.dta")));
+    return { shortName: dta.shortName, songId: dta.songId };
+  };
+  const list = async () => (await fs.readdir(folder)).sort();
+  const save = async (id) => path.basename((await rbExport.saveSongToRb3ConFolder(context, id, folder)).path);
+  const first = "twice_told_rb3con";
+  const second = "twice_told_2_rb3con";
+
+  eq(await Promise.all([save("rb_studio"), save("rb_live")]), [first, second], "two at once");
+  const studio = await songOf(path.join(folder, first));
+  const live = await songOf(path.join(folder, second));
+  eq([studio.shortName, live.shortName], ["twice_told", "twice_told_2"], "unique short names");
+  ok(studio.songId !== live.songId, "unique song ids");
+  eq([await save("rb_live"), await save("rb_studio")], [second, first], "each replaces its own");
+  await libraryStore.patchSong(context, { record: { id: "rb_live", meta: { album: "Live, remastered", charter: "Me" } }, assets: {} });
+  await seed("rb_live_again", 5002, "Live");
+  eq([await save("rb_live"), await save("rb_live_again")], [second, second], "edited and reopened");
+  eq(await songOf(path.join(folder, second)).then((song) => [song.shortName, song.songId]), [live.shortName, live.songId], "same ids after edits");
+  eq(await list(), [second, first], "no third package");
+  await libraryStore.patchSong(context, { record: { id: "rb_live", meta: { title: "Twice Told (Live)" } }, assets: {} });
+  eq(await save("rb_live"), second, "a renamed song keeps its package");
+  await libraryStore.patchSong(context, { record: { id: "rb_live", meta: { title: "Twice Told" } }, assets: {} });
+
+  // A package Autochart didn't make is never replaced.
+  await fs.writeFile(path.join(folder, first), "someone else's");
+  eq(await save("rb_studio"), "twice_told_3_rb3con", "the next free name");
+  same(await fs.readFile(path.join(folder, first), "utf8"), "someone else's", "left alone");
+
+  // A package saved before, seeded from the project id and details.
+  const legacyFolder = path.join(root, "con-legacy");
+  await fs.mkdir(legacyFolder);
+  const legacyId = generateRbSongId({ projectId: "rb_studio", title: "Twice Told", artist: "Band", charter: "" });
+  await rbExport.exportSongToRb3Con(context, "rb_studio", path.join(legacyFolder, first), { songIdValue: legacyId });
+  const resaved = await rbExport.saveSongToRb3ConFolder(context, "rb_studio", legacyFolder);
+  eq([path.basename(resaved.path), (await songOf(resaved.path)).songId], [first, legacyId], "an earlier save keeps its song id");
+  await rbExport.exportSongToRb3Con(context, "rb_studio", resaved.path);
+  same((await songOf(resaved.path)).songId, legacyId, "and through the save dialog");
+
+  // Export all, twice and in another order.
+  const all = path.join(root, "con-all");
+  await fs.mkdir(all);
+  const exportAll = async (ids) => {
+    const taken = new Set();
+    const names = [];
+    for (const id of ids) names.push(path.basename((await rbExport.saveSongToRb3ConFolder(context, id, all, {}, taken)).path));
+    return names;
+  };
+  eq(await exportAll(["rb_studio", "rb_live"]), [first, second], "Export all");
+  eq(await exportAll(["rb_live", "rb_studio"]), [second, first], "Export all again");
+  eq((await fs.readdir(all)).sort(), [second, first], "no extra packages");
+
+  // PS3: one songs.dta for every project.
+  const usrdir = path.join(root, "ps3-identity");
+  const songsDir = path.join(usrdir, rbExport.RB3_PS3_LIBRARY_PACK, "songs");
+  await fs.mkdir(songsDir, { recursive: true });
+  await fs.writeFile(path.join(songsDir, "songs.dta"), '(twice_told (name "Theirs") (song_id 12))\n');
+  const ps3 = (id) => rbExport.saveSongToRb3Ps3Library(context, id, usrdir);
+  const [a, b] = await Promise.all([ps3("rb_studio"), ps3("rb_live")]);
+  eq([a.shortName, b.shortName], ["twice_told_2", "twice_told_3"], "names no one has");
+  await libraryStore.patchSong(context, { record: { id: "rb_live", meta: { title: "Twice Told (Live)" } }, assets: {} });
+  eq([(await ps3("rb_studio")).shortName, (await ps3("rb_live")).shortName], [a.shortName, b.shortName], "a renamed song keeps its entry");
+  eq((await ps3("rb_live_again")).shortName, b.shortName, "a reopened project too");
+  const songs = extractRbSongs(await fs.readFile(path.join(songsDir, "songs.dta")));
+  eq(songs.map((song) => song.shortName).sort(), ["twice_told", a.shortName, b.shortName].sort(), "one entry each");
+  same(songs.find((song) => song.shortName === "twice_told").songId, 12, "their entry is left alone");
+  eq(new Set(songs.map((song) => song.songId)).size, 3, "song ids stay apart");
+
+  // Something changes the pack while a song is being built.
+  const dtaPath = path.join(songsDir, "songs.dta");
+  const saveWhile = async (id, change) => {
+    const { copyFile } = fs;
+    let changed = false;
+    fs.copyFile = async (from, to, ...rest) => {
+      if (!changed && String(to).includes(".autochart-stage-")) {
+        changed = true;
+        const parts = String(to).split(path.sep);
+        await change(parts[parts.lastIndexOf("songs") + 1]); // the chosen short name
+      }
+      return copyFile(from, to, ...rest);
+    };
+    try {
+      return await ps3(id);
+    } finally {
+      fs.copyFile = copyFile;
+    }
+  };
+  const addEntry = (name) => fs.appendFile(dtaPath, `(${name} (name "Added") (song_id 77))\n`);
+  await seed("rb_other", 5003, "Other", "Third Song");
+  await saveWhile("rb_other", () => addEntry("added_meanwhile"));
+  ok((await fs.readFile(dtaPath, "latin1")).includes("added_meanwhile"), "an entry added during a save stays");
+
+  await seed("rb_taken", 5004, "Taken", "Fourth Song");
+  await assert.rejects(saveWhile("rb_taken", addEntry), /holds a different song/, "its short name taken by an entry");
+  same(extractRbSongs(await fs.readFile(dtaPath)).find((song) => song.shortName === "fourth_song").songId, 77, "their entry stays");
+  await seed("rb_folder", 5005, "Folder", "Fifth Song");
+  await assert.rejects(saveWhile("rb_folder", async (name) => {
+    await fs.mkdir(path.join(songsDir, name));
+    await fs.writeFile(path.join(songsDir, name, "theirs"), "theirs");
+  }), /holds a different song/, "its short name taken by a folder");
+  same(await fs.readFile(path.join(songsDir, "fifth_song", "theirs"), "utf8"), "theirs", "their folder stays");
+}
+
 // Save to Rock Band 3 finds the game's songs folder from a folder near it.
 async function testRb3SongsFolderResolve(root) {
   const base = path.join(root, "resolve");
@@ -1699,6 +1820,7 @@ async function main() {
     await testRbPackExport(root, context);
     await testRbPs3Export(root, context);
     await testRbPs3LibrarySave(root, context);
+    await testRbSaveIdentity(root, context);
     await testRb3SongsFolderResolve(root);
     await testRbFillMissingExport(root, context);
     await testRbLipsyncOverrunExport(root, context);

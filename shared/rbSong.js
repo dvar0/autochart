@@ -389,6 +389,15 @@ export function generateRbSongId(seedParts) {
   return min + value;
 }
 
+/** The nth of a short name: `base`, then `base_2`, `base_3`, at most 26 chars. */
+export function rbShortNameAt(base, n) {
+  if (n < 2) return base;
+  const suffix = `_${n}`;
+  let stem = base.slice(0, 26 - suffix.length).replace(/_+$/g, "");
+  if (!/^[a-z]/.test(stem)) stem = "ac";
+  return `${stem}${suffix}`;
+}
+
 /**
  * A short name that doesn't collide with `usedSet` (case-insensitive). A
  * collision appends _2, _3, ... while keeping the name at most 26 chars.
@@ -398,12 +407,7 @@ export function uniqueRbShortName(baseShortName, usedSet = new Set()) {
   const base = String(baseShortName || "song").toLowerCase().replace(/[^a-z0-9_]/g, "_").replace(/^_+|_+$/g, "").slice(0, 26) || "song";
   const validBase = /^[a-z]/.test(base) ? base : `ac_${base}`.slice(0, 26);
   let candidate = validBase;
-  for (let n = 2; used.has(candidate.toLowerCase()); n += 1) {
-    const suffix = `_${n}`;
-    let stem = validBase.slice(0, 26 - suffix.length).replace(/_+$/g, "");
-    if (!/^[a-z]/.test(stem)) stem = "ac";
-    candidate = `${stem}${suffix}`;
-  }
+  for (let n = 2; used.has(candidate.toLowerCase()); n += 1) candidate = rbShortNameAt(validBase, n);
   used.add(candidate.toLowerCase());
   return candidate;
 }
