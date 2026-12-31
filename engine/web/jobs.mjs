@@ -20,7 +20,7 @@ import {
   MD_TIMING_DETECTOR, SOURCE_CHART_DETECTOR, descriptorKnobNames, effectiveTranscriberGeneration, integerValue,
   normalizeDifficulty, normalizeTranscriberSettings, plainObject,
 } from "../lib/transcriberSettings.mjs";
-import { dropWebgpuDevice, loadManifest, releaseSessions, runDevice, takeWebgpuError, takeWebgpuOutOfMemory, transcriberDevice as pickTranscriberDevice } from "./host.mjs";
+import { dropWebgpuDevice, loadManifest, releaseSessions, runDevice, takeWebgpuError, takeWebgpuOutOfMemory, skipsWebgpuForF16, transcriberDevice as pickTranscriberDevice } from "./host.mjs";
 import { checkStorageRoom, ensureModelFiles, missingModelFiles, roleFiles, separationFiles } from "./modelStore.mjs";
 import {
   beatsKey, loadBeats, saveBeats, stemKey, loadStems, saveStems, loadMelTables, saveMelTables, loadSongMap, saveSongMap,
@@ -399,7 +399,7 @@ export async function runGenerate(job, emit, runtime) {
   const { beats } = timed;
   emit({ type: "song_map", kind: "beats", final: true, beats: roundTimes(beats.beatTimes), downbeats: roundTimes(beats.downbeatTimes || []) });
 
-  const transcriberDevice = pickTranscriberDevice(job.transcriberDevice || job.device, runtime);
+  const transcriberDevice = pickTranscriberDevice(job.transcriberDevice || job.device, runtime, manifest);
   emit({ type: "stage", stage: "transcription", status: "running", backend: BACKEND, requestedDevice: transcriberDevice });
   const fullMono = fullMonoOf(audio);
   const audioDuration = fullMono.length / TRANSCRIBER_RATE;
@@ -408,6 +408,9 @@ export async function runGenerate(job, emit, runtime) {
   const offset = beats.offset || 0;
   let transcriberProvider = null;
   const log = (message) => emit({ type: "log", stage: "transcription", stream: "stdout", message });
+  if (skipsWebgpuForF16(job.transcriberDevice || job.device, runtime, manifest)) {
+    log("WebGPU skipped for the chart model: this GPU has no shader-f16 support; using the CPU");
+  }
   const transcription = await gpuOrCpu(transcriberDevice, "the chart model", (device) => transcribe({
     manifest,
     device,
@@ -604,7 +607,7 @@ export async function runInpaint(job, emit, runtime) {
   const stems = await separation(job, manifest, audio, emit);
 
   emit({ type: "stage", stage: "transcription", status: "running", backend: BACKEND });
-  const device = pickTranscriberDevice(job.transcriberDevice || job.device, runtime);
+  const device = pickTranscriberDevice(job.transcriberDevice || job.device, runtime, manifest);
   let decoded;
   try {
     decoded = await inpaintChart({

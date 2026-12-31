@@ -620,6 +620,7 @@ async function main() {
     await runNode("Usage counts", "scripts/test-usage-counts.mjs");
     await runNode("Feedback ask", "scripts/test-feedback-ask.mjs");
     await runNode("Web model store", "scripts/test-web-model-store.mjs");
+    await runNode("Web host shader-f16", "scripts/test-web-host-f16.mjs");
     await runNode("Web engine models", "scripts/test-web-engine-models.mjs");
     await runYargCoreGates(options);
     await run("Production renderer build", NPM, ["run", "build"]);
