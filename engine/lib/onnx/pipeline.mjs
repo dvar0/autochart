@@ -1817,7 +1817,7 @@ async function transcribeVocalLm({
   const take = await writeVocalTake({
     manifest, device, mono: fullMono, vocalDb: db.vocals, fullDb: db.full, nMels: 80, nFrames: nFramesFinal,
     beatTimes, nBeats, beatMel, beatMelShape,
-    settings: { lyrics: settings.lyrics, language: settings.lyricsLanguage, seed: settings.seed },
+    settings: { lyrics: settings.lyrics, language: settings.lyricsLanguage, exact: settings.lyricsExact, seed: settings.seed },
     log, onDevice, live: lmEvents(countNotes), onProgress: (progress) => emitPartial(progress),
   });
   live.done();
@@ -1844,6 +1844,7 @@ async function transcribeVocalLm({
       given: take.lyricsGiven,
       language: take.language,
       lines: take.segments.flatMap((segment) => segment.lines),
+      ...(take.exact ? { exact: take.exact } : {}),
       retries: take.segments.filter((segment) => segment.linesFallback || segment.chartFallback).length,
     },
     featureBuild: { refDb, nFramesFinal, nBeats, maxBeats, channelOrder, beatMelShape },

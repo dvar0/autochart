@@ -9284,6 +9284,7 @@ html.is-dragging-take * { cursor: grabbing !important; }
 .lyric-add.is-online.active { border-color: var(--purple-bd); background: color-mix(in srgb, var(--purple-bg) 70%, var(--purple) 16%); }
 .lyric-actions.is-empty .lyric-add { justify-content: flex-start; min-height: 64px; padding: 10px 12px; text-align: left; }
 .lyric-actions.is-empty .lyric-add > svg { width: 18px; height: 18px; }
+.lyric-exact .model-switch { margin: 0; }
 .lyric-optional { display: block; font-size: var(--fs-xs); color: var(--text-dim); line-height: 1.35; }
 
 /* Find lyrics: a search box, what LRCLIB has (one picked) and its words. */

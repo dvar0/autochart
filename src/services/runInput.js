@@ -45,6 +45,7 @@ export function withLyrics(settings, generator, lyrics) {
     ...settings.generation.resolved,
     lyrics: lyrics.text || "",
     lyricsLanguage: lyrics.language || "",
+    ...(lyrics.text && lyrics.exact ? { lyricsExact: true } : {}),
   };
   return {
     ...settings,

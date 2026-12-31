@@ -99,6 +99,8 @@ export function useLyricSets(project, part, vocals) {
   // How a take from these lyrics is timed: "written" (each line at its
   // stamp), or "matched" (the vocals model listens for each word).
   const timing = saved?.lyricsTiming === "matched" ? "matched" : "written";
+  // Whether a model's take keeps the picked lyrics' words as they are.
+  const exact = saved?.lyricsExact !== false;
   // The set open in the sheet: its id, "new" for one not saved yet, or "".
   const [editingId, setEditingId] = useState("");
 
@@ -165,12 +167,14 @@ export function useLyricSets(project, part, vocals) {
     script,
     japanese: guessedLanguage === "ja",
     timing,
+    exact,
     // What Generate sends: romaji when the version was converted, and where
     // the words came from (a count field only).
-    forModel: { text: picked?.text || "", language: guessedLanguage, origin: picked?.origin || "" },
+    forModel: { text: picked?.text || "", language: guessedLanguage, origin: picked?.origin || "", exact },
     pick: (id) => save({ lyricsPick: id }),
     setLanguage: (id) => save({ lyricsLang: id }),
     setScript: (id) => save({ lyricsScript: id }),
+    setExact: (on) => save({ lyricsExact: on }),
     setTiming: (id) => save({ lyricsTiming: id === "matched" ? "matched" : "written" }),
     editingId,
     editing,
@@ -330,6 +334,23 @@ export function LyricsField({ lyrics, disabled, timed = false }) {
               <small>{t("The model listens")}</small>
             </button>
           </div>}
+        </div>
+      )}
+      {lyrics.picked && !timed && (
+        <div className="field-line lyric-exact">
+          <label title={t("On, the take has the same words as these lyrics, typos included, and the model only decides when and how high they're sung. Off, it can write what it hears instead.")}>
+            {t("Prevent lyric changes")}
+          </label>
+          <button
+            type="button"
+            className={"model-switch" + (lyrics.exact ? " on" : "")}
+            onClick={() => lyrics.setExact(!lyrics.exact)}
+            disabled={disabled}
+            aria-pressed={lyrics.exact}
+            aria-label={t("Prevent lyric changes")}
+          >
+            <span className="model-switch-knob" aria-hidden="true" />
+          </button>
         </div>
       )}
       <div className={"lyric-actions" + (sets.length ? "" : " is-empty")}>

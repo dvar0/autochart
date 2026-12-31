@@ -1388,7 +1388,7 @@ async function buildJobForRun(item, run) {
     const lyricSet = pickedLyricSetFromRecord(record, item);
     if (lyricSet?.text) {
       const language = record.parts?.vocals?.lyricsLang || guessLanguage(lyricSet.original || lyricSet.text);
-      lyrics = { text: lyricSet.text, language, origin: lyricSet.origin || "" };
+      lyrics = { text: lyricSet.text, language, origin: lyricSet.origin || "", exact: record.parts?.vocals?.lyricsExact !== false };
     } else {
       lyrics = { text: "", language: "" };
     }

@@ -210,6 +210,8 @@ export default {
   "None": "Ninguna",
   "The model listens": "El modelo escucha",
   "Optional. Without them the model writes what it hears.": "Opcional. Sin letra, el modelo escribe lo que oye.",
+  "Prevent lyric changes": "Evitar cambios en la letra",
+  "On, the take has the same words as these lyrics, typos included, and the model only decides when and how high they're sung. Off, it can write what it hears instead.": "Activado, la toma lleva las mismas palabras que esta letra, erratas incluidas, y el modelo solo decide cuándo y a qué altura se cantan. Desactivado, puede escribir lo que oye.",
   "Start from": "Empezar desde",
   "Nothing": "Nada",
   "What the singing is in": "El idioma del canto",

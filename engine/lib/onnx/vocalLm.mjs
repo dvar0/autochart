@@ -23,6 +23,7 @@ import { createGraphSession, hardwareThreads, readModelBytes, runSession, sessio
 import { createTokenizer } from "./qwenTokenizer.mjs";
 import { asrFrames, cutSegments, logMel128, nextCut, segmentClip, vocalEnergy, vocalWave16 } from "./vocalLmAudio.mjs";
 import { beatIndex, endSegment, letters, loadAligner, oneVoice, segmentAligner, similarity, slotSeconds } from "./vocalAlign.mjs";
+import { keepGivenWords } from "./givenLyrics.mjs";
 import { makeRng } from "./transcribe.mjs";
 import { MAX_LONG_SONG_BEATS, windowParams, windowSchedule, sliceBeatMel } from "./slidingWindow.mjs";
 
@@ -473,7 +474,8 @@ export async function earsAudioStates(lm, { beatMel, beatMelShape, nBeats, maxBe
 
 // A whole take. Inputs: the mix (22.05 kHz mono), the vocal and mix mels
 // (dB, [nMels * nFrames]), the beat grid and the beat mels for the ears.
-// settings: { lyrics (text), language ("en" | "es" | "pt" | "ja" | "" to guess), seed }.
+// settings: { lyrics (text), language ("en" | "es" | "pt" | "ja" | "" to guess), seed,
+// exact (the pasted words replace the ones the model wrote) }.
 // live: the board's events (lmEvents); onProgress({ fraction, phase }).
 // y16, audioStates: the vocal at 16 kHz and the ears' beat states, when the
 // caller already has them.
@@ -765,7 +767,14 @@ export async function writeVocalTake({
     }
     kept.push(i);
   });
-  const take = { grid: kept.map((i) => sorted[i]), pieces: kept.map((i) => sortedPieces[i]) };
+  let take = { grid: kept.map((i) => sorted[i]), pieces: kept.map((i) => sortedPieces[i]) };
+  let exact = null;
+  if (hasLyrics && settings.exact) {
+    const { changed, removed, missing, ...words } = keepGivenWords({ ...take, lines: lyrics });
+    take = words;
+    exact = { changed, removed, missing };
+    say(`vocal LM: ${changed} words put back as pasted, ${removed} stray ones removed, ${missing} pasted words with no notes`);
+  }
   // the last word on the board
   live?.aligned(boardBeats(take.grid, take.pieces, 0, nBeats), [0, nBeats]);
   onProgress?.({ fraction: 1, phase: "align", beat: nBeats });
@@ -778,6 +787,7 @@ export async function writeVocalTake({
     segments: perSegment,
     language,
     lyricsGiven: hasLyrics,
+    exact,
     stats: { tokens: tokenCount, decoderCalls: decoder.calls, decodeSeconds, seconds: (Date.now() - t0) / 1000 },
     device: lm.device,
   };

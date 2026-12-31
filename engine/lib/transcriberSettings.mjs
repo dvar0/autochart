@@ -299,6 +299,8 @@ export function normalizeTranscriberSettings(job, generator) {
     // from the singing) and its language ("" lets the model guess).
     lyrics: lyricsText(resolved.lyrics ?? controls.lyrics ?? job.lyrics),
     lyricsLanguage: lyricsLanguage(resolved.lyricsLanguage ?? controls.lyricsLanguage ?? job.lyricsLanguage),
+    // The take keeps the pasted words as they are (givenLyrics.mjs).
+    lyricsExact: booleanValue(resolved.lyricsExact ?? job.lyricsExact, false),
     // Drum models that read prompt flags (capabilities.drumFlags): the three
     // flags as the FLAG prefix tokens, each off / on / auto.
     ...(drumFlags ? { drumFlags } : {}),

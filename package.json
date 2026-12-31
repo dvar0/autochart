@@ -70,6 +70,7 @@
     "test:yarg-engine": "node scripts/test-yarg-engine.cjs",
     "test:play-session": "node scripts/test-play-session.mjs",
     "test:live-score": "node scripts/test-live-score.cjs",
+    "test:given-lyrics": "node scripts/test-given-lyrics.mjs",
     "test:vocal-lyrics": "node scripts/test-vocal-lyrics.mjs",
     "test:midi-export": "node scripts/test-midi-export.mjs",
     "test:midi-import": "node scripts/test-midi-import.mjs",
