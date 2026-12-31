@@ -12,7 +12,8 @@ function isTyping(target) {
   return target instanceof HTMLInputElement && TYPING_INPUTS.has(target.type);
 }
 
-export default function useSpaceToPlay(enabled, toggle) {
+// Any one key that does its thing wherever the page is, as Space does.
+export function usePageKey(key, enabled, toggle) {
   const toggleRef = useRef(toggle);
   toggleRef.current = toggle;
 
@@ -21,11 +22,15 @@ export default function useSpaceToPlay(enabled, toggle) {
     const onKey = (e) => {
       // Another handler already answered (the lyrics sheet's Tap mode): leave it.
       if (e.defaultPrevented) return;
-      if (e.key !== " " || e.ctrlKey || e.metaKey || e.altKey || e.isComposing || isTyping(e.target)) return;
+      if (e.key.toLowerCase() !== key || e.ctrlKey || e.metaKey || e.altKey || e.isComposing || isTyping(e.target)) return;
       e.preventDefault();
       if (!e.repeat) toggleRef.current?.();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [enabled]);
+  }, [key, enabled]);
+}
+
+export default function useSpaceToPlay(enabled, toggle) {
+  usePageKey(" ", enabled, toggle);
 }

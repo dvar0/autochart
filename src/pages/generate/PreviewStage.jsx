@@ -1434,6 +1434,7 @@ export default function PreviewStage({ project, parts = null, ws, highwayRef, on
           stemSlot={stemSlot}
           hardest={editing ? null : ratingOf(stageTake)?.peakSpan}
           lyricTrack={parts?.lyricTrack || null}
+          editClap={editing && other?.id !== "vocals" ? ws?.clap : null}
         />
       ) : !track && !compareHasCharts ? (
         renderEmptyStage(false)

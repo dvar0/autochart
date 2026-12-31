@@ -840,7 +840,7 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     return () => cancelAnimationFrame(raf);
   }, [active, loopOn, doc, highwayRef]);
   // On both tabs.
-  const clap = useHitClap({ active, tempoMap: doc?.tempoMap || null, notes: hits, loops, blocked: comparing });
+  const clap = useHitClap({ active, tempoMap: doc?.tempoMap || null, notes: hits, loops, blocked: comparing || Boolean(project.showingLiveStage) });
   const canLoop = Boolean(doc && bars.length && (tab === "edit" || regions.length || redos.length));
   // Spans dragged on the ruler become the mark; Loop comes on with fresh
   // bars, and while it loops a playhead outside them goes to the span that
@@ -1031,7 +1031,7 @@ export default function useDrumEditor(project, parts, highwayRef, active) {
     } else if (key === "l") {
       if (canLoop) toggleLoop();
     } else if (key === "m") {
-      if (!clap.disabled) clap.toggle();
+      clap.pressKey();
     } else if (e.key === "=" || e.key === "+") {
       rollApiRef.current?.zoom(1.25);
     } else if (e.key === "-") {

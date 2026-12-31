@@ -10,6 +10,8 @@ import { describeRunStage, downloadHeadline, downloadSizeText, runDownload, runH
 import { I } from "../../icons.jsx";
 import { StageStemChips, useStageStems } from "./StageStems.jsx";
 import StageSpeed, { useStageSpeed } from "./StageSpeed.jsx";
+import StageClap from "./StageClap.jsx";
+import { useStageClap } from "./edit/useHitClap.js";
 import { t, tn } from "../../i18n/index.js";
 
 // The diffusion board's status line, translated (liveDiffusion.scoreStatus).
@@ -87,7 +89,7 @@ function liveCompareOffset(project, liveAudioLead) {
 // highway so switching parts swaps the notes without rebuilding the board or
 // decoding the song again. It plays on the active take's own audio (padded
 // when the take was charted with lead-in silence), the same as guitar.
-export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, editTrack = null, partTrack = null, editing: editingProp, onEditorPlaying, resume = null, onProgress, stemSlot = null, lyricTrack = null, hardest = null }) {
+export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, editTrack = null, partTrack = null, editing: editingProp, onEditorPlaying, resume = null, onProgress, stemSlot = null, lyricTrack = null, hardest = null, editClap = null }) {
   const isLive = project.showingLiveStage && !partTrack;
   const live = project.liveGeneration;
   const phase = liveBoardPhase(project);
@@ -216,8 +218,11 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
     }
   }, [livePlaying, isLive]);
 
-  // The stems on the stage: what's picked plays and is drawn on the board.
   const shownTrack = isLive ? live?.track || null : partTrack || editTrack || project.track;
+  // An editor claps its own notes, loops included; anywhere else the stage does.
+  const stageClap = useStageClap({ active: !isLive && !editClap, track: shownTrack });
+  const clap = editClap || stageClap;
+  // The stems on the stage: what's picked plays and is drawn on the board.
   const stems = useStageStems(project, {
     takeLead: Number(project.audioLeadInSeconds) || 0,
     chartOffset: Number(shownTrack?.song?.offset) || 0,
@@ -275,13 +280,12 @@ export function GenerationPreviewStage({ project, highwayRef: sharedHighwayRef, 
               stemGraph={isLive ? null : stems.stemGraph}
               lyricTrack={isLive ? null : lyricTrack}
               speed={isLive ? 1 : speed}
-              // The speed and the stems sit in the stage's top row; in full
+              // The speed, the stems and the clap sit in the stage's top row; in full
               // screen that row is gone, so they go on the highway itself.
-              stageControls={isLive ? null : (fullscreen) => (
-                fullscreen
-                  ? <div className="stage-top-keys"><StageSpeed speed={speed} onChange={setSpeed} /><StageStemChips inline stems={stems} highwayRef={highwayRef} /></div>
-                  : stemSlot ? createPortal(<><StageSpeed speed={speed} onChange={setSpeed} /><StageStemChips inline stems={stems} highwayRef={highwayRef} /></>, stemSlot) : null
-              )}
+              stageControls={isLive ? null : (fullscreen) => {
+                const keys = <><StageSpeed speed={speed} onChange={setSpeed} /><StageStemChips inline stems={stems} highwayRef={highwayRef} /><StageClap clap={clap} /></>;
+                return fullscreen ? <div className="stage-top-keys">{keys}</div> : stemSlot ? createPortal(keys, stemSlot) : null;
+              }}
             />
             {isLive && !livePlaying && !writer && (
               <button

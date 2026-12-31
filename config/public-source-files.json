@@ -620,6 +620,7 @@
     "src/pages/generate/PreviewStage.jsx",
     "src/pages/generate/ProjectBar.jsx",
     "src/pages/generate/StageAnimations.jsx",
+    "src/pages/generate/StageClap.jsx",
     "src/pages/generate/StageSpeed.jsx",
     "src/pages/generate/StageStems.jsx",
     "src/pages/generate/StemMelStack.jsx",

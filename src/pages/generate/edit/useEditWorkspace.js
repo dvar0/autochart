@@ -241,8 +241,8 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
       endTick: barEndTick(bars, Math.min(bars.length - 1, barIndexAt(bars, area.endTick - 1) + 1)),
     }));
   }, [loopOn, tab, loopMarks, loopAnchor, selectedNotes, regions, redos, bars]);
-  // Another part's editor (drums) claps its own hits.
-  const clap = useHitClap({ active: active && keysOn, tempoMap: doc?.tempoMap || null, notes: doc?.notes, loops, blocked: comparing });
+  // Another part's editor (drums) claps its own hits, and vocals have none.
+  const clap = useHitClap({ active: active && keysOn, tempoMap: doc?.tempoMap || null, notes: doc?.notes, loops, blocked: comparing || !stageOn || Boolean(project.showingLiveStage) });
   const loopsRef = useRef(loops);
   loopsRef.current = loops;
   const [activeLoop, setActiveLoop] = useState(-1);
@@ -855,7 +855,7 @@ export default function useEditWorkspace(project, highwayRef, { visible = true, 
         e.preventDefault();
         a.jumpSection(e.key === "]" ? 1 : -1);
       } else if (key === "l" && a.canLoop) a.toggleLoop();
-      else if (key === "m" && !a.clap.disabled) a.clap.toggle();
+      else if (key === "m") a.clap.pressKey();
       else if (a.tab === "regen") {
         if (key === "r" && a.regions.length && !a.pending) a.redoSelection();
       } else if (e.key === "Delete" || e.key === "Backspace") {

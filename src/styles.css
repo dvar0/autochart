@@ -6379,8 +6379,6 @@ button.take-card.placeholder:disabled { opacity: .55; cursor: not-allowed; }
   font: 600 var(--fs-sm) var(--font-mono);
 }
 .edit-transport .edit-loop.on { background: var(--orange-bg); color: var(--text); box-shadow: inset 0 0 0 var(--bw) var(--orange); }
-.edit-clap { display: flex; align-items: center; gap: 8px; }
-.edit-clap .volume-slider { width: 64px; }
 .edit-map { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
 .edit-view-controls .edit-icon-btn { width: 34px; height: 34px; border-radius: 50%; }
 .edit-zoom { display: inline-flex; gap: 3px; padding: 3px; border-radius: var(--r-box); background: var(--surface-2); }
@@ -9471,7 +9469,58 @@ html.is-dragging-take * { cursor: grabbing !important; }
 @media (prefers-reduced-motion: reduce) {
   .stage-speed-current, .stage-speed-key { transition: none; }
 }
-/* Full screen: the speed and the stems on the highway itself, top right. */
+/* The clap, right of the stems' pill and drawn like it. Its volume
+   opens under it, over the stage. */
+.stage-clap { position: relative; margin-left: 4px; }
+.stage-clap-key {
+  appearance: none;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-box);
+  background: rgba(5, 8, 16, 0.8);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+  color: rgba(245, 248, 255, 0.82);
+  cursor: pointer;
+  transition: background .12s, color .12s;
+}
+.stage-clap-key svg { width: 18px; height: 18px; }
+.stage-clap-key:not(:disabled):hover { background: rgba(5, 8, 16, 0.92); color: #fff; }
+.stage-clap-key.on,
+.stage-clap-key.on:not(:disabled):hover { background: var(--purple-bri); color: var(--purple-fg); }
+.stage-clap-key:disabled { opacity: .45; cursor: not-allowed; }
+/* The padding bridges the gap, so moving down to the slider keeps it open. */
+.stage-clap-volume {
+  position: absolute;
+  z-index: 1;
+  top: 100%;
+  right: 0;
+  padding-top: 4px;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-4px);
+  transition: opacity .15s, transform .18s cubic-bezier(.2,.7,.2,1), visibility 0s .15s;
+}
+.stage-clap:not(.is-off):hover .stage-clap-volume,
+.stage-clap:not(.is-off):active .stage-clap-volume,
+.stage-clap:has(:focus-visible) .stage-clap-volume { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
+.stage-clap-volume .volume-control {
+  height: 36px;
+  background: rgba(5, 8, 16, 0.8);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+  color: rgba(245, 248, 255, 0.82);
+}
+.stage-clap-volume .volume-slider { accent-color: var(--purple-bri); }
+@media (hover: none) {
+  .stage-clap:focus-within .stage-clap-volume { opacity: 1; visibility: visible; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stage-clap-key, .stage-clap-volume { transition: none; }
+}
+/* Full screen: the speed, the stems and the clap on the highway itself, top right. */
 .stage-top-keys { position: absolute; z-index: 6; top: 10px; right: 12px; display: flex; align-items: center; }
 
 /* Rock Band pack picker */

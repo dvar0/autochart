@@ -28,20 +28,49 @@ export function setHitClap(next) {
   for (const clapper of clappers) clapper.retime();
 }
 
-// A short burst of noise with its loudest part at the very start, so its
-// timing is the note's.
+const CLAP_SECONDS = 0.075;
+
+// Keeps the part of a sound around one pitch.
+function bandPass(input, sampleRate, frequency, q) {
+  const w = (2 * Math.PI * frequency) / sampleRate;
+  const alpha = Math.sin(w) / (2 * q);
+  const output = new Float32Array(input.length);
+  for (let i = 0; i < input.length; i += 1) {
+    output[i] = (alpha * (input[i] - (input[i - 2] || 0))
+      + 2 * Math.cos(w) * (output[i - 1] || 0)
+      - (1 - alpha) * (output[i - 2] || 0)) / (1 + alpha);
+  }
+  return output;
+}
+
+// A short, dry tick around 2 kHz: noise with enough pitch to stand out from
+// drums. Its loudest part is at the very start, so its timing is the note's.
 function clapBuffer(ctx) {
-  const length = Math.round(ctx.sampleRate * 0.07);
-  const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+  const { sampleRate } = ctx;
+  const length = Math.round(sampleRate * CLAP_SECONDS);
+  const buffer = ctx.createBuffer(1, length, sampleRate);
   const data = buffer.getChannelData(0);
-  let seed = 1;
-  let low = 0;
+  const noise = new Float32Array(length);
+  let seed = 1756872112;
   for (let i = 0; i < length; i += 1) {
     seed = (seed * 16807) % 2147483647;
-    const noise = (seed / 2147483647) * 2 - 1;
-    low += (noise - low) * 0.12;
-    data[i] = (i ? noise - low : 1) * Math.exp(-i / (ctx.sampleRate * 0.012)) * 0.9;
+    noise[i] = ((seed / 2147483647) * 2 - 1) * Math.exp(-i / (sampleRate * 0.016));
   }
+  noise[0] += 0.4;
+  const high = bandPass(noise, sampleRate, 2050, 3);
+  const low = bandPass(noise, sampleRate, 1350, 2.5);
+  let smooth = 0;
+  let peak = 0;
+  for (let i = 0; i < length; i += 1) {
+    const t = i / sampleRate;
+    smooth += (noise[i] - smooth) * 0.6;
+    const air = (noise[i] - smooth) * Math.exp(-t / 0.016);
+    const tone = Math.sin(2 * Math.PI * 2100 * t) * (0.4 * Math.exp(-t / 0.0022) + 0.22 * Math.exp(-t / 0.013));
+    const fade = Math.min(1, (length - i) / (sampleRate * 0.008));
+    data[i] = (2.2 * high[i] + low[i] + 0.4 * air + tone) * fade;
+    peak = Math.max(peak, Math.abs(data[i]));
+  }
+  for (let i = 0; i < length; i += 1) data[i] *= 0.9 / peak;
   return buffer;
 }
 

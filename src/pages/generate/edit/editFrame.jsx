@@ -186,37 +186,6 @@ export function GridPick({ value, onChange, title, resolution = 192, disabled = 
 // their rail card pass nothing here); `grid` is { value, onChange, title }
 // for the snap grid; `before` and `children` add controls at the start and
 // end of the view controls, `afterLoop` one beside Loop.
-// The clap beside Loop (see useHitClap): its volume shows while it's on.
-export function ClapControl({ clap }) {
-  return (
-    <div className="edit-clap">
-      <button
-        className={"transport-btn ghost edit-loop" + (clap.on ? " on" : "")}
-        onClick={clap.toggle}
-        disabled={clap.disabled}
-        aria-pressed={clap.on}
-        title={t("Clap on every note while it plays (M)")}
-      >
-        <I.clap aria-hidden="true" /> {t("Clap")}
-      </button>
-      {clap.on && (
-        <input
-          className="volume-slider"
-          type="range"
-          min={0.05}
-          max={1}
-          step={0.05}
-          value={clap.volume}
-          onChange={(e) => clap.setVolume(Number(e.target.value))}
-          disabled={clap.disabled}
-          aria-label={t("Clap volume")}
-          title={t("Clap volume")}
-        />
-      )}
-    </div>
-  );
-}
-
 export function EditToolbar({ playing, onPlay, playDisabled, loop, afterLoop, time, map, duration, before, grid, zoom, help, history, children }) {
   return (
     <div className="edit-toolbar">

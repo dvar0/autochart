@@ -10,7 +10,7 @@ import { loopMarkIndexAt } from "../edit/rollFrame.js";
 import { MIN_COMPARE_CHARTS } from "../useGenerateProject.js";
 import WorkTabs from "../WorkTabs.jsx";
 import DrumRoll from "./DrumRoll.jsx";
-import { ClapControl, EditToolbar, HelpButton, RailSegments, useHighwayClock } from "../edit/editFrame.jsx";
+import { EditToolbar, HelpButton, RailSegments, useHighwayClock } from "../edit/editFrame.jsx";
 
 // The drums editor's tabs: Edit (change single hits) and, when the drums
 // model can redo bars, Inpaint (pick bars, make new takes of them) — the same
@@ -53,7 +53,6 @@ export function DrumEditTimeline({ project, ed, highwayRef, active, phrasesFrom 
             : ed.loopMarks.length ? t("Loop the marked bars (L)") : ed.selectedHits.length ? t("Loop the bars you picked (L)") : t("Loop the section the playhead is in (L)"),
           label: t("Loop"),
         }}
-        afterLoop={<ClapControl clap={ed.clap} />}
         time={clock.time}
         duration={clock.duration || ed.take?.meta?.durationSec}
         map={doc ? (

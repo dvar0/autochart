@@ -79,12 +79,14 @@ When a take needs work, the tabs in the rail help:
 - **Inpaint**: guitar, bass and drums. Pick bars and generate those bars
   again. The part's model must be downloaded.
 - **Edit**: fix notes, drums or vocal syllables by hand on the roll or
-  the highway. For guitar, bass and drums, **Clap** claps on every note while
-  the song plays, to check timing by ear.
+  the highway.
 - **Lyrics**: vocals. Paste lyrics, open **Find lyrics**, or make a take
   from lyrics with times. The vocals model reads English, Spanish,
   Portuguese and Japanese. A Japanese take can be shown and exported as
   Romaji, Kana or Original.
+
+For guitar, bass and drums, **Clap** at the top of the stage claps on every
+note while the song plays, to check timing by ear.
 
 Generate another take when a passage misses the music you wanted, and
 compare takes side by side. Different separations can change what the
